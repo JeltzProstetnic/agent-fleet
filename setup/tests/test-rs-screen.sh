@@ -183,16 +183,59 @@ t_options_ask_answered() {
 }
 run_test "after submitting, the answered question is history, not a dialog (exit 1)" t_options_ask_answered
 
-t_options_ask_one_question_refused() {
-    # SYNTHETIC (Fable review 2026-11-27, finding 1): a ONE-question single-select AskUserQuestion draws no ←/→ tab row
-    # (CC 2.1.280 hideSubmitTab), only `☐ Header`; no real capture yet. 08's screen with its tab row cut down to that.
-    # Read as an approval dialog it was `single n=1` — answer-dialog then pressed Enter on it. It must be refused.
-    local rc=0 got
+t_options_ask_one_question_never_approval() {
+    # Fable review 2026-11-27, finding 1: a ONE-question single-select draws no ←/→ tab row, only `☐ Header`. Read as an
+    # approval dialog it was `single n=1` and answer-dialog pressed Enter on it. Slice 2 refused it; since the REAL
+    # capture (16, 2026-11-28) it is read as what it is — ask-single — which answer-dialog still never answers.
+    local got
     got=$(sed 's/^←  ☐ Single  ☐ Multi  ✔ Submit  →$/☐ Single/; s|Tab/Arrow keys to navigate|↑/↓ to navigate|' \
-          "$FX/08-ask-single.txt" | python3 "$LIB" options 2>&1) || rc=$?   # the one-question footer (binary)
-    assert_eq "1" "$rc" "an 'Enter to select' screen the AskUserQuestion parse cannot read is refused, never read as an approval dialog (got: $got)"
+          "$FX/08-ask-single.txt" | python3 "$LIB" options 2>&1)
+    assert_eq "kind=ask-single n=5 cursor=1" "$(sed -n 1p <<<"$got")" "the synthetic one-question screen reads as ask-single, never single (got: $got)"
 }
-run_test "a one-question AskUserQuestion (no tab row) is refused, not misread as an approval dialog" t_options_ask_one_question_refused
+run_test "a one-question AskUserQuestion (no tab row) reads as ask-single, never as an approval dialog" t_options_ask_one_question_never_approval
+
+t_options_ask_one_real() {
+    local got
+    got=$(python3 "$LIB" options < "$FX/16-ask-one-single.raw")
+    assert_eq "kind=ask-single n=4 cursor=1" "$(sed -n 1p <<<"$got")" "real one-question single: four numbered lines (got: $got)" || return 1
+    assert_eq $'2\t0\t-\tBeta' "$(sed -n 3p <<<"$got")" "option 2 is Beta, its description line no option" || return 1
+    assert_eq $'3\t0\t-\tType something.' "$(sed -n 4p <<<"$got")" "3 is the automatic Other" || return 1
+    assert_eq $'4\t0\t-\tChat about this' "$(sed -n 5p <<<"$got")" "4 is Chat about this, below the rule"
+}
+run_test "real one-question single (16): ask-single n=4, Other on 3, Chat on 4" t_options_ask_one_real
+
+t_options_ask_one_multi_real() {
+    local got
+    got=$(python3 "$LIB" options < "$FX/18-ask-one-multi.raw")
+    assert_eq "kind=ask-multi n=5 cursor=1" "$(sed -n 1p <<<"$got")" "real one-question multiSelect (18)" || return 1
+    got=$(python3 "$LIB" options < "$FX/19-ask-one-multi-1-3.raw")
+    assert_eq "kind=ask-multi n=5 cursor=3" "$(sed -n 1p <<<"$got")" "after Space Down Down Space (19): cursor on 3" || return 1
+    assert_eq $'1\t0\t1\tRed' "$(sed -n 2p <<<"$got")" "Red ticked" || return 1
+    assert_eq $'3\t1\t1\tBlue' "$(sed -n 4p <<<"$got")" "Blue ticked, under the cursor" || return 1
+    got=$(python3 "$LIB" options < "$FX/20-ask-one-multi-other-typed.raw")
+    assert_eq $'4\t1\t1\thello world' "$(sed -n 5p <<<"$got")" "typed Other text replaces 'Type something' and ticks it (20)" || return 1
+    got=$(python3 "$LIB" options < "$FX/21-ask-one-multi-after-submit.raw")
+    assert_eq "kind=ask-review n=2 cursor=1" "$(sed -n 1p <<<"$got")" "Submit leads to the review page (21)"
+}
+run_test "real one-question multiSelect (18-21): boxes, Space toggles, Other text, review page" t_options_ask_one_multi_real
+
+t_options_ask_one_answered() {
+    local f rc
+    for f in 17-ask-one-answered.txt 22-ask-one-multi-submitted.txt; do
+        rc=0; python3 "$LIB" options < "$FX/$f" >/dev/null 2>&1 || rc=$?
+        assert_eq "1" "$rc" "after the answer ($f) no question is up" || return 1
+    done
+}
+run_test "after a one-question answer (17, 22) no dialog is read (exit 1)" t_options_ask_one_answered
+
+t_questions_count() {
+    assert_eq "1" "$(python3 "$LIB" questions < "$FX/16-ask-one-single.raw")" "16: one question (header only)" || return 1
+    assert_eq "1" "$(python3 "$LIB" questions < "$FX/18-ask-one-multi.raw")" "18: one question (tab row with one header)" || return 1
+    assert_eq "2" "$(python3 "$LIB" questions < "$FX/08-ask-single.raw")" "08: the two-question call" || return 1
+    local rc=0; python3 "$LIB" questions < "$FX/01-trust.raw" >/dev/null 2>&1 || rc=$?
+    assert_eq "1" "$rc" "no AskUserQuestion on the trust dialog: exit 1"
+}
+run_test "questions: how many questions the AskUserQuestion on screen has (1 for 16/18, 2 for 08)" t_questions_count
 
 t_options_numbered_not_single() {
     # Review finding 1(b): no approval dialog numbers its options (01, 02, 07); AskUserQuestion and Claude Code's own

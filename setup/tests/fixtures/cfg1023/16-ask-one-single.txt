@@ -1,0 +1,69 @@
+ ▐▛███▛█   Claude Code v2.1.280
+▝▜██████▀  Haiku 4.5 · Claude Max
+  ▝▝ ▝▝    /tmp/scratch/cfg1023cap4
+
+
+❯ Call the AskUserQuestion tool now with exactly ONE question: header Pick, question "Capture one-question single?", options Alpha
+  (description first) and Beta (description second), multiSelect false. Do nothing else before or after.
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Pick
+
+Capture one-question single?
+
+❯ 1. Alpha
+     First option choice
+  2. Beta
+     Second option choice
+  3. Type something.
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

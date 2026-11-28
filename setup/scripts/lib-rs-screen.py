@@ -3,6 +3,7 @@
 
   lib-rs-screen.py render   < log    the screen the log draws, one line per row, right-trimmed
   lib-rs-screen.py options  < log    the dialog's options; exit 1 when no dialog with a cursor is on screen
+  lib-rs-screen.py questions < log   how many questions the AskUserQuestion on screen has; exit 1 when none is up
 
 Input is a script(1) log (what remote-session reads on WSL, often only its tail) or already-rendered text (tmux
 capture-pane, Konsole getAllDisplayedText), which passes through unchanged. Claude Code 2.1.280 draws with relative
@@ -114,6 +115,7 @@ def read_input():
 
 BOX = re.compile(r"^(\s*)(❯\s+)?\[(✔| )\]\s(.+)$")   # 2: the cursor marker, in front of the box only
 TABROW = re.compile(r"^←\s.*→$")
+HEADER1 = re.compile(r"^[☐☒] \S")   # a ONE-question single-select's lone header: no tab row (fixture 16, 2026-11-28)
 ASK_ITEM = re.compile(r"^(❯ |  )(\d+)\.\s(.*)$")   # an option line; its description sits deeper, never at col 0-2
 ASK_BOX = re.compile(r"^\[(✔| )\]\s(.*)$")
 ASK_SUBMIT = re.compile(r"^\s*(❯\s+)?Submit$")
@@ -172,10 +174,10 @@ def _ask(rows):
     Read below the LAST tab row only (an answered question above stays history). Up = its `Enter to select` guide is
     the screen's last line, or — the review page, which has no guide — the numbered lines after `Ready to submit your
     answers?` end the screen. Options must be numbered 1..n in order; anything else is refused, never guessed."""
-    tabs = [k for k, line in enumerate(rows) if TABROW.match(line.strip())]
-    if not tabs:
+    a = _anchor(rows)
+    if a is None:
         return None
-    body = [line for line in rows[tabs[-1] + 1:] if line.strip()]
+    body = [line for line in rows[a + 1:] if line.strip()]
     gi = max((k for k, line in enumerate(body) if "Enter to select" in line), default=None)
     review = False
     if gi is not None:
@@ -206,6 +208,20 @@ def _ask(rows):
     return ("ask-review" if review else "ask-multi" if boxed else "ask-single"), items, cursor
 
 
+def _anchor(rows):
+    """The row of the last AskUserQuestion tab row or one-question header (`☐ Pick`), else None."""
+    return max((k for k, line in enumerate(rows) if TABROW.match(line.strip()) or HEADER1.match(line.strip())),
+               default=None)
+
+
+def questions(rows):
+    """How many questions the AskUserQuestion that is up has: the ☐/☒ tabs of its tab row, 1 for a lone header."""
+    if not _ask(rows):
+        return None
+    line = rows[_anchor(rows)].strip()
+    return len(re.findall("[☐☒]", line)) if TABROW.match(line) else 1
+
+
 def _checklist(block):
     items, cursor = [], None
     for line in block:
@@ -222,13 +238,19 @@ def _checklist(block):
 
 
 def main(argv):
-    if len(argv) != 2 or argv[1] not in ("render", "options"):
+    if len(argv) != 2 or argv[1] not in ("render", "options", "questions"):
         sys.stderr.write(__doc__.split("\n\n")[0] + "\n")
         return 2
     raw, cols = read_input()
     rows = render(raw, cols)
     if argv[1] == "render":
         sys.stdout.write("\n".join(rows) + ("\n" if rows else ""))
+        return 0
+    if argv[1] == "questions":
+        q = questions(rows)
+        if q is None:
+            return 1
+        print(q)
         return 0
     found = options(rows)
     if not found:

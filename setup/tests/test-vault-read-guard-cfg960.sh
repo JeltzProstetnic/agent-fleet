@@ -9,6 +9,7 @@ source "$(dirname "$0")/test-helpers.sh"
 
 HOOK="$REPO_ROOT/global/hooks/vault-read-guard.sh"
 SCANLIB="$REPO_ROOT/global/hooks/lib-cred-command-scan.sh"
+CTXLIB="$REPO_ROOT/global/hooks/lib-cred-command-context.sh"   # CFG-1141
 
 suite_header "vault-read-guard.sh — CFG-960 part 2 (Bash reader forms, classes, directories, spellings)"
 
@@ -166,14 +167,17 @@ run_test "vault-manage.sh beside a read no longer launders it; vault-manage.sh a
 
 # ── sizes, deploy hint, corpus ────────────────────────────────────────────────
 test_sizes_and_lib_present() {
-    local v l; v=$(wc -l < "$HOOK" | tr -d ' '); l=$(wc -l < "$SCANLIB" 2>/dev/null | tr -d ' ' || echo 0)
-    echo "    measured: vault-read-guard.sh=${v}L lib-cred-command-scan.sh=${l}L (hook cap: warn 200, split 300)"
+    local v l c; v=$(wc -l < "$HOOK" | tr -d ' '); l=$(wc -l < "$SCANLIB" 2>/dev/null | tr -d ' ' || echo 0)
+    c=$(wc -l < "$CTXLIB" 2>/dev/null | tr -d ' ' || echo 0)
+    echo "    measured: vault-read-guard.sh=${v}L lib-cred-command-scan.sh=${l}L lib-cred-command-context.sh=${c}L (hook cap: warn 200, split 300)"
     assert_file_exists "$SCANLIB" "the Bash-side scan lives in its own lib" || return 1
+    assert_file_exists "$CTXLIB" "the CFG-1141 context (data heredocs, env -C) lives in its own lib" || return 1
     [ "$v" -le 300 ] || { assert_eq "<=300" "$v" "vault-read-guard.sh over the hook cap"; return 1; }
     [ "$l" -le 300 ] || { assert_eq "<=300" "$l" "lib-cred-command-scan.sh over the hook cap"; return 1; }
+    [ "$c" -le 300 ] || { assert_eq "<=300" "$c" "lib-cred-command-context.sh over the hook cap"; return 1; }
     return 0
 }
-run_test "vault-read-guard.sh and lib-cred-command-scan.sh sit under the 300-line cap" test_sizes_and_lib_present
+run_test "vault-read-guard.sh and its two libs sit under the 300-line cap" test_sizes_and_lib_present
 
 test_deploy_hints_are_not_refused() {
     _fx
@@ -551,5 +555,113 @@ else
     run_test "over-blocking corpus: real fleet lines using grep -r/rg/rsync/scp/source/base64/sort/curl/xargs are not refused" \
         test_corpus_of_real_fleet_lines_not_over_blocked
 fi
+
+# ── CFG-1141: a data heredoc's body is no search target; env -C / --chdir is the search's cwd ──
+# Reproduced 2026-11-27 (seen 7x in two fleet projects): a lone `/` word in a `cat >> doc.md <<'EOF'` body was read as a
+# recursive find over the root. The recursive-search check now skips the body of a heredoc fed to cat/tee when every
+# other command word is a bare name that runs nothing (lib-cred-command-context.sh CRED_CTX_SAFE). Anything that could
+# run the body keeps it: an interpreter (CFG-959), a pipe or substitution, an UNQUOTED body with `$`/backticks, and —
+# Fable red-team 2026-11-28 — an interpreter or script spelled by a path or a version (`/usr/bin/python3`, `node22`,
+# `./s.sh`), which an interpreter denylist missed. A credential path SPELLED in a body is still judged as before.
+# The baseline also found the converse: `env --chdir=$HOME grep -r x .` PASSED — the search ran over HOME unseen.
+test_1141_data_heredocs_pass() {
+    _fx; mkdir -p "$HOME/proj/docs" "$HOME/proj/data/sub1" "$HOME/proj/data/sub2"
+    _allowed $'cat >> docs/x.md <<\'EOF\'\nnotes about A / B\nEOF\nenv -C '"$HOME"$'/proj/data find sub1 sub2 -exec md5sum {} +' \
+        "the reproduced case: a lone / in a doc heredoc body beside a clean find" || return 1
+    _allowed $'cat > notes.md <<\'EOF\'\nrun grep -r token ~ to find it\nEOF' "a recursive grep over ~ written as text" || return 1
+    _allowed $'tee docs/a.md >/dev/null <<\'EOF\'\nA / B\nEOF\nfind . -name \'*.md\' -exec md5sum {} +' "tee to a file, then a clean find" || return 1
+    _allowed $'cat > n.md <<-\'EOF\'\n\tnotes A / B\n\tEOF\nfind . -exec md5sum {} +' "a <<- heredoc (tab-indented terminator)" || return 1
+    _allowed $'cat > n.md <<"EOF"\nA / B and grep -r x ~ mentioned\nEOF' "a double-quoted delimiter" || return 1
+    _allowed $'cat > n.md <<EOF\nplain prose, A / B, no expansion at all\nEOF\nfind . -exec md5sum {} +' "an unquoted body without \$ or backticks" || return 1
+    _allowed $'cat > n.md <<\'EOF\' || exit 1\nA / B\nEOF' "|| after the heredoc is no pipe" || return 1
+    _allowed $'cat > n.md <<\'EOF\'\ngrep -r token ~\nEOF\nchmod 644 n.md' "chmod beside it runs nothing" || return 1
+    _allowed $'{ cat > n.md <<\'EOF\'\nA / B\nEOF\n} && ! test -e x' "a group brace and a negation"
+}
+run_test "CFG-1141: a data heredoc's body is not a search target" test_1141_data_heredocs_pass
+
+test_1141_run_heredocs_refused() {
+    _fx
+    _refused $'python3 - <<\'PY\'\nimport os; print(open(os.path.expanduser(\'~/.git-credentials\')).read())\nPY' \
+        "CFG-959: a heredoc fed to an interpreter is program text" || return 1
+    _refused $'cat <<\'EOF\' | bash\ncat '"$G"$'\nEOF' "a cat heredoc piped into a shell" || return 1
+    _refused $'tee n.md <<\'EOF\' | sh\ncat '"$G"$'\nEOF' "a tee heredoc piped into a shell" || return 1
+    _refused $'cat > /tmp/r.py <<\'EOF\'\nprint(open(\'/x/.git-credentials\').read())\nEOF\npython3 /tmp/r.py' \
+        "a script written and run by the same command" || return 1
+    _refused $'cat > n.md <<EOF\n$(cat '"$G"$')\nEOF' "an unquoted body's command substitution runs" || return 1
+    _refused $'cat > n.md <<EOF\n`cat '"$G"$'`\nEOF' "an unquoted body's backticks run" || return 1
+    _refused $'python3 -c "$(cat <<\'EOF\'\nprint(open(\'/x/.git-credentials\').read())\nEOF\n)"' "a heredoc substituted into python -c" || return 1
+    _refused $'bash <<\'EOF\'\ncat '"$G"$'\nEOF' "a heredoc that is a shell's input" || return 1
+    _refused $'cat > n.md <<\'EOF\'\nA / B\nEOF\ngrep -r x /' "a real root outside the body stays refused" || return 1
+    _refused $'cat > a.md <<\'A\' > b.md <<\'B\'\nx\nA\ncat '"$G"$'\nB' "two heredocs on one line: neither stripped" || return 1
+    _refused $'cat > /tmp/s.sh <<\'EOF\'\ncat '"$G"$'\nEOF\n. /tmp/s.sh' "a file the command wrote, then dot-sourced" || return 1
+    _refused $'cat > /tmp/s.sh <<\'EOF\'\ncat '"$G"$'\nEOF\ntrue && . /tmp/s.sh' "dot-sourced after &&" || return 1
+    _refused $'cat > notes.md <<\'EOF\'\nthe live file is '"$L"$'\nEOF' "a credential path spelled in a body is still judged" || return 1
+    _refused $'cat > n.md <<"EOF"\nsee '"$G"$'\nEOF' "the same with a double-quoted delimiter"
+}
+run_test "CFG-1141: a heredoc something RUNS, or one that spells a credential, stays judged" test_1141_run_heredocs_refused
+
+test_1141_runner_spellings_refused() {
+    # Fable red-team 2026-11-28: each was ALLOWED by the first CFG-1141 draft (old hook 2 / draft 0). The body holds a
+    # recursive search, not a credential spelling, so only the "something runs it" rule can refuse it.
+    _fx; local w=$'cat > /tmp/s.sh <<\'EOF\'\ngrep -r token ~\nEOF\n'
+    _refused "$w"'/bin/bash /tmp/s.sh' "a path-spelled shell" || return 1
+    _refused "$w"'/usr/bin/python3 /tmp/s.sh' "a path-spelled interpreter" || return 1
+    _refused "$w"'env /usr/bin/python3 /tmp/s.sh' "a path-spelled interpreter behind env" || return 1
+    _refused "$w"'node22 /tmp/s.sh' "a version-suffixed interpreter" || return 1
+    _refused "$w"'ruby3 /tmp/s.sh' "ruby3" || return 1
+    _refused "$w"'./python3 /tmp/s.sh' "./python3" || return 1
+    _refused "$w"'chmod +x /tmp/s.sh && /tmp/s.sh' "the written script run by its own path" || return 1
+    _refused $'cat > s.sh <<\'EOF\'\ngrep -r token ~\nEOF\nchmod +x s.sh && ./s.sh' "./s.sh" || return 1
+    _refused $'tee >(/bin/bash) <<\'EOF\'\ngrep -r token ~\nEOF' "tee into a process-substituted /bin/bash" || return 1
+    _refused $'cat > .git/hooks/pre-commit <<\'EOF\'\ngrep -r token ~\nEOF\ngit commit -m x' "git runs a hook it just got" || return 1
+    _refused "$w"'busybox sh /tmp/s.sh' "busybox" || return 1
+    _refused "$w"'sudo bash /tmp/s.sh' "sudo"
+}
+run_test "CFG-1141: a script written by a data heredoc and run by any spelling stays judged (Fable BLOCKER)" \
+    test_1141_runner_spellings_refused
+
+test_1141_heredocs_parsed_like_bash() {
+    # Fable re-red-team 2026-11-28 (v2 BLOCKER): bash's delimiter is the WHOLE word with quotes removed, so
+    # `<<'EOF'EXTRA` ends at EOFEXTRA — earlier than a regex reading EOF — and bash RUNS the lines between. A `<<`
+    # inside quotes or a comment is no heredoc. Each probe hides a real recursive search where a naive parser sees body.
+    _fx
+    _refused $'cat > s.sh <<\'EOF\'EXTRA\ngrep -r token ~\nEOFEXTRA\ngrep -r token2 ~\nEOF' "<<'EOF'EXTRA ends at EOFEXTRA" || return 1
+    _refused $'cat > s.sh <<"E"OF\ngrep -r token ~\nEOF\ngrep -r token2 ~\nE' '<<"E"OF ends at EOF' || return 1
+    _refused $'cat > s.sh <<E\'OF\'\ngrep -r token ~\nEOF\ngrep -r token2 ~\nE' "<<E'OF' ends at EOF" || return 1
+    _refused $'cat > s.sh <<EOF-X\nA\nEOF-X\ngrep -r token ~\nEOF' "<<EOF-X ends at EOF-X" || return 1
+    _refused $'cat "<<EOF" > /dev/null\ngrep -r token ~\nEOF' "a quoted <<EOF opens nothing" || return 1
+    _refused $'true # <<EOF\ngrep -r token ~\nEOF' "a commented <<EOF opens nothing" || return 1
+    _refused $'cat > n.md \\\n<<\'EOF\'\nA\nEOF\ngrep -r token ~' "a backslash-continued line: unsure, nothing stripped" || return 1
+    _refused $'echo "a\n<<EOF\n"\ngrep -r token ~\nEOF' "a multi-line quoted string: unsure, nothing stripped" || return 1
+    _allowed $'cat > n.md <<\'END-OF\'\nA / B\nEND-OF\nfind . -exec md5sum {} +' "a dashed delimiter, terminated as bash does" || return 1
+    _allowed $'cat > n.md <<\'EO\'F\nA / B\nEOF\nfind . -exec md5sum {} +' "a concatenated delimiter, terminated as bash does"
+}
+run_test "CFG-1141: heredocs are found and ended the way bash does (Fable v2 BLOCKER)" test_1141_heredocs_parsed_like_bash
+
+test_1141_delimiter_quote_removal() {
+    # Fable third red-team 2026-11-28 (v3 BLOCKER): bash keeps a backslash inside quotes literal, so `<<'a\b'` ends at
+    # `a\b`; v3 removed it, read `ab` and dropped the lines bash runs. A backslash anywhere in a delimiter now strips
+    # nothing; quote removal is bash's (a `'` inside "…" is literal). MINOR: a redirection before cat hid the consumer.
+    _fx
+    _refused $'cat > s.sh <<\'a\\b\'\ngrep -r token ~\na\\b\ngrep -r token2 ~\nab' "<<'a\\b' ends at a\\b" || return 1
+    _refused $'cat > s.sh <<"a\\b"\ngrep -r token ~\na\\b\ngrep -r token2 ~\nab' '<<"a\b" ends at a\b' || return 1
+    _refused $'cat > s.sh <<"a\'b"\ngrep -r token ~\na\'b\ngrep -r token2 ~\nab' "<<\"a'b\" ends at a'b" || return 1
+    _allowed $'cat > n.md <<"a\'b"\nA / B\na\'b\nfind . -exec md5sum {} +' "a quote inside a double-quoted delimiter, as bash ends it" || return 1
+    _allowed $'>out.txt cat <<\'EOF\'\nA / B\nEOF\nfind . -exec md5sum {} +' "a redirection before cat"
+}
+run_test "CFG-1141: a delimiter's quotes are removed the way bash does; a backslash in it strips nothing (Fable v3 BLOCKER)" \
+    test_1141_delimiter_quote_removal
+
+test_1141_env_chdir_is_the_cwd() {
+    _fx; mkdir -p "$HOME/proj/data/sub1"
+    _refused 'env --chdir=$HOME grep -r x .' "env --chdir=: the search runs over HOME (passed before CFG-1141)" || return 1
+    _refused '/usr/bin/env --chdir=$HOME grep -r x .' "the same through /usr/bin/env (Fable MAJOR)" || return 1
+    _refused 'env --chdir ~ grep -r x .' "env --chdir <dir>" || return 1
+    _refused 'env -C ~ find . -exec cat {} +' "env -C ~" || return 1
+    _refused 'env -i -C ~ find . -exec cat {} +' "env -C after another option" || return 1
+    _allowed 'env -C ~/proj/data find sub1 -exec md5sum {} +' "env -C into a clean dir, relative operands under it" || return 1
+    _allowed 'env -C ~/proj git -C data status' "git's own -C is not env's"
+}
+run_test "CFG-1141: env -C / --chdir sets the cwd a recursive search is judged in" test_1141_env_chdir_is_the_cwd
 
 suite_summary
