@@ -29,7 +29,10 @@
 #   - a message that is only `re-ask` (optionally after an @tag) re-sends every timed-out AFK
 #     question still open and one summary of the defaults taken (lib-afd-asked.sh, CFG-1034)
 #     instead of being queued; a Telegram Reply to such a question or its re-send is labelled
-#     late_answer_to before it is queued, so no waiting relay takes it for a newer question.
+#     late_answer_to before it is queued, so no waiting relay takes it for a newer question —
+#     and so is a line whose text starts with such a question's number and an answer
+#     (`1910 2`, `@loc 1910 2`, `@1910 2`; CFG-1149, _afd_late_number). An @tag of digits only
+#     names a question, never a project.
 #
 # Queue: $AFD_MSG_DIR/<project>.jsonl (default ~/.afd-msgs), one `afd messages`
 # JSON line per message. Project = lowercased name of the main git repo of a dir.
@@ -247,6 +250,20 @@ _afd_run_later() {
     return 0
 }
 
+# _afd_late_number <line> <text> <project or ""> — CFG-1149: 0 when the text starts with the number of a
+# timed-out question (of <project>, when given) and an answer after it; sets _AFD_LN_TARGET (the
+# question's project) and _AFD_LN_LINE (the line labelled late_answer_to). Fast path: no python unless
+# the text starts with a number, after leading whitespace and an optional @tag.
+_afd_late_number() {
+    local re='^(@[A-Za-z0-9_.-]+[[:space:]:,]*)?[#@]?[0-9]+[:,.)]?[[:space:]]+[^[:space:]]' out t
+    t="${2#"${2%%[![:space:]]*}"}"
+    [[ "$t" =~ $re ]] && _afd_asked_lib || return 1
+    out=$(afd_asked_late_route "$1" "$3")
+    [[ "$out" == *' {'* ]] || return 1
+    _AFD_LN_TARGET="${out%% *}"; _AFD_LN_LINE="${out#* }"
+    return 0
+}
+
 # afd_route_messages <me> — consume pending messages, file each into its queue.
 # Prints "afk:on"/"afk:off" for a Telegram AFK switch, "dnd:on|dnd:off[:failed]" for a Telegram
 # DND switch (CFG-1035), "care:off[:owner|:none|:failed]"
@@ -254,7 +271,7 @@ _afd_run_later() {
 # `re-ask` (CFG-1034), then every OTHER project it queued messages for, once each (the pool is
 # not a project and is not printed).
 afd_route_messages() {
-    local me="$1" cli="$HOME/.local/bin/afd" dir line text target waiters raw foreign="" cmd status="" care="" bare later="" _AFD_RR_NOTICES=""
+    local me="$1" cli="$HOME/.local/bin/afd" dir line text target waiters raw foreign="" cmd status="" care="" bare later="" tag numtag _AFD_RR_NOTICES=""
     [[ -x "$cli" && -n "$me" ]] || return 0
     dir=$(_afd_msg_dir)
     raw=$(timeout -k 2 3 "$cli" messages 2>/dev/null) || true
@@ -277,20 +294,35 @@ afd_route_messages() {
         # redirect verdict for that relay's ask-back: pooled too. Otherwise a line naming a waiting
         # relay's open question goes to it (CFG-1039); an explicit @tag wins over a Reply's project.
         target=""; bare=false; [[ "$cmd" =~ ^(#[0-9]+[[:space:]]*)*$ ]] && bare=true
+        # An @tag of digits only ("@1897 later") names a question, not a project (CFG-1149).
+        tag=""; [[ "$text" =~ ^@([A-Za-z0-9_.-]+) ]] && tag="${BASH_REMATCH[1]}"
+        [[ "$tag" =~ ^[0-9]+$ ]] && tag=""
         if ! $bare && _afd_question_reroute "$line" "$text" "$waiters"; then
             target="$_AFD_RR_TARGET"; line="$_AFD_RR_LINE"
-        elif [[ "$text" =~ ^@([A-Za-z0-9_.-]+) ]] && { ! $bare || [[ -z "$waiters" ]]; }; then
-            target=$(_afd_resolve_target "$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')")
+        elif [[ -n "$tag" ]] && { ! $bare || [[ -z "$waiters" ]]; }; then
+            target=$(_afd_resolve_target "$(printf '%s' "$tag" | tr '[:upper:]' '[:lower:]')")
             target="${target:-$me}"              # unknown @name: the consumer, text intact
         else
-            target=$(_afd_reply_origin "$line")  # a Reply: the session that sent what it answers (CFG-838)
-            if [[ -z "$target" && -n "$waiters" ]]; then
-                afd_pool_add "$line"; continue   # a waiting relay claims it (CFG-779)
+            numtag=false; [[ "$text" =~ ^@[0-9]+([[:space:]:,]|$) ]] && numtag=true
+            if $numtag && _afd_late_number "$line" "$text" ""; then
+                target="$_AFD_LN_TARGET"; line="$_AFD_LN_LINE"   # "@1910 2": #1910's late answer, wherever it was sent from
+            else
+                target=$(_afd_reply_origin "$line")  # a Reply: the session that sent what it answers (CFG-838)
+                # CFG-1149: a late answer goes to its question's project; a Reply's own question wins (review S1).
+                if [[ -z "$target" && "$line" != *'"reply_to"'* ]] && ! $numtag && _afd_late_number "$line" "$text" ""; then
+                    target="$_AFD_LN_TARGET"; line="$_AFD_LN_LINE"
+                elif [[ -z "$target" ]] && $numtag && ! $bare; then
+                    target="$me"                     # an @number naming no timed-out question: the consumer, never the pool (S2)
+                elif [[ -z "$target" && -n "$waiters" ]]; then
+                    afd_pool_add "$line"; continue   # a waiting relay claims it (CFG-779)
+                fi
             fi
         fi
         target="${target:-$me}"
         # CFG-1034: a Reply to a timed-out question or its re-ask is labelled (a bound line: by its own).
         [[ "$line" == *'"reply_to"'* ]] && _afd_asked_lib && line=$(afd_asked_annotate "$line")
+        # CFG-1149: so is a line starting with the number of one of the target's timed-out questions.
+        [[ "$line" != *'"late_answer_to"'* ]] && _afd_late_number "$line" "$text" "$target" && line="$_AFD_LN_LINE"
         _afd_locked _afd_append_line "$dir/$target.jsonl" "$line"
         [[ "$target" != "$me" && " $foreign " != *" $target "* ]] && foreign="$foreign $target"
     done <<< "$raw"

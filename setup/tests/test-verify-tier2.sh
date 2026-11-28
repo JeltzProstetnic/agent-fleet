@@ -23,7 +23,7 @@ _fixture() {
     [[ "${1:-}" == clone ]] || echo '# stub' > "$REPO/setup/scripts/template-push.sh"
     echo '# stub' > "$REPO/setup/tests/run.sh"
     git -C "$REPO" add -A && git -C "$REPO" commit -qm fixture
-    create_git_repo "$TPL"
+    create_tracked_repo "$TPL" "$TEST_TMPDIR/tpl-remote.git"
     mkdir -p "$TEST_TMPDIR/stubs" "$TEST_TMPDIR/bin"
     : > "$TEST_TMPDIR/calls.log"; : > "$TEST_TMPDIR/launches.log"
     # launcher stub: logs "launch <session> <label> --log <log> <command>" one line per call
@@ -187,6 +187,34 @@ t_job_pushes_then_tests_template() {
 }
 run_test "E2E job: template-push --commit, then e2e-podman --source <template>" t_job_pushes_then_tests_template
 
+t_job_pulls_template_first() {
+    _fixture
+    local other="$TEST_TMPDIR/tpl-other"
+    git clone -q "$TEST_TMPDIR/tpl-remote.git" "$other"
+    echo "upstream" > "$other/upstream.txt"; git -C "$other" add upstream.txt
+    git -C "$other" -c user.email=t@t -c user.name=t commit -qm upstream; git -C "$other" push -q origin HEAD
+    _vt2; : > "$TEST_TMPDIR/calls.log"
+    _job
+    assert_eq "0" "$RC" "job exit 0 (output: $OUT)" || return 1
+    assert_file_exists "$TPL/upstream.txt" "the template was pulled before the push"
+}
+run_test "E2E job: the template is pulled (--ff-only) before template-push" t_job_pulls_template_first
+
+t_job_pull_failure_stops() {
+    _fixture
+    local other="$TEST_TMPDIR/tpl-other"
+    git clone -q "$TEST_TMPDIR/tpl-remote.git" "$other"
+    echo "upstream" > "$other/upstream.txt"; git -C "$other" add upstream.txt
+    git -C "$other" -c user.email=t@t -c user.name=t commit -qm upstream; git -C "$other" push -q origin HEAD
+    echo "local" > "$TPL/local.txt"; git -C "$TPL" add local.txt; git -C "$TPL" commit -qm local
+    _vt2; : > "$TEST_TMPDIR/calls.log"
+    _job
+    assert_neq "0" "$RC" "a template that cannot fast-forward fails the job (output: $OUT)" || return 1
+    assert_contains "$OUT" "pull" "says the pull failed" || return 1
+    assert_eq "" "$(cat "$TEST_TMPDIR/calls.log")" "nothing pushed into a stale template, no E2E"
+}
+run_test "E2E job: a template that cannot fast-forward fails the job before any push" t_job_pull_failure_stops
+
 t_job_push_abort_skips_e2e() {
     _fixture
     _vt2; : > "$TEST_TMPDIR/calls.log"
@@ -293,9 +321,29 @@ t_status_stale_after_edit() {
     echo "edited" >> "$REPO/README.md"
     _vt2 --status
     assert_eq "4" "$RC" "a tree changed since launch → 4, not 0 (output: $OUT)" || return 1
-    assert_contains "$OUT" "CHANGED since launch" "says the results are for another tree"
+    assert_contains "$OUT" "CHANGED since launch" "says the results are for another tree" || return 1
+    assert_contains "$OUT" "README.md" "names the file that changed"
 }
-run_test "status: an edit after launch makes the passes stale (exit 4)" t_status_stale_after_edit
+run_test "status: an edit after launch makes the passes stale (exit 4) and names the file" t_status_stale_after_edit
+
+t_status_session_state_not_stale() {
+    _fixture
+    printf 'ctx\n' > "$REPO/session-context.md"; printf 'b\n' > "$REPO/backlog.md"
+    mkdir -p "$REPO/docs"; printf 'log\n' > "$REPO/docs/session-log.md"
+    git -C "$REPO" add -A && git -C "$REPO" commit -qm state
+    _vt2
+    _finish suite 0 "Test Suites: 3 total"; _finish e2e 0 "E2E Summary: 1 passed, 0 failed (1 tests)"
+    local f
+    for f in session-context.md session-history.md next-session-task.md backlog.md docs/session-log.md; do
+        echo "updated" >> "$REPO/$f"
+    done
+    mkdir -p "$REPO/cross-project/inbox"
+    echo "row" >> "$REPO/cross-project/dashboard-cache.md"; echo "- [ ] item" >> "$REPO/cross-project/inbox/beta.md"
+    _vt2 --status
+    assert_eq "0" "$RC" "session-state files the protocol rewrites all session long do not make a run stale (output: $OUT)" || return 1
+    assert_contains "$OUT" "tree: unchanged since launch" "reported unchanged"
+}
+run_test "status: session-context, history, handover, backlog and session-log edits do not make it stale" t_status_session_state_not_stale
 
 t_status_stale_untracked() {
     _fixture
@@ -316,6 +364,49 @@ t_status_dirty_launch_unchanged() {
     assert_eq "0" "$RC" "uncommitted edits present at launch and unchanged since → 0 (output: $OUT)"
 }
 run_test "status: uncommitted edits made BEFORE launch and left alone are not stale" t_status_dirty_launch_unchanged
+
+# Fable review 2026-11-28 S4: a commit of exactly the tested content is not a change.
+t_status_commit_same_content_not_stale() {
+    _fixture
+    echo "uncommitted" >> "$REPO/README.md"
+    _vt2
+    _finish suite 0 "Test Suites: 3 total"; _finish e2e 0 "E2E Summary: 1 passed, 0 failed (1 tests)"
+    git -C "$REPO" commit -qam "commit what was tested"
+    _vt2 --status
+    assert_eq "0" "$RC" "committing the tested tree unchanged keeps the run fresh (output: $OUT)"
+}
+run_test "status: committing the tested content (HEAD moves, tree identical) is not stale" t_status_commit_same_content_not_stale
+
+# Fable review S3: an orphaned job of an earlier run finishing late must not answer for the new run.
+t_orphan_exit_code_goes_to_its_own_log() {
+    _fixture
+    _vt2
+    local old; old="$(_log e2e)"
+    _vt2
+    assert_eq "0" "$RC" "run A's jobs are gone without exit codes, so run B starts (output: $OUT)" || return 1
+    assert_neq "$old" "$(_log e2e)" "each run writes its own log" || return 1
+    echo "EXIT_CODE: 0" >> "$old"
+    _finish suite 0 "Test Suites: 3 total"
+    touch "$TEST_TMPDIR/alive-$(_session e2e)"
+    _vt2 --status
+    assert_eq "3" "$RC" "run B's E2E still runs, whatever run A's orphan wrote (output: $OUT)" || return 1
+    assert_contains "$OUT" "e2e: running" "reported running"
+}
+run_test "status: an orphan of an earlier run finishing late does not mark the new run passed" t_orphan_exit_code_goes_to_its_own_log
+
+# Fable review N4: only tmux-launch's own final line is the exit code.
+t_exit_code_only_as_last_line() {
+    _fixture
+    _vt2
+    _finish suite 0 "Test Suites: 3 total"
+    printf 'EXIT_CODE: 0\nthe job printed that itself and goes on\n' >> "$(_log e2e)"
+    touch "$TEST_TMPDIR/alive-$(_session e2e)"
+    _vt2 --status
+    assert_eq "3" "$RC" "an EXIT_CODE line in the middle of a log is the job's own output (output: $OUT)" || return 1
+    _vt2
+    assert_eq "3" "$RC" "and a relaunch is still refused while that job runs"
+}
+run_test "status: an EXIT_CODE line that is not the log's last line is not the job's exit code" t_exit_code_only_as_last_line
 
 t_fingerprint_leaves_index_alone() {
     _fixture

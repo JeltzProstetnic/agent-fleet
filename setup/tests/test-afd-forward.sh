@@ -788,6 +788,138 @@ test_wake_hint_shows_the_message_id() {
 }
 run_test "b: the wake hint for a forwarded line names the Telegram message id (N1)" test_wake_hint_shows_the_message_id
 
+# ── CFG-1149: a leading number naming a TIMED-OUT question is a late answer, never a newer one's ──
+
+# The measured case (2026-11-28 09:3x, localva): #1910 timed out; "@loc 1910 2" arrived while the relay
+# waited on #1914 and became #1914's answer, text "1910 2".
+test_tagged_late_number_is_a_late_answer() {
+    setup_env
+    asked 1910 alpha "When to install?"; ended 1910 timeout
+    waiting alpha 1914; asked 1914 alpha $'Allow?\n  1) all\n  2) none'
+    pending "$(msg 1915 '@alpha 1910 2')"
+    afd_route_messages gamma >/dev/null
+    local line; line=$(queue_of alpha)
+    assert_eq "1910" "$(field "$line" late_answer_to)" "labelled the late answer to the timed-out #1910 (alpha queue: $line)" || return 1
+    assert_eq "" "$(afd_queue_first_after "$AFD_MSG_DIR/alpha.jsonl" 1914 alpha)" "never the answer to the waiting #1914" || return 1
+    assert_file_contains "$AFD_MSG_DIR/.asked.jsonl" '"ev": "late"' "and #1910 is closed, so re-ask does not send it again"
+}
+run_test "CFG-1149: '@alpha 1910 2' (1910 timed out) is #1910's late answer, not the waiting #1914's" test_tagged_late_number_is_a_late_answer
+
+test_untagged_late_number_goes_to_its_project() {
+    setup_env
+    asked 1910 alpha "When to install?"; ended 1910 timeout
+    waiting alpha 1914; asked 1914 alpha $'Allow?\n  1) all\n  2) none'
+    pending "$(msg 1915 '1910 2')"
+    afd_route_messages gamma >/dev/null
+    assert_eq "alpha" "$(where 1915)" "untagged, starting with alpha's timed-out #1910: alpha's queue, not the pool (got: $(where 1915))" || return 1
+    assert_eq "1910" "$(field "$(queue_of alpha)" late_answer_to)" "labelled late" || return 1
+    asked 1100 cfg-agent-fleet "Old cfg question"; ended 1100 timeout
+    pending "$(msg 1916 '#1100 yes, push')"
+    afd_route_messages gamma >/dev/null
+    assert_eq "cfg-agent-fleet" "$(where 1916)" "a timed-out question of a project nobody waits for: that project's queue, like a Reply (got: $(where 1916))" || return 1
+    assert_eq "1100" "$(field "$(queue_of cfg-agent-fleet)" late_answer_to)" "labelled late"
+}
+run_test "CFG-1149: untagged '1910 2' goes to the timed-out question's project, labelled, never the pool" test_untagged_late_number_goes_to_its_project
+
+# The second symptom (#1898): "@1897 …" — an @number, no project — was taken for a project tag, resolved
+# to nobody, and landed with the consumer (cfg) instead of localva's relay waiting on #1897.
+test_at_number_names_a_question_not_a_project() {
+    setup_env
+    waiting alpha 1897; asked 1897 alpha $'Install now?\n  1) yes\n  2) later'
+    pending "$(msg 1898 '@1897 later')"
+    afd_route_messages gamma >/dev/null
+    assert_eq "alpha" "$(where 1898)" "'@1897 later' goes to alpha, whose relay waits on #1897 (got: $(where 1898))" || return 1
+    local line; line=$(afd_queue_first_after "$AFD_MSG_DIR/alpha.jsonl" 1897 alpha)
+    assert_eq "1898" "$(field "$line" id)" "and is #1897's answer (got: $line)" || return 1
+    assert_eq "later" "$(afd_answer_meta "$line" 1897 | sed -n 2p)" "with the text after the number (got: $(afd_answer_meta "$line" 1897 | sed -n 2p))" || return 1
+    asked 1910 alpha "When to install?"; ended 1910 timeout
+    pending "$(msg 1899 '@1910 tomorrow')"
+    afd_route_messages gamma >/dev/null
+    assert_eq "1910" "$(field "$(grep '"id": 1899' "$AFD_MSG_DIR/alpha.jsonl")" late_answer_to)" "'@1910 tomorrow' (1910 timed out) is #1910's late answer, in alpha's queue"
+}
+run_test "CFG-1149: '@1897 later' names question #1897, not a project called 1897" test_at_number_names_a_question_not_a_project
+
+test_late_number_rules_keep_numeric_answers() {
+    setup_env
+    waiting alpha 1180; asked 1180 alpha "How many workers?"
+    asked 1100 cfg-agent-fleet "Old cfg question"; ended 1100 timeout
+    asked 1150 alpha "Old one"; ended 1150 timeout
+    asked 1160 alpha "Answered one"; ended 1160 answered
+    local t i=1190 line
+    # another project's timed-out number after an @tag; only the number (S-3); an answered question; a decimal
+    for t in '@alpha 1100 workers' '@alpha 1150' '@alpha 1160 more' '@alpha 1150.5 workers'; do
+        i=$((i + 1)); rm -f "$AFD_MSG_DIR/alpha.jsonl"
+        pending "$(msg "$i" "$t")"; afd_route_messages gamma >/dev/null
+        line=$(afd_queue_first_after "$AFD_MSG_DIR/alpha.jsonl" 1180 alpha)
+        assert_eq "$i" "$(field "$line" id)" "'$t' still answers the waiting 'How many workers?' (got: $line)" || return 1
+    done
+    assert_file_not_contains "$AFD_MSG_DIR/.asked.jsonl" '"ev": "late"' "and no question was marked late-answered"
+}
+run_test "CFG-1149: another project's, an answered, a lone or a decimal number still answers the waiting question (S-3)" test_late_number_rules_keep_numeric_answers
+
+test_second_late_answer_is_still_late() {
+    setup_env
+    asked 1910 alpha "When to install?"; ended 1910 timeout; late 1910
+    waiting alpha 1914; asked 1914 alpha $'Allow?\n  1) all\n  2) none'
+    pending "$(msg 1920 '@alpha 1910 3')"
+    afd_route_messages gamma >/dev/null
+    assert_eq "1910" "$(field "$(queue_of alpha)" late_answer_to)" "a correction to an already late-answered #1910 is labelled too (alpha: $(queue_of alpha))" || return 1
+    assert_eq "" "$(afd_queue_first_after "$AFD_MSG_DIR/alpha.jsonl" 1914 alpha)" "so the waiting #1914 does not take it"
+}
+run_test "CFG-1149: a second late answer to the same timed-out question is labelled too" test_second_late_answer_is_still_late
+
+# Fable review 2026-11-28 of the CFG-1149 fix.
+test_reply_to_the_open_question_wins_over_a_late_number() {   # S1
+    setup_env
+    asked 1910 alpha "When to install?"; ended 1910 timeout
+    waiting alpha 1914; asked 1914 alpha $'Allow?\n  1) all\n  2) none'
+    pending "$(msg 1915 '1910 2' '"reply_to":1914,"reply_to_project":"alpha"')"
+    afd_route_messages gamma >/dev/null
+    assert_eq "pool" "$(where 1915)" "a Telegram Reply to the open #1914 stays with its waiting relay, as before (got: $(where 1915))" || return 1
+    assert_file_not_contains "$AFD_MSG_DIR/.asked.jsonl" '"ev": "late"' "and #1910 is not marked late-answered"
+}
+run_test "CFG-1149 S1: a Reply to the waiting question wins over a leading timed-out number" test_reply_to_the_open_question_wins_over_a_late_number
+
+test_closed_at_number_never_reaches_the_pool() {   # S2
+    setup_env
+    asked 1897 alpha "Install now?"; ended 1897 answered
+    waiting alpha 1914; asked 1914 alpha $'Allow?\n  1) all\n  2) none'
+    pending "$(msg 1920 '@1897 later')"
+    afd_route_messages gamma >/dev/null
+    assert_eq "gamma" "$(where 1920)" "'@1897 later' for an answered #1897 stays with the consumer, as before — never the pool, where #1914 would take it (got: $(where 1920))"
+}
+run_test "CFG-1149 S2: an @number of a closed (not timed-out) question never reaches the pool" test_closed_at_number_never_reaches_the_pool
+
+test_leading_space_late_number() {   # N1
+    setup_env
+    asked 1910 alpha "When to install?"; ended 1910 timeout
+    waiting alpha 1914; asked 1914 alpha $'Allow?\n  1) all\n  2) none'
+    pending "$(msg 1915 '  1910 2')"
+    afd_route_messages gamma >/dev/null
+    assert_eq "1910" "$(field "$(queue_of alpha)" late_answer_to)" "leading whitespace does not hide the late number (alpha: $(queue_of alpha))"
+}
+run_test "CFG-1149 N1: leading whitespace before a timed-out number is still a late answer" test_leading_space_late_number
+
+test_at_number_wins_over_a_reply_project() {   # N2
+    setup_env
+    asked 1100 cfg-agent-fleet "Old cfg question"; ended 1100 timeout
+    pending "$(msg 1930 '@1100 2' '"reply_to":1500,"reply_to_project":"alpha"')"
+    afd_route_messages gamma >/dev/null
+    assert_eq "cfg-agent-fleet" "$(where 1930)" "'@1100 2' as a Reply to an alpha message goes to cfg, whose #1100 timed out (got: $(where 1930))" || return 1
+    assert_eq "1100" "$(field "$(queue_of cfg-agent-fleet)" late_answer_to)" "labelled late"
+}
+run_test "CFG-1149 N2: an @number naming a timed-out question wins over a Reply's project" test_at_number_wins_over_a_reply_project
+
+test_at_number_reply_still_reaches_its_waiting_relay() {   # N3
+    setup_env
+    waiting alpha 1897; asked 1897 alpha $'Install now?\n  1) yes\n  2) later'
+    pending "$(msg 1898 '@1897 later' '"reply_to":1500,"reply_to_project":"alpha"')"
+    afd_route_messages gamma >/dev/null
+    local line; line=$(afd_queue_first_after "$AFD_MSG_DIR/alpha.jsonl" 1897 alpha)
+    assert_eq "1898" "$(field "$line" id)" "'@1897 later' sent as a Reply to another alpha message is #1897's answer (alpha: $(queue_of alpha))"
+}
+run_test "CFG-1149 N3: '@1897 later' as a Reply to another message still answers #1897" test_at_number_reply_still_reaches_its_waiting_relay
+
 test_cli_dispatches_forward() {
     setup_env
     local out rc=0

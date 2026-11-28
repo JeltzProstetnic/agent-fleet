@@ -97,6 +97,18 @@ afd_asked_annotate() {
     printf '%s\n' "${out:-$1}"
 }
 
+# afd_asked_late_route <json line> [project] — CFG-1149: "<project> <the line labelled late_answer_to>"
+# when its text, after an optional @project tag, starts with the number of a TIMED-OUT question — of
+# <project> when one is given — followed by an answer ("1910 2", "#1910: later", "@1910 later"; the
+# number ends as the router's LEAD does, so "1910.5" never leads). The question's project is the one
+# that asked it. Else nothing. A lone number is no late answer (an answer of its own, review 3 S-3), and
+# neither is a question answered in time. A correction after a first late answer is labelled too, so a
+# waiting relay never takes it; only the first records the late event.
+afd_asked_late_route() {
+    [[ -f "$(_afd_asked_dir)/.asked.jsonl" ]] || return 0
+    AFD_ASKED_LINE="$1" _afd_asked_py lead "${2:-}"
+}
+
 # afd_reask <afd cli> — the Telegram `re-ask`: prints "<re-sent> <defaults summarised>".
 afd_reask() { _afd_asked_py reask "$1" || echo "0 0"; }
 
@@ -260,6 +272,22 @@ def cmd_annotate():
             print(json.dumps(d)); return
     print(line)
 
+LEAD = re.compile(r"(?:@(?![0-9]+(?=[\s:,]|$))[A-Za-z0-9_.-]+[\s:,]*)?[#@]?([0-9]+)[:,.)]?\s+\S", re.ASCII)
+
+def cmd_lead(target=""):
+    d = json.loads(os.environ["AFD_ASKED_LINE"])
+    if d.get("for_question") not in (None, "") or d.get("late_answer_to"): return
+    m = LEAD.match(str(d.get("message", "")).strip())
+    if not m: return
+    q = str(int(m.group(1))); r = fold(load()).get(q)
+    if not r or r.get("outcome") != "timeout": return
+    p = str(r.get("project", ""))
+    if not p or (target and p != target): return
+    d["late_answer_to"] = int(q)
+    d["late_question"] = str(r.get("question", "")).split("\n")[0][:120]
+    if not r["late"]: append({"ev": "late", "q": int(q), "via": d.get("id")})
+    print(p, json.dumps(d))
+
 def prune(evs):
     now, qs = time.time(), fold(evs)
     old = {q for q, r in qs.items() if now - float(r.get("at") or now) > KEEP}
@@ -312,5 +340,6 @@ def cmd_reask(cli):
     print(sent, len(listed))
 
 cmd, args = sys.argv[1], sys.argv[2:]
-{"ask": cmd_ask, "end": cmd_end, "capture": cmd_capture, "annotate": cmd_annotate, "reask": cmd_reask}[cmd](*args)
+{"ask": cmd_ask, "end": cmd_end, "capture": cmd_capture, "annotate": cmd_annotate, "reask": cmd_reask,
+ "lead": cmd_lead}[cmd](*args)
 '

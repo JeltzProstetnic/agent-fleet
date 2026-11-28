@@ -192,8 +192,9 @@ E, mode = os.environ, sys.argv[1]
 NUM = re.compile(r"(?:(?<![\w.-])#|(?<![\w.#-]))(\d+)(?!\w|\.\d)", re.ASCII)
 # The one ending rule for a LEADING number, shared by the router, forward and the answer strip (N-a):
 # whitespace or the end, or one of ":,.)" right before them. "1154%", "1154-1160", "1154/1160" do not lead.
-LEAD = re.compile(r"#?(\d+)(?=[:,.)]?(?:\s|$))", re.ASCII)
-TAG = re.compile(r"^@[A-Za-z0-9_.-]+[\s:,]*", re.ASCII)
+# "@1897" leads like "#1897": an @tag of digits only names a question, never a project (CFG-1149).
+LEAD = re.compile(r"[#@]?(\d+)(?=[:,.)]?(?:\s|$))", re.ASCII)
+TAG = re.compile(r"^@(?![0-9]+(?=[\s:,]|$))[A-Za-z0-9_.-]+[\s:,]*", re.ASCII)
 
 def split_lead(text):
     """(the question number the text starts with, as its integer value in a str, the text after it),
@@ -259,6 +260,7 @@ def pointer(d, text):
     """The project the line points at: its @tag (exact, else a unique prefix), else a Reply's sender."""
     known = [k for k in E.get("KNOWN", "").split("\n") if k]
     m = re.match(r"@([A-Za-z0-9_.-]+)", text)
+    if m and m.group(1).isdigit(): return ""       # "@1897" names a question, so the line points at no project (CFG-1149)
     if m:
         t = m.group(1).lower(); hits = [k for k in known if k.startswith(t)]
         return t if t in known else (hits[0] if len(hits) == 1 else "")

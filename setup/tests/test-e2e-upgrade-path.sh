@@ -93,6 +93,9 @@ echo "$UPGRADE_OUT" > /tmp/e2e-upgrade-output.txt
 if echo "$UPGRADE_OUT" | grep -qi "SUCCESS\|Upgraded\|up.to.date\|Already on latest"; then
     PASS=$((PASS + 1))
     echo "    Upgrade reported success"
+    # The upgrade.sh line itself, so a host-side reader can tell an upgrade from an "already up to date"
+    # pass (CFG-675 d; `afx verify-tier2 --upgrade-path` requires it).
+    grep -m1 'Upgraded:' <<< "$UPGRADE_OUT" | sed 's/^/    /' || true
 else
     FAIL=$((FAIL + 1))
     ERRORS="${ERRORS}\n  FAIL: upgrade.sh did not report success"

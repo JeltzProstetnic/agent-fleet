@@ -19,8 +19,8 @@
 # Exit (--status): 0 both passed on the unchanged tree · 1 a job failed or died · 3 a job still runs ·
 #                  4 anything else: not run, unavailable, tree changed, files held from the template push,
 #                  upgrade phase unproven
-# State: $VT2_STATE/<repo-key>/ (default ${XDG_STATE_HOME:-~/.local/state}/afx-verify-tier2): run.env, the two
-# logs, template-push.rc. Test overrides: VT2_LAUNCH (tmux-launch.sh), VT2_ALIVE (exit 0 when tmux session $1
+# State: $VT2_STATE/<repo-key>/ (default ${XDG_STATE_HOME:-~/.local/state}/afx-verify-tier2): run.env, one log per
+# job and run (<job>-<run>.log, so an orphan of an earlier run cannot write into the current one), template-push.rc. Test overrides: VT2_LAUNCH (tmux-launch.sh), VT2_ALIVE (exit 0 when tmux session $1
 # lives), VT2_SUITE, VT2_SYNC, VT2_E2E (scripts, run with bash), VT2_PODMAN (the podman looked up),
 # VT2_TEMPLATE (default ~/agent-fleet).
 
@@ -49,6 +49,11 @@ job_e2e() {  # --repo R --state S --source D [--push] [--upgrade-path]
         esac
     done
     if (( push )); then
+        echo "── git pull --ff-only in $source"
+        if ! git -C "$source" pull --ff-only < /dev/null; then
+            echo "the template at $source cannot fast-forward: pull failed, so nothing was pushed and the E2E did not run"
+            return 1
+        fi
         echo "── sync.sh template-push --commit --template-dir $source"
         bash "${VT2_SYNC:-$repo/sync.sh}" template-push --commit --template-dir "$source" || rc=$?
         echo "$rc" > "$state/template-push.rc"
@@ -79,22 +84,33 @@ alive() {
     if [[ -n "${VT2_ALIVE:-}" ]]; then bash "$VT2_ALIVE" "$1"; else tmux has-session -t="$1" 2>/dev/null; fi
 }
 
-# Exit code tmux-launch.sh appended to a job's log ("" while it runs or when it died).
-log_rc() { [[ -f "$1" ]] && grep -a '^EXIT_CODE: ' "$1" | tail -1 | awk '{print $2}'; }
+# Exit code tmux-launch.sh appended to a job's log: its LAST non-empty line, never an EXIT_CODE line the job
+# printed itself ("" while it runs or when it died).
+log_rc() { [[ -f "$1" ]] && awk 'NF { l = $0 } END { if (l ~ /^EXIT_CODE: -?[0-9]+$/) print $2 }' "$1"; }
 
-# Tree fingerprint: HEAD plus a tree object of every tracked and untracked (not ignored) file, built in a
-# copy of the index so the repo's own index is never written.
+# State the session protocol and other sessions rewrite all day; no test reads it from the repo (checked
+# 2026-11-28; cross-project/contacts.md IS read, so it stays in), so an edit to it never makes a run stale.
+SESSION_STATE=(session-context.md session-history.md next-session-task.md backlog.md docs/session-log.md
+    cross-project/dashboard-cache.md cross-project/inbox)
+
+# Tree fingerprint "<short HEAD> <tree>": a tree object of every tracked and untracked (not ignored) file
+# but SESSION_STATE, built in a copy of the index so the repo's own index is never written. `git add -A` does
+# write blobs and the tree into the object store; nothing references them, so a `git gc` two weeks on may prune
+# them, and changed_files then lists nothing (the staleness verdict itself does not need them).
 fingerprint() {
     local head idx tree
-    head="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null)" || { echo "no-git"; return; }
+    head="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null)" || { echo "no-git -"; return; }
     idx="$(mktemp)"
     cp "$(git -C "$REPO" rev-parse --path-format=absolute --git-path index)" "$idx" 2>/dev/null \
         || GIT_INDEX_FILE="$idx" git -C "$REPO" read-tree HEAD
-    tree="$(GIT_INDEX_FILE="$idx" git -C "$REPO" add -A >/dev/null 2>&1 \
-        && GIT_INDEX_FILE="$idx" git -C "$REPO" write-tree)"
+    tree="$(export GIT_INDEX_FILE="$idx"; git -C "$REPO" add -A >/dev/null 2>&1 \
+        && git -C "$REPO" rm -rq --cached --ignore-unmatch -- "${SESSION_STATE[@]}" >/dev/null 2>&1 \
+        && git -C "$REPO" write-tree)"
     rm -f "$idx"
-    echo "$head ${tree:0:12}"
+    echo "$head ${tree:--}"
 }
+
+short_fp() { local h t; read -r h t <<<"$1"; echo "$h ${t:0:12}"; }
 
 # ── Launch ───────────────────────────────────────────────────────────────────
 
@@ -104,16 +120,16 @@ running_job() {
     for job in suite e2e; do
         s="$(env_get "${job}_session")"
         [[ -n "$s" && "$(env_get "${job}_launch")" == ok ]] || continue
-        [[ -z "$(log_rc "$STATE/$job.log")" ]] && alive "$s" && { echo "$job ($s)"; return 0; }
+        [[ -z "$(log_rc "$(env_get "${job}_log")")" ]] && alive "$s" && { echo "$job ($s)"; return 0; }
     done
     return 1
 }
 
 launch_job() {  # <job> <label> <command> — 0 when tmux-launch.sh started it
-    local s="vt2-$1-$KEY"
-    echo "${1}_session=$s" >> "$RUNENV"
-    if bash "${VT2_LAUNCH:-$SCRIPT_DIR/tmux-launch.sh}" "$s" "$2" --log "$STATE/$1.log" "$3"; then
-        echo "${1}_launch=ok" >> "$RUNENV"; say "launched $1 → $s (log $STATE/$1.log)"; return 0
+    local s="vt2-$1-$KEY" log="$STATE/$1-$RUN.log"
+    printf '%s_session=%s\n%s_log=%s\n' "$1" "$s" "$1" "$log" >> "$RUNENV"
+    if bash "${VT2_LAUNCH:-$SCRIPT_DIR/tmux-launch.sh}" "$s" "$2" --log "$log" "$3"; then
+        echo "${1}_launch=ok" >> "$RUNENV"; say "launched $1 → $s (log $log)"; return 0
     fi
     echo "${1}_launch=failed" >> "$RUNENV"; say "FAILED to launch $1"; return 1
 }
@@ -138,8 +154,9 @@ launch() {  # [--upgrade-path]
         say "refused — $r from the previous run is still running; read it with: afx verify-tier2 --status"
         exit 3
     fi
-    rm -f "$STATE"/suite.log* "$STATE"/e2e.log* "$STATE/template-push.rc"
-    printf 'launched_at=%s\nfingerprint=%s\nupgrade_path=%s\n' "$(date +%s)" "$(fingerprint)" "$upgrade" > "$RUNENV"
+    rm -f "$STATE"/suite*.log* "$STATE"/e2e*.log* "$STATE/template-push.rc"
+    RUN="$(date +%s)-$$"
+    printf 'launched_at=%s\nfingerprint=%s\nupgrade_path=%s\n' "${RUN%-*}" "$(fingerprint)" "$upgrade" > "$RUNENV"
     cmd="$(printf 'cd %q && bash %q < /dev/null' "$REPO" "${VT2_SUITE:-$REPO/setup/tests/run.sh}")"
     launch_job suite "Tier 2: test suite ($NAME)" "$cmd" || rc=1
     e2e_plan
@@ -152,7 +169,7 @@ launch() {  # [--upgrade-path]
         (( upgrade )) && cmd+=" --upgrade-path"
         launch_job e2e "Tier 2: E2E ($NAME)" "$cmd" || rc=1
     fi
-    say "tree at launch: $(env_get fingerprint)"
+    say "tree at launch: $(short_fp "$(env_get fingerprint)")"
     say "read the result with: afx verify-tier2 --status"
     return "$rc"
 }
@@ -174,7 +191,8 @@ CLASS=0  # worst class seen: 0 pass · 4 other · 3 running · 1 failed
 worse() { case "$1" in 1) CLASS=1 ;; 3) [[ $CLASS == 1 ]] || CLASS=3 ;; 4) [[ $CLASS == 0 ]] && CLASS=4 ;; esac; }
 
 job_status() {  # <job>
-    local job="$1" log="$STATE/$1.log" s rc started
+    local job="$1" log s rc started
+    log="$(env_get "${job}_log")"
     s="$(env_get "${job}_session")"
     if [[ "$job" == e2e && -n "$(env_get e2e_unavailable)" ]]; then
         echo "  e2e: unavailable — $(env_get e2e_unavailable)"; worse 4; return
@@ -194,13 +212,23 @@ job_status() {  # <job>
 }
 
 e2e_notes() {
-    local log="$STATE/e2e.log"
+    local log; log="$(env_get e2e_log)"
     if [[ "$(cat "$STATE/template-push.rc" 2>/dev/null)" == 3 ]]; then
         echo "  note: template-push held files (exit 3), so the E2E tested a template without them — see $log"; worse 4
     fi
     if [[ "$(env_get upgrade_path)" == 1 && "$(log_rc "$log")" == 0 ]] && ! grep -aq 'Upgraded:' "$log"; then
-        echo "  note: upgrade-path E2E passed but its log has no 'Upgraded:' line — the upgrade phase is unproven"; worse 4
+        echo "  note: upgrade-path E2E passed but its log has no 'Upgraded:' line (an 'already up to date' run passes too) — the upgrade phase is unproven"; worse 4
     fi
+}
+
+changed_files() {  # <then> <now> — the paths that differ (first 8), while both trees are in the object store
+    local list n
+    list="$(git -C "$REPO" diff-tree -r --name-only "${1#* }" "${2#* }" 2>/dev/null)" || return 0
+    [[ -n "$list" ]] || return 0
+    head -8 <<<"$list" | sed 's/^/      changed: /'
+    n="$(wc -l <<<"$list")"
+    (( n > 8 )) && echo "      … $(( n - 8 )) more"
+    return 0
 }
 
 status() {
@@ -211,15 +239,16 @@ status() {
     fi
     local then now
     then="$(env_get fingerprint)"
-    say "launched $(date -d "@$(env_get launched_at)" '+%Y-%m-%d %H:%M' 2>/dev/null || env_get launched_at) on $then$([[ "$(env_get upgrade_path)" == 1 ]] && echo ' (upgrade-path)')"
+    say "launched $(date -d "@$(env_get launched_at)" '+%Y-%m-%d %H:%M' 2>/dev/null || env_get launched_at) on $(short_fp "$then")$([[ "$(env_get upgrade_path)" == 1 ]] && echo ' (upgrade-path)')"
     job_status suite
     job_status e2e
     e2e_notes
     now="$(fingerprint)"
-    if [[ "$now" == "$then" ]]; then
+    if [[ "${now#* }" == "${then#* }" ]]; then
         echo "  tree: unchanged since launch"
     else
-        echo "  tree: CHANGED since launch ($then → $now) — these results are not for the current tree; run afx verify-tier2 again"
+        echo "  tree: CHANGED since launch ($(short_fp "$then") → $(short_fp "$now")) — these results are not for the current tree; run afx verify-tier2 again"
+        changed_files "$then" "$now"
         worse 4
     fi
     exit "$CLASS"
