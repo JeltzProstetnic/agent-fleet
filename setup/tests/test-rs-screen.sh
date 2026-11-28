@@ -237,6 +237,17 @@ t_questions_count() {
 }
 run_test "questions: how many questions the AskUserQuestion on screen has (1 for 16/18, 2 for 08)" t_questions_count
 
+t_questions_checkbox_question_text() {
+    # Fable review 2026-11-29 finding 3: a two-question call whose question TEXT starts with ☐ must not read as a
+    # one-question header (CC caps headers at 12 characters; the tab row right above it wins).
+    local got
+    got=$(sed 's/^Capture single?$/☐ Capture single? and a longer question text/' "$FX/08-ask-single.txt" | python3 "$LIB" questions)
+    assert_eq "2" "$got" "08 with a ☐-led question text: still the two-question call (got: $got)" || return 1
+    got=$(sed 's/^Capture single?$/☐ Short/' "$FX/08-ask-single.txt" | python3 "$LIB" questions)
+    assert_eq "2" "$got" "a short ☐-led question text right under the tab row: still two (got: $got)"
+}
+run_test "finding 3: a ☐-led question text under a tab row never reads as a one-question header" t_questions_checkbox_question_text
+
 t_options_numbered_not_single() {
     # Review finding 1(b): no approval dialog numbers its options (01, 02, 07); AskUserQuestion and Claude Code's own
     # pickers do. A numbered run is listed as `numbered` — readable for `dialog`, never an answerable `single`.

@@ -115,7 +115,7 @@ def read_input():
 
 BOX = re.compile(r"^(\s*)(❯\s+)?\[(✔| )\]\s(.+)$")   # 2: the cursor marker, in front of the box only
 TABROW = re.compile(r"^←\s.*→$")
-HEADER1 = re.compile(r"^[☐☒] \S")   # a ONE-question single-select's lone header: no tab row (fixture 16, 2026-11-28)
+HEADER1 = re.compile(r"^[☐☒] \S.{0,11}$")   # a ONE-question single-select's lone header (fixture 16); CC caps a header at 12
 ASK_ITEM = re.compile(r"^(❯ |  )(\d+)\.\s(.*)$")   # an option line; its description sits deeper, never at col 0-2
 ASK_BOX = re.compile(r"^\[(✔| )\]\s(.*)$")
 ASK_SUBMIT = re.compile(r"^\s*(❯\s+)?Submit$")
@@ -210,8 +210,10 @@ def _ask(rows):
 
 def _anchor(rows):
     """The row of the last AskUserQuestion tab row or one-question header (`☐ Pick`), else None."""
-    return max((k for k, line in enumerate(rows) if TABROW.match(line.strip()) or HEADER1.match(line.strip())),
-               default=None)
+    tabs = [k for k, line in enumerate(rows) if TABROW.match(line.strip())]
+    heads = [k for k, line in enumerate(rows) if HEADER1.match(line.strip())
+             and not any(0 < k - t <= 4 for t in tabs)]   # a ☐-led question text right under a tab row (Fable finding 3)
+    return max(tabs + heads, default=None)
 
 
 def questions(rows):
