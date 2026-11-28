@@ -14,8 +14,12 @@
 # Allowed: metadata (ls, stat, test, readlink, rm), a credential's consumers (mount -o
 # credentials=, smbclient -A), vault-manage.sh and settings-view.sh on their own, and a git
 # commit MESSAGE that only mentions a path (CFG-621: the message is stripped before the
-# reader match; the path match runs on the full text). A read primitive anywhere in the
-# command blocks, whatever metadata sits beside it (CFG-959: `S=<live>; ls $S; python3 - <<EOF
+# reader match; the path match runs on the full text). The recursive-search check skips the body
+# of a heredoc that only feeds a file (CFG-1141: cat/tee, every other command a bare name that runs
+# nothing — lib-cred-command-context.sh says when); a credential spelled in a body is still judged.
+# `env -C <dir>` / `--chdir` operands and recursive searches are judged in <dir> as well.
+# A read primitive anywhere in the command blocks, whatever metadata sits beside it (CFG-959:
+# `S=<live>; ls $S; python3 - <<EOF
 # open(S) EOF` printed the env block through a metadata exemption).
 #
 # Without the libs (a broken deploy — sync.sh ships hook and libs in one loop) the legacy
@@ -41,6 +45,7 @@ fi
 _HERE=$(dirname "${BASH_SOURCE[0]}")
 source "$_HERE/lib-credential-paths.sh" 2>/dev/null || true
 source "$_HERE/lib-cred-command-scan.sh" 2>/dev/null || true
+source "$_HERE/lib-cred-command-context.sh" 2>/dev/null || true   # CFG-1141; absent: no strip, session cwd only
 
 # Where is vault-manage.sh / settings-view.sh? Resolved at RUN TIME so that no copy of this
 # hook — it ships verbatim in the public template — spells out one deployment's paths
@@ -96,22 +101,36 @@ if type cred_cmd_reader &>/dev/null && type cred_refusal &>/dev/null && [ -n "${
     SCAN=$(_scan_of "$CMD"); UNQS=$(cred_cmd_unquote "$SCAN")
     READER=0; cred_cmd_reader "$UNQS" && READER=1
     SHOWN=$(cred_cmd_match "$UNQ") || SHOWN=""
-    if [ -z "$KIND" ] && [ "$READER" = 1 ] && HIT=$(cred_cmd_operand_kinds "$UNQS" "$CWD"); then
+    # CFG-1141: `env -C <dir>` / `--chdir` runs the command in <dir> — judge its operands there too
+    CWDS=("$CWD")
+    if type cred_cmd_env_dirs &>/dev/null; then
+        while IFS= read -r _d; do [ -n "$_d" ] && CWDS+=("$(cred_expand_path "$_d" "$CWD")"); done < <(cred_cmd_env_dirs "$UNQS")
+    fi
+    for _cwd in "${CWDS[@]}"; do
+        [ -z "$KIND" ] && [ "$READER" = 1 ] && HIT=$(cred_cmd_operand_kinds "$UNQS" "$_cwd") || continue
         KIND="${HIT%%$'\t'*}"; SHOWN="${HIT#*$'\t'}"
         case "$KIND" in
             dir)      mapfile -t _lines <<<"$SHOWN"; cred_refusal dir "${_lines[0]}" "${_lines[@]:1}" >&2; exit 2 ;;
             overflow) cred_refusal overflow "$SHOWN" >&2; exit 2 ;;
         esac
-    fi
+        break
+    done
     if [ -n "$KIND" ] && [ "$READER" = 1 ]; then
         cred_refusal "$KIND" "${SHOWN:-$KIND}" >&2
         exit 2
     fi
-    if [ -z "$KIND" ] && DIRHIT=$(cred_cmd_recursive_dirs "$UNQS" "$CWD" "$SCAN"); then
+    # CFG-1141: the recursive-search check skips the bodies of data heredocs (fed to cat/tee, nothing runs them)
+    RSCAN="$SCAN"; RUNQS="$UNQS"
+    if [[ "$CMD" == *'<<'* ]] && type cred_cmd_strip_data_heredocs &>/dev/null; then
+        _r=$(cred_cmd_strip_data_heredocs "$CMD")
+        [ "$_r" != "$CMD" ] && { RSCAN=$(_scan_of "$_r"); RUNQS=$(cred_cmd_unquote "$RSCAN"); }
+    fi
+    for _cwd in "${CWDS[@]}"; do
+        [ -z "$KIND" ] && DIRHIT=$(cred_cmd_recursive_dirs "$RUNQS" "$_cwd" "$RSCAN") || continue
         mapfile -t _lines <<<"$DIRHIT"
         cred_refusal dir "${_lines[0]}" "${_lines[@]:1}" >&2
         exit 2
-    fi
+    done
     exit 0
 fi
 

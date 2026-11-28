@@ -158,6 +158,16 @@ for vitest) — so edits in the working tree cannot leak into a run already in f
 
 The LAST stdin redirection wins, so `</dev/null` replaces the heredoc: the interpreter reads an empty script and exits 0. A fleet project's GPU job driver "succeeded" (rc 0) while doing nothing for 6 work items (2026-11-18). ⇒ Never combine a heredoc-fed interpreter with `</dev/null`; grep drivers for `<<'EOF' </dev/null` (any heredoc tag) before trusting their exit code.
 
+## 16. A trailing `EXIT_CODE: 2` with syntax errors after every arm passed: the script was edited mid-run
+
+bash reads a script lazily, by byte offset. A `tmux-launch` job running `bash script.sh` ended with exit 2 and
+`syntax error near unexpected token 'done'` / `command not found` AFTER all its arms had finished rc 0, because a
+commit changed `script.sh` while it ran: after the final `wait`, bash resumed at its old offset in the new file
+(a fleet project, WSL, 2026-11-28). The arms were fine — all launched before the edit. ⇒ Read a trailing exit 2 with syntax
+errors in a job whose script changed during the run as this, not as a failed job; launch long jobs from a frozen
+copy (`cp script.sh "$scratch/x.run.sh"; bash "$scratch/x.run.sh"`) or do not edit a script while it runs. Same
+family as entry 14.
+
 ## The one-line test
 
 Before trusting a check: **what would this command print if it had looked at nothing?** If that output
