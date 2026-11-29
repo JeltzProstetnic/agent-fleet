@@ -248,6 +248,31 @@ t_questions_checkbox_question_text() {
 }
 run_test "finding 3: a ☐-led question text under a tab row never reads as a one-question header" t_questions_checkbox_question_text
 
+t_question_text() {
+    # Q-1023-PIN (a): the question text — the line(s) under the header / tab row, above option 1 — so `answer` can
+    # refuse a question that changed across a Telegram round-trip. Whitespace collapsed; a wrapped question joined.
+    assert_eq "Capture one-question single?" "$(python3 "$LIB" question < "$FX/16-ask-one-single.raw")" "16: the one-question single-select" || return 1
+    assert_eq "Capture one-question multi?" "$(python3 "$LIB" question < "$FX/18-ask-one-multi.raw")" "18: the one-question multiSelect" || return 1
+    assert_eq "Capture one-question multi?" "$(python3 "$LIB" question < "$FX/19-ask-one-multi-1-3.raw")" "19: boxes ticked, same question" || return 1
+    assert_eq "Capture single?" "$(python3 "$LIB" question < "$FX/08-ask-single.raw")" "08: the tab on screen of a two-question call" || return 1
+    assert_eq "Capture multi?" "$(python3 "$LIB" question < "$FX/09-ask-multi.raw")" "09: its second tab" || return 1
+    local got
+    got=$(sed 's/^Capture one-question single?$/Capture   one-question\nsingle, wrapped?  /' "$FX/16-ask-one-single.txt" | python3 "$LIB" question)
+    assert_eq "Capture one-question single, wrapped?" "$got" "a wrapped question is joined, its whitespace collapsed"
+}
+run_test "question: the text of the question that is up (16, 18, 19, 08, 09, a wrapped one)" t_question_text
+
+t_question_none() {
+    local f rc
+    for f in 17-ask-one-answered.txt 01-trust.raw 14-ask-review.raw 15-ask-submitted.txt; do
+        rc=0; python3 "$LIB" question < "$FX/$f" >/dev/null 2>&1 || rc=$?
+        assert_eq "1" "$rc" "$f: no open question, exit 1" || return 1
+    done
+    rc=0; sed '/^Capture one-question single?$/d' "$FX/16-ask-one-single.txt" | python3 "$LIB" question >/dev/null 2>&1 || rc=$?
+    assert_eq "1" "$rc" "a question with no text line under its header reads as unreadable, exit 1"
+}
+run_test "question: exit 1 when no question is open (answered, approval dialog, review page) or it has no text" t_question_none
+
 t_options_numbered_not_single() {
     # Review finding 1(b): no approval dialog numbers its options (01, 02, 07); AskUserQuestion and Claude Code's own
     # pickers do. A numbered run is listed as `numbered` — readable for `dialog`, never an answerable `single`.

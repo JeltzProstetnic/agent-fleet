@@ -115,7 +115,13 @@ Engine behaviour seen more than once:
 - **Qwen3-TTS** via faster-qwen3-tts (Windows venv; pin `transformers==5.15.1`, 5.24.1 breaks it): streamed first
   audio 0.4–0.6 s for 0.6B and 0.7–1.4 s for 1.7B under GPU load; with a German reference speaking English,
   WeSpeaker similarity 0.61–0.76 (ICL beats x-vector) against IndexTTS-2's 0.79 on the same lines [V]. The streaming
-  latency candidate for live speech; IndexTTS-2 stays ahead on likeness.
+  latency candidate for live speech; IndexTTS-2 stays ahead on likeness. On a native speaker's own voice
+  (2026-11-29, 15 s windows, WeSpeaker cosine to the window): Qwen3-TTS 12Hz 1.7B Base x-vector only 0.80–0.83 mean,
+  ICL with the window's transcript (faster-whisper large-v3 CPU int8, ~2 min for six windows) 0.83–0.85, IndexTTS-2
+  English 0.89–0.90 [V]. German works via faster-qwen3-tts `language='German'`. **ICL takes come out 10–25 % shorter,
+  many at exactly 4.6 s — it looks like truncation but is faster speech; Whisper read every line back complete, so
+  judge a cut ending by transcript, never by duration** [V]. Whisper hears a rare short dialect name as one of
+  several near-spellings (three for one name), so a transcript check counts such a line as a word error [V].
 - **Beside a GPU-heavy game, GPU TIME is the limit, not memory** (localva 2026-11-27, Star Citizen VR, card at 98 %
   compute): IndexTTS-2 starved (RTF 3.5, silent for 120 s, worker died); Qwen3-TTS 0.6B (faster-qwen3-tts, ICL) ran
   beside it at 4,378 MiB, RTF 2.5–3.7, stable. For speech while a game holds the card, pick the 0.6B.

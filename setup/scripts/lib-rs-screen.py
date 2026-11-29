@@ -4,6 +4,8 @@
   lib-rs-screen.py render   < log    the screen the log draws, one line per row, right-trimmed
   lib-rs-screen.py options  < log    the dialog's options; exit 1 when no dialog with a cursor is on screen
   lib-rs-screen.py questions < log   how many questions the AskUserQuestion on screen has; exit 1 when none is up
+  lib-rs-screen.py question  < log   the text of the question that is up (Q-1023-PIN); exit 1 when none or unreadable
+  lib-rs-screen.py norm      < text  <text> as `question` prints it: the one normaliser for a pin and the screen
 
 Input is a script(1) log (what remote-session reads on WSL, often only its tail) or already-rendered text (tmux
 capture-pane, Konsole getAllDisplayedText), which passes through unchanged. Claude Code 2.1.280 draws with relative
@@ -224,6 +226,26 @@ def questions(rows):
     return len(re.findall("[☐☒]", line)) if TABROW.match(line) else 1
 
 
+def norm(text):
+    """Text for comparison: format characters (zero-width, BOM, soft hyphen) dropped, all Unicode whitespace
+    collapsed to one space — the same for the screen's question and a pin (Fable pin review finding 4: NBSP)."""
+    return " ".join("".join(ch for ch in text if unicodedata.category(ch) != "Cf").split())
+
+
+def question(rows):
+    """The text of the open question (ask-single / ask-multi): the lines between its tab row or header and option 1,
+    joined, whitespace collapsed. None when none is up, on the review page, or no text line stands there."""
+    ask = _ask(rows)
+    if not ask or ask[0] == "ask-review":
+        return None
+    text = []
+    for line in rows[_anchor(rows) + 1:]:
+        if ASK_ITEM.match(line):
+            break
+        text.append(line)
+    return norm(" ".join(text)) or None
+
+
 def _checklist(block):
     items, cursor = [], None
     for line in block:
@@ -240,16 +262,19 @@ def _checklist(block):
 
 
 def main(argv):
-    if len(argv) != 2 or argv[1] not in ("render", "options", "questions"):
+    if len(argv) != 2 or argv[1] not in ("render", "options", "questions", "question", "norm"):
         sys.stderr.write(__doc__.split("\n\n")[0] + "\n")
         return 2
+    if argv[1] == "norm":
+        print(norm(sys.stdin.buffer.read().decode("utf-8", "replace")))
+        return 0
     raw, cols = read_input()
     rows = render(raw, cols)
     if argv[1] == "render":
         sys.stdout.write("\n".join(rows) + ("\n" if rows else ""))
         return 0
-    if argv[1] == "questions":
-        q = questions(rows)
+    if argv[1] in ("questions", "question"):
+        q = questions(rows) if argv[1] == "questions" else question(rows)
         if q is None:
             return 1
         print(q)
