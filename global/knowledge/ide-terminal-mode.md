@@ -11,7 +11,7 @@ official Claude Code integration; it is not covered here (see the research doc n
 
 | You do | What happens |
 |---|---|
-| Run `af` in the IDE's **integrated terminal** (VS Code, Cursor and the other VS Code forks, JetBrains) | Claude Code sees the IDE terminal (`TERM_PROGRAM=vscode`, `TERMINAL_EMULATOR=JetBrains-JediTerm`) and connects to that IDE by itself. Hooks, settings, statusline, the launcher's lock and sync steps all run as in any terminal. |
+| Run `af` in the IDE's **integrated terminal** (VS Code, Cursor and the other VS Code forks, JetBrains) | Claude Code connects to that IDE by itself: the Claude Code extension puts `CLAUDE_CODE_SSE_PORT` into its terminals (measured 2026-11-29; the fleet's settings `env.TERM_PROGRAM` blanks VS Code's `TERM_PROGRAM=vscode`, and the connection still holds). Hooks, settings, statusline, the launcher's lock and sync steps all run as in any terminal. |
 | Run `af` in any terminal, then type `/ide` inside the session | Same connection, chosen from a list of running IDEs. Works from a Windows terminal into a WSL fleet too. |
 | Run `af --ide` | The launcher first says what Claude Code will find (which IDE has this folder open), then hands `--ide` to the CLI, which connects when **exactly one** running IDE has the folder open. |
 
@@ -25,8 +25,23 @@ af ide autoconnect on    # writes autoConnectIde=true into the fleet's global co
 af ide autoconnect off   # back to the default
 ```
 
-`autoconnect on` makes every launch connect when an IDE has the folder open; it is the only thing
-this mode writes, and only on that command.
+`autoconnect on` makes every launch connect when an IDE has the folder open.
+
+## Open the IDE → the session is there (`af ide autostart`, CFG-1120)
+
+```
+af ide autostart                    # this project: vscode on|off, how to set JetBrains
+af ide autostart on vscode          # folder-open task "Agent Fleet session" in .vscode/tasks.json
+af ide autostart off vscode         # removes it (and the file, if af created it)
+af ide autostart on jetbrains       # shows the plugin setting to change (writes nothing)
+```
+
+- **VS Code:** the task runs `bash -lic af` in the folder each time it opens, one instance (live-proven 2026-11-29,
+  `docs/research/cfg1120-vscode-live-2026-11-29.md`). A new `tasks.json` is listed in `.git/info/exclude`, never
+  committed; a tracked one gets the task and af says it is tracked. A `tasks.json` with comments is not rewritten: af
+  prints the task to paste. **The folder must be trusted** — in Restricted Mode VS Code runs no automatic task and asks
+  nothing; click the status bar's "Restricted Mode" → Trust. VS Code may ask once to allow automatic tasks.
+- **JetBrains:** set the plugin's Claude command to `af` (below); the plugin's terminal button then starts the session.
 
 ## What the IDE shows
 
@@ -44,10 +59,11 @@ integrated terminal, run `af`. If it does not connect, `/ide`.
 
 **Windows user, fleet in WSL (VS Code Remote-WSL).** Install the "WSL" extension, open the folder
 with "Reopen Folder in WSL", install the Claude Code extension in the WSL side (VS Code offers
-this). The integrated terminal runs in WSL, so `af` runs there, and the extension's lock file lands
-in WSL `~/.claude/ide`, which the fleet's CLI searches even with its own `CLAUDE_CONFIG_DIR`. No
-Windows networking is involved. (Remote-WSL runs no shell startup scripts for the extension host;
-that only matters for the chat panel, not for `af` in the terminal.)
+this; a Windows-side install alone writes no lock for a WSL folder — measured 2026-11-29). The
+integrated terminal runs in WSL, so `af` runs there. The extension's lock file landed in the fleet's
+own `$CLAUDE_CONFIG_DIR/ide` (the WSL server's extension host inherited the login environment); an
+extension host without it writes WSL `~/.claude/ide`, which the CLI also searches. No Windows
+networking is involved.
 
 **JetBrains IDE (IntelliJ, PyCharm, Rider, …).** Install the Claude Code plugin. In its settings,
 set the **Claude command** to `af` — the plugin's terminal button then starts a full fleet session.
@@ -72,6 +88,11 @@ token.
 
 ## Traps
 
+- **Closing the terminal does not end the session (CFG-1150, open).** VS Code's trash icon ends
+  `afleet.sh`, but `script` and Claude Code (on script's own pty) keep running unseen and hold the
+  project; the next `af` then sees "Lock stale but a live session is active" and offers only a
+  worktree copy. End the session with `/exit` (or `end`) before closing its terminal. A window
+  reload is safe: VS Code reattaches the same session.
 - **The IDE's chat panel and `af` in the same folder are two sessions.** The panel's bundled
   CLI is a live Claude Code process in the project, so the `af` session comes up as a
   **follower** (`SESSION_LOCKED`, worktree mode) — correct, and the panel's lock stays the panel's.

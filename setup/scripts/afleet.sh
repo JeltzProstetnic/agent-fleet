@@ -537,7 +537,7 @@ resolve_project() {
                 echo ""
                 echo "IDE (CFG-991 — run af in the VS Code / JetBrains terminal, or /ide in the session):"
                 echo "  afleet --ide        Also pass --ide to Claude Code (connects when exactly one IDE has the folder open)"
-                echo "  afleet ide [status|lock-dirs|list|autoconnect on|off]"
+                echo "  afleet ide [status|lock-dirs|list|autoconnect on|off|autostart on|off [vscode|jetbrains]]"
                 echo "                      What Claude Code will find; autoconnect writes the opt-in autoConnectIde"
                 echo ""
                 echo "Recovery:"
