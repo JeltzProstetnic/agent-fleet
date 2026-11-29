@@ -273,6 +273,18 @@ t_question_none() {
 }
 run_test "question: exit 1 when no question is open (answered, approval dialog, review page) or it has no text" t_question_none
 
+t_options_multi_on_submit() {
+    # Fable 2026-11-29 finding 5, captured live with MG at the console (2026-11-29, AFK off): a one-question
+    # multiSelect with the cursor on Submit draws `❯    Submit` — the marker at column 0, Submit BETWEEN the Other line
+    # and `Chat about this` (live finding L1: the verb moves through it in that screen order).
+    _renders_to 23-ask-one-multi-on-submit.raw 23-ask-one-multi-on-submit.txt || return 1
+    local got; got=$(python3 "$LIB" options < "$FX/23-ask-one-multi-on-submit.raw")
+    assert_eq "kind=ask-multi n=5 cursor=action" "$(sed -n 1p <<<"$got")" "the cursor reads as on the action line (Submit)" || return 1
+    assert_eq $'4\t0\t0\tType something' "$(sed -n 5p <<<"$got")" "no box carries the cursor" || return 1
+    assert_eq "Live pin multi?" "$(python3 "$LIB" question < "$FX/23-ask-one-multi-on-submit.raw")" "and its question is read"
+}
+run_test "23 (live): a multiSelect with the cursor on Submit reads cursor=action, renders to its screen" t_options_multi_on_submit
+
 t_options_numbered_not_single() {
     # Review finding 1(b): no approval dialog numbers its options (01, 02, 07); AskUserQuestion and Claude Code's own
     # pickers do. A numbered run is listed as `numbered` — readable for `dialog`, never an answerable `single`.
