@@ -47,8 +47,14 @@ RS_SUBMIT_STATE=""     # set by rs_submit_line / rs_wait_submitted: submitted | 
 RS_SUBMIT_TARGET=none  # set by rs_submit_refusal: rs_input_target of the pid being submitted to
 RS_SUBMIT_NOTRANSCRIPT=0   # set by rs_submit_first_wait: the line could be in, nothing more is pressed or cleared
 
-# rs_dialog_up <pid> — 0 while the session's own record says status "waiting" (a dialog is up)
-rs_dialog_up() { [[ "$(rs_session_field "$1" status "$(rs_cc_dir_of "$1")")" == waiting ]]; }
+# rs_dialog_up <pid> — 0 while a dialog is up: the session's own record says status "waiting", OR its screen shows a
+# dialog that is still up (rs_screen_dialog). The record alone missed localva's AskUserQuestion for 23 of its 47
+# minutes and a send typed into it (CFG-1162): Claude Code derives "waiting" from an internal "blocked" state that does
+# not hold for the whole time a question is shown.
+rs_dialog_up() {
+    [[ "$(rs_session_field "$1" status "$(rs_cc_dir_of "$1")")" == waiting ]] && return 0
+    rs_screen_dialog "$1" >/dev/null 2>&1
+}
 
 # rs_clear_input <pid> [target] — empty the target's input line: Ctrl+K × RS_CLEAR_PRESSES, then Ctrl+U ×
 # the same, in writes of at most RS_CLEAR_BATCH keys RS_CLEAR_GAP apart (tmux key names / Konsole sendText;
