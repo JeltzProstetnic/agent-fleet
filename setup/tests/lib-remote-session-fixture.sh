@@ -217,7 +217,9 @@ r_old() {  # [dir] → pid of a session there (default /home/user/demo), with a 
 # are reached outside a care shift; R_GATE=1 leaves it off (test-remote-session-gate.sh tests the gate itself).
 # R_START_PID=<pid> → the shell that "launched" the script (rs_caller_pid walks up from it; default 1: no claude).
 r_run() {
-    ( source "$RS"
+    # unset TMUX: the suite runs inside a tmux job, and a set $TMUX points tmux at that outer server instead of the
+    # test's private TMUX_TMPDIR server (the headless refusal test failed only in the full suite, 2026-11-30)
+    ( unset TMUX; source "$RS"
       local gate=(); [[ -n "${R_GATE:-}" ]] || gate=(--ordered "fixture: the user's order (R_GATE=1 tests the gate)")
       rs_clear_input() { echo "$1 clear" >> "$R_CLEARED"; return 0; }
       rs_type_text() { echo "$1 $2" >> "$R_TYPED"; printf '%s' "$2" > "$R_TYPED.box"; return 0; }
