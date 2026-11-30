@@ -47,13 +47,42 @@ RS_SUBMIT_STATE=""     # set by rs_submit_line / rs_wait_submitted: submitted | 
 RS_SUBMIT_TARGET=none  # set by rs_submit_refusal: rs_input_target of the pid being submitted to
 RS_SUBMIT_NOTRANSCRIPT=0   # set by rs_submit_first_wait: the line could be in, nothing more is pressed or cleared
 
-# rs_dialog_up <pid> — 0 while a dialog is up: the session's own record says status "waiting", OR its screen shows a
-# dialog that is still up (rs_screen_dialog). The record alone missed localva's AskUserQuestion for 23 of its 47
-# minutes and a send typed into it (CFG-1162): Claude Code derives "waiting" from an internal "blocked" state that does
-# not hold for the whole time a question is shown.
+# rs_dialog_up <pid> — 0 while a dialog is up: the session's own record says status "waiting", OR its transcript holds
+# an AskUserQuestion that has no answer yet (rs_ask_pending). The record alone missed localva's question for part of
+# its 47 minutes and a send typed into it (CFG-1162): Claude Code derives "waiting" from an internal "blocked" state
+# that does not hold for the whole time a question is shown. The transcript is exact for that tool, whatever the
+# screen size or a garbled footer (CFG-1160); a screen read was rejected because our OWN typed text can contain the
+# dialog guide's words (Fable review 2026-11-30). RS_DIALOG_EVIDENCE names what was seen, for the refusal reasons.
+RS_DIALOG_EVIDENCE=""
 rs_dialog_up() {
-    [[ "$(rs_session_field "$1" status "$(rs_cc_dir_of "$1")")" == waiting ]] && return 0
-    rs_screen_dialog "$1" >/dev/null 2>&1
+    local tr
+    if [[ "$(rs_session_field "$1" status "$(rs_cc_dir_of "$1")")" == waiting ]]; then
+        RS_DIALOG_EVIDENCE="record status waiting"; return 0
+    fi
+    if tr=$(rs_transcript_of "$1" 2>/dev/null) && rs_ask_pending "$tr"; then
+        RS_DIALOG_EVIDENCE="an unanswered AskUserQuestion in its transcript"; return 0
+    fi
+    RS_DIALOG_EVIDENCE=""; return 1
+}
+
+# rs_ask_pending <transcript> — 0 when the transcript's tail (RS_ASK_TAIL bytes) holds an AskUserQuestion tool_use
+# with no tool_result for its id after it. That tool only ever waits for the user, so a dangling one IS an open
+# question (localva 2026-11-30: tool_use 20:01:10Z, tool_result 20:48:58Z). Unreadable or unparsable: 1.
+rs_ask_pending() {
+    [[ -r "$1" ]] || return 1
+    tail -c "${RS_ASK_TAIL:-262144}" "$1" 2>/dev/null | python3 -c 'import json, sys
+asked, answered = [], set()
+for line in sys.stdin:
+    try: d = json.loads(line)
+    except Exception: continue
+    m = d.get("message")
+    c = m.get("content") if isinstance(m, dict) else None
+    if not isinstance(c, list): continue
+    for x in c:
+        if not isinstance(x, dict): continue
+        if x.get("type") == "tool_use" and x.get("name") == "AskUserQuestion": asked.append(x.get("id"))
+        elif x.get("type") == "tool_result": answered.add(x.get("tool_use_id"))
+sys.exit(0 if any(i and i not in answered for i in asked) else 1)' 2>/dev/null
 }
 
 # rs_clear_input <pid> [target] — empty the target's input line: Ctrl+K × RS_CLEAR_PRESSES, then Ctrl+U ×
@@ -193,7 +222,7 @@ rs_submit_refusal() {
     fi
     RS_SUBMIT_TARGET=$(rs_input_target "$1")
     rs_dialog_up "$1" || return 0
-    RS_REASON="refused: pid $1 shows a dialog (record status waiting), whose selector acts on single keys — nothing typed"
+    RS_REASON="refused: pid $1 shows a dialog (${RS_DIALOG_EVIDENCE:-record status waiting}), whose selector acts on single keys — nothing typed"
     return 3
 }
 
@@ -211,7 +240,7 @@ rs_submit_type() {
     fi
     sleep "$RS_KEY_GAP"
     if rs_dialog_up "$1"; then
-        RS_REASON="refused: pid $1 showed a dialog (record status waiting) once its input line was cleared, and its selector acts on single keys — the text was NOT typed"
+        RS_REASON="refused: pid $1 showed a dialog (${RS_DIALOG_EVIDENCE:-record status waiting}) once its input line was cleared, and its selector acts on single keys — the text was NOT typed"
         return 1
     fi
     rs_type_text "$1" "$2" "${3:-}"; rc=$?
@@ -231,7 +260,7 @@ rs_submit_enter() {
     local try rc
     for try in 1 2 3; do
         if rs_dialog_up "$1"; then
-            RS_REASON="typed but NOT submitted into pid $1: a dialog came up after the text was typed (status waiting), Enter not pressed"
+            RS_REASON="typed but NOT submitted into pid $1: a dialog came up after the text was typed (${RS_DIALOG_EVIDENCE:-status waiting}), Enter not pressed"
             return 1
         fi
         rs_press_enter "$1" "${5:-}" || { RS_REASON="typed but NOT submitted into pid $1: Enter could not be delivered"; return 1; }
