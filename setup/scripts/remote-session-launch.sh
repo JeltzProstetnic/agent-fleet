@@ -23,9 +23,11 @@ headless_taken() { "$RS_TMUX" has-session -t="$(headless_name "$1")" 2>/dev/null
 # Bash call carries CLAUDECODE, CLAUDE_CODE_CHILD_SESSION (Claude Code then runs as a child session), a dead session's
 # ids and token, AFLEET_* and a dead WSL_INTEROP (Fable pass 3, B1). Kept from the CALLER: a short whitelist and PATH;
 # a caller without Windows dirs on PATH (an `env -i` brain) gets the server's /mnt entries, else the system ones.
-# WSL_INTEROP is left unset (interop then uses init's socket).
+# WSL_INTEROP is left unset (interop then uses init's socket). TMUX, TMUX_PANE and TERM are the pane's OWN — tmux sets
+# them for this command — so they pass the env -i, expanded at run time inside the pane, never the caller's values: without
+# them session_tmux_holder (af's [a] attach) and remote-session's pane path cannot find the session (CFG-1152).
 headless_pane_cmd() {
-    local v p="${PATH:-/usr/local/bin:/usr/bin:/bin}" win="" args=(env -i)
+    local v p="${PATH:-/usr/local/bin:/usr/bin:/bin}" win="" args=()
     for v in HOME USER LOGNAME SHELL LANG LC_ALL LC_CTYPE DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR PULSE_SERVER \
              WSL_DISTRO_NAME WSLENV NAME HOSTTYPE; do
         [[ -n "${!v:-}" ]] && args+=("$v=${!v}")
@@ -36,6 +38,8 @@ headless_pane_cmd() {
         p="$p:$win"
     fi
     args+=("PATH=$p" bash -l -c "$1")
+    # shellcheck disable=SC2016  # expanded by the pane's shell, not here
+    printf '%s ' 'env -i ${TMUX:+"TMUX=$TMUX"} ${TMUX_PANE:+"TMUX_PANE=$TMUX_PANE"} ${TERM:+"TERM=$TERM"}'
     printf '%q ' "${args[@]}"
 }
 

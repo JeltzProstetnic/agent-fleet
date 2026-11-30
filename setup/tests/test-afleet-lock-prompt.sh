@@ -398,8 +398,11 @@ test_live_lock_w_creates_worktree() {
     write_live_lock "$project" "$other_pid"
 
     local out
-    out=$(printf 'w\n' | CONFIG_REPO="$env" HOME="$home" PATH="$home/.local/bin:$PATH" \
-        AFLEET_DRY_RUN=1 bash "$SCRIPT" alpha 2>&1) || true
+    # The answer goes through the AFLEET_PROMPT_INPUT seam like every other prompt test: afleet reads /dev/tty first, so
+    # an answer piped on stdin let a run inside a tmux job read the REAL pane terminal and stop on SIGTTIN (2026-11-30).
+    printf 'w\n' > "$TEST_TMPDIR/answer-w"
+    out=$(CONFIG_REPO="$env" HOME="$home" PATH="$home/.local/bin:$PATH" AFLEET_PROMPT_INPUT="$TEST_TMPDIR/answer-w" \
+        AFLEET_DRY_RUN=1 bash "$SCRIPT" alpha 2>&1 </dev/null) || true
 
     kill "$other_pid" 2>/dev/null || true
     wait "$other_pid" 2>/dev/null || true

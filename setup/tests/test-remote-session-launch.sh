@@ -97,6 +97,55 @@ t_headless_pane_env_clean() {
 }
 run_test "the headless pane gets a clean login environment: no CLAUDE*/AFLEET*/MCLAUDE*/WSL_INTEROP (B1)" t_headless_pane_env_clean
 
+t_headless_pane_keeps_own_tmux() {
+    # CFG-1152 live proof 2026-11-30: the B1 env -i ran INSIDE the pane and also erased TMUX / TMUX_PANE, which tmux sets
+    # for the pane itself. Without them session_tmux_holder cannot find the pane, so `af <project>` never offered [a]
+    # attach, and remote-session-lib's pane path (TMUX_PANE) cannot type into the session. The pane must keep the values
+    # tmux gave IT — never the caller's (a caller inside another tmux pane carries its own TMUX_PANE).
+    mkdir -p "$TEST_TMPDIR/bin" "$TEST_TMPDIR/proj"
+    printf '#!/usr/bin/env bash\nenv > %q; exec sleep 30\n' "$TEST_TMPDIR/pane.env" > "$TEST_TMPDIR/bin/af"; chmod +x "$TEST_TMPDIR/bin/af"
+    TMUX_PANE=%99 PATH="$TEST_TMPDIR/bin:$PATH" \
+        in_lib 1 'HEADLESS=1; launch_cmd "'"$TEST_TMPDIR/proj"'" demo && "${LAUNCH[@]}"' >/dev/null 2>&1
+    local i; for i in $(seq 1 50); do [[ -s "$TEST_TMPDIR/pane.env" ]] && break; sleep 0.1; done
+    local pane_id sock term; pane_id=$(tmux_priv display -p -t=fleet-demo: '#{pane_id}' 2>/dev/null)
+    sock=$(tmux_priv display -p -t=fleet-demo: '#{socket_path}' 2>/dev/null)
+    term=$(tmux_priv show -gv default-terminal 2>/dev/null)
+    stop_priv
+    [[ -s "$TEST_TMPDIR/pane.env" ]] || { echo "    the pane never ran af"; return 1; }
+    assert_eq "TMUX_PANE=$pane_id" "$(grep '^TMUX_PANE=' "$TEST_TMPDIR/pane.env")" "TMUX_PANE is the pane's own id, not the caller's %99" || return 1
+    assert_contains "$(grep '^TMUX=' "$TEST_TMPDIR/pane.env")" "TMUX=$sock," "TMUX names the server socket the pane runs on" || return 1
+    # Fable review 2026-11-30: the same env -i erased the TERM tmux sets for the pane (af's tput, Claude Code's terminal guess)
+    assert_eq "TERM=$term" "$(grep '^TERM=' "$TEST_TMPDIR/pane.env")" "TERM is the pane's own terminal type"
+}
+run_test "the headless pane keeps the TMUX / TMUX_PANE tmux set for it, so af and typing find it (CFG-1152)" t_headless_pane_keeps_own_tmux
+
+t_headless_start_found_by_holder_and_typing() {
+    # End to end, as the live start runs (Fable review 2026-11-30): headless_pane_cmd → bash -l → af → script(1) → the CC.
+    # The [a]-attach tests in test-afleet-lock-prompt.sh build their tmux session by hand, so they passed while the real
+    # headless start was invisible to session_tmux_holder (af's [a]) and to rs_tmux_pane (remote-session typing).
+    local name="fakecc-1152-$$" cc="" i d
+    mkdir -p "$TEST_TMPDIR/bin" "$TEST_TMPDIR/proj"
+    printf '#!/usr/bin/env bash\nexec script -q -f -e -c "exec -a %s sleep 60" /dev/null\n' "$name" > "$TEST_TMPDIR/bin/af"
+    chmod +x "$TEST_TMPDIR/bin/af"
+    PATH="$TEST_TMPDIR/bin:$PATH" in_lib 0 'HEADLESS=1; launch_cmd "'"$TEST_TMPDIR/proj"'" demo && "${LAUNCH[@]}"' >/dev/null 2>&1
+    for i in $(seq 1 60); do
+        for d in /proc/[0-9]*; do
+            { tr '\0' ' ' < "$d/cmdline"; } 2>/dev/null | grep -q "^$name 60" || continue
+            [[ "$(readlink "$d/cwd" 2>/dev/null)" == "$TEST_TMPDIR/proj" ]] && { cc="${d#/proc/}"; break 2; }
+        done; sleep 0.1
+    done
+    [[ -n "$cc" ]] || { stop_priv; echo "    the fake Claude Code never started in the pane"; return 1; }
+    local holder target
+    holder=$(_CC_PROC_RE="^$name" bash -c 'source "$1"; source "$2"; session_tmux_holder "$3" 999999999' _ \
+        "$REPO_ROOT/setup/scripts/session-lock.sh" "$REPO_ROOT/setup/scripts/session-orphan.sh" "$TEST_TMPDIR/proj")
+    target=$(env -u TMUX TMUX_TMPDIR="$TEST_TMPDIR/tmux" RS_WSL=0 bash -c 'source "$1"; rs_input_target "$2"' _ \
+        "$REPO_ROOT/setup/scripts/remote-session-lib.sh" "$cc")
+    kill "$cc" 2>/dev/null; stop_priv
+    assert_contains "$holder" "fleet-demo|" "session_tmux_holder finds the headless session, so af offers [a] attach" || return 1
+    assert_contains "$target" "tmux %" "remote-session types into it through its tmux pane"
+}
+run_test "a real headless start is found by af's holder check and by remote-session's pane path (CFG-1152)" t_headless_start_found_by_holder_and_typing
+
 t_taken_is_exact() {
     tmux_priv new-session -d -s fleet-demo2 sleep 30 2>/dev/null
     local out; out=$(in_lib 1 'headless_taken demo && echo taken || echo free')
