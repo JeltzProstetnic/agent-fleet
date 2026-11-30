@@ -1262,5 +1262,8 @@ if [[ -n "${MODEL_ARG:-}" ]]; then
     fi
 fi
 
-launch_mclaude
-post_session_cleanup
+# One braced block that ends in exit: bash reads a script one command at a time, and a session runs for hours while
+# afleet.sh may be rewritten in place (a commit, an edit) — two bare lines here made the next read land mid-line in
+# the new file ("line 1188: 2: command not found", 2026-11-30) and skip post_session_cleanup. bash parses the whole
+# block before running it and never reads past the exit (test-afleet-tail.sh).
+{ launch_mclaude; post_session_cleanup; exit; }
