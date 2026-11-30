@@ -3,6 +3,7 @@
 # Covers CFG bug: second afleet launch on locked project was launching CC anyway
 # after user declined the prompt. New flow: worktree-or-quit, no steal.
 source "$(dirname "$0")/test-helpers.sh"
+source "$(dirname "$0")/lib-orphan-fixture.sh"
 
 SCRIPT="$REPO_ROOT/setup/scripts/afleet.sh"
 
@@ -643,5 +644,169 @@ test_dry_run_flag() {
     assert_file_not_exists "$project/.claude/.session-lock" "--dry-run leaves no local lock"
 }
 run_test "CFG-788: --dry-run flag works like AFLEET_DRY_RUN=1" test_dry_run_flag
+
+# ── CFG-1150: a session left behind by its closed terminal can be ended from the prompt ──────────────────
+# The user, 2026-11-29: "why dont we have an option to remove a stale lock and clean up the hung session, after all it
+# was detected as stale for some reason." The lock's pid is dead (the af that wrote it went with its terminal),
+# but Claude Code lives on under a script(1) that has no terminal — an ORPHAN. Only then does the prompt offer
+# [e]: end it (a clean /exit when possible, else the hangup its terminal never delivered) and start here.
+
+orphan_env() {   # <env> — the orphan library beside the copied session-lock.sh
+    cp "$REPO_ROOT/setup/scripts/session-orphan.sh" "$1/setup/scripts/session-orphan.sh"
+}
+dead_pid() { sleep 0 & local p=$!; wait "$p" 2>/dev/null; echo "$p"; }
+
+test_orphan_offered_and_ended() {
+    local pair env home; pair=$(build_env); env="${pair%|*}"; home="${pair#*|}"; orphan_env "$env"
+    local project="$home/alpha"; init_project "$project"
+    write_live_lock "$project" "$(dead_pid)"
+    local s c h; read -r s c h < <(orphan_spawn orphan "$project")
+    printf 'e\n' > "$TEST_TMPDIR/answer-e"
+    local out rc=0
+    out=$(CONFIG_REPO="$env" HOME="$home" PATH="$home/.local/bin:$PATH" _CC_PROC_RE="^$ORPHAN_CC_NAME" \
+        AFLEET_PROMPT_INPUT="$TEST_TMPDIR/answer-e" AFLEET_DRY_RUN=1 bash "$SCRIPT" alpha </dev/null 2>&1) || rc=$?
+    local st; kill -0 "$c" 2>/dev/null && st=alive || st=gone
+    orphan_cleanup
+    assert_contains "$out" "[e]" "the prompt offers [e] for a session left without a terminal" || return 1
+    assert_contains "$out" "$c" "naming its pid" || return 1
+    assert_eq "gone" "$st" "after 'e' the orphan is gone" || return 1
+    assert_contains "$out" "DRY_RUN: would cd to $project" "and af starts here: $out"
+}
+run_test "CFG-1150: stale lock + orphaned session → [e] offered; 'e' ends it and af starts here" test_orphan_offered_and_ended
+
+test_orphan_q_leaves_it_alone() {
+    local pair env home; pair=$(build_env); env="${pair%|*}"; home="${pair#*|}"; orphan_env "$env"
+    local project="$home/alpha"; init_project "$project"
+    write_live_lock "$project" "$(dead_pid)"
+    local s c h; read -r s c h < <(orphan_spawn orphan "$project")
+    printf 'q\n' > "$TEST_TMPDIR/answer-q"
+    local out; out=$(CONFIG_REPO="$env" HOME="$home" PATH="$home/.local/bin:$PATH" _CC_PROC_RE="^$ORPHAN_CC_NAME" \
+        AFLEET_PROMPT_INPUT="$TEST_TMPDIR/answer-q" AFLEET_DRY_RUN=1 bash "$SCRIPT" alpha </dev/null 2>&1)
+    local st; kill -0 "$c" 2>/dev/null && st=alive || st=gone
+    orphan_cleanup
+    assert_eq "alive" "$st" "'q' touches nothing" || return 1
+    assert_not_contains "$out" "DRY_RUN: would cd" "and starts nothing"
+}
+run_test "CFG-1150: orphaned session + 'q' → left alone, nothing started" test_orphan_q_leaves_it_alone
+
+test_attached_session_no_e() {
+    local pair env home; pair=$(build_env); env="${pair%|*}"; home="${pair#*|}"; orphan_env "$env"
+    local project="$home/alpha"; init_project "$project"
+    write_live_lock "$project" "$(dead_pid)"
+    local s c h; read -r s c h < <(orphan_spawn attached "$project")
+    printf 'e\nq\n' > "$TEST_TMPDIR/answer-eq"
+    local out; out=$(CONFIG_REPO="$env" HOME="$home" PATH="$home/.local/bin:$PATH" _CC_PROC_RE="^$ORPHAN_CC_NAME" \
+        AFLEET_PROMPT_INPUT="$TEST_TMPDIR/answer-eq" AFLEET_DRY_RUN=1 bash "$SCRIPT" alpha </dev/null 2>&1)
+    local st; kill -0 "$c" 2>/dev/null && st=alive || st=gone
+    orphan_cleanup
+    assert_not_contains "$out" "[e]" "a session that still has its terminal is never offered for ending" || return 1
+    assert_eq "alive" "$st" "and an 'e' typed anyway touches nothing" || return 1
+    assert_not_contains "$out" "DRY_RUN: would cd" "nothing started"
+}
+run_test "CFG-1150: a session with its terminal holds the project → no [e]; a typed 'e' touches nothing" test_attached_session_no_e
+
+# ── CFG-1150 part A (MG Q-1150-HUP "End with terminal"): af's own launch passes a closed terminal's hangup on ──────
+# The real afleet.sh in a real pty, its mclaude a fake CC that would run 300 s: closing the terminal must end it,
+# as it ends a plain Claude Code. Before the fix util-linux script kept it alive, invisible, holding the project.
+test_closed_terminal_ends_af_session() {
+    local pair env home; pair=$(build_env); env="${pair%|*}"; home="${pair#*|}"
+    local project="$home/alpha"; init_project "$project"
+    printf '#!/usr/bin/env bash\nexec -a %s sleep 300\n' "$ORPHAN_CC_NAME" > "$home/.local/bin/mclaude"
+    chmod +x "$home/.local/bin/mclaude"
+    cat > "$TEST_TMPDIR/af-pty.py" <<'PY'
+import os, pty, select, sys, time
+script, home, env, name, out = sys.argv[1:6]
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ.update(CONFIG_REPO=env, HOME=home, PATH=f"{home}/.local/bin:" + os.environ["PATH"],
+                      AFLEET_HANGUP_POLL="0.2", SHELL="/bin/bash")
+    os.environ.pop("AFD_TOKEN", None)
+    os.execvp("bash", ["bash", script, "alpha"])
+def find_cc():
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                if open(f"/proc/{d}/cmdline").read().startswith(name):
+                    e = open(f"/proc/{d}/environ").read()
+                    if f"HOME={home}\0" in e:
+                        return d
+            except OSError:
+                pass
+    return ""
+cc = ""
+for _ in range(300):                  # af's pre-launch steps, then script, then the fake CC
+    try:                              # drain af's output without ever blocking (a blocking read could outlast it)
+        if select.select([fd], [], [], 0)[0]:
+            os.read(fd, 65536)
+    except OSError:
+        pass
+    cc = find_cc()
+    if cc:
+        break
+    time.sleep(0.1)
+open(out, "w").write(cc + "\n")
+time.sleep(1.5)                       # the watcher is up
+os.close(fd)                          # the terminal is closed
+PY
+    timeout 60 python3 "$TEST_TMPDIR/af-pty.py" "$SCRIPT" "$home" "$env" "$ORPHAN_CC_NAME" "$TEST_TMPDIR/af-cc" >/dev/null 2>&1
+    local c; c=$(cat "$TEST_TMPDIR/af-cc" 2>/dev/null)
+    echo "$c" >> "$TEST_TMPDIR/orphan-pids"
+    [[ "$c" =~ ^[0-9]+$ ]] || { echo "    af never started the fake CC"; orphan_cleanup; return 1; }
+    local i st=alive; for i in $(seq 1 60); do kill -0 "$c" 2>/dev/null || { st=gone; break; }; sleep 0.1; done
+    orphan_cleanup
+    assert_eq "gone" "$st" "closing af's terminal ends the Claude Code under its script(1)"
+}
+run_test "CFG-1150: closing the terminal of a real af launch ends its session (Q-1150-HUP)" test_closed_terminal_ends_af_session
+
+# ── CFG-1152: the project's session runs in tmux (a headless start) → [a] attaches instead of a second session ─────
+# A voice assistant starts sessions headless while a game runs (fleet-session.sh start --headless → tmux session fleet-<project>).
+# `af <project>` then found the lock held and offered only a private copy — a SECOND session. [a] attaches this
+# terminal to the one that is there. tmux on a PRIVATE server (TMUX_TMPDIR); the user's sessions are never touched.
+lp_tmux() { mkdir -p "$TEST_TMPDIR/tmux"; env -u TMUX TMUX_TMPDIR="$TEST_TMPDIR/tmux" tmux "$@"; }
+lp_tmux_cc() {   # <session> <dir> → the fake CC pid under script(1) in that tmux session (recorded for cleanup)
+    lp_tmux new-session -d -s "$1" -c "$2" "script -q -f -e -c 'exec -a $ORPHAN_CC_NAME sleep 300' /dev/null"
+    local i d c=""; for i in $(seq 1 50); do
+        for d in /proc/[0-9]*; do
+            { tr '\0' ' ' < "$d/cmdline"; } 2>/dev/null | grep -q "^$ORPHAN_CC_NAME 300" || continue
+            [[ "$(readlink "$d/cwd" 2>/dev/null)" == "$2" ]] && { c=${d#/proc/}; break 2; }
+        done; sleep 0.1
+    done
+    [[ -n "$c" ]] && echo "$c" >> "$TEST_TMPDIR/orphan-pids"
+    echo "$c"
+}
+
+test_tmux_held_offers_attach() {
+    local pair env home; pair=$(build_env); env="${pair%|*}"; home="${pair#*|}"; orphan_env "$env"
+    local project="$home/alpha"; init_project "$project"
+    write_live_lock "$project" "$(dead_pid)"
+    local c; c=$(lp_tmux_cc fleet-alpha "$project")
+    [[ "$c" =~ ^[0-9]+$ ]] || { echo "    no tmux-held fake CC"; orphan_cleanup; lp_tmux kill-server; return 1; }
+    printf 'a\n' > "$TEST_TMPDIR/answer-a"
+    local out; out=$(env -u TMUX CONFIG_REPO="$env" HOME="$home" PATH="$home/.local/bin:$PATH" _CC_PROC_RE="^$ORPHAN_CC_NAME" \
+        TMUX_TMPDIR="$TEST_TMPDIR/tmux" AFLEET_PROMPT_INPUT="$TEST_TMPDIR/answer-a" AFLEET_DRY_RUN=1 bash "$SCRIPT" alpha </dev/null 2>&1)
+    local st; kill -0 "$c" 2>/dev/null && st=alive || st=gone
+    orphan_cleanup; lp_tmux kill-server 2>/dev/null
+    assert_contains "$out" "[a]" "the prompt offers [a] for a session held in tmux" || return 1
+    assert_contains "$out" "fleet-alpha" "naming its tmux session" || return 1
+    assert_not_contains "$out" "[e]" "a tmux-held session has its terminal: never offered for ending" || return 1
+    assert_contains "$out" "would attach to tmux session fleet-alpha" "'a' attaches (dry run: says so)" || return 1
+    assert_not_contains "$out" "DRY_RUN: would cd" "and no second session starts" || return 1
+    assert_eq "alive" "$st" "the held session is untouched"
+}
+run_test "CFG-1152: lock held by a session in tmux → [a] offered; 'a' attaches, no second session" test_tmux_held_offers_attach
+
+test_window_held_no_attach() {
+    local pair env home; pair=$(build_env); env="${pair%|*}"; home="${pair#*|}"; orphan_env "$env"
+    local project="$home/alpha"; init_project "$project"
+    write_live_lock "$project" "$(dead_pid)"
+    local s c h; read -r s c h < <(orphan_spawn attached "$project")
+    [[ "$c" =~ ^[0-9]+$ ]] || { echo "    fixture started no fake CC"; orphan_cleanup; return 1; }
+    printf 'q\n' > "$TEST_TMPDIR/answer-q2"
+    local out; out=$(env -u TMUX CONFIG_REPO="$env" HOME="$home" PATH="$home/.local/bin:$PATH" _CC_PROC_RE="^$ORPHAN_CC_NAME" \
+        AFLEET_PROMPT_INPUT="$TEST_TMPDIR/answer-q2" AFLEET_DRY_RUN=1 bash "$SCRIPT" alpha </dev/null 2>&1)
+    orphan_cleanup
+    assert_not_contains "$out" "[a]" "a session in a normal window is not attachable from here — no [a]"
+}
+run_test "CFG-1152: lock held by a session in a terminal window → no [a]" test_window_held_no_attach
 
 suite_summary

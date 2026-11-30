@@ -112,9 +112,108 @@ _afleet_autostart_jetbrains() {
     echo "  fleet session. Nothing was written: the plugin's settings file is not set from here yet (CFG-1120, Q-1120-JB)."
 }
 
-# afleet_ide_autostart [on|off] [vscode|jetbrains] — 0 done, 2 usage, 3 refused (file left untouched), 1 failed
+# ── Setup's one-time offer (slice 2, MG Q-1120-SWITCH) — a yes covers every registered project (MG Q-1120-ALL) ──
+# The answer is kept per machine, because which IDEs are installed is per machine: lines vscode=yes|no,
+# jetbrains=yes|no in ~/.local/state/agent-fleet/ide-autostart. new-project.sh reads it, so a yes reaches new projects.
+
+_afleet_autostart_state_file() {
+    if [[ -n "${AFLEET_AUTOSTART_STATE:-}" ]]; then printf '%s\n' "$AFLEET_AUTOSTART_STATE"; return; fi
+    printf '%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}/agent-fleet/ide-autostart"
+}
+
+# afleet_ide_autostart_answer <vscode|jetbrains> → yes | no | nothing when never asked
+afleet_ide_autostart_answer() { sed -n "s/^$1=//p" "$(_afleet_autostart_state_file)" 2>/dev/null | tail -1; }
+
+_afleet_autostart_remember() {   # <ide> <yes|no>
+    local f; f="$(_afleet_autostart_state_file)"
+    mkdir -p "$(dirname "$f")" || return 1
+    { grep -v "^$1=" "$f" 2>/dev/null; printf '%s=%s\n' "$1" "$2"; } > "$f.tmp" && mv "$f.tmp" "$f"
+}
+
+# The IDEs installed on this machine, one per line (vscode, jetbrains): `code` on PATH or VS Code's user/server dir;
+# JetBrains' config dir; on WSL also an install on the Windows side
+afleet_ide_installed() {
+    local win="${AFLEET_IDE_WIN_USERS:-/mnt/c/Users}" d code=0 IFS=:
+    for d in ${AFLEET_AUTOSTART_PATH-$PATH}; do [[ -n "$d" && -x "$d/code" ]] && code=1; done
+    unset IFS
+    if (( code )) || [[ -d "$HOME/.vscode-server" || -d "$HOME/.vscode" || -d "${AFLEET_IDE_MAC_APPS:-/Applications}/Visual Studio Code.app" ]] \
+        || { afleet_ide_is_wsl && compgen -G "$win/*/AppData/Local/Programs/Microsoft VS Code/Code.exe" >/dev/null; }; then
+        echo vscode
+    fi
+    if [[ -d "$HOME/.config/JetBrains" || -d "$HOME/.local/share/JetBrains" || -d "$HOME/Library/Application Support/JetBrains" ]] \
+        || { afleet_ide_is_wsl && compgen -G "$win/*/AppData/Roaming/JetBrains" >/dev/null; }; then
+        echo jetbrains
+    fi
+    return 0
+}
+
+# The registered projects on this machine, one dir per line — af's own resolver (parse_registry), dirs that exist
+_afleet_autostart_projects() {
+    local here repo reg; here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; repo="$(cd "$here/../.." && pwd)"
+    reg="${AFLEET_AUTOSTART_REGISTRY:-$repo/registry.md}"
+    [[ -f "$reg" && -f "$here/afleet-lib.sh" ]] || return 0
+    REGISTRY="$reg" CONFIG_REPO="$repo" bash -c 'source "$1"; parse_registry' _ "$here/afleet-lib.sh" 2>/dev/null \
+        | while IFS='|' read -r _ d; do [[ -d "$d" ]] && (cd "$d" && pwd -P); done | awk '!seen[$0]++'
+}
+
+# A yes for VS Code: the task into every registered project on this machine, one summary instead of N reports
+_afleet_autostart_all() {
+    local d out rc n=0 tracked="" refused=""
+    while IFS= read -r d; do
+        out="$(_afleet_autostart_on "$d" 2>&1)"; rc=$?
+        if (( rc == 0 )); then n=$((n + 1)); [[ "$out" == *"is tracked by git"* ]] && tracked+="    $d"$'\n'
+        else refused+="    $d"$'\n'; fi
+    done < <(_afleet_autostart_projects)
+    echo "af ide autostart: vscode on in $n project(s) — opening one in VS Code starts the fleet session."
+    [[ -n "$tracked" ]] && printf '  .vscode/tasks.json is tracked by git in (commit or revert as you like):\n%s' "$tracked"
+    [[ -n "$refused" ]] && printf '  not written (a tasks.json with comments, or not writable) — run af ide autostart on vscode there to see the task to paste:\n%s' "$refused"
+    echo "  VS Code runs it only in a trusted folder: 'Restricted Mode' in the status bar → Trust; allow automatic tasks if asked."
+    echo "  New projects get it too. Off for one project: af ide autostart off vscode"
+}
+
+_afleet_autostart_tty() {
+    case "${AFLEET_AUTOSTART_INTERACTIVE:-}" in 1) return 0 ;; 0) return 1 ;; esac
+    [[ -t 0 && "${NON_INTERACTIVE:-false}" != true ]]
+}
+
+# afleet_ide_autostart_offer — asks once per IDE found on this machine; always 0, it never fails a setup
+afleet_ide_autostart_offer() {
+    local i new="" names="" ans n asked=""
+    command -v jq >/dev/null 2>&1 || return 0
+    for i in $(afleet_ide_installed); do
+        if [[ -n "$(afleet_ide_autostart_answer "$i")" ]]; then asked+="$i=$(afleet_ide_autostart_answer "$i") "
+        else new+="$i "; names+="${names:+ and }$([[ $i == vscode ]] && echo "VS Code" || echo "a JetBrains IDE")"; fi
+    done
+    if [[ -z "$new" ]]; then
+        [[ -n "$asked" ]] && echo "af ide autostart: asked before (${asked% } in $(_afleet_autostart_state_file)) — per project: af ide autostart on|off"
+        return 0
+    fi
+    if ! _afleet_autostart_tty; then
+        for i in $new; do echo "af ide autostart: $names found — to start the fleet session whenever a project opens in it: af ide autostart on $i (not asked: no terminal)"; done
+        return 0
+    fi
+    n="$(_afleet_autostart_projects | wc -l | tr -d ' ')"
+    printf '%s found on this machine. Start the Agent Fleet session by itself whenever you open a project in it?\n' "$names"
+    if [[ " $new " == *" vscode "* ]]; then
+        if (( n > 0 )); then printf '  (writes the folder-open task into your %s registered project(s) and every new project, kept out of git)\n' "$n"
+        else printf '  (every new project gets the folder-open task, kept out of git)\n'; fi
+    fi
+    printf '[y/N]: '; read -r ans || ans=""; echo
+    if [[ "$ans" =~ ^[Yy] ]]; then
+        for i in $new; do
+            _afleet_autostart_remember "$i" yes
+            if [[ $i == vscode ]]; then _afleet_autostart_all; else _afleet_autostart_jetbrains; fi
+        done
+    else
+        for i in $new; do _afleet_autostart_remember "$i" no; echo "af ide autostart: off — later, per project: af ide autostart on $i"; done
+    fi
+    return 0
+}
+
+# afleet_ide_autostart [on|off] [vscode|jetbrains] | offer — 0 done, 2 usage, 3 refused (file left untouched), 1 failed
 afleet_ide_autostart() {
-    local usage="usage: af ide autostart [on|off] [vscode|jetbrains]" root f state
+    local usage="usage: af ide autostart [on|off] [vscode|jetbrains] | af ide autostart offer" root f state
+    if [[ "${1:-}" == offer ]]; then (( $# == 1 )) || { echo "$usage" >&2; return 2; }; afleet_ide_autostart_offer; return 0; fi
     command -v jq >/dev/null 2>&1 || { echo "af ide autostart: jq is required" >&2; return 1; }
     root="$(_afleet_autostart_root "${AFLEET_AUTOSTART_DIR:-$PWD}")" || { echo "$usage" >&2; return 2; }
     if (( $# == 0 )); then

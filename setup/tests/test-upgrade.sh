@@ -308,6 +308,46 @@ MEOF
 }
 run_test "upgrade runs pending migrations in order" test_upgrade_runs_migrations_in_order
 
+# CFG-1120 (MG Q-1120-UPGRADE): an upgrade asks setup's one-time IDE autostart question too — existing installs
+# never re-run install.sh. The offer itself is tested in test-afleet-ide-autostart.sh; here: upgrade runs it, and a
+# failing offer never fails the upgrade.
+_upgrade_with_ide_stub() {   # <stub exit code> → echoes the upgrade's output; the stub records its argv
+    local upstream="$TEST_TMPDIR/upstream.git" template="$TEST_TMPDIR/template" repo="$TEST_TMPDIR/fleet"
+    create_git_repo "$template"
+    mkdir -p "$template/setup/scripts" "$template/setup/migrations"
+    printf 'log_info()  { echo "[INFO] $*"; }\nlog_warn()  { echo "[WARN] $*"; }\nlog_error() { echo "[ERROR] $*"; }\n_sort_versions() { sort -V; }\n' > "$template/setup/lib.sh"
+    echo "0.1" > "$template/.agent-fleet-version"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$template/sync.sh"; chmod +x "$template/sync.sh"
+    printf '#!/usr/bin/env bash\necho "$*" >> "%s/ide-offer.log"\nexit %s\n' "$TEST_TMPDIR" "$1" > "$template/setup/scripts/afleet-ide.sh"
+    cp "$REPO_ROOT/setup/upgrade.sh" "$template/setup/upgrade.sh"
+    git -C "$template" add -A && git -C "$template" commit -m "v0.1" >/dev/null 2>&1
+    create_bare_repo "$upstream"
+    git -C "$template" remote add origin "$upstream"
+    git -C "$template" push origin "$(git -C "$template" branch --show-current)" >/dev/null 2>&1
+    git clone "$upstream" "$repo" >/dev/null 2>&1
+    git -C "$repo" config user.email "test@test.com"; git -C "$repo" config user.name "Test"
+    git -C "$repo" remote rename origin upstream
+    echo "all" > "$repo/.agent-fleet-channel"
+    echo "0.2" > "$template/.agent-fleet-version"
+    git -C "$template" add -A && git -C "$template" commit -m "v0.2" >/dev/null 2>&1
+    git -C "$template" push origin "$(git -C "$template" branch --show-current)" >/dev/null 2>&1
+    bash "$repo/setup/upgrade.sh" </dev/null 2>&1
+}
+
+test_upgrade_offers_ide_autostart() {
+    local out rc=0; out=$(_upgrade_with_ide_stub 0) || rc=$?
+    assert_eq 0 "$rc" "upgrade: $out" || return 1
+    assert_eq "autostart offer" "$(cat "$TEST_TMPDIR/ide-offer.log" 2>/dev/null)" "the upgrade ran the one-time IDE offer once"
+}
+run_test "upgrade asks setup's one-time IDE autostart question (CFG-1120, Q-1120-UPGRADE)" test_upgrade_offers_ide_autostart
+
+test_upgrade_survives_failing_ide_offer() {
+    local out rc=0; out=$(_upgrade_with_ide_stub 1) || rc=$?
+    assert_eq 0 "$rc" "a failing offer never fails the upgrade: $out" || return 1
+    assert_contains "$out" "Upgrade complete" "the upgrade finishes"
+}
+run_test "a failing IDE offer never fails the upgrade" test_upgrade_survives_failing_ide_offer
+
 test_upgrade_skips_applied_migrations() {
     local upstream="$TEST_TMPDIR/upstream.git"
     local template="$TEST_TMPDIR/template"

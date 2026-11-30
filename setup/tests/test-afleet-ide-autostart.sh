@@ -138,4 +138,134 @@ t_usage() {
 }
 run_test "usage errors exit 2" t_usage
 
+# ── Slice 2: setup offers once (MG Q-1120-SWITCH) and a yes covers every registered project (MG Q-1120-ALL) ──
+# offer_env — a hermetic offer: no IDE of the host machine is seen (own PATH dir, own Windows users dir, not WSL),
+# the registry and the remembered answer live in the test dir. offer <stdin> [VAR=val …] runs `af ide autostart offer`
+# as setup does, at a terminal (AFLEET_AUTOSTART_INTERACTIVE=1) unless the extra env says otherwise.
+offer() {
+    local input="$1"; shift
+    mkdir -p "$TEST_TMPDIR/bin" "$TEST_TMPDIR/winusers"
+    printf '%s\n' "$input" | env NO_COLOR=1 AFLEET_AUTOSTART_INTERACTIVE=1 AFLEET_AUTOSTART_PATH="$TEST_TMPDIR/bin" \
+        AFLEET_IDE_WSL=0 AFLEET_IDE_WIN_USERS="$TEST_TMPDIR/winusers" AFLEET_AUTOSTART_REGISTRY="$TEST_TMPDIR/registry.md" \
+        AFLEET_AUTOSTART_STATE="$TEST_TMPDIR/state/ide-autostart" "$@" bash "$CLI" autostart offer 2>&1
+}
+# mkreg <name>:<path> … — a registry.md with these projects (paths as written, ~ allowed)
+mkreg() {
+    local r="$TEST_TMPDIR/registry.md" e
+    printf '| Project | Priority | Parent | Path | GitHub Remote | Machines | Type | Phase | Notes |\n|---|---|---|---|---|---|---|---|---|\n' > "$r"
+    for e in "$@"; do printf '| %s | P2 | — | `%s` | x | wsl | code | active | n |\n' "${e%%:*}" "${e#*:}" >> "$r"; done
+}
+has_task() { jq -e --arg l "$LABEL" 'any(.tasks[]?; .label == $l)' "$1/.vscode/tasks.json" >/dev/null 2>&1 && echo yes || echo no; }
+state() { cat "$TEST_TMPDIR/state/ide-autostart" 2>/dev/null; }
+
+t_offer_no_ide_asks_nothing() {
+    mkproj "$HOME/a"; mkreg "a:~/a"
+    local out rc; out=$(offer y); rc=$?
+    assert_eq 0 "$rc" "offer without an IDE: $out" || return 1
+    assert_not_contains "$out" "[y/N]" "no question when no IDE is found" || return 1
+    assert_eq "no" "$(has_task "$HOME/a")" "nothing written" || return 1
+    assert_eq "" "$(state)" "and no answer remembered (an IDE installed later is still offered)"
+}
+run_test "offer, no IDE on the machine: asks nothing, writes nothing, remembers nothing" t_offer_no_ide_asks_nothing
+
+t_offer_yes_all_projects() {
+    mkdir -p "$HOME/.vscode-server"
+    mkproj "$HOME/a"; mkproj "$HOME/b"; git_init "$HOME/b"
+    mkreg "a:~/a" "b:$HOME/b" "gone:~/not-on-this-machine"
+    local out rc; out=$(offer y); rc=$?
+    assert_eq 0 "$rc" "offer yes: $out" || return 1
+    assert_contains "$out" "VS Code" "the question names the IDE it found" || return 1
+    assert_contains "$out" "[y/N]" "asked, default no (Q-1120-SWITCH: off by default)" || return 1
+    assert_eq "yes|yes" "$(has_task "$HOME/a")|$(has_task "$HOME/b")" "a yes writes the task into every registered project (Q-1120-ALL)" || return 1
+    assert_eq "" "$(git -C "$HOME/b" status --porcelain -- .vscode)" "kept out of git in a repo" || return 1
+    assert_eq "no" "$([[ -e "$HOME/not-on-this-machine" ]] && echo yes || echo no)" "a project not on this machine is skipped, not created" || return 1
+    assert_contains "$out" "2 project" "says how many projects got it" || return 1
+    assert_contains "$out" "Trust" "and that VS Code must trust the folder" || return 1
+    assert_contains "$(state)" "vscode=yes" "the answer is remembered"
+}
+run_test "offer, VS Code found, yes: the task in every registered project on this machine, answer remembered" t_offer_yes_all_projects
+
+t_offer_no_or_enter() {
+    mkdir -p "$HOME/.vscode-server"; mkproj "$HOME/a"; mkreg "a:~/a"
+    local out; out=$(offer "")
+    assert_eq "no" "$(has_task "$HOME/a")" "Enter alone = the default no: nothing written" || return 1
+    assert_contains "$(state)" "vscode=no" "the no is remembered" || return 1
+    assert_contains "$out" "af ide autostart on vscode" "says how to turn it on later"
+}
+run_test "offer, Enter (default no): nothing written, the no remembered, the command named" t_offer_no_or_enter
+
+t_offer_asks_once() {
+    mkdir -p "$HOME/.vscode-server"; mkproj "$HOME/a"; mkreg "a:~/a"
+    offer n >/dev/null
+    local out; out=$(offer y)
+    assert_not_contains "$out" "[y/N]" "asked once only" || return 1
+    assert_eq "no" "$(has_task "$HOME/a")" "a later 'y' on stdin changes nothing" || return 1
+    assert_contains "$out" "asked before" "says the question was answered before"
+}
+run_test "offer again after an answer: no second question, nothing changes" t_offer_asks_once
+
+t_offer_not_at_a_terminal() {
+    mkdir -p "$HOME/.vscode-server"; mkproj "$HOME/a"; mkreg "a:~/a"
+    local out rc; out=$(offer y AFLEET_AUTOSTART_INTERACTIVE=0); rc=$?
+    assert_eq 0 "$rc" "never fails setup: $out" || return 1
+    assert_not_contains "$out" "[y/N]" "no question without a terminal" || return 1
+    assert_eq "no" "$(has_task "$HOME/a")" "nothing written" || return 1
+    assert_eq "" "$(state)" "nothing remembered, so the next setup at a terminal asks" || return 1
+    assert_contains "$out" "af ide autostart on vscode" "names the command instead"
+}
+run_test "offer without a terminal: no question, nothing written or remembered, the command named" t_offer_not_at_a_terminal
+
+t_offer_detects_vscode_variants() {
+    mkproj "$HOME/a"; mkreg "a:~/a"
+    mkdir -p "$TEST_TMPDIR/bin"; printf '#!/bin/sh\n' > "$TEST_TMPDIR/bin/code"; chmod +x "$TEST_TMPDIR/bin/code"
+    assert_contains "$(offer n)" "VS Code" "\`code\` on PATH is VS Code" || return 1
+    rm -rf "$TEST_TMPDIR/state" "$TEST_TMPDIR/bin/code"
+    mkdir -p "$TEST_TMPDIR/winusers/acme/AppData/Local/Programs/Microsoft VS Code"
+    touch "$TEST_TMPDIR/winusers/acme/AppData/Local/Programs/Microsoft VS Code/Code.exe"
+    assert_contains "$(offer n AFLEET_IDE_WSL=1)" "VS Code" "on WSL, VS Code installed on Windows counts" || return 1
+    rm -rf "$TEST_TMPDIR/state"
+    assert_not_contains "$(offer n AFLEET_IDE_WSL=0)" "[y/N]" "the Windows install is not looked for outside WSL"
+}
+run_test "offer finds VS Code by \`code\` on PATH and, on WSL, by its Windows install" t_offer_detects_vscode_variants
+
+t_offer_jetbrains() {
+    mkdir -p "$HOME/.config/JetBrains"; mkproj "$HOME/a"; mkreg "a:~/a"
+    local out; out=$(offer y)
+    assert_contains "$out" "JetBrains" "the question names JetBrains" || return 1
+    assert_contains "$out" "Claude command" "a yes shows the plugin setting to set to af" || return 1
+    assert_eq "no" "$([[ -e "$HOME/a/.vscode" ]] && echo yes || echo no)" "no VS Code task without VS Code" || return 1
+    assert_contains "$(state)" "jetbrains=yes" "the answer is remembered"
+}
+run_test "offer, only a JetBrains IDE found, yes: the plugin setting shown, no VS Code file written" t_offer_jetbrains
+
+t_offer_commented_project_named() {
+    mkdir -p "$HOME/.vscode-server"; mkproj "$HOME/a"; mkproj "$HOME/c"; mkdir -p "$HOME/c/.vscode"
+    printf '{\n  // mine\n  "version": "2.0.0",\n  "tasks": []\n}\n' > "$HOME/c/.vscode/tasks.json"
+    mkreg "a:~/a" "c:~/c"
+    local before out rc; before=$(md5sum < "$HOME/c/.vscode/tasks.json")
+    out=$(offer y); rc=$?
+    assert_eq 0 "$rc" "one refused project does not fail setup: $out" || return 1
+    assert_eq "yes" "$(has_task "$HOME/a")" "the other project got it" || return 1
+    assert_eq "$before" "$(md5sum < "$HOME/c/.vscode/tasks.json")" "the commented file untouched" || return 1
+    assert_contains "$out" "$HOME/c" "and the refused project is named, to add by hand"
+}
+run_test "offer yes with one commented tasks.json: the others written, that one untouched and named" t_offer_commented_project_named
+
+t_offer_fresh_install() {
+    mkdir -p "$HOME/.vscode-server"   # fresh install: no registry.md yet (first run creates it)
+    local out; out=$(offer y)
+    assert_not_contains "$out" "0 registered project" "no '0 projects' wording on a fresh install" || return 1
+    assert_contains "$out" "new project" "says new projects get it" || return 1
+    assert_contains "$(state)" "vscode=yes" "the yes is remembered for them"
+}
+run_test "offer on a fresh install (no registry yet), yes: remembered for new projects, no '0 projects' wording" t_offer_fresh_install
+
+t_offer_default_state_path() {
+    mkdir -p "$HOME/.vscode-server"; mkproj "$HOME/a"; mkreg "a:~/a"
+    offer n AFLEET_AUTOSTART_STATE= XDG_STATE_HOME= >/dev/null
+    assert_contains "$(cat "$HOME/.local/state/agent-fleet/ide-autostart" 2>/dev/null)" "vscode=no" \
+        "remembered per machine in ~/.local/state/agent-fleet/ide-autostart"
+}
+run_test "the answer lives per machine in ~/.local/state/agent-fleet/ide-autostart" t_offer_default_state_path
+
 suite_summary

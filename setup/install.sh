@@ -405,6 +405,11 @@ else
     log_warn "  Use 'afleet' instead, or remove that binary and re-run setup."
 fi
 
+# One-time IDE offer (CFG-1120, MG Q-1120-SWITCH/-ALL): with VS Code or a JetBrains IDE on this machine, ask once
+# whether opening a project in it should start the fleet session; a yes covers every registered project, and
+# new-project.sh gives it to every new one. Asks nothing without a terminal (NON_INTERACTIVE); never fails setup.
+bash "${CONFIG_REPO_ROOT}/setup/scripts/afleet-ide.sh" autostart offer || true
+
 # ============================================================================
 # FINAL SUMMARY
 # ============================================================================

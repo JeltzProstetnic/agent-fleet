@@ -178,6 +178,23 @@ printf '| nk | P3 | — | `~/nk` | x | wsl | media | new | n |\n' >> "$NP_REGIST
 run --name nk --path "$P6" --type media
 assert "no rows → CLAUDE.md unchanged" "# nk" "$(cat "$P6/CLAUDE.md")"
 
+# 17. IDE autostart (CFG-1120 slice 2, MG Q-1120-ALL): a remembered VS Code yes from setup's one-time offer gives
+#     every new project the folder-open task; no answer or a no writes nothing
+export AFLEET_AUTOSTART_STATE="$T/ide-autostart"
+newp() { mkdir -p "$HOME/$1/.claude"; printf '# %s\n' "$1" > "$HOME/$1/CLAUDE.md"
+         printf '| %s | P3 | — | `~/%s` | x | wsl | media | new | n |\n' "$1" "$1" >> "$NP_REGISTRY"
+         run --name "$1" --path "$HOME/$1" --type media; }
+newp ide1
+assert "no remembered answer → no .vscode" "no" "$([[ -e "$HOME/ide1/.vscode" ]] && echo yes || echo no)"
+printf 'vscode=no\n' > "$AFLEET_AUTOSTART_STATE"; newp ide2
+assert "remembered no → no .vscode" "no" "$([[ -e "$HOME/ide2/.vscode" ]] && echo yes || echo no)"
+printf 'vscode=yes\n' > "$AFLEET_AUTOSTART_STATE"; newp ide3
+assert "remembered yes → the folder-open task" "Agent Fleet session|folderOpen" \
+  "$(jq -r '.tasks[0] | "\(.label)|\(.runOptions.runOn)"' "$HOME/ide3/.vscode/tasks.json" 2>/dev/null)"
+assert_has "the step is reported" "ide autostart" "$OUT"
+assert "still READY" "0" "$EXIT"
+unset AFLEET_AUTOSTART_STATE
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 if [[ $FAIL -gt 0 ]]; then echo -e "Failures:$ERRORS"; exit 1; fi

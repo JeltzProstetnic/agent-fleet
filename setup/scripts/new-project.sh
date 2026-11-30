@@ -8,7 +8,8 @@
 #      (otherwise the approval dialog opens with every ~/.mcp.json server checked)
 #   3. creates .gitignore, or appends its missing lines (tmp/, session lock/role, terminal logs)
 #   4. seeds CLAUDE.md's Knowledge Loading table with the type's generic knowledge (CFG-828)
-#   5. verifies readiness through afleet's own resolver and prints READY only if it passes
+#   5. writes the VS Code folder-open task when setup's one-time IDE offer got a yes (CFG-1120, MG Q-1120-ALL)
+#   6. verifies readiness through afleet's own resolver and prints READY only if it passes
 #
 # Usage: new-project.sh --name <name> --path <dir> [--type "<type>[ + <type>]"] [--mcp-only]
 #   --mcp-only: step 2 alone (afleet uses it for projects set up by hand, CFG-817)
@@ -148,7 +149,18 @@ print(f"  knowledge: {len(new)} row(s) added")
 PY
 }
 
-# ── 5. Readiness — through afleet's own resolver ────────────────────────────
+# ── 5. IDE autostart — setup's remembered VS Code yes reaches every new project ──
+ide_autostart() {
+  local lib="$SCRIPT_DIR/afleet-ide-autostart.sh" out
+  [[ -f "$lib" ]] || return 0
+  # shellcheck source=/dev/null
+  source "$lib"
+  [[ "$(afleet_ide_autostart_answer vscode)" == yes ]] || return 0
+  if out="$(_afleet_autostart_on "$PROJ" 2>&1)"; then echo "  ide autostart: VS Code folder-open task written (setup's yes)"
+  else echo "  ide autostart: not written — $(printf '%s\n' "$out" | head -1)"; fi
+}
+
+# ── 6. Readiness — through afleet's own resolver ────────────────────────────
 verify() {
   local hit
   hit="$(REGISTRY="$REG" CONFIG_REPO="$REPO" bash -c 'source "$1/setup/scripts/afleet-lib.sh"; parse_registry' _ "$REPO" 2>/dev/null \
@@ -171,6 +183,7 @@ trust_project
 decide_mcp
 scaffold_gitignore
 seed_knowledge
+ide_autostart
 verify
 if [[ "${NP_SKIP_LSD:-0}" != "1" && -f "$SCRIPT_DIR/lsd-refresh.sh" ]]; then
   bash "$SCRIPT_DIR/lsd-refresh.sh" >/dev/null 2>&1 || echo "  warn: lsd-refresh failed (picker list may be stale)"

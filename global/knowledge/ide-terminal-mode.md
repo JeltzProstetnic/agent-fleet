@@ -34,7 +34,15 @@ af ide autostart                    # this project: vscode on|off, how to set Je
 af ide autostart on vscode          # folder-open task "Agent Fleet session" in .vscode/tasks.json
 af ide autostart off vscode         # removes it (and the file, if af created it)
 af ide autostart on jetbrains       # shows the plugin setting to change (writes nothing)
+af ide autostart offer              # setup's one-time question (install.sh and upgrade.sh run it)
 ```
+
+- **Setup asks once** (`install.sh` and `upgrade.sh`, MG Q-1120-SWITCH, Q-1120-UPGRADE): when it finds VS Code (`code` on PATH, `~/.vscode-server`,
+  `~/.vscode`, on WSL the Windows install) or a JetBrains IDE, it asks whether opening a project should start the
+  session, default no. A **yes writes the task into every registered project on this machine** (MG Q-1120-ALL) and
+  `new-project.sh` gives it to every new project. The answer is kept per machine in
+  `~/.local/state/agent-fleet/ide-autostart` (`vscode=yes|no`, `jetbrains=yes|no`); a later setup does not ask
+  again. Without a terminal nothing is asked or remembered, and the command is named instead.
 
 - **VS Code:** the task runs `bash -lic af` in the folder each time it opens, one instance (live-proven 2026-11-29,
   `docs/research/cfg1120-vscode-live-2026-11-29.md`). A new `tasks.json` is listed in `.git/info/exclude`, never
@@ -88,11 +96,12 @@ token.
 
 ## Traps
 
-- **Closing the terminal does not end the session (CFG-1150, open).** VS Code's trash icon ends
-  `afleet.sh`, but `script` and Claude Code (on script's own pty) keep running unseen and hold the
-  project; the next `af` then sees "Lock stale but a live session is active" and offers only a
-  worktree copy. End the session with `/exit` (or `end`) before closing its terminal. A window
-  reload is safe: VS Code reattaches the same session.
+- **Closing the terminal ends the session (CFG-1150, MG Q-1150-HUP)**, as it ends a plain Claude
+  Code: a watcher beside af's `script` passes the hangup on (`afleet-hangup.sh`) — util-linux
+  `script` alone survives it and kept the session running unseen. End it with `end` first if its
+  handover matters. A window reload is safe: VS Code reattaches the same session. A session left
+  behind anyway (an af from before the fix) shows at the next `af` as "no terminal any more", and
+  `[e]` ends it and starts there (`session-orphan.sh`).
 - **The IDE's chat panel and `af` in the same folder are two sessions.** The panel's bundled
   CLI is a live Claude Code process in the project, so the `af` session comes up as a
   **follower** (`SESSION_LOCKED`, worktree mode) — correct, and the panel's lock stays the panel's.

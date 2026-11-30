@@ -232,7 +232,7 @@ afleet_ide_status() {   # [dir]
 #   list [dir]              machine-readable rows
 #   lock-dirs               the search path
 #   autoconnect [on|off]    read or set the opt-in in the global config
-#   autostart [on|off] [vscode|jetbrains]  open the project in the IDE → the fleet session starts (CFG-1120)
+#   autostart [on|off] [vscode|jetbrains] | offer  IDE opens the project → the fleet session starts (CFG-1120); offer = setup's one-time question
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     case "${1:-status}" in
         status)       afleet_ide_status "${2:-$PWD}" ;;
@@ -243,6 +243,6 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
         autostart)    source "$(dirname "${BASH_SOURCE[0]}")/afleet-ide-autostart.sh"; afleet_ide_autostart "${@:2}" ;;
         --help|-h|help)
             sed -n '/^# ── CLI/,/^if \[\[/p' "$0" | sed -n '2,8p' | sed 's/^#   //'; exit 0 ;;
-        *) echo "usage: afleet-ide.sh status [dir] | preflight <dir> | list [dir] | lock-dirs | autoconnect [on|off] | autostart [on|off] [vscode|jetbrains]" >&2; exit 2 ;;
+        *) echo "usage: afleet-ide.sh status [dir] | preflight <dir> | list [dir] | lock-dirs | autoconnect [on|off] | autostart [on|off] [vscode|jetbrains] | autostart offer" >&2; exit 2 ;;
     esac
 fi

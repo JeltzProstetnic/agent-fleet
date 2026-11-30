@@ -399,7 +399,24 @@ _create_worktree_and_retarget() {
 # input named rather than silently treated as quit — exists to stop that happening
 # to the next person. Keep it comprehensible to someone who does not know the word
 # worktree; the term stays in the text so the experienced still find it.
+# _afleet_explain_private_copy [orphan pids] [tmux holder] — with pids (CFG-1150: sessions whose terminal was closed
+# but which kept running, session-orphan.sh), also offers [e] to end them and start here; with a holder
+# ("<tmux session>|<socket>", CFG-1152: the session runs in tmux, e.g. started headless), offers [a] to attach to it.
 _afleet_explain_private_copy() {
+    if [[ -n "${1:-}" ]]; then
+        cat >&2 <<EXPLAIN
+
+  That session (pid ${1// /, }) has no terminal any more: its window or tab
+  was closed, but it kept running in the background, invisible.
+  [e] ends it (a clean /exit where possible) and starts your session here.
+EXPLAIN
+    elif [[ -n "${2:-}" ]]; then
+        cat >&2 <<EXPLAIN
+
+  That session runs in tmux session ${2%%|*} (started without a window).
+  [a] attaches this terminal to it — the same session, not a second one.
+EXPLAIN
+    fi
     cat >&2 <<'EXPLAIN'
 
   You can still work here, on your own private copy of the project
@@ -408,9 +425,28 @@ _afleet_explain_private_copy() {
   work back.
 
   [w] Work on a private copy   (or just press Enter)
+EXPLAIN
+    [[ -n "${1:-}" ]] && echo "  [e] End the session left without a terminal, and start here" >&2
+    [[ -z "${1:-}" && -n "${2:-}" ]] && echo "  [a] Attach to that session (tmux session ${2%%|*})" >&2
+    cat >&2 <<'EXPLAIN'
   [q] Stop, do not start a session
   [?] Explain this again
 EXPLAIN
+}
+
+# _afleet_tmux_attach "<tmux session>|<socket>" — CFG-1152: show the session held in tmux in THIS terminal. Outside
+# tmux: exec tmux attach (af is replaced; detaching ends it, the session keeps running). Inside a tmux client:
+# switch-client. A dry run says what it would do.
+_afleet_tmux_attach() {
+    local name="${1%%|*}" sock="${1#*|}"
+    if [[ "${DRY_RUN:-0}" == 1 ]]; then echo "  DRY_RUN: would attach to tmux session $name ($sock)" >&2; return 0; fi
+    if [[ -n "${TMUX:-}" ]]; then
+        tmux -S "$sock" switch-client -t="$name" 2>/dev/null && { echo "  → Switched to tmux session $name." >&2; return 0; }
+        echo "  ✖ Cannot switch from this tmux client to $name — from a plain terminal: tmux -S $sock attach -t=$name" >&2
+        return 0
+    fi
+    echo "  → Attaching to tmux session $name. Detach with Ctrl+B then D: the session keeps running, this terminal's af ends." >&2
+    exec tmux -S "$sock" attach -t="$name"
 }
 
 afleet_acquire_session_lock() {
@@ -433,7 +469,15 @@ afleet_acquire_session_lock() {
         echo "" >&2
         echo "  ⚠ Another Claude Code session is already working in this project." >&2
         lock_info "$project_dir" >&2
-        _afleet_explain_private_copy
+        # CFG-1150: the holder may be a session its closed terminal left behind (script(1) without a terminal) —
+        # then the user may end it here instead of only working beside it.
+        local _orphans="" _holder="" _orphan_lib="$CONFIG_REPO/setup/scripts/session-orphan.sh" _acquired=0
+        if [[ -f "$_orphan_lib" ]] && source "$_orphan_lib" 2>/dev/null; then
+            _orphans="$(session_orphans "$project_dir" "$$" 2>/dev/null)" || _orphans=""
+            # CFG-1152: a session held in tmux (a headless start) can be attached to instead of copied
+            [[ -n "$_orphans" ]] || { _holder="$(session_tmux_holder "$project_dir" "$$" 2>/dev/null)" || _holder=""; }
+        fi
+        _afleet_explain_private_copy "$_orphans" "$_holder"
         local _ans="" _tries=0
         while [ "$_tries" -lt 3 ]; do
             _tries=$((_tries + 1))
@@ -454,17 +498,44 @@ afleet_acquire_session_lock() {
                     echo "  → Session not started." >&2
                     return 1
                     ;;
+                e|E)
+                    if [[ -z "$_orphans" ]]; then
+                        echo "  '$_ans' is not one of the options." >&2
+                    else
+                        # shellcheck disable=SC2086  # a pid list
+                        if session_end_orphans "$project_name" \
+                            "e — at af's lock prompt for $project_name, the user chose to end the session left without a terminal (pid $_orphans)" \
+                            $_orphans && acquire_lock "$project_dir" "$session_id" "" "$$"; then
+                            echo "  → Ended. Starting your session here." >&2
+                            _acquired=1; break
+                        fi
+                        echo "  ✖ The project is still held." >&2
+                        _orphans="$(session_orphans "$project_dir" "$$" 2>/dev/null)" || _orphans=""
+                    fi
+                    _afleet_explain_private_copy "$_orphans" "$_holder"
+                    ;;
+                a|A)
+                    if [[ -z "$_holder" ]]; then
+                        echo "  '$_ans' is not one of the options." >&2
+                        _afleet_explain_private_copy "$_orphans" "$_holder"
+                    else
+                        _afleet_tmux_attach "$_holder"
+                        return 1   # attached elsewhere (or could not): this af starts no session of its own
+                    fi
+                    ;;
                 '?')
-                    _afleet_explain_private_copy
+                    _afleet_explain_private_copy "$_orphans" "$_holder"
                     ;;
                 *)
                     echo "  '$_ans' is not one of the options." >&2
-                    _afleet_explain_private_copy
+                    _afleet_explain_private_copy "$_orphans" "$_holder"
                     ;;
             esac
         done
-        echo "  → No valid choice given. Session not started." >&2
-        return 1
+        if (( ! _acquired )); then
+            echo "  → No valid choice given. Session not started." >&2
+            return 1
+        fi
     fi
 
     # Export session ID for hooks (statusline heartbeat, SessionEnd release)
@@ -1042,6 +1113,13 @@ DONTPANIC
     # (Fedora 42 splits it into util-linux-script).
     if command -v script &>/dev/null; then
         if script --version 2>/dev/null | grep -q util-linux; then
+            # CFG-1150 (MG Q-1150-HUP "End with terminal"): util-linux script survives its terminal's hangup and
+            # never passes it on, so a closed tab left the session running invisibly. A watcher beside script ends
+            # the session when af's terminal goes, as a plain Claude Code would end (afleet-hangup.sh).
+            if [[ -f "$_AFLEET_DIR/afleet-hangup.sh" ]] && bash -n "$_AFLEET_DIR/afleet-hangup.sh" 2>/dev/null; then
+                # shellcheck disable=SC1091
+                ( source "$_AFLEET_DIR/afleet-hangup.sh" && afleet_hangup_watch "$$" ) </dev/null >/dev/null 2>&1 &
+            fi
             # GNU util-linux: -q quiet, -f flush, -e exit-code, -c CMD FILE
             if [[ -n "$INITIAL_PROMPT" ]]; then
                 script -q -f -e -c "$MCLAUDE '${INITIAL_PROMPT//\'/\'\\\'\'}'$_cc_extra" "$__afleet_logfile"
