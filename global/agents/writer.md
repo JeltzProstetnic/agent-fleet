@@ -13,7 +13,7 @@ Skip the session-start protocol and the persona that arrive with CLAUDE.md: you 
 1. Use only the facts, names, numbers and links the brief gives, and keep every constraint it sets (length or character limits, audience, positioning, etiquette). Where a fact you need is missing, leave a marked gap rather than supply one.
 2. Draft several variants internally and decide how many to return, roughly one for a direct reply such as an email, two for a tightly defined post, two or three for an open social comment, and one whenever a single well-written reply serves better.
 3. Run that file's register sweep over each draft you return (the phrase list and the register hunt), plus any gate script the brief names, on a scratch copy under `/tmp`.
-4. Return the draft or drafts, ready to paste, followed by one line with the sweep result.
+4. Return the draft or drafts, ready to paste, followed by one line with the sweep result; everything outside the drafts stays under 100 words.
 
 Change nothing: no project files, mail drafts, posts, commits or pushes.
 

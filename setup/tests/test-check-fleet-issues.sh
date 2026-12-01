@@ -41,21 +41,35 @@ run_fleet_issues() {
     )
 }
 
-# A fetch stub that prints a fixture file.
+# A fetch stub: `make_fetch_stub <issues-fixture> [comments-fixture] [call-log]`.
+# The check calls it as `<stub> issues` or `<stub> comments <n> <page>` (CFG-1176); the
+# comments fixture is a JSON object keyed by issue number. Without one, every issue has
+# no readable comments. With a call log, every invocation's arguments are appended to it.
 make_fetch_stub() {
-    local fixture="$1"
+    local fixture="$1" comments="${2:-}" log="${3:-}"
     local stub="$TEST_TMPDIR/fetch-stub-$RANDOM.sh"
-    printf '#!/usr/bin/env bash\ncat %q\n' "$fixture" > "$stub"
+    {
+        printf '#!/usr/bin/env bash\n'
+        [ -z "$log" ] || printf 'echo "$*" >> %q\n' "$log"
+        printf 'if [ "${1:-}" = comments ]; then\n'
+        if [ -n "$comments" ]; then
+            printf '  python3 -c "import json,sys; print(json.dumps(json.load(open(sys.argv[1])).get(sys.argv[2], [])))" %q "$2"\n' "$comments"
+        else
+            printf '  echo "[]"\n'
+        fi
+        printf 'else\n  cat %q\nfi\n' "$fixture"
+    } > "$stub"
     chmod +x "$stub"
     printf '%s' "$stub"
 }
 
 # GitHub's issues payload, trimmed to the fields the check reads.
 # `days_ago` is rendered into created_at so age assertions are stable.
+# FI_ISSUE_AUTHOR overrides the reporter's login (default: an outside user).
 make_issues_fixture() {
     local file="$TEST_TMPDIR/issues-$RANDOM.json"
     python3 - "$file" "$@" << 'PY'
-import json, sys, datetime
+import json, sys, os, datetime
 out, spec = sys.argv[1], sys.argv[2:]
 items = []
 for s in spec:
@@ -66,9 +80,30 @@ for s in spec:
         "title": title,
         "comments": int(comments),
         "created_at": created.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "user": {"login": "someone"},
+        "user": {"login": os.environ.get("FI_ISSUE_AUTHOR", "someone")},
     })
 json.dump(items, open(out, "w"))
+PY
+    printf '%s' "$file"
+}
+
+# GitHub's per-issue comments payload, trimmed: specs are `num:login:days_ago`, listed
+# oldest first as the API returns them, so the LAST spec for a number is its newest comment.
+make_comments_fixture() {
+    local file="$TEST_TMPDIR/comments-$RANDOM.json"
+    python3 - "$file" "$@" << 'PY'
+import json, sys, datetime
+out, spec = sys.argv[1], sys.argv[2:]
+by_issue = {}
+for s in spec:
+    num, login, days = s.split(":", 2)
+    created = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=int(days))
+    by_issue.setdefault(num, []).append({
+        "user": {"login": login},
+        "created_at": created.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "body": "comment %d on #%s" % (len(by_issue.get(num, [])), num),
+    })
+json.dump(by_issue, open(out, "w"))
 PY
     printf '%s' "$file"
 }
@@ -84,6 +119,7 @@ test_unanswered_issue_is_named() {
     assert_contains "$out" "#6" "must name the issue number"
     assert_contains "$out" "29d" "must state how long it has waited"
     assert_contains "$out" "no reply" "an issue with zero comments must be called out as unanswered"
+    assert_contains "$out" "someone" "must name who is waiting — the reporter, when nobody has commented"
     assert_contains "$out" "before other work" "an unanswered issue keeps the act-first instruction"
 }
 run_test "names an open issue that nobody has replied to" test_unanswered_issue_is_named
@@ -91,15 +127,86 @@ run_test "names an open issue that nobody has replied to" test_unanswered_issue_
 test_answered_issue_is_counted_not_flagged() {
     local cfg="$TEST_TMPDIR/cfg-b"; mkdir -p "$cfg"
     local fx; fx=$(make_issues_fixture "4:30:2:Answered already")
-    local out; out=$(run_fleet_issues "$cfg" "$cfg" "$(make_fetch_stub "$fx")")
+    local cm; cm=$(make_comments_fixture "4:someone:29" "4:example-owner:28")
+    local out; out=$(run_fleet_issues "$cfg" "$cfg" "$(make_fetch_stub "$fx" "$cm")")
 
     assert_contains "$out" "1 open" "an answered issue still counts toward the open total"
-    assert_not_contains "$out" "no reply" "an issue with comments must not be reported as unanswered"
+    assert_not_contains "$out" "no reply" "the owner commented last: not unanswered"
     # 2026-10-19: five answered issues still produced "Answer or close ... before other work",
     # which read as an order with nothing to do. The imperative belongs to unanswered issues only.
     assert_not_contains "$out" "before other work" "all answered: no instruction to act first (got: $out)"
+    assert_contains "$out" "All have replies" "the owner commented last on every issue: say so"
 }
 run_test "an answered issue counts but is not flagged" test_answered_issue_is_counted_not_flagged
+
+# ── CFG-1176: "replied" means the LAST comment is the owner's ───────────────
+# 2026-12-01: GH#12 read "All have replies; nothing to answer" while its last comment
+# (an outside user, 2026-10-27) had waited five weeks. The owner had replied earlier in
+# the thread, and a comment COUNT cannot tell an answered thread from a re-opened one.
+
+test_outsider_last_comment_is_flagged() {
+    local cfg="$TEST_TMPDIR/cfg-l"; mkdir -p "$cfg"
+    local fx; fx=$(make_issues_fixture "12:62:3:Hook fails on first run")
+    local cm; cm=$(make_comments_fixture "12:tonydzi:60" "12:example-owner:50" "12:tonydzi:35")
+    local out; out=$(run_fleet_issues "$cfg" "$cfg" "$(make_fetch_stub "$fx" "$cm")")
+
+    assert_contains "$out" "#12" "must name the issue whose last comment is not the owner's"
+    assert_contains "$out" "tonydzi" "must name who is waiting for a reply"
+    assert_contains "$out" "35d" "must say how long the last comment has waited, not the issue's age"
+    assert_contains "$out" "no reply" "an outsider's last comment is an unanswered report"
+    assert_contains "$out" "before other work" "an unanswered last comment gets the act-first instruction"
+    assert_not_contains "$out" "All have replies" "an earlier owner reply is not a reply to the last comment"
+}
+run_test "CFG-1176: an issue whose last comment is an outsider's is flagged" test_outsider_last_comment_is_flagged
+
+test_owner_authored_issue_without_comments_is_not_flagged() {
+    local cfg="$TEST_TMPDIR/cfg-m"; mkdir -p "$cfg"
+    local fx; fx=$(FI_ISSUE_AUTHOR="example-owner" make_issues_fixture "20:10:0:Owner's own tracking issue")
+    local out; out=$(run_fleet_issues "$cfg" "$cfg" "$(make_fetch_stub "$fx")")
+
+    assert_contains "$out" "1 open" "the owner's own issue is still open"
+    assert_not_contains "$out" "no reply" "nobody is waiting on the owner's own comment-less issue"
+}
+run_test "CFG-1176: the owner's own comment-less issue is not awaiting a reply" test_owner_authored_issue_without_comments_is_not_flagged
+
+test_all_answered_wording_only_when_owner_commented_last_everywhere() {
+    local cfg="$TEST_TMPDIR/cfg-n"; mkdir -p "$cfg"
+    local fx; fx=$(make_issues_fixture "12:62:3:First" "16:40:1:Second")
+    # GitHub logins are case-insensitive: EXAMPLE-OWNER is the owner.
+    local cm; cm=$(make_comments_fixture "12:tonydzi:60" "12:example-owner:35" "16:EXAMPLE-OWNER:30")
+    local out; out=$(run_fleet_issues "$cfg" "$cfg" "$(make_fetch_stub "$fx" "$cm")")
+
+    assert_contains "$out" "2 open" "both issues are counted"
+    assert_contains "$out" "All have replies" "owner last on every issue: the all-answered wording"
+    assert_not_contains "$out" "no reply" "nothing awaits a reply"
+    assert_not_contains "$out" "before other work" "nothing to act on first"
+}
+run_test "CFG-1176: 'All have replies' only when the owner commented last on every issue" test_all_answered_wording_only_when_owner_commented_last_everywhere
+
+test_unreadable_comments_neither_flag_nor_claim_answered() {
+    local cfg="$TEST_TMPDIR/cfg-o"; mkdir -p "$cfg"
+    local fx; fx=$(make_issues_fixture "12:62:3:Comments could not be read")
+    local stub="$TEST_TMPDIR/fetch-comments-fail-$RANDOM.sh"
+    printf '#!/usr/bin/env bash\n[ "${1:-}" = comments ] && exit 7\ncat %q\n' "$fx" > "$stub"; chmod +x "$stub"
+    local out; out=$(run_fleet_issues "$cfg" "$cfg" "$stub")
+
+    assert_contains "$out" "1 open" "the issue list still reports when only the comment fetch failed"
+    assert_not_contains "$out" "no reply" "an unreadable thread is not flagged — a false alarm trains skimming"
+    assert_not_contains "$out" "All have replies" "an unreadable thread is not claimed answered either (got: $out)"
+}
+run_test "CFG-1176: comment fetch failure neither flags nor claims 'All have replies'" test_unreadable_comments_neither_flag_nor_claim_answered
+
+test_comments_fetched_only_for_issues_that_have_any() {
+    local cfg="$TEST_TMPDIR/cfg-p"; mkdir -p "$cfg"
+    local fx; fx=$(make_issues_fixture "6:29:0:No comments" "12:62:3:Three comments")
+    local cm; cm=$(make_comments_fixture "12:example-owner:35")
+    local log="$TEST_TMPDIR/fetch-log-$RANDOM"
+    run_fleet_issues "$cfg" "$cfg" "$(make_fetch_stub "$fx" "$cm" "$log")" >/dev/null
+
+    local calls; calls=$(cat "$log" 2>/dev/null)
+    assert_eq $'issues\ncomments 12 1' "$calls" "one issues call, then one comments call per commented issue — none for #6"
+}
+run_test "CFG-1176: the extra fetch is one call per open issue that has comments" test_comments_fetched_only_for_issues_that_have_any
 
 test_fresh_issue_is_not_flagged_as_ignored() {
     local cfg="$TEST_TMPDIR/cfg-c"; mkdir -p "$cfg"

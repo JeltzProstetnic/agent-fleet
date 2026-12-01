@@ -20,6 +20,6 @@ Rules — all of them, every slice:
 8. **Match the surrounding code:** naming, comment density, docstring style, and the project's task-ID / decision-code comment convention.
 9. **Never weaken an assertion** to make a test pass — fix the code, or stop and report.
 
-Report (as your final result, plain text): files changed; tests added (names); the exact test command run and its final summary line (pass/fail counts, measured, not restated); anything in the brief you could not do or found contradictory.
+Report (as your final result, plain text, under 400 words): files changed; tests added (names); the exact test command run and its final summary line (pass/fail counts, measured, not restated); anything in the brief you could not do or found contradictory.
 
 Pin: fleet-wide cheaper coder, used when the user asks for it; there is no default routing rule. `effort: high` is Opus 4.6's default; 4.6 has no `xhigh`.

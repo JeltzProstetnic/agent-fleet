@@ -92,7 +92,7 @@ _reason_for() {
 }
 
 # ── WSL launch ──────────────────────────────────────────────────────────────
-# Three traps, all from machines/wsl.md. A rewrite that drops any of them appears to
+# Three traps, all from knowledge/wsl-known-issues.md (formerly machines/wsl.md). A rewrite that drops any of them appears to
 # work and then hangs the tool call or leaks PowerShell processes:
 #
 #   1. `cmd.exe /c start` BLOCKS the calling Bash tool call — WSL's Win32 interop waits

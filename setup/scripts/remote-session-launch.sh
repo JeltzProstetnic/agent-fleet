@@ -12,7 +12,7 @@
 # the caller prints the af line for a human instead of guessing which terminal to open.
 
 # headless_name <project> — the tmux session name: fleet-<project>, tmux-safe ([A-Za-z0-9_-]; '.' and ':' are
-# forbidden in tmux session names and a session named with them never starts, wsl.md)
+# forbidden in tmux session names and a session named with them never starts, knowledge/wsl-known-issues.md)
 headless_name() { local n="fleet-$1"; printf '%s\n' "${n//[^A-Za-z0-9_-]/-}"; }
 
 # headless_taken <project> — rc 0 when a tmux session of that name already exists (exact match: -t= never prefixes)

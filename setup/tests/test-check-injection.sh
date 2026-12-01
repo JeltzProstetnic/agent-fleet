@@ -347,8 +347,12 @@ test_pending_files_list_found() {
     output=$(run_hook "$patched")
 
     assert_contains "$output" "PENDING_FILES:" "should inject PENDING_FILES"
-    assert_contains "$output" "pending-alpha.md (reference)" "should list pending-alpha.md with action status"
-    assert_contains "$output" "pending-beta.md (defer)" "should list pending-beta.md with action status"
+    # CFG-1173: reference files are counted, not listed (the session skips them anyway).
+    local pf_field
+    pf_field=$(echo "$output" | grep -oE 'PENDING_FILES:[^|]*' | head -1)
+    assert_not_contains "$pf_field" "pending-alpha.md" "a reference file is not listed by name"
+    assert_contains "$pf_field" "pending-beta.md (defer)" "should list pending-beta.md with action status"
+    assert_contains "$pf_field" "+ 1 reference file(s) not listed" "the reference file is folded into the trailing count"
 }
 run_test "check 23: pending files listed when present" test_pending_files_list_found
 
@@ -683,11 +687,12 @@ test_clean_path_pending_files_unchanged() {
     output=$(run_hook "$patched")
 
     # Clean-path regression guard: PENDING_FILES content byte-identical to the
-    # pre-change behavior (all three files listed with their action tags).
+    # pre-change behavior (defer + act listed with their action tags; the
+    # reference file is only counted since CFG-1173).
     assert_not_contains "$output" "STALE_PENDING:" "no stale files → no STALE_PENDING field" || return 1
     local pf_field
     pf_field=$(echo "$output" | grep -oE 'PENDING_FILES:[^|]*' | head -1 | sed 's/[[:space:]]*$//')
-    assert_eq "PENDING_FILES: pending-alpha.md (reference), pending-beta.md (defer), pending-gamma.md (act)" \
+    assert_eq "PENDING_FILES: pending-beta.md (defer), pending-gamma.md (act) + 1 reference file(s) not listed" \
         "$pf_field" "PENDING_FILES content must be byte-identical on the clean path"
 }
 run_test "check 23b: clean path keeps PENDING_FILES byte-identical, no STALE_PENDING" test_clean_path_pending_files_unchanged
@@ -837,8 +842,15 @@ test_pending_files_comment_form_action() {
     local output
     output=$(run_hook "$patched")
 
-    assert_contains "$output" "pending-comment-ref.md (reference)" \
-        "comment-form Action must classify as reference, not triage" || return 1
+    # CFG-1173: a parsed reference file is counted, not listed; a failed parse
+    # would list it as "(triage)" by name, which is exactly the CFG-482 bug.
+    local pf_field
+    pf_field=$(echo "$output" | grep -oE 'PENDING_FILES:[^|]*' | head -1)
+    echo "    measured: [$pf_field]"
+    assert_not_contains "$pf_field" "pending-comment-ref.md" \
+        "comment-form Action must classify as reference (counted), not triage (listed)" || return 1
+    assert_contains "$pf_field" "+ 1 reference file(s) not listed" \
+        "the comment-form reference file is in the count" || return 1
     assert_contains "$output" "pending-comment-await.md (await-user-decision)" \
         "hyphenated comment-form action must survive intact" || return 1
 }
@@ -965,7 +977,11 @@ run_test "check 23c (CFG-948): status=done on Action: act → WORK_DONE_CONFLICT
 test_work_done_on_reference_file_not_flagged() {
     _cfg948_run "pending-ref.md" "<!-- Action: reference -->" "<!-- Work: stage=ship; status=done; next=; approved=2026-11-11 MG -->"
     assert_not_contains "$OUT" "WORK_DONE_CONFLICT" "status=done on a reference file is not a conflict"
-    assert_contains "$OUT" "pending-ref.md (reference; ship/done)" "the reference entry still shows the work state"
+    # CFG-1173: a reference file is counted, not listed, so its work state is not shown.
+    local pf_field; pf_field=$(echo "$OUT" | grep -oE 'PENDING_FILES:[^|]*' | head -1)
+    pf_field="${pf_field%"${pf_field##*[![:space:]]}"}"
+    echo "    measured: [$pf_field]"
+    assert_eq "PENDING_FILES: 1 reference file(s) not listed" "$pf_field" "the reference file appears only in the count"
 }
 run_test "check 23c (CFG-948): status=done on Action: reference is no conflict" test_work_done_on_reference_file_not_flagged
 
@@ -1005,6 +1021,94 @@ test_work_block_without_rigor_unchanged() {
     assert_eq "PENDING_FILES: pending-plain.md (act; build/open: run E2E in podman)" "$pf_field" "a block without rigor renders byte-identically to CFG-948"
 }
 run_test "check 23c (CFG-953): a Work block without rigor renders byte-identically" test_work_block_without_rigor_unchanged
+
+# ── CFG-1173: reference files are counted, not listed, in PENDING_FILES ──────
+# Sessions skip `reference` files by protocol, yet in cfg they were 97 of 114
+# entries and 7.4k of a ~9.6k-char payload — enough to push it past the spill
+# cap. Every non-reference file is listed exactly as before; the field ends with
+# one count. STALE/UNTRACKED/DANGLING/WORK_* keep covering reference files.
+_cfg1173_setup() {   # sets P (project dir) and PATCHED; installs the real manage-pending.sh
+    local config_repo="$TEST_TMPDIR/config-repo" mock_home="$TEST_TMPDIR/home"
+    P="$TEST_TMPDIR/project"
+    mkdir -p "$mock_home/.claude" "$P/docs"
+    create_mock_config_repo "$config_repo"; _install_manage_pending "$config_repo"
+    touch "$config_repo/CLAUDE.md"; ln -sf "$config_repo/CLAUDE.md" "$mock_home/.claude/CLAUDE.md"
+    printf '# Backlog\n- [ ] [P1] `CFG-802` **Gamma**: open\n' > "$P/backlog.md"
+    PATCHED=$(create_patched_script "$config_repo" "$mock_home" "$P")
+}
+_cfg1173_field() {   # <output> <FIELD> → that field, trailing whitespace stripped
+    local f; f=$(echo "$1" | grep -oE "$2:[^|]*" | head -1)
+    printf '%s' "${f%"${f##*[![:space:]]}"}"
+}
+
+test_reference_files_counted_not_listed() {
+    _cfg1173_setup
+    printf 'Action: reference\nx' > "$P/docs/pending-alpha.md"
+    printf 'Action: defer\nx' > "$P/docs/pending-beta.md"
+    printf 'Action: act\nTracked-by: CFG-802\n\nopen' > "$P/docs/pending-gamma.md"
+    echo "no header" > "$P/docs/pending-noaction.md"
+    printf '<!-- Action: reference -->\nx' > "$P/docs/pending-zeta.md"
+    local out pf; out=$(run_hook "$PATCHED"); pf=$(_cfg1173_field "$out" PENDING_FILES)
+    echo "    measured: [$pf]"
+    assert_eq "PENDING_FILES: pending-beta.md (defer), pending-gamma.md (act), pending-noaction.md (triage) + 2 reference file(s) not listed" \
+        "$pf" "non-reference files listed as before, reference files folded into one trailing count"
+    assert_contains "$(_cfg1173_field "$out" ACT_PENDING)" "pending-gamma.md" "ACT_PENDING is unchanged"
+}
+run_test "check 23d (CFG-1173): reference files are counted, every other file listed" test_reference_files_counted_not_listed
+
+test_all_reference_files_is_count_only() {
+    _cfg1173_setup
+    local i; for i in a b c; do printf '<!-- Action: reference -->\nx' > "$P/docs/pending-$i.md"; done
+    local pf; pf=$(_cfg1173_field "$(run_hook "$PATCHED")" PENDING_FILES)
+    echo "    measured: [$pf]"
+    assert_eq "PENDING_FILES: 3 reference file(s) not listed" "$pf" "an all-reference project shows only the count"
+}
+run_test "check 23d (CFG-1173): all files reference → the field is just the count" test_all_reference_files_is_count_only
+
+test_no_reference_files_no_count_trailer() {
+    _cfg1173_setup
+    printf 'Action: defer\nx' > "$P/docs/pending-beta.md"
+    local pf; pf=$(_cfg1173_field "$(run_hook "$PATCHED")" PENDING_FILES)
+    echo "    measured: [$pf]"
+    assert_eq "PENDING_FILES: pending-beta.md (defer)" "$pf" "no reference files → no count trailer"
+    rm "$P/docs/pending-beta.md"
+    pf=$(_cfg1173_field "$(run_hook "$PATCHED")" PENDING_FILES)
+    echo "    measured: [$pf]"
+    assert_eq "PENDING_FILES: none" "$pf" "no pending files → unchanged 'none'"
+}
+run_test "check 23d (CFG-1173): no reference files → no trailer; no files → none" test_no_reference_files_no_count_trailer
+
+# The lib routes a file named STALE: by manage-pending.sh BEFORE classifying it,
+# so a reference file in the stale set is still reported — this pins that order
+# with a stub stale-check (the real one only reconciles act/present today).
+test_stale_reference_file_still_in_stale_pending() {
+    _cfg1173_setup
+    printf '#!/usr/bin/env bash\necho "STALE: pending-ref.md (all PRNs closed: CFG-800)"\n' \
+        > "$TEST_TMPDIR/config-repo/setup/scripts/manage-pending.sh"
+    printf '<!-- Action: reference -->\n<!-- Tracked-by: CFG-800 -->\nx' > "$P/docs/pending-ref.md"
+    printf '<!-- Action: reference -->\nx' > "$P/docs/pending-other.md"
+    local out st pf; out=$(run_hook "$PATCHED")
+    st=$(_cfg1173_field "$out" STALE_PENDING); pf=$(_cfg1173_field "$out" PENDING_FILES)
+    echo "    measured: [$st] / [$pf]"
+    assert_contains "$st" "pending-ref.md (reference)" "a stale reference file is still named in STALE_PENDING"
+    assert_eq "PENDING_FILES: 1 reference file(s) not listed" "$pf" "the stale file is routed away, not counted"
+}
+run_test "check 23d (CFG-1173): a stale reference file is still named in STALE_PENDING" test_stale_reference_file_still_in_stale_pending
+
+test_reference_file_keeps_dangling_and_work_warnings() {
+    _cfg1173_setup
+    printf '<!-- Action: reference -->\n<!-- Work: stage=build; status=wip; next=x; approved=none -->\n\nSuperseded by pending-gone.md.\n' \
+        > "$P/docs/pending-ref.md"
+    local out dg wm pf; out=$(run_hook "$PATCHED")
+    dg=$(_cfg1173_field "$out" DANGLING_PENDING); wm=$(_cfg1173_field "$out" WORK_MALFORMED); pf=$(_cfg1173_field "$out" PENDING_FILES)
+    echo "    measured: [$dg] / [$wm] / [$pf]"
+    # The payload is JSON, so the arrow arrives as → — match the two names, not the glyph.
+    assert_contains "$dg" "pending-ref.md" "DANGLING_PENDING still names the reference file"
+    assert_contains "$dg" "pending-gone.md" "DANGLING_PENDING still names its missing successor"
+    assert_contains "$wm" "pending-ref.md" "WORK_MALFORMED still covers a reference file"
+    assert_eq "PENDING_FILES: 1 reference file(s) not listed" "$pf" "the file itself appears only in the count"
+}
+run_test "check 23d (CFG-1173): DANGLING_PENDING and WORK_MALFORMED still cover reference files" test_reference_file_keeps_dangling_and_work_warnings
 
 test_handoff_resume_line_injected() {
     local config_repo="$TEST_TMPDIR/config-repo" mock_home="$TEST_TMPDIR/home" project_dir="$TEST_TMPDIR/project"

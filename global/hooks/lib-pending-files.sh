@@ -21,6 +21,13 @@
 # byte-identical ACT_PENDING/PENDING_FILES output — unless they carry a Work: block,
 # which is appended as "; stage/status: next" (CFG-948), or "; stage/status [regulated]: next"
 # when the block carries the optional rigor=regulated field (CFG-953).
+#
+# CFG-1173: `reference` files are NOT listed in PENDING_FILES — sessions skip them by
+# protocol, and in cfg they were the large majority of entries (7.4k of a ~9.6k-char
+# payload, enough to push it past the spill cap). The field lists every other file as before and ends
+# with "+ N reference file(s) not listed"; when every file is reference it is just
+# "N reference file(s) not listed". Every WARNINGS field (STALE/UNTRACKED/DANGLING/
+# WORK_*) still covers reference files — only the listing changed.
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib-pending-due.sh" 2>/dev/null || true
 source "$(dirname "${BASH_SOURCE[0]}")/lib-pending-work.sh" 2>/dev/null || true
@@ -50,7 +57,7 @@ _pending_work_fields() {   # <file> <basename> <action>
 
 pending_files_scan() {
     _stale_set=""; _pending_list=""; _act_files=""; _stale_files=""; _untracked_files=""
-    _work_malformed=""; _work_done_conflict=""
+    _work_malformed=""; _work_done_conflict=""; _reference_count=0
     [ -d "$PROJECT_DIR/docs" ] || return 0
     local _manage_pending="${CONFIG_REPO:-}/setup/scripts/manage-pending.sh"
     if [ -f "$_manage_pending" ]; then
@@ -78,7 +85,13 @@ pending_files_scan() {
             if [ -n "$_pf_due" ] && [[ "$_pf_due" > "$(date +%F)" ]]; then _pf_sched=1; _pf_label="scheduled $_pf_due"; fi
         fi
         _pending_work_fields "$_pf" "$_pf_base" "$_action"
-        _pending_list="${_pending_list:+$_pending_list, }$_pf_base ($_pf_label${_pf_work:+; $_pf_work})"
+        # CFG-1173: reference files are counted, not listed (after the Work: parse,
+        # so WORK_MALFORMED still fires for them).
+        if [ "$_action" = "reference" ]; then
+            _reference_count=$((_reference_count + 1))
+        else
+            _pending_list="${_pending_list:+$_pending_list, }$_pf_base ($_pf_label${_pf_work:+; $_pf_work})"
+        fi
         if [ "$_action" = "act" ] && [ -z "$_pf_sched" ]; then
             _act_files="${_act_files:+$_act_files, }$_pf_base${_pf_work:+ ($_pf_work)}"
         fi
@@ -112,8 +125,13 @@ pending_files_report() {
     if [ -n "$_dangling" ]; then
         WARNINGS="${WARNINGS:+$WARNINGS | }DANGLING_PENDING: supersession pointer to a file that does not exist (possible data loss — check git log for it): $_dangling"
     fi
+    # CFG-1173: reference files appear only as one trailing count.
+    local _pf_ref=""
+    [ "${_reference_count:-0}" -gt 0 ] && _pf_ref="$_reference_count reference file(s) not listed"
     if [ -n "$_pending_list" ]; then
-        IDENTITY_MSG="${IDENTITY_MSG:+$IDENTITY_MSG | }PENDING_FILES: $_pending_list"
+        IDENTITY_MSG="${IDENTITY_MSG:+$IDENTITY_MSG | }PENDING_FILES: $_pending_list${_pf_ref:+ + $_pf_ref}"
+    elif [ -n "$_pf_ref" ]; then
+        IDENTITY_MSG="${IDENTITY_MSG:+$IDENTITY_MSG | }PENDING_FILES: $_pf_ref"
     else
         IDENTITY_MSG="${IDENTITY_MSG:+$IDENTITY_MSG | }PENDING_FILES: none"
     fi
