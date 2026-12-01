@@ -17,6 +17,8 @@ readonly LIB_SH_LOADED="true"
 # Source portable wrappers (_sed_i, _readlink_f, _to_native_path, etc.)
 _LIB_SH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${_LIB_SH_DIR}/../global/hooks/lib-portable.sh" 2>/dev/null || true
+# Windows user PATH helpers for the native-Windows port (CFG-1169); ensure_windows_user_path copes when absent
+source "${_LIB_SH_DIR}/lib-winpath.sh" 2>/dev/null || true
 
 # ============================================================================
 # GLOBALS
@@ -692,7 +694,17 @@ detect_shell_rc_name() {
 # there. Appends a marked block to <shellrc> once; skips when the directory is already on this
 # shell's PATH or the marker is present. Honours DRY_RUN. Git for Windows login shells source
 # ~/.bashrc (its /etc/profile.d/bash_profile.sh creates a ~/.bash_profile that loads it).
+# On native Windows it then also lists the folder on the Windows user PATH (CFG-1169): PowerShell
+# and cmd never read a shell rc, and afx.cmd lives in that folder. Off native Windows nothing else runs.
 ensure_local_bin_path() {
+    local shellrc="$1"
+    _ensure_local_bin_in_shellrc "$shellrc"
+    if declare -F _is_native_windows >/dev/null && _is_native_windows; then
+        ensure_windows_user_path
+    fi
+}
+
+_ensure_local_bin_in_shellrc() {
     local shellrc="$1" marker="# agent-fleet: local bin path"
     if echo "$PATH" | tr ':' '\n' | grep -qxF "$HOME/.local/bin"; then
         return 0
@@ -706,6 +718,38 @@ ensure_local_bin_path() {
         log_success "Added ~/.local/bin to PATH in $(basename "${shellrc}")"
     else
         echo -e "${COLOR_YELLOW}[DRY RUN]${COLOR_RESET} Would add ~/.local/bin to PATH in $(basename "${shellrc}")"
+    fi
+}
+
+# Native Windows only (CFG-1169; MG Q-AFX-WINPATH (a), 2026-12-01). Lists %USERPROFILE%\.local\bin on the
+# Windows USER PATH — HKCU\Environment\Path, no admin needed — once, and says so in one line; nothing when the
+# folder is already there in any spelling (case, trailing backslash, literal or %USERPROFILE% form). The value
+# is read raw and written back as REG_EXPAND_SZ with the entry appended (setup/lib-winpath.sh), so existing
+# %VARS% survive; setx (1024-char truncation) is never used. Honours DRY_RUN. Never fails the installer: when
+# PowerShell does not answer or does not confirm, one warning names the manual step.
+ensure_windows_user_path() {
+    # shown: the log functions print with echo -e, which would read the \b of \bin as a backspace
+    local entry='%USERPROFILE%\.local\bin' shown='%USERPROFILE%\\.local\\bin' raw
+    local manual="add ${shown} to it yourself so that PowerShell and cmd find afx"
+    if ! declare -F _winpath_read >/dev/null; then
+        log_warn "setup/lib-winpath.sh not found — the Windows user PATH was left alone; ${manual}"
+        return 0
+    fi
+    if ! raw=$(_winpath_read); then
+        log_warn "Could not read the Windows user PATH (powershell.exe did not answer) — ${manual}"
+        return 0
+    fi
+    if _winpath_contains "$raw" "$entry"; then
+        return 0
+    fi
+    if [[ "${DRY_RUN}" != "false" ]]; then
+        echo -e "${COLOR_YELLOW}[DRY RUN]${COLOR_RESET} Would add ${shown} to the Windows user PATH"
+        return 0
+    fi
+    if _winpath_write "$(_winpath_append "$raw" "$entry")"; then
+        log_success "Added ${shown} to your Windows user PATH — open a new PowerShell or cmd window to use afx"
+    else
+        log_warn "Could not add ${shown} to the Windows user PATH (powershell.exe did not confirm the write) — ${manual}"
     fi
 }
 

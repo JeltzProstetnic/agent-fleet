@@ -14,6 +14,8 @@ _fixture() {
     mkdir -p "$r/setup/scripts" "$r/dms/scripts" "$r/secrets" "$r/global/hooks"
     cp "$REPO_ROOT/global/hooks/lib-detect-repo.sh" "$REPO_ROOT/global/hooks/lib-portable.sh" "$r/global/hooks/"
     cp "$SCRIPT" "$r/setup/scripts/afx.sh"
+    # the Windows user PATH helpers afx reads for its afx.cmd note (CFG-1169); afx must cope when they are absent
+    [ -f "$REPO_ROOT/setup/lib-winpath.sh" ] && cp "$REPO_ROOT/setup/lib-winpath.sh" "$r/setup/lib-winpath.sh"
     printf '#!/usr/bin/env bash\n# repo root sync\necho "SYNC $*"\n' > "$r/sync.sh"
     printf '#!/usr/bin/env bash\n# Say hello with the args\nfor a in "$@"; do echo "ARG[$a]"; done\n' > "$r/setup/scripts/hello.sh"
     printf '#!/usr/bin/env bash\nexit 7\n' > "$r/setup/scripts/rc7.sh"
@@ -214,13 +216,28 @@ test_install_never_clobbers_foreign_afx() {
 }
 run_test "afx --install refuses (exit 3) to replace an unrelated afx" test_install_never_clobbers_foreign_afx
 
+# _win_stubs <dir> <registry-answer-file> — the native-Windows tools afx --install meets, faked: cygpath (-w: /p →
+# C:\p with backslashes, -m: C:/p) and a powershell.exe that records its calls in <dir>/ps-calls.log and answers a
+# registry read with the content of <registry-answer-file> (empty file = PowerShell says nothing). The real
+# powershell.exe of a WSL host is never reached: the stub dir goes first on PATH.
+_win_stubs() {
+    local d="$1"; mkdir -p "$d"
+    printf '#!/usr/bin/env bash\n[ "$1" = -w ] || [ "$1" = -m ] && { o=$1; shift; }; p="C:$1"; [ "$o" = -w ] && p="${p//\\//\\\\}"; echo "$p"\n' > "$d/cygpath"
+    printf '#!/usr/bin/env bash\necho "powershell.exe $*" >> "%s/ps-calls.log"\ncase "$*" in *GetValue*) cat "%s" ;; esac\nexit 0\n' "$d" "$2" > "$d/powershell.exe"
+    chmod +x "$d/cygpath" "$d/powershell.exe"
+}
+# _reg_path <raw> <file> — a registry answer the way a real PowerShell gives it (base64 of the UTF-8 value)
+_reg_path() { printf 'B64:%s\n' "$(printf '%s' "$1" | base64 | tr -d '\n')" > "$2"; }
+# _install_win <repo> <bin> — afx --install as on Git Bash, with the stubs of $TEST_TMPDIR/stub first on PATH
+_install_win() {
+    PATH="$TEST_TMPDIR/stub:$PATH" PLATFORM=windows USERPROFILE='C:\Users\Test' _SYMLINK_MODE=copy AFX_WIN_BASH=/fake/git/bin/bash.exe CONFIG_REPO="$1" \
+        bash "$1/setup/scripts/afx.sh" --install "$2" 2>&1
+}
+
 test_install_windows_writes_cmd_shim() {
-    local r bin="$TEST_TMPDIR/bin5" stub="$TEST_TMPDIR/stub" shim; r=$(_fixture); mkdir -p "$stub"
-    # cygpath -w stub: /p → C:\p with backslashes
-    printf '#!/usr/bin/env bash\n[ "$1" = -w ] || [ "$1" = -m ] && { o=$1; shift; }; p="C:$1"; [ "$o" = -w ] && p="${p//\\//\\\\}"; echo "$p"\n' > "$stub/cygpath"
-    chmod +x "$stub/cygpath"
-    PATH="$stub:$PATH" PLATFORM=windows _SYMLINK_MODE=copy AFX_WIN_BASH=/fake/git/bin/bash.exe CONFIG_REPO="$r" \
-        bash "$r/setup/scripts/afx.sh" --install "$bin" >/dev/null 2>&1
+    local r bin="$TEST_TMPDIR/bin5" stub="$TEST_TMPDIR/stub" shim; r=$(_fixture)
+    : > "$TEST_TMPDIR/reg.txt"; _win_stubs "$stub" "$TEST_TMPDIR/reg.txt"
+    _install_win "$r" "$bin" >/dev/null
     assert_file_exists "$bin/afx.cmd"
     shim=$(tr -d '\r' < "$bin/afx.cmd")
     assert_contains "$shim" '"C:\fake\git\bin\bash.exe"' "the shim calls the Git Bash that installed it, never the WSL bash alias"
@@ -229,17 +246,54 @@ test_install_windows_writes_cmd_shim() {
     assert_contains "$(cat "$bin/afx.cmd")" $'\r' "a .cmd file has CRLF line ends"
 }
 test_install_never_clobbers_foreign_cmd() {
-    local r bin="$TEST_TMPDIR/bin6" stub="$TEST_TMPDIR/stub" rc out; r=$(_fixture); mkdir -p "$stub" "$bin"
-    printf '#!/usr/bin/env bash\n[ "$1" = -w ] || [ "$1" = -m ] && shift; echo "C:$1"\n' > "$stub/cygpath"; chmod +x "$stub/cygpath"
+    local r bin="$TEST_TMPDIR/bin6" stub="$TEST_TMPDIR/stub" rc out; r=$(_fixture); mkdir -p "$bin"
+    : > "$TEST_TMPDIR/reg.txt"; _win_stubs "$stub" "$TEST_TMPDIR/reg.txt"
     printf '@echo off\r\necho someone else\r\n' > "$bin/afx.cmd"
-    out=$(PATH="$stub:$PATH" PLATFORM=windows _SYMLINK_MODE=copy AFX_WIN_BASH=/x/bash.exe CONFIG_REPO="$r" \
-        bash "$r/setup/scripts/afx.sh" --install "$bin" 2>&1); rc=$?
+    out=$(_install_win "$r" "$bin"); rc=$?
     assert_eq "3" "$rc" "a foreign afx.cmd is a conflict"
     assert_file_contains "$bin/afx.cmd" "someone else" "and stays untouched"
 }
 run_test "native Windows: --install refuses (exit 3) to replace an unrelated afx.cmd" test_install_never_clobbers_foreign_cmd
 
 run_test "native Windows: --install also writes afx.cmd calling the installing Git Bash (PowerShell/cmd)" test_install_windows_writes_cmd_shim
+
+# The afx.cmd line states whether <bin> is on the Windows USER PATH (HKCU\Environment, read through
+# setup/lib-winpath.sh — CFG-1169), instead of telling the user it "must be" there when the installer just put it there.
+test_install_windows_note_when_on_user_path() {
+    local r bin="$TEST_TMPDIR/bin7" out; r=$(_fixture)
+    # the user PATH lists the folder in a different spelling: trailing backslash, upper-cased drive and name
+    _reg_path "C:\Windows;C:${bin//\//\\}\\;%SystemRoot%" "$TEST_TMPDIR/reg.txt"
+    _win_stubs "$TEST_TMPDIR/stub" "$TEST_TMPDIR/reg.txt"
+    out=$(_install_win "$r" "$bin"); assert_eq "0" "$?" "install succeeds"
+    assert_contains "$out" "afx.cmd → $bin/afx.cmd (PowerShell/cmd; $bin is on the Windows user PATH)" "the note states the fact"
+    assert_not_contains "$out" "must be on the Windows PATH" "no stale advice when the folder is listed"
+    assert_contains "$(cat "$TEST_TMPDIR/stub/ps-calls.log")" "DoNotExpandEnvironmentNames" "read raw, through the shared helper"
+    assert_not_contains "$(cat "$TEST_TMPDIR/stub/ps-calls.log")" "SetValue" "afx --install only reads; the installer writes"
+}
+run_test "native Windows: the afx.cmd note says the folder IS on the Windows user PATH (any spelling) — nothing to do" test_install_windows_note_when_on_user_path
+
+test_install_windows_note_when_not_on_user_path() {
+    local r bin="$TEST_TMPDIR/bin8" out; r=$(_fixture)
+    _reg_path 'C:\Windows;%SystemRoot%' "$TEST_TMPDIR/reg.txt"
+    _win_stubs "$TEST_TMPDIR/stub" "$TEST_TMPDIR/reg.txt"
+    out=$(_install_win "$r" "$bin")
+    assert_contains "$out" "$bin is not on the Windows user PATH yet" "the note says what is missing"
+    assert_contains "$out" "installer adds" "and who normally adds it"
+    assert_not_contains "$out" "must be on the Windows PATH" "the old wording is gone"
+    assert_not_contains "$(cat "$TEST_TMPDIR/stub/ps-calls.log")" "SetValue" "afx --install never writes the registry"
+}
+run_test "native Windows: the afx.cmd note says the folder is NOT on the Windows user PATH yet and names the installer" test_install_windows_note_when_not_on_user_path
+
+test_install_windows_note_when_unknown() {
+    local r bin="$TEST_TMPDIR/bin9" out; r=$(_fixture)
+    : > "$TEST_TMPDIR/reg.txt"; _win_stubs "$TEST_TMPDIR/stub" "$TEST_TMPDIR/reg.txt"
+    out=$(_install_win "$r" "$bin")
+    assert_contains "$out" "(PowerShell/cmd; $bin must be on the Windows PATH)" "PowerShell silent → the requirement is stated, nothing claimed"
+    rm -f "$r/setup/lib-winpath.sh"
+    out=$(_install_win "$r" "$bin")
+    assert_contains "$out" "(PowerShell/cmd; $bin must be on the Windows PATH)" "no helper lib (a copied afx) → the same neutral note"
+}
+run_test "native Windows: with no answer or no helper the afx.cmd note falls back to the plain requirement" test_install_windows_note_when_unknown
 
 # ── hook messages: routine instructions name verbs; recovery messages keep a path that works without afx ──
 H="$REPO_ROOT/global/hooks"

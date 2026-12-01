@@ -198,16 +198,39 @@ _win_case "_to_native_path yields a path native Windows Python can open (GH#3)" 
 # ── 4. ~/.local/bin on PATH for new shells (GH#3 issue 3) ───────────────────────────────────
 test_local_bin_path_real() {
     _stage_repo
+    # CFG-1169: on Git Bash ensure_local_bin_path ALSO edits the Windows USER PATH, through powershell.exe. That
+    # must never be the real one from a test — the sandbox HOME does not sandbox the registry. So the helper lib
+    # is staged OUTSIDE repo/ (no other case can pick it up and reach a real PowerShell) and a stateful stub
+    # powershell.exe goes first on PATH inside Git Bash: a write becomes what the next read returns. What is real
+    # here: OSTYPE=msys/cygwin → _is_native_windows, _timeout, the MSYS env prefix, the one-line scripts as sent.
+    mkdir -p "$WT/winstub" "$WT/winlib"
+    cp "$REPO_ROOT/setup/lib-winpath.sh" "$WT/winlib/"
+    cat > "$WT/winstub/powershell.exe" <<'EOF'
+#!/usr/bin/env bash
+d="$HOME/winstub"
+echo "powershell.exe $*" >> "$d/calls.log"
+case "$*" in
+    *GetValue*) if [ -f "$d/state.b64" ]; then echo "B64:$(cat "$d/state.b64")"; else echo NONE; fi ;;
+    *SetValue*) echo "$*" >> "$d/writes.log"; sed -n "s|.*FromBase64String('\([A-Za-z0-9+/=]*\)').*|\1|p" <<< "$*" > "$d/state.b64"; echo WRITTEN ;;
+esac
+exit 0
+EOF
+    chmod +x "$WT/winstub/powershell.exe"
     cat > "$WT/t4.sh" <<'EOF'
 #!/usr/bin/env bash
 export NO_COLOR=true
+PATH="$HOME/winstub:$PATH"
 source "$HOME/repo/setup/lib.sh"
+source "$HOME/winlib/lib-winpath.sh"
+echo "stub_is_powershell=$(command -v powershell.exe)"
 rc="$HOME/.bashrc"; : > "$rc"
 echo "before_in_path=$(case ":$PATH:" in *":$HOME/.local/bin:"*) echo y ;; *) echo n ;; esac)"
 ensure_local_bin_path "$rc"
 echo "rc_marker_lines=$(grep -c 'local bin path' "$rc")"
 ensure_local_bin_path "$rc"
 echo "rc_marker_lines_after_2nd=$(grep -c 'local bin path' "$rc")"
+echo "stub_calls=$(grep -c . "$HOME/winstub/calls.log" 2>/dev/null || echo 0)"
+echo "stub_writes=$(grep -c SetValue "$HOME/winstub/writes.log" 2>/dev/null || echo 0)"
 mkdir -p "$HOME/.local/bin"; printf '#!/bin/sh\necho afleet-stub\n' > "$HOME/.local/bin/afleet"; chmod +x "$HOME/.local/bin/afleet"
 echo "this_shell_finds=$(command -v afleet 2>/dev/null || echo none)"
 echo "login_shell_finds=$(bash -l -c 'command -v afleet' 2>/dev/null | tail -1)"
@@ -216,15 +239,24 @@ EOF
     local out
     out=$(_gb t4.sh)
     echo "$out" | sed 's/^/    | /'
+    assert_contains "$out" "/winstub/powershell.exe" "the stub, not the real powershell.exe, is what Git Bash resolves" || return 1
     assert_contains "$out" "before_in_path=n" "Git Bash does not have ~/.local/bin on PATH by itself (the GH#3 condition)" || return 1
     assert_contains "$out" "rc_marker_lines=1" "block written once" || return 1
     assert_contains "$out" "rc_marker_lines_after_2nd=1" "idempotent" || return 1
     assert_contains "$out" "this_shell_finds=none" "" || return 1
     local found; found=$(echo "$out" | sed -n 's/^login_shell_finds=//p')
     [[ "$found" == */.local/bin/afleet ]] || { echo "    a new login shell does not find afleet (got '$found')"; return 1; }
-    assert_contains "$out" "login_shell_runs=afleet-stub" "a new login shell runs afleet"
+    assert_contains "$out" "login_shell_runs=afleet-stub" "a new login shell runs afleet" || return 1
+    # CFG-1169, the Windows user PATH half on the metal (against the stub): read, write, read — one write, one line
+    assert_contains "$out" "stub_calls=3" "first call reads and writes, second call only reads" || return 1
+    assert_contains "$out" "stub_writes=1" "the second call found the entry and wrote nothing" || return 1
+    assert_eq "1" "$(grep -c 'Windows user PATH' <<< "$out")" "exactly one line about the Windows user PATH" || return 1
+    assert_contains "$out" 'Added %USERPROFILE%\.local\bin to your Windows user PATH' "the line names the entry" || return 1
+    local written; written=$(sed -n "s|.*FromBase64String('\([A-Za-z0-9+/=]*\)').*|\1|p" "$WT/winstub/writes.log" | tr -d '\r' | base64 -d)
+    assert_eq '%USERPROFILE%\.local\bin' "$written" "no user Path existed → created with the entry alone" || return 1
+    assert_contains "$(tr -d '\r' < "$WT/winstub/writes.log")" "RegistryValueKind]::ExpandString" "written as REG_EXPAND_SZ"
 }
-_win_case "ensure_local_bin_path: a new Git Bash login shell finds afleet (GH#3)" test_local_bin_path_real
+_win_case "ensure_local_bin_path: a new Git Bash login shell finds afleet (GH#3) and the Windows user PATH gets the folder (CFG-1169, stubbed PowerShell)" test_local_bin_path_real
 
 # ── 5. launcher path + install-base post-creation check (GH#2 step 6) ──────────────────────
 test_launcher_and_install_base_real() {

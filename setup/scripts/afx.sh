@@ -8,7 +8,9 @@
 #   afx --list             every verb with its one-line description
 #   afx --which <verb>     the script a verb resolves to
 #   afx --install <dir>    put `afx` into <dir> (link, or a marked copy where links are unavailable) and, on
-#                          native Windows, an afx.cmd shim for PowerShell/cmd; 3 when <dir>/afx is not ours
+#                          native Windows, an afx.cmd shim for PowerShell/cmd, saying whether <dir> is on the
+#                          Windows user PATH (the installer puts ~/.local/bin there, CFG-1169); 3 when <dir>/afx
+#                          is not ours
 #
 # A verb is the file name without .sh/.py of a script in setup/scripts/ or dms/scripts/, searched in that order
 # (.sh before .py), plus exactly three names outside them: `sync` (the repo-root sync.sh) and `vault` /
@@ -224,8 +226,26 @@ _afx_install() {
         wb="$(_afx_win_bash)"; target="$(cygpath -w "$AFX_SELF")"
         printf '@echo off\r\nREM afx -- PowerShell/cmd shim for the fleet dispatcher (written by afx --install; CFG-1093).\r\nREM Calls the Git Bash that installed it: a bare "bash" in PowerShell is the WSL launcher.\r\n"%s" "%s" %%*\r\nexit /b %%ERRORLEVEL%%\r\n' \
             "$wb" "$target" > "$cmd" || _afx_die 1 "could not write $cmd"
-        echo "Deployed: afx.cmd → $cmd (PowerShell/cmd; $bin must be on the Windows PATH)"
+        echo "Deployed: afx.cmd → $cmd (PowerShell/cmd; $(_afx_winpath_note "$bin"))"
     fi
+}
+
+# One clause for the afx.cmd line: whether <bin> is on the Windows USER PATH (HKCU\Environment), read — never
+# written — through setup/lib-winpath.sh when it sits beside this file (a clone, or a link into one; a copied afx
+# has no lib and gets the plain requirement). The installer (configure-claude.sh, CFG-1169) is what adds
+# ~/.local/bin there. No backslash paths in the text: sync.sh relays this line through an echo -e log_info.
+_afx_winpath_note() {
+    local bin="$1" lib="$AFX_SELF_DIR/../lib-winpath.sh" rc=2
+    if [ -f "$lib" ]; then
+        # shellcheck source=../lib-winpath.sh
+        source "$lib"
+        rc=0; _winpath_user_has "$(cygpath -w "$bin")" || rc=$?
+    fi
+    case "$rc" in
+        0) echo "$bin is on the Windows user PATH" ;;
+        1) echo "$bin is not on the Windows user PATH yet — the fleet installer adds ~/.local/bin to it (setup/configure-claude.sh); any other directory you add yourself" ;;
+        *) echo "$bin must be on the Windows PATH" ;;
+    esac
 }
 
 # ---- main -----------------------------------------------------------------------------------------
