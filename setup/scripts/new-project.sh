@@ -93,6 +93,24 @@ decide_mcp() {
     && echo "  mcp: enabled $(jq -r 'join(", ")' <<< "$en")" || fail "could not write $s"
 }
 
+# ── 2b. Tool deny in .claude/settings.json from conf (CFG-1177, Q-ART-REST) ──
+DENY_CONF="${NP_DENY_TOOLS_CONF:-$REPO/setup/config/project-deny-tools.conf}"
+deny_tools() {
+  local s="$PROJ/.claude/settings.json" tools=()
+  if [[ ! -f "$DENY_CONF" ]]; then echo "  tool deny: no conf — skipped"; return; fi
+  while IFS= read -r _dl; do tools+=("$_dl"); done < <(grep -vE '^[[:space:]]*(#|$)' "$DENY_CONF" | sed 's/[[:space:]]*//')
+  if [[ ${#tools[@]} -eq 0 ]]; then echo "  tool deny: conf empty — skipped"; return; fi
+  mkdir -p "$PROJ/.claude"
+  [[ -f "$s" ]] || echo '{}' > "$s"
+  if ! jq -e . "$s" >/dev/null 2>&1; then fail "$s is not valid JSON — left untouched"; return; fi
+  local arr; arr="$(printf '%s\n' "${tools[@]}" | jq -R . | jq -sc .)"
+  local cur; cur="$(jq -c '.permissions.deny // []' "$s")"
+  local merged; merged="$(jq -sc '.[0] + .[1] | unique' <<< "$cur"$'\n'"$arr")"
+  if [[ "$cur" == "$merged" ]]; then echo "  tool deny: already present"; return; fi
+  json_update "$s" --argjson d "$merged" '.permissions.deny = $d' \
+    && echo "  tool deny: written to settings.json" || fail "could not write tool deny to $s"
+}
+
 # ── 3. .gitignore — create, or append the missing lines; never remove anything ──
 # The lines come from setup/config/project-gitignore.conf (CFG-1094): one source for a new
 # project here and for the conformance top-up of every existing one. Built-in fallback, named.
@@ -181,6 +199,7 @@ fi
 echo "new-project: $NAME ($PROJ, type: $TYPE)"
 trust_project
 decide_mcp
+deny_tools
 scaffold_gitignore
 seed_knowledge
 ide_autostart

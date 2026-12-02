@@ -195,6 +195,71 @@ assert_has "the step is reported" "ide autostart" "$OUT"
 assert "still READY" "0" "$EXIT"
 unset AFLEET_AUTOSTART_STATE
 
+# 18. Tool deny from conf file in .claude/settings.json (CFG-1177, Q-ART-REST)
+export NP_DENY_TOOLS_CONF="$T/deny-tools.conf"
+printf '# deny these tools\nArtifact\n' > "$NP_DENY_TOOLS_CONF"
+P7="$HOME/artdeny"; mkdir -p "$P7"; printf '# artdeny\n' > "$P7/CLAUDE.md"
+printf '| artdeny | P3 | — | `~/artdeny` | x | wsl | business | new | n |\n' >> "$NP_REGISTRY"
+printf '{}\n' > "$NP_CLAUDE_JSON"
+run --name artdeny --path "$P7" --type business
+assert "tool deny project exit 0" "0" "$EXIT"
+SJ="$P7/.claude/settings.json"
+assert "settings.json created" "yes" "$([[ -f "$SJ" ]] && echo yes || echo no)"
+assert "Artifact in deny list" '"Artifact"' "$(jq -c '.permissions.deny[]' "$SJ" 2>/dev/null | head -1)"
+assert "deny list has exactly one entry" "1" "$(jq '.permissions.deny | length' "$SJ" 2>/dev/null)"
+
+# 19. Existing settings.json keys preserved when tool deny is added
+P8="$HOME/artkeep"; mkdir -p "$P8/.claude"; printf '# artkeep\n' > "$P8/CLAUDE.md"
+printf '{"env":{"FOO":"bar"}}\n' > "$P8/.claude/settings.json"
+printf '| artkeep | P3 | — | `~/artkeep` | x | wsl | business | new | n |\n' >> "$NP_REGISTRY"
+run --name artkeep --path "$P8" --type business
+assert "artkeep exit 0" "0" "$EXIT"
+assert "existing key preserved" "bar" "$(jq -r '.env.FOO' "$P8/.claude/settings.json")"
+assert "Artifact deny added alongside" '"Artifact"' "$(jq -c '.permissions.deny[0]' "$P8/.claude/settings.json" 2>/dev/null)"
+
+# 20. Re-run does not duplicate entries in deny list
+B7="$(md5sum < "$P7/.claude/settings.json")"
+run --name artdeny --path "$P7" --type business
+assert "tool deny idempotent" "$B7" "$(md5sum < "$P7/.claude/settings.json")"
+
+# 21. settings.json that already has the deny is unchanged
+printf '{"permissions":{"deny":["Artifact"]}}\n' > "$P7/.claude/settings.json"
+B8="$(md5sum < "$P7/.claude/settings.json")"
+run --name artdeny --path "$P7" --type business
+assert "pre-existing deny unchanged" "$B8" "$(md5sum < "$P7/.claude/settings.json")"
+
+# 22. No conf file → no permissions key written
+unset NP_DENY_TOOLS_CONF
+export NP_DENY_TOOLS_CONF="$T/nonexistent-deny.conf"
+P9="$HOME/noconf"; mkdir -p "$P9"; printf '# noconf\n' > "$P9/CLAUDE.md"
+printf '| noconf | P3 | — | `~/noconf` | x | wsl | business | new | n |\n' >> "$NP_REGISTRY"
+printf '{}\n' > "$NP_CLAUDE_JSON"
+run --name noconf --path "$P9" --type business
+assert "noconf exit 0" "0" "$EXIT"
+assert "no settings.json when no conf" "no" "$([[ -f "$P9/.claude/settings.json" ]] && echo yes || echo no)"
+
+# 23. Empty conf → nothing written
+printf '# only comments\n\n' > "$T/empty-deny.conf"
+export NP_DENY_TOOLS_CONF="$T/empty-deny.conf"
+P10="$HOME/emptyconf"; mkdir -p "$P10"; printf '# emptyconf\n' > "$P10/CLAUDE.md"
+printf '| emptyconf | P3 | — | `~/emptyconf` | x | wsl | business | new | n |\n' >> "$NP_REGISTRY"
+printf '{}\n' > "$NP_CLAUDE_JSON"
+run --name emptyconf --path "$P10" --type business
+assert "emptyconf exit 0" "0" "$EXIT"
+assert "no settings.json when empty conf" "no" "$([[ -f "$P10/.claude/settings.json" ]] && echo yes || echo no)"
+
+# 24. Two tools listed → both in deny
+printf 'Artifact\nWebFetch\n' > "$T/two-deny.conf"
+export NP_DENY_TOOLS_CONF="$T/two-deny.conf"
+P11="$HOME/twodeny"; mkdir -p "$P11"; printf '# twodeny\n' > "$P11/CLAUDE.md"
+printf '| twodeny | P3 | — | `~/twodeny` | x | wsl | business | new | n |\n' >> "$NP_REGISTRY"
+printf '{}\n' > "$NP_CLAUDE_JSON"
+run --name twodeny --path "$P11" --type business
+assert "twodeny exit 0" "0" "$EXIT"
+SJ11="$P11/.claude/settings.json"
+assert "both tools in deny" '["Artifact","WebFetch"]' "$(jq -c '.permissions.deny | sort' "$SJ11" 2>/dev/null)"
+assert "deny has exactly two entries" "2" "$(jq '.permissions.deny | length' "$SJ11" 2>/dev/null)"
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 if [[ $FAIL -gt 0 ]]; then echo -e "Failures:$ERRORS"; exit 1; fi
