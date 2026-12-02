@@ -15,8 +15,14 @@ LABEL="Agent Fleet session"
 
 suite_header "afleet-ide-autostart.sh (af ide autostart, CFG-1120)"
 
-# auto <args> — the CLI as `af ide autostart <args>` runs it, from $PWD
-auto() { NO_COLOR=1 bash "$CLI" autostart "$@" 2>&1; }
+# auto <args> — the CLI as `af ide autostart <args>` runs it, from $PWD. Hermetic (CFG-1155): the VS Code CLIs `on`
+# may run come only from the test's own PATH dir, Windows users dir and app dir — never the machine's `code` — and it
+# is not WSL unless a test says so (HOME is the sandbox already, so ~/.vscode-server is the test's own).
+auto() {
+    NO_COLOR=1 AFLEET_AUTOSTART_PATH="${AFLEET_AUTOSTART_PATH-$TEST_TMPDIR/bin}" AFLEET_IDE_WSL="${AFLEET_IDE_WSL:-0}" \
+        AFLEET_IDE_WIN_USERS="${AFLEET_IDE_WIN_USERS:-$TEST_TMPDIR/winusers}" AFLEET_IDE_MAC_APPS="${AFLEET_IDE_MAC_APPS:-$TEST_TMPDIR/apps}" \
+        bash "$CLI" autostart "$@" 2>&1
+}
 # mkproj <dir> — a fleet project as af detects one: .claude/ + CLAUDE.md
 mkproj() { mkdir -p "$1/.claude"; printf '# test project\n' > "$1/CLAUDE.md"; }
 # tasks <dir> — label|runOn|command|cwd of every task in <dir>/.vscode/tasks.json
@@ -267,5 +273,159 @@ t_offer_default_state_path() {
         "remembered per machine in ~/.local/state/agent-fleet/ide-autostart"
 }
 run_test "the answer lives per machine in ~/.local/state/agent-fleet/ide-autostart" t_offer_default_state_path
+
+# ── CFG-1155: `on vscode` and a yes to the offer install the Claude Code extension on the right side (MG: "it asks
+# users to install stuff when instead agent fleet could do it for them") ──
+# mkcode <path> — a fake VS Code CLI (`code` or `code-server`): records its argv in <path>.log, --list-extensions
+# prints <path>.installed, --install-extension appends to it — or fails when <path>.fail exists (<path>.fail-list
+# fails the listing). Nothing here ever runs a real `code`.
+mkcode() {
+    mkdir -p "$(dirname "$1")"
+    cat > "$1" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$0.log"
+case "$1" in
+    --list-extensions) [[ -e "$0.fail-list" ]] && { echo "Unable to connect to VS Code server"; exit 1; }
+        cat "$0.installed" 2>/dev/null || : ;;   # no extensions yet = empty list, exit 0, as the real CLI
+    --install-extension) [[ -e "$0.fail" ]] && { echo "Failed Installing Extensions: $2"; exit 1; }
+        echo "$2" >> "$0.installed"; echo "Extension '$2' was successfully installed." ;;
+esac
+EOF
+    chmod +x "$1"
+}
+calls() { paste -sd';' "$1.log" 2>/dev/null; }   # the fake's argv lines, ;-joined ("" = never run)
+EXT="anthropic.claude-code"; EXT_WSL="ms-vscode-remote.remote-wsl"
+WINCODE="winusers/acme/AppData/Local/Programs/Microsoft VS Code/bin/code"
+
+t_ext_plain_installs_missing() {
+    local p="$TEST_TMPDIR/proj"; mkproj "$p"; mkcode "$TEST_TMPDIR/bin/code"
+    local out rc; out=$(cd "$p" && auto on vscode); rc=$?
+    assert_eq 0 "$rc" "on: $out" || return 1
+    assert_eq "--list-extensions;--install-extension $EXT" "$(calls "$TEST_TMPDIR/bin/code")" "checks first, installs the missing one, nothing else" || return 1
+    assert_contains "$out" "installed $EXT" "says it was installed" || return 1
+    assert_not_contains "$out" "remote-wsl" "the WSL extension has no place outside WSL" || return 1
+    assert_eq "yes" "$(has_task "$p")" "and the task is written" || return 1
+    assert_contains "$out" "folder-trust" "names the one manual step left"
+}
+run_test "on vscode (Linux/macOS, \`code\` on PATH): the missing extension is installed, said so, the task written" t_ext_plain_installs_missing
+
+t_ext_present_skipped() {
+    local p="$TEST_TMPDIR/proj"; mkproj "$p"; mkcode "$TEST_TMPDIR/bin/code"
+    printf 'Anthropic.Claude-Code\r\n' > "$TEST_TMPDIR/bin/code.installed"   # publisher case + CRLF, as a Windows CLI may print
+    local out; out=$(cd "$p" && auto on vscode)
+    assert_eq "--list-extensions" "$(calls "$TEST_TMPDIR/bin/code")" "no install call for a present extension" || return 1
+    assert_contains "$out" "already there: $EXT" "says it is already there"
+}
+run_test "on vscode with the extension present: listed, not installed again, said so" t_ext_present_skipped
+
+t_ext_wsl_both_sides() {
+    local p="$TEST_TMPDIR/proj"; mkproj "$p"
+    local win="$TEST_TMPDIR/$WINCODE" srv="$HOME/.vscode-server/bin/0123abcd/bin/code-server"
+    mkcode "$win"; mkcode "$srv"
+    local out rc; out=$(cd "$p" && AFLEET_IDE_WSL=1 auto on vscode); rc=$?
+    assert_eq 0 "$rc" "on: $out" || return 1
+    assert_eq "--list-extensions;--install-extension $EXT;--install-extension $EXT_WSL" "$(calls "$win")" \
+        "Windows side (found under the users dir, not on PATH): Claude Code AND the WSL extension" || return 1
+    assert_eq "--list-extensions;--install-extension $EXT" "$(calls "$srv")" "WSL server: Claude Code only, through its code-server" || return 1
+    assert_contains "$out" "Windows VS Code: installed $EXT, $EXT_WSL" "the Windows side is reported" || return 1
+    assert_contains "$out" "WSL VS Code server: installed $EXT" "the server side is reported" || return 1
+    assert_contains "$out" "$srv" "naming the code-server it used"
+}
+run_test "on vscode on WSL: Windows code gets Claude Code + WSL extension, the ~/.vscode-server code-server gets Claude Code" t_ext_wsl_both_sides
+
+t_ext_wsl_path_code() {
+    local p="$TEST_TMPDIR/proj"; mkproj "$p"; local mnt="$TEST_TMPDIR/mnt" bin="$TEST_TMPDIR/mnt/c/Users/acme/AppData/Local/Programs/Microsoft VS Code/bin"
+    mkcode "$bin/code"; mkcode "$TEST_TMPDIR/bin/code"   # the Windows code on PATH (the usual WSL interop) + a Linux code
+    (cd "$p" && AFLEET_IDE_WSL=1 AFLEET_IDE_WIN_MNT="$mnt" AFLEET_IDE_WIN_USERS="$mnt/c/Users" AFLEET_AUTOSTART_PATH="$bin" auto on vscode) >/dev/null
+    assert_eq "--list-extensions;--install-extension $EXT;--install-extension $EXT_WSL" "$(calls "$bin/code")" "a PATH \`code\` under the Windows mount is the Windows side" || return 1
+    (cd "$p" && AFLEET_IDE_WSL=1 AFLEET_IDE_WIN_MNT="$mnt" AFLEET_IDE_WIN_USERS="$mnt/c/Users" AFLEET_AUTOSTART_PATH="$TEST_TMPDIR/bin" auto on vscode) >/dev/null
+    assert_not_contains "$(calls "$TEST_TMPDIR/bin/code")" "remote-wsl" "a Linux \`code\` on WSL's PATH never gets the WSL extension" || return 1
+    assert_eq "--list-extensions;--install-extension $EXT;--install-extension $EXT_WSL;--list-extensions" "$(calls "$bin/code")" "the Windows one is still found under the users dir"
+}
+run_test "on vscode on WSL: \`code\` on PATH counts as Windows only under the Windows mount" t_ext_wsl_path_code
+
+t_ext_wsl_server_absent() {
+    local p="$TEST_TMPDIR/proj"; mkproj "$p"; local win="$TEST_TMPDIR/$WINCODE"; mkcode "$win"
+    local out rc; out=$(cd "$p" && AFLEET_IDE_WSL=1 auto on vscode); rc=$?
+    assert_eq 0 "$rc" "on: $out" || return 1
+    assert_eq "yes" "$(has_task "$p")" "the task is written" || return 1
+    assert_eq "--list-extensions;--install-extension $EXT;--install-extension $EXT_WSL" "$(calls "$win")" "the Windows side is still done" || return 1
+    assert_contains "$out" "WSL VS Code server: none yet" "says there is no server yet" || return 1
+    assert_contains "$out" "Reopen Folder in WSL" "names the step that creates one" || return 1
+    assert_contains "$out" "code-server --install-extension $EXT" "and the exact command for later"
+}
+run_test "on vscode on WSL without ~/.vscode-server: Windows side done, the server step named for later" t_ext_wsl_server_absent
+
+t_ext_newest_server() {
+    local p="$TEST_TMPDIR/proj"; mkproj "$p"
+    local old="$HOME/.vscode-server/bin/old0000/bin/code-server" new="$HOME/.vscode-server/cli/servers/Stable-new1111/server/bin/code-server"
+    mkcode "$old"; mkcode "$new"; touch -d '2020-01-01' "$old"
+    (cd "$p" && AFLEET_IDE_WSL=1 auto on vscode) >/dev/null
+    assert_eq "" "$(calls "$old")" "the older server is left alone" || return 1
+    assert_eq "--list-extensions;--install-extension $EXT" "$(calls "$new")" "the newest server (either layout) is used"
+}
+run_test "on vscode on WSL with several servers: the newest code-server is used (bin/ or cli/servers/ layout)" t_ext_newest_server
+
+t_ext_install_fails_task_written() {
+    local p="$TEST_TMPDIR/proj"; mkproj "$p"; mkcode "$TEST_TMPDIR/bin/code"; touch "$TEST_TMPDIR/bin/code.fail"
+    local out rc; out=$(cd "$p" && auto on vscode); rc=$?
+    assert_eq 0 "$rc" "a failed install never fails the autostart write: $out" || return 1
+    assert_eq "yes" "$(has_task "$p")" "the task is written" || return 1
+    assert_contains "$out" "could not install $EXT" "says what failed" || return 1
+    assert_contains "$out" "Failed Installing Extensions" "with the CLI's own reason" || return 1
+    assert_contains "$out" "code --install-extension $EXT" "and the command to run by hand"
+}
+run_test "on vscode, the install fails: reported with the reason and the by-hand command, task still written, exit 0" t_ext_install_fails_task_written
+
+t_ext_list_fails() {
+    local p="$TEST_TMPDIR/proj"; mkproj "$p"; mkcode "$TEST_TMPDIR/bin/code"; touch "$TEST_TMPDIR/bin/code.fail-list"
+    local out rc; out=$(cd "$p" && auto on vscode); rc=$?
+    assert_eq 0 "$rc" "exit 0: $out" || return 1
+    assert_eq "--list-extensions" "$(calls "$TEST_TMPDIR/bin/code")" "no blind install when the listing fails" || return 1
+    assert_contains "$out" "Unable to connect" "the CLI's reason is shown" || return 1
+    assert_contains "$out" "code --install-extension $EXT" "and the by-hand command"
+}
+run_test "on vscode, --list-extensions fails: no blind install, reason and by-hand command shown" t_ext_list_fails
+
+t_ext_no_cli() {
+    local p="$TEST_TMPDIR/proj"; mkproj "$p"
+    local out rc; out=$(cd "$p" && auto on vscode); rc=$?
+    assert_eq 0 "$rc" "on: $out" || return 1
+    assert_contains "$out" "no \`code\` CLI" "says no VS Code CLI was found" || return 1
+    assert_contains "$out" "$EXT" "and names the extension to install in VS Code"
+}
+run_test "on vscode without any VS Code CLI: says so and names the extension to install by hand" t_ext_no_cli
+
+t_ext_mac_app() {
+    local p="$TEST_TMPDIR/proj"; mkproj "$p"; local mac="$TEST_TMPDIR/apps/Visual Studio Code.app/Contents/Resources/app/bin/code"
+    mkcode "$mac"
+    (cd "$p" && auto on vscode) >/dev/null
+    assert_eq "--list-extensions;--install-extension $EXT" "$(calls "$mac")" "no \`code\` on PATH: the app bundle's CLI is used"
+}
+run_test "on vscode on macOS without \`code\` on PATH: the app bundle's CLI is used" t_ext_mac_app
+
+t_ext_off_and_status_never_run_code() {
+    local p="$TEST_TMPDIR/proj"; mkproj "$p"; mkcode "$TEST_TMPDIR/bin/code"
+    (cd "$p" && auto on vscode) >/dev/null; rm -f "$TEST_TMPDIR/bin/code.log"
+    (cd "$p" && auto off vscode) >/dev/null; (cd "$p" && auto) >/dev/null; (cd "$p" && auto on jetbrains) >/dev/null
+    assert_eq "" "$(calls "$TEST_TMPDIR/bin/code")" "off, status and jetbrains never run the VS Code CLI"
+}
+run_test "off, status and on jetbrains never run the VS Code CLI" t_ext_off_and_status_never_run_code
+
+t_ext_offer_yes_once() {
+    mkproj "$HOME/a"; mkproj "$HOME/b"; mkreg "a:~/a" "b:~/b"; mkcode "$TEST_TMPDIR/bin/code"
+    local out; out=$(offer y)
+    assert_eq "yes|yes" "$(has_task "$HOME/a")|$(has_task "$HOME/b")" "both projects got the task" || return 1
+    assert_eq "--list-extensions;--install-extension $EXT" "$(calls "$TEST_TMPDIR/bin/code")" "the extension is checked and installed once, not per project" || return 1
+    assert_contains "$out" "installed $EXT" "and the install is reported"
+}
+run_test "offer yes: the extension is installed once for the machine, not once per project" t_ext_offer_yes_once
+
+t_ext_offer_no_installs_nothing() {
+    mkproj "$HOME/a"; mkreg "a:~/a"; mkcode "$TEST_TMPDIR/bin/code"
+    offer "" >/dev/null
+    assert_eq "" "$(calls "$TEST_TMPDIR/bin/code")" "a no (Enter) runs no VS Code CLI"
+}
+run_test "offer no: no VS Code CLI is run" t_ext_offer_no_installs_nothing
 
 suite_summary

@@ -10,7 +10,8 @@
 # rewritten — the task is printed to paste instead (exit 3). `off` removes the task, and the file and its exclude lines
 # when af made them. JetBrains: the Claude Code plugin's "Claude command" setting runs the terminal session; it is shown
 # to set to `af` (writing the plugin's settings file is owed a live test on a machine with a JetBrains IDE, Q-1120-JB).
-# Sourced by afleet-ide.sh for `autostart`; needs jq and git.
+# `on vscode` and a yes to the offer also install the Claude Code VS Code extension where the session needs it
+# (CFG-1155, the section below). Sourced by afleet-ide.sh for `autostart`; needs jq and git.
 
 AFLEET_AUTOSTART_LABEL="Agent Fleet session"
 AFLEET_AUTOSTART_MARK="# af ide autostart (CFG-1120)"
@@ -112,6 +113,97 @@ _afleet_autostart_jetbrains() {
     echo "  fleet session. Nothing was written: the plugin's settings file is not set from here yet (CFG-1120, Q-1120-JB)."
 }
 
+# ── CFG-1155: the Claude Code extension, installed where the session needs it (MG: "it asks users to install stuff
+# when instead agent fleet could do it for them") ──
+# `on vscode` and a yes to the offer run _afleet_autostart_extension once. On WSL the Windows VS Code (`code` on PATH
+# when it lies under the Windows mount, else <users>/*/AppData/Local/Programs/Microsoft VS Code/bin/code) gets
+# anthropic.claude-code AND the WSL extension, and the newest VS Code server in ~/.vscode-server gets anthropic.claude-code
+# through its code-server — the extension must run on the WSL side for the session to connect (both CLIs proven by hand,
+# docs/research/cfg1120-vscode-live-2026-11-29.md). Elsewhere `code` on PATH (macOS: the app bundle's) gets
+# anthropic.claude-code. --list-extensions first, only what is missing is installed, every outcome is said in one line
+# per side, and nothing here ever fails the task write.
+AFLEET_AUTOSTART_EXT="anthropic.claude-code"
+AFLEET_AUTOSTART_EXT_WSL="ms-vscode-remote.remote-wsl"
+
+# the first `code` on PATH (AFLEET_AUTOSTART_PATH in tests), else the macOS app bundle's; nothing when there is none
+_afleet_autostart_code_cli() {
+    local -a dirs; local d
+    IFS=: read -r -a dirs <<< "${AFLEET_AUTOSTART_PATH-$PATH}"
+    for d in "${dirs[@]}"; do [[ -n "$d" && -x "$d/code" ]] && { printf '%s\n' "$d/code"; return 0; }; done
+    d="${AFLEET_IDE_MAC_APPS:-/Applications}/Visual Studio Code.app/Contents/Resources/app/bin/code"
+    [[ -x "$d" ]] && printf '%s\n' "$d"
+    return 0
+}
+
+# on WSL: the Windows VS Code's CLI — `code` on PATH when it lies under the Windows mount, else the per-user install
+_afleet_autostart_win_code_cli() {
+    local c; c="$(_afleet_autostart_code_cli)"
+    if [[ -n "$c" ]] && _afleet_ide_dir_is_windows "$c"; then printf '%s\n' "$c"; return 0; fi
+    for c in "${AFLEET_IDE_WIN_USERS:-/mnt/c/Users}"/*/AppData/Local/Programs/Microsoft\ VS\ Code/bin/code; do
+        [[ -x "$c" ]] && { printf '%s\n' "$c"; return 0; }
+    done
+    return 0
+}
+
+# the newest VS Code server in ~/.vscode-server (one per VS Code build, both layouts; they share one extensions dir)
+_afleet_autostart_code_server() {
+    local f newest=""
+    for f in "$HOME/.vscode-server"/bin/*/bin/code-server "$HOME/.vscode-server"/cli/servers/*/server/bin/code-server; do
+        [[ -x "$f" ]] || continue
+        [[ -z "$newest" || "$f" -nt "$newest" ]] && newest="$f"
+    done
+    [[ -n "$newest" ]] && printf '%s\n' "$newest"
+    return 0
+}
+
+# _afleet_autostart_code_run <cli> <args…> — bounded: a VS Code CLI that hangs must not hang setup
+_afleet_autostart_code_run() {
+    if command -v timeout >/dev/null 2>&1; then timeout "${AFLEET_AUTOSTART_CODE_TIMEOUT:-180}" "$@"; else "$@"; fi
+}
+
+# _afleet_autostart_ext_side <label> <cli> <id>… — one line: installed …; already there: …; could not install … (why)
+_afleet_autostart_ext_side() {
+    local label="$1" cli="$2" have out rc id done="" there="" failed="" byhand="" line=""; shift 2
+    if ! have="$(_afleet_autostart_code_run "$cli" --list-extensions 2>&1)"; then
+        rc=$?; echo "  $label: could not list its extensions ($(printf '%s\n' "$have" | grep -v '^$' | head -1 | grep . || echo "exit $rc")) — by hand: $(printf '%q' "$cli")$(printf ' --install-extension %s' "$@")"
+        return 0
+    fi
+    have="${have//$'\r'/}"
+    for id in "$@"; do
+        if grep -qixF "$id" <<< "$have"; then there+="${there:+, }$id"; continue; fi
+        if out="$(_afleet_autostart_code_run "$cli" --install-extension "$id" 2>&1)"; then done+="${done:+, }$id"
+        else rc=$?; failed+="${failed:+; }could not install $id ($(printf '%s\n' "$out" | grep -v '^$' | head -1 | grep . || echo "exit $rc"))"; byhand+=" --install-extension $id"; fi
+    done
+    [[ -n "$done" ]] && line+="installed $done"
+    [[ -n "$there" ]] && line+="${line:+; }already there: $there"
+    if [[ -n "$failed" ]]; then line+="${line:+; }$failed — by hand: $(printf '%q' "$cli")$byhand"; else line+=" — $cli"; fi
+    echo "  $label: $line"
+}
+
+# _afleet_autostart_extension — the extension on every side this machine has; reports, never fails (always 0)
+_afleet_autostart_extension() {
+    local cli srv
+    echo "af ide autostart: Claude Code extension ($AFLEET_AUTOSTART_EXT) — the session connects to VS Code through it:"
+    if afleet_ide_is_wsl; then
+        cli="$(_afleet_autostart_win_code_cli)"
+        if [[ -n "$cli" ]]; then _afleet_autostart_ext_side "Windows VS Code" "$cli" "$AFLEET_AUTOSTART_EXT" "$AFLEET_AUTOSTART_EXT_WSL"
+        else echo "  Windows VS Code: no \`code\` CLI found (PATH, ${AFLEET_IDE_WIN_USERS:-/mnt/c/Users}/*/AppData/Local/Programs/Microsoft VS Code/bin) — in VS Code on Windows, Extensions view: install \"WSL\" ($AFLEET_AUTOSTART_EXT_WSL) and \"Claude Code\" ($AFLEET_AUTOSTART_EXT)"; fi
+        srv="$(_afleet_autostart_code_server)"
+        if [[ -n "$srv" ]]; then _afleet_autostart_ext_side "WSL VS Code server" "$srv" "$AFLEET_AUTOSTART_EXT"
+        else
+            echo "  WSL VS Code server: none yet in ~/.vscode-server (VS Code has not opened a WSL folder on this machine). Open a project from WSL"
+            echo "    once — \`code .\` or \"Reopen Folder in WSL\" — then run \`af ide autostart on vscode\` again, or by hand:"
+            echo "    ~/.vscode-server/bin/<commit>/bin/code-server --install-extension $AFLEET_AUTOSTART_EXT"
+        fi
+    else
+        cli="$(_afleet_autostart_code_cli)"
+        if [[ -n "$cli" ]]; then _afleet_autostart_ext_side "VS Code" "$cli" "$AFLEET_AUTOSTART_EXT"
+        else echo "  VS Code: no \`code\` CLI found on PATH — in VS Code, Extensions view: install \"Claude Code\" ($AFLEET_AUTOSTART_EXT); or, once \`code\` is on PATH: code --install-extension $AFLEET_AUTOSTART_EXT"; fi
+    fi
+    echo "  Only the folder-trust click in VS Code stays manual."
+    return 0
+}
+
 # ── Setup's one-time offer (slice 2, MG Q-1120-SWITCH) — a yes covers every registered project (MG Q-1120-ALL) ──
 # The answer is kept per machine, because which IDEs are installed is per machine: lines vscode=yes|no,
 # jetbrains=yes|no in ~/.local/state/agent-fleet/ide-autostart. new-project.sh reads it, so a yes reaches new projects.
@@ -156,9 +248,11 @@ _afleet_autostart_projects() {
         | while IFS='|' read -r _ d; do [[ -d "$d" ]] && (cd "$d" && pwd -P); done | awk '!seen[$0]++'
 }
 
-# A yes for VS Code: the task into every registered project on this machine, one summary instead of N reports
+# A yes for VS Code: the extension once for the machine, then the task into every registered project on this
+# machine, one summary instead of N reports
 _afleet_autostart_all() {
     local d out rc n=0 tracked="" refused=""
+    _afleet_autostart_extension
     while IFS= read -r d; do
         out="$(_afleet_autostart_on "$d" 2>&1)"; rc=$?
         if (( rc == 0 )); then n=$((n + 1)); [[ "$out" == *"is tracked by git"* ]] && tracked+="    $d"$'\n'
@@ -226,7 +320,7 @@ afleet_ide_autostart() {
     fi
     [[ "$1" == on || "$1" == off ]] && (( $# <= 2 )) || { echo "$usage" >&2; return 2; }
     case "${2:-vscode}" in
-        vscode)    if [[ "$1" == on ]]; then _afleet_autostart_on "$root"; else _afleet_autostart_off "$root"; fi ;;
+        vscode)    if [[ "$1" == on ]]; then _afleet_autostart_extension; _afleet_autostart_on "$root"; else _afleet_autostart_off "$root"; fi ;;
         jetbrains) if [[ "$1" == on ]]; then _afleet_autostart_jetbrains
                    else echo "af ide autostart: JetBrains — clear the plugin's Claude command (Settings → Tools → Claude Code [Beta])"; fi ;;
         *)         echo "$usage" >&2; return 2 ;;

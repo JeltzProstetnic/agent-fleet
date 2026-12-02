@@ -232,7 +232,7 @@ afleet_ide_status() {   # [dir]
 #   list [dir]              machine-readable rows
 #   lock-dirs               the search path
 #   autoconnect [on|off]    read or set the opt-in in the global config
-#   autostart [on|off] [vscode|jetbrains] | offer  IDE opens the project → the fleet session starts (CFG-1120); offer = setup's one-time question
+#   autostart [on|off] [vscode|jetbrains] | offer  IDE opens the project → the fleet session starts (CFG-1120); offer = setup's one-time question; on vscode / a yes also installs the Claude Code extension (CFG-1155)
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     case "${1:-status}" in
         status)       afleet_ide_status "${2:-$PWD}" ;;

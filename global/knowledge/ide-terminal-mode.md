@@ -1,4 +1,4 @@
-<!-- updates: setup/scripts/afleet-ide.sh (the commands this guide names), setup/tests/test-afleet-ide.sh -->
+<!-- updates: setup/scripts/afleet-ide.sh (the commands this guide names), setup/tests/test-afleet-ide.sh, setup/scripts/afleet-ide-autostart.sh (autostart + extension install), setup/tests/test-afleet-ide-autostart.sh -->
 <!-- consumed-by: global/CLAUDE.md (conditional-loading trigger row), global/knowledge/INDEX.md (row), docs/research/ide-integration-2026-11.md (step 1 of its build order) -->
 # IDE Terminal Mode
 
@@ -49,6 +49,12 @@ af ide autostart offer              # setup's one-time question (install.sh and 
   committed; a tracked one gets the task and af says it is tracked. A `tasks.json` with comments is not rewritten: af
   prints the task to paste. **The folder must be trusted** — in Restricted Mode VS Code runs no automatic task and asks
   nothing; click the status bar's "Restricted Mode" → Trust. VS Code may ask once to allow automatic tasks.
+- **The Claude Code extension is installed for you** (CFG-1155): `af ide autostart on vscode` and a yes to the offer run
+  `--list-extensions` first and install only what is missing — on WSL `anthropic.claude-code` plus the WSL extension
+  `ms-vscode-remote.remote-wsl` into the Windows VS Code (`code`), and `anthropic.claude-code` into the WSL server via
+  `~/.vscode-server/…/code-server` (no server yet → the command for later is printed); on Linux/macOS `code
+  --install-extension anthropic.claude-code`. A failed install is reported, the task is still written; only the
+  folder-trust click stays manual.
 - **JetBrains:** set the plugin's Claude command to `af` (below); the plugin's terminal button then starts the session.
 
 ## What the IDE shows
