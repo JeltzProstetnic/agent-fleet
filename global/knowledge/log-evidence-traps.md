@@ -231,3 +231,11 @@ group and kills the caller.** This shipped to production in a fleet project and 
 away from taking down the Deck overlay; fixed as `PRN-1577` with two defences — **own session on
 spawn**, plus **refusing to `killpg` when `getpgid(pid) == getpgid(0)`** and falling back to the pid
 alone.
+
+## An authenticated curl check that prints `%{redirect_url}` prints the password
+
+`curl -w '%{redirect_url}'` (and `%{url_effective}`) prints the URL **with the basic-auth userinfo embedded**
+(`http://user:password@host/...`) when the login came in via `-u` or a `-K` config `user = …` line. A smoke
+test that echoed the redirect target as evidence put a demo site's password into the session transcript
+(chemsafe WSL 2026-12-02). In authenticated curl checks print status codes only (`-w '%{http_code}'`), or
+strip the userinfo (`sed -E 's#//[^/@]*@#//#'`) before anything reaches stdout or a log.
