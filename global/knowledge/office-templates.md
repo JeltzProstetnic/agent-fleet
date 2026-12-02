@@ -60,3 +60,15 @@ Replace `assets/logo.svg` (keep the `0 0 400 100` viewBox — 4:1 — and all ge
 No charting library is involved anywhere. Options, in order of preference: **mermaid** (`mmdc`, committed `.mmd` alongside the render — set the light theme so it matches the palette), **hand-authored SVG** on a `0 0 1600 900` viewBox rasterised at 1.5×, or **HTML + CSS primitives** screenshotted through the same Chrome path as the slides. Embed diagrams into decks with the image slide type's `diag=True`, which drops the border, radius and shadow that photographic mockups get.
 
 Related: [[deliverable-authoring]], [[presentation-design]], [[needs-to-requirements]].
+
+## Python round-trip traps for existing Office files (measured 2026-12-02)
+
+- **openpyxl drops the sensitivity label.** A load/save round trip loses `docMetadata/LabelInfo.xml` — the Microsoft
+  Purview sensitivity label (relationship type `…/2020/02/relationships/classificationlabels`, content type
+  `application/vnd.ms-office.classificationlabels+xml`). The MSIP custom properties survive; printerSettings and
+  sharedStrings are rewritten. Code that copies a classified workbook with openpyxl silently strips its
+  classification: copy the LabelInfo part, its relationship and its content-type entry back from the source after
+  saving (keep the file mode).
+- **python-docx misses text.** `Paragraph.runs` skips runs inside `w:ins`, `w:hyperlink` and `w:sdt`, and `run.text`
+  renders page/column breaks as `''` — iterate `paragraph._p.iter(qn('w:r'))` when nothing may be missed.
+
