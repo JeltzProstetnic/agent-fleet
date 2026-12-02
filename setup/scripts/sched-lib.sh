@@ -147,6 +147,34 @@ sched_is_due() {
     return 0
 }
 
+# Rewrite marker file $3 so that it holds id=key for $1, replacing any older line for
+# that id. Through a UNIQUE temp file (mktemp) plus mv — never a fixed <marker>.tmp:
+# two concurrent callers fought over that one (CFG-1181: "mv: cannot stat
+# '….sched-markers.tmp'" at SessionStart, 19 of 20 concurrent markers lost in the repro).
+_sched_write_marker() {
+    local id="$1" key="$2" mfile="$3" tmp
+    tmp=$(mktemp "${mfile}.XXXXXX" 2>/dev/null) || return 1
+    if [[ -f "$mfile" ]]; then
+        grep -v "^${id}=" "$mfile" > "$tmp" 2>/dev/null || true
+    fi
+    echo "${id}=${key}" >> "$tmp"
+    mv -f "$tmp" "$mfile" || { rm -f "$tmp" 2>/dev/null; return 1; }
+}
+
+# Fallback lock where flock is missing (Git Bash on Windows, macOS): mkdir is atomic on
+# every filesystem bash runs on. Waits up to ~10 s for $1 to appear free, then gives up
+# (rc 1) — the caller writes anyway, because a stale lock dir left by a killed holder
+# must not cost the marker. The unique temp file alone is NOT enough here: it stops
+# the "cannot stat" error but not the lost update when two rewrites interleave.
+_sched_lock_mkdir() {
+    local lockdir="$1" i
+    for ((i = 0; i < 200; i++)); do
+        mkdir "$lockdir" 2>/dev/null && return 0
+        sleep 0.05
+    done
+    return 1
+}
+
 sched_mark_done() {
     local id="$1" interval="$2"
     [[ "$interval" == "every-session" ]] && return 0
@@ -154,14 +182,20 @@ sched_mark_done() {
     key=$(_sched_date_key "$interval")
     mfile=$(_sched_marker_file)
     _sched_ensure_marker_dir
-    if [[ -f "$mfile" ]]; then
-        # Remove old entry for this task, then append new one
-        local tmp="${mfile}.tmp"
-        grep -v "^${id}=" "$mfile" > "$tmp" 2>/dev/null || true
-        echo "${id}=${key}" >> "$tmp"
-        mv "$tmp" "$mfile"
+    if command -v flock >/dev/null 2>&1; then
+        # Serialise the read-modify-write across processes (several SessionStart checks
+        # and parallel sessions call this at once). The lock sits on a SIDECAR
+        # (<marker>.lock), never on the marker itself: mv replaces the marker's inode,
+        # so a lock taken on it would guard a file nobody else can see any more.
+        (
+            flock -w 10 9 || true   # a stuck lock must not cost the marker: write anyway
+            _sched_write_marker "$id" "$key" "$mfile"
+        ) 9>>"${mfile}.lock"
     else
-        echo "${id}=${key}" > "$mfile"
+        local lockdir="${mfile}.lock.d"
+        _sched_lock_mkdir "$lockdir" || true
+        _sched_write_marker "$id" "$key" "$mfile"
+        rmdir "$lockdir" 2>/dev/null || true
     fi
 }
 

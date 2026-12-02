@@ -290,4 +290,72 @@ test_task_stores_machine_and_project() {
 }
 run_test "sched_task stores machine and project fields" test_task_stores_machine_and_project
 
+# ── CFG-1181: concurrent sched_mark_done calls must not race ───────────────
+# Several SessionStart checks call sched_mark_done from the same hook run, and two
+# sessions can start at once. The rewrite went through ONE fixed temp name
+# (<marker>.tmp), so two concurrent calls fought over it: one lost with
+# "mv: cannot stat '…/.sched-markers.tmp'" (seen in SessionStart output 2026-12-02)
+# and its marker was gone. Contract: N concurrent calls → zero stderr, N markers.
+
+# Launch N background sched_mark_done calls (ids task-1..task-N, interval daily) with
+# stderr collected in $2; $3 is an optional PATH to run them under.
+_mark_done_concurrently() {
+    local n="$1" err="$2" path="${3:-$PATH}" i
+    : > "$err"
+    for ((i = 1; i <= n; i++)); do
+        ( PATH="$path" sched_mark_done "task-$i" "daily" ) 2>>"$err" &
+    done
+    wait
+}
+
+# Count ids among task-1..task-N whose id=<today> line is missing from the marker file.
+_missing_markers() {
+    local n="$1" mfile="$2" key missing=0 i
+    key=$(_sched_date_key daily)
+    for ((i = 1; i <= n; i++)); do
+        grep -q "^task-$i=${key}\$" "$mfile" 2>/dev/null || missing=$((missing + 1))
+    done
+    echo "$missing"
+}
+
+test_concurrent_mark_done_no_errors_all_markers() {
+    load_sched
+    local n=20 err="$TEST_TMPDIR/stderr.log" mfile="$TEST_TMPDIR/.sched-markers"
+    _mark_done_concurrently "$n" "$err"
+    assert_eq "" "$(cat "$err")" "20 concurrent sched_mark_done calls must print nothing on stderr"
+    assert_eq "0" "$(_missing_markers "$n" "$mfile")" "every one of the 20 markers survives the concurrent writes"
+    assert_eq "$n" "$(wc -l < "$mfile" | tr -d ' ')" "exactly 20 lines: no duplicates, no leftovers"
+}
+run_test "mark_done: 20 concurrent calls, no stderr, all 20 markers present" test_concurrent_mark_done_no_errors_all_markers
+
+test_concurrent_mark_done_leaves_no_temp_files() {
+    load_sched
+    local err="$TEST_TMPDIR/stderr.log"
+    _mark_done_concurrently 20 "$err"
+    local leftovers
+    leftovers=$(find "$TEST_TMPDIR" -maxdepth 1 -name '.sched-markers.*' ! -name '.sched-markers.lock' | wc -l | tr -d ' ')
+    assert_eq "0" "$leftovers" "no .sched-markers.<tmp> files left behind after concurrent writes"
+}
+run_test "mark_done: concurrent writes leave no temp files behind" test_concurrent_mark_done_leaves_no_temp_files
+
+test_mark_done_without_flock_still_works() {
+    # Git Bash on native Windows has no flock: the unique temp file alone must carry it.
+    load_sched
+    local nbin="$TEST_TMPDIR/nbin" t
+    mkdir -p "$nbin"
+    # Everything sched_mark_done needs EXCEPT flock (sleep + rmdir serve the mkdir fallback lock).
+    # type -P, not command -v: an interactive profile may define e.g. a `find` FUNCTION,
+    # and command -v then prints the bare name, which makes a broken relative symlink.
+    for t in grep mv mktemp date mkdir rm sleep rmdir; do ln -s "$(type -P "$t")" "$nbin/$t"; done
+    if PATH="$nbin" command -v flock >/dev/null 2>&1; then
+        echo "test setup error: flock still resolvable under the restricted PATH" >&2
+        return 1
+    fi
+    local n=20 err="$TEST_TMPDIR/stderr.log" mfile="$TEST_TMPDIR/.sched-markers"
+    _mark_done_concurrently "$n" "$err" "$nbin"
+    assert_eq "" "$(cat "$err")" "without flock, concurrent calls still print nothing on stderr"
+    assert_eq "0" "$(_missing_markers "$n" "$mfile")" "without flock, every marker still survives"
+}
+run_test "mark_done: works with flock absent from PATH (Git Bash)" test_mark_done_without_flock_still_works
+
 suite_summary

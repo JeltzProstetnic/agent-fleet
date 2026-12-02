@@ -4,6 +4,11 @@ source "$(dirname "$0")/test-helpers.sh"
 
 CLEAN_SCRIPT="$REPO_ROOT/setup/scripts/clean-permissions.sh"
 
+# CFG-1180: the script writes its backups under ${XDG_STATE_HOME:-$HOME/.local/state}.
+# setup_test sandboxes HOME, but an inherited XDG_STATE_HOME (or a leftover override)
+# would still point every test's backup at the REAL state dir — drop both here.
+unset XDG_STATE_HOME CLEAN_PERMS_BACKUP_ROOT
+
 suite_header "Clean Permissions Tests"
 
 # ── Core behavior ────────────────────────────────────────────────────────────
@@ -243,38 +248,50 @@ test_marker_is_per_project() {
 run_test "authored: the marker protects one project only" test_marker_is_per_project
 
 # ── deletion must stop being unrecoverable ───────────────────────────────────
+# CFG-1180 moved the backups OUT of the project (they used to land in
+# <project>/.claude/, where an untracked file made ~/agent-fleet dirty and the shutdown
+# template-push abort on every shutdown since 2026-11-30). They now go to
+# ${XDG_STATE_HOME:-$HOME/.local/state}/agent-fleet/permissions-backups/<project>/.
+# Every test here pins XDG_STATE_HOME inside its sandbox and counts backups in BOTH
+# places: the state dir (where they belong) and <project>/.claude (where none may appear).
+
+# Backups of <project-name> under state dir $1 (one path per line).
+_state_backups() { find "$1/agent-fleet/permissions-backups/$2" -name '.permissions-backup-*.json' -type f 2>/dev/null; }
+# Backups left INSIDE a project's .claude dir — the CFG-1180 defect.
+_project_backups() { find "$1/.claude" -name '.permissions-backup-*.json' -type f 2>/dev/null; }
 
 test_cleaned_block_is_backed_up() {
-    local root="$TEST_TMPDIR/r6"
+    local root="$TEST_TMPDIR/r6" state="$TEST_TMPDIR/r6-state"
     _mk_proj "$root" proj "$_PERMS_JSON"
-    bash "$CLEAN" "$root" >/dev/null 2>&1
+    XDG_STATE_HOME="$state" bash "$CLEAN" "$root" >/dev/null 2>&1
     local n
-    n=$(find "$root/proj/.claude" -name '.permissions-backup-*.json' -type f 2>/dev/null | wc -l)
-    assert_eq "1" "$n" "the removed block is written to a backup before deletion" || return 1
+    n=$(_state_backups "$state" proj | wc -l | tr -d ' ')
+    assert_eq "1" "$n" "the removed block is written to a backup under the state dir before deletion" || return 1
     local b
-    b=$(find "$root/proj/.claude" -name '.permissions-backup-*.json' -type f 2>/dev/null | head -1)
+    b=$(_state_backups "$state" proj | head -1)
     assert_file_contains "$b" "Bash(python3" "the backup actually contains the removed rules"
+    assert_eq "0" "$(_project_backups "$root/proj" | wc -l | tr -d ' ')" "no backup is left inside the project (CFG-1180)"
 }
-run_test "recovery: a cleaned block is backed up first" test_cleaned_block_is_backed_up
+run_test "recovery: a cleaned block is backed up first, outside the project" test_cleaned_block_is_backed_up
 
 test_no_backup_when_nothing_removed() {
-    local root="$TEST_TMPDIR/r7"
+    local root="$TEST_TMPDIR/r7" state="$TEST_TMPDIR/r7-state"
     _mk_proj "$root" proj '{"enabledPlugins":{}}'      # no permissions key at all
-    bash "$CLEAN" "$root" >/dev/null 2>&1
+    XDG_STATE_HOME="$state" bash "$CLEAN" "$root" >/dev/null 2>&1
     local n
-    n=$(find "$root/proj/.claude" -name '.permissions-backup-*.json' -type f 2>/dev/null | wc -l)
-    assert_eq "0" "$n" "no backup churn when there was nothing to remove"
+    n=$( { _state_backups "$state" proj; _project_backups "$root/proj"; } | wc -l | tr -d ' ')
+    assert_eq "0" "$n" "no backup churn anywhere when there was nothing to remove"
 }
 run_test "recovery: no backup written when there is no block" test_no_backup_when_nothing_removed
 
 test_no_backup_for_authored() {
-    local root="$TEST_TMPDIR/r8"
+    local root="$TEST_TMPDIR/r8" state="$TEST_TMPDIR/r8-state"
     _mk_proj "$root" proj "$_PERMS_JSON"
     touch "$root/proj/.claude/$MARKER"
-    bash "$CLEAN" "$root" >/dev/null 2>&1
+    XDG_STATE_HOME="$state" bash "$CLEAN" "$root" >/dev/null 2>&1
     local n
-    n=$(find "$root/proj/.claude" -name '.permissions-backup-*.json' -type f 2>/dev/null | wc -l)
-    assert_eq "0" "$n" "a protected project produces no backup churn either"
+    n=$( { _state_backups "$state" proj; _project_backups "$root/proj"; } | wc -l | tr -d ' ')
+    assert_eq "0" "$n" "a protected project produces no backup churn anywhere either"
 }
 run_test "recovery: no backup churn for a protected project" test_no_backup_for_authored
 
@@ -298,6 +315,236 @@ test_exits_zero_on_malformed() {
     assert_eq "0" "$rc" "always exits 0 so a SessionStart hook can never be broken by it"
 }
 run_test "safety: always exits 0 on malformed input" test_exits_zero_on_malformed
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CFG-1179: STRIP `allow` ONLY — deny / ask / every other key stay
+#
+# The sweep used to delete the WHOLE `permissions` key. The accumulated rules live in
+# `permissions.allow` (that is what "Always allow" appends); a `deny` such as
+# `"deny": ["Artifact"]` (fleet state since 2026-12-01) or an `ask` is deliberate and
+# was wiped with them. Contract now: remove `allow`; leave `deny`, `ask` and any other
+# key (e.g. `additionalDirectories`, CFG-1029) exactly as found; an empty `deny: []` /
+# `ask: []` carries no rule and does not keep the block alive; a block with nothing
+# left in it is removed. The `.permissions-authored` marker still protects everything.
+# ─────────────────────────────────────────────────────────────────────────────
+
+_DENY_JSON='{
+  "enableAllProjectMcpServers": true,
+  "permissions": {
+    "allow": ["Bash(ls:*)"],
+    "deny": ["Artifact"],
+    "ask": ["Bash(rm:*)"],
+    "additionalDirectories": ["/mnt/nas/__FMS__/Personal/proj"]
+  }
+}'
+
+_json_ok() { python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$1" 2>/dev/null; }
+
+test_allow_removed_deny_kept() {
+    local root="$TEST_TMPDIR/r11"
+    _mk_proj "$root" proj "$_DENY_JSON"
+    bash "$CLEAN" "$root" >/dev/null 2>&1
+    local f="$root/proj/.claude/settings.local.json"
+    assert_file_not_contains "$f" 'Bash(ls:' "the accumulated allow rule is removed"
+    assert_file_not_contains "$f" '"allow"' "the allow key itself is removed"
+    assert_file_contains "$f" '"Artifact"' "the deny RULE survives the sweep"
+    assert_file_contains "$f" '"deny"' "the deny KEY survives the sweep"
+    _json_ok "$f" || { printf "    settings.local.json is no longer valid JSON\n"; return 1; }
+}
+run_test "allow-only: allow is stripped, deny is kept" test_allow_removed_deny_kept
+
+test_ask_kept() {
+    local root="$TEST_TMPDIR/r12"
+    _mk_proj "$root" proj "$_DENY_JSON"
+    bash "$CLEAN" "$root" >/dev/null 2>&1
+    local f="$root/proj/.claude/settings.local.json"
+    assert_file_contains "$f" '"ask"' "the ask key survives the sweep"
+    assert_file_contains "$f" 'Bash(rm:' "the ask rule survives the sweep"
+}
+run_test "allow-only: ask is kept" test_ask_kept
+
+test_other_permission_keys_kept() {
+    local root="$TEST_TMPDIR/r13"
+    _mk_proj "$root" proj "$_DENY_JSON"
+    bash "$CLEAN" "$root" >/dev/null 2>&1
+    local f="$root/proj/.claude/settings.local.json"
+    assert_file_contains "$f" '"additionalDirectories"' "keys other than allow are untouched (CFG-1029)"
+    assert_file_contains "$f" '/mnt/nas/__FMS__/Personal/proj' "their values are untouched too"
+    assert_file_contains "$f" '"enableAllProjectMcpServers"' "top-level keys still survive"
+}
+run_test "allow-only: additionalDirectories and other keys are kept" test_other_permission_keys_kept
+
+test_deny_only_block_left_alone() {
+    # The fleet state since 2026-12-01: settings.local.json holding ONLY a deny.
+    local root="$TEST_TMPDIR/r14" state="$TEST_TMPDIR/r14-state"
+    _mk_proj "$root" proj '{"permissions": {"deny": ["Artifact"]}}'
+    local before after output
+    before=$(cat "$root/proj/.claude/settings.local.json")
+    output=$(XDG_STATE_HOME="$state" bash "$CLEAN" "$root" 2>&1)
+    after=$(cat "$root/proj/.claude/settings.local.json")
+    assert_eq "$before" "$after" "a block without allow is not rewritten at all"
+    assert_eq "" "$output" "nothing to clean ⇒ silent"
+    assert_eq "0" "$( { _state_backups "$state" proj; _project_backups "$root/proj"; } | wc -l | tr -d ' ')" \
+        "nothing removed ⇒ no backup"
+}
+run_test "allow-only: a deny-only block is left alone, silently, without backup" test_deny_only_block_left_alone
+
+test_block_removed_when_only_allow() {
+    local root="$TEST_TMPDIR/r15"
+    _mk_proj "$root" proj '{"enabledPlugins":{},"permissions":{"allow":["Bash(ls:*)"]}}'
+    bash "$CLEAN" "$root" >/dev/null 2>&1
+    local f="$root/proj/.claude/settings.local.json"
+    assert_file_not_contains "$f" '"permissions"' "an emptied permissions block is removed, not left as {}"
+    assert_file_contains "$f" '"enabledPlugins"' "the rest of the file is intact"
+}
+run_test "allow-only: a block holding only allow disappears entirely" test_block_removed_when_only_allow
+
+test_empty_deny_does_not_keep_block() {
+    # Claude Code has written `"deny": []` next to the allow it appends; an empty list is
+    # no rule and must not leave a {"permissions": {"deny": []}} husk behind.
+    local root="$TEST_TMPDIR/r16"
+    _mk_proj "$root" proj '{"permissions":{"allow":["Bash(ls:*)"],"deny":[],"ask":[]}}'
+    bash "$CLEAN" "$root" >/dev/null 2>&1
+    assert_file_not_contains "$root/proj/.claude/settings.local.json" '"permissions"' \
+        "empty deny/ask lists do not keep the block alive"
+}
+run_test "allow-only: empty deny/ask lists do not keep the block alive" test_empty_deny_does_not_keep_block
+
+test_marker_protects_allow_too() {
+    local root="$TEST_TMPDIR/r17"
+    _mk_proj "$root" proj "$_DENY_JSON"
+    touch "$root/proj/.claude/$MARKER"
+    bash "$CLEAN" "$root" >/dev/null 2>&1
+    local f="$root/proj/.claude/settings.local.json"
+    assert_file_contains "$f" 'Bash(ls:' "with the marker, even the allow list is left alone"
+    assert_file_contains "$f" '"Artifact"' "and so is the deny"
+}
+run_test "allow-only: the authored marker still protects the whole block" test_marker_protects_allow_too
+
+test_mixed_projects_each_handled() {
+    # One project with allow+deny, one allow-only, one deny-only, one protected — in one sweep.
+    local root="$TEST_TMPDIR/r18" state="$TEST_TMPDIR/r18-state"
+    _mk_proj "$root" mixed "$_DENY_JSON"
+    _mk_proj "$root" allowonly '{"permissions":{"allow":["Bash(ls:*)"]}}'
+    _mk_proj "$root" denyonly '{"permissions":{"deny":["Artifact"]}}'
+    _mk_proj "$root" kept "$_DENY_JSON"; touch "$root/kept/.claude/$MARKER"
+    local output
+    output=$(XDG_STATE_HOME="$state" bash "$CLEAN" "$root" 2>&1)
+    assert_file_contains     "$root/mixed/.claude/settings.local.json" '"Artifact"' "mixed: deny kept"
+    assert_file_not_contains "$root/mixed/.claude/settings.local.json" '"allow"'    "mixed: allow gone"
+    assert_file_not_contains "$root/allowonly/.claude/settings.local.json" '"permissions"' "allow-only: block gone"
+    assert_file_contains     "$root/denyonly/.claude/settings.local.json" '"Artifact"' "deny-only: untouched"
+    assert_file_contains     "$root/kept/.claude/settings.local.json" 'Bash(ls:' "protected: untouched"
+    assert_contains "$output" "2" "two files were cleaned (mixed, allowonly)"
+    assert_contains "$output" "Kept 1" "one protected block reported"
+}
+run_test "allow-only: a mixed sweep handles every project on its own terms" test_mixed_projects_each_handled
+
+test_node_fallback_strips_allow_only() {
+    # Machines without python3 take the node branch; it must implement the same contract.
+    local root="$TEST_TMPDIR/r19" state="$TEST_TMPDIR/r19-state" nbin="$TEST_TMPDIR/r19-bin" t
+    mkdir -p "$nbin"
+    for t in node bash grep find dirname basename date mkdir rm; do
+        ln -s "$(type -P "$t")" "$nbin/$t"    # type -P: immune to a same-named shell function
+    done
+    if PATH="$nbin" command -v python3 >/dev/null 2>&1; then
+        echo "test setup error: python3 still resolvable under the restricted PATH" >&2
+        return 1
+    fi
+    _mk_proj "$root" proj "$_DENY_JSON"
+    PATH="$nbin" XDG_STATE_HOME="$state" bash "$CLEAN" "$root" >/dev/null 2>&1
+    local f="$root/proj/.claude/settings.local.json"
+    assert_file_not_contains "$f" '"allow"' "node branch: allow is stripped"
+    assert_file_contains "$f" '"Artifact"' "node branch: deny is kept"
+    assert_file_contains "$f" '"additionalDirectories"' "node branch: other keys are kept"
+    assert_eq "1" "$(_state_backups "$state" proj | wc -l | tr -d ' ')" "node branch: one backup under the state dir"
+    _json_ok "$f" || { printf "    node branch left invalid JSON\n"; return 1; }
+}
+if command -v node >/dev/null 2>&1; then
+    run_test "allow-only: the node fallback implements the same contract" test_node_fallback_strips_allow_only
+else
+    skip_test "allow-only: the node fallback implements the same contract" "node not installed"
+fi
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CFG-1180: BACKUPS LIVE OUTSIDE THE REPO
+#
+# <project>/.claude/.permissions-backup-<ts>.json sat inside the project repo. In
+# ~/agent-fleet (no .gitignore line for it) that untracked file made the shutdown
+# template-push abort with "Template repo has uncommitted changes" on every shutdown
+# since 2026-11-30. Backups now go to
+# ${XDG_STATE_HOME:-$HOME/.local/state}/agent-fleet/permissions-backups/<project>/,
+# overridable with CLEAN_PERMS_BACKUP_ROOT; the file name format is unchanged.
+# ─────────────────────────────────────────────────────────────────────────────
+
+test_backup_lands_in_state_dir() {
+    local root="$TEST_TMPDIR/r20" state="$TEST_TMPDIR/r20-state"
+    _mk_proj "$root" myproj "$_PERMS_JSON"
+    XDG_STATE_HOME="$state" bash "$CLEAN" "$root" >/dev/null 2>&1
+    local b
+    b=$(_state_backups "$state" myproj | head -1)
+    assert_file_exists "$state/agent-fleet/permissions-backups/myproj/$(basename "${b:-missing}")" \
+        "backup is under <XDG_STATE_HOME>/agent-fleet/permissions-backups/<project-name>/"
+    if [[ ! "$(basename "${b:-}")" =~ ^\.permissions-backup-[0-9]{8}T[0-9]{6}\.json$ ]]; then
+        printf "    backup file name '%s' does not keep the .permissions-backup-<YYYYMMDDTHHMMSS>.json format\n" "$(basename "${b:-}")"
+        return 1
+    fi
+}
+run_test "backup location: lands under the XDG state dir, same file name format" test_backup_lands_in_state_dir
+
+test_nothing_new_inside_project_claude_dir() {
+    local root="$TEST_TMPDIR/r21" state="$TEST_TMPDIR/r21-state"
+    _mk_proj "$root" proj "$_PERMS_JSON"
+    local before after
+    before=$(ls -A "$root/proj/.claude" | sort)
+    XDG_STATE_HOME="$state" bash "$CLEAN" "$root" >/dev/null 2>&1
+    after=$(ls -A "$root/proj/.claude" | sort)
+    assert_eq "$before" "$after" "the sweep adds no file to <project>/.claude/ (the repo stays clean)"
+}
+run_test "backup location: nothing new appears under <project>/.claude/" test_nothing_new_inside_project_claude_dir
+
+test_default_state_dir_without_xdg() {
+    # XDG_STATE_HOME unset ⇒ $HOME/.local/state (HOME is the sandbox, see setup_test).
+    local root="$TEST_TMPDIR/r22"
+    _mk_proj "$root" proj "$_PERMS_JSON"
+    env -u XDG_STATE_HOME bash "$CLEAN" "$root" >/dev/null 2>&1
+    assert_eq "1" "$(_state_backups "$HOME/.local/state" proj | wc -l | tr -d ' ')" \
+        "without XDG_STATE_HOME the backup goes to \$HOME/.local/state/agent-fleet/permissions-backups/<project>/"
+}
+run_test "backup location: defaults to \$HOME/.local/state when XDG_STATE_HOME is unset" test_default_state_dir_without_xdg
+
+test_backup_root_override() {
+    local root="$TEST_TMPDIR/r23" ovr="$TEST_TMPDIR/r23-override"
+    _mk_proj "$root" proj "$_PERMS_JSON"
+    CLEAN_PERMS_BACKUP_ROOT="$ovr" XDG_STATE_HOME="$TEST_TMPDIR/r23-state" bash "$CLEAN" "$root" >/dev/null 2>&1
+    assert_eq "1" "$(find "$ovr/proj" -name '.permissions-backup-*.json' -type f 2>/dev/null | wc -l | tr -d ' ')" \
+        "CLEAN_PERMS_BACKUP_ROOT overrides the XDG-derived root"
+    assert_eq "0" "$(_state_backups "$TEST_TMPDIR/r23-state" proj | wc -l | tr -d ' ')" "and nothing lands in the XDG root then"
+}
+run_test "backup location: CLEAN_PERMS_BACKUP_ROOT overrides it" test_backup_root_override
+
+test_backup_holds_the_whole_block() {
+    # Restore = paste the block back; so the backup carries the block as it was, deny included.
+    local root="$TEST_TMPDIR/r24" state="$TEST_TMPDIR/r24-state"
+    _mk_proj "$root" proj "$_DENY_JSON"
+    XDG_STATE_HOME="$state" bash "$CLEAN" "$root" >/dev/null 2>&1
+    local b
+    b=$(_state_backups "$state" proj | head -1)
+    assert_file_contains "$b" 'Bash(ls:' "the backup holds the removed allow rule"
+    assert_file_contains "$b" '"Artifact"' "the backup holds the pre-strip block, deny included"
+    _json_ok "$b" || { printf "    backup is not valid JSON\n"; return 1; }
+}
+run_test "backup location: the backup is the whole pre-strip block" test_backup_holds_the_whole_block
+
+test_output_names_backup_root() {
+    local root="$TEST_TMPDIR/r25" state="$TEST_TMPDIR/r25-state"
+    _mk_proj "$root" proj "$_PERMS_JSON"
+    local output
+    output=$(XDG_STATE_HOME="$state" bash "$CLEAN" "$root" 2>&1)
+    assert_contains "$output" "$state/agent-fleet/permissions-backups" "the report says where the backups went"
+    assert_not_contains "$output" "alongside" "the old 'backed up alongside each' wording is gone"
+}
+run_test "backup location: the report names the backup root" test_output_names_backup_root
 
 # ── Summary ──────────────────────────────────────────────────────────────────
 
