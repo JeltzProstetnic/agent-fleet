@@ -195,6 +195,13 @@ fi
 log_info "Deploying to live locations..."
 bash "$REPO_DIR/sync.sh" deploy 2>&1 || log_warn "Deploy returned non-zero — check output"
 
+# One-time IDE offer (CFG-1120, MG Q-1120-UPGRADE): existing installs never re-run install.sh, so ask the same
+# once-per-machine question here — nothing is asked when it was answered before, when no IDE is installed, or
+# without a terminal; it never fails the upgrade.
+if [[ -f "$REPO_DIR/setup/scripts/afleet-ide.sh" ]]; then
+    bash "$REPO_DIR/setup/scripts/afleet-ide.sh" autostart offer || true
+fi
+
 # ── 11. Summary ──────────────────────────────────────────────────────────────
 
 FINAL_VERSION=$(cat "$REPO_DIR/.agent-fleet-version" 2>/dev/null || echo "unknown")
