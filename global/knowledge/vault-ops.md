@@ -33,7 +33,7 @@ These guarantees are Linux ones: tmpfs (`/dev/shm`), `shred` and `flock`. Where 
 
 Use the GUI dialog script, which auto-detects the environment and pops a masked dialog (kdialog on KDE, zenity on GNOME, tkinter on X11, PowerShell WPF on WSL):
 ```bash
-VAULT_PASS=$(bash ~/agent-fleet/setup/scripts/ask-passphrase.sh)
+VAULT_PASS=$(bash ~/agent-fleet/setup/scripts/ask-passphrase.sh "Vault passphrase (agent-fleet vault)")
 ```
 
 For a FRESH passphrase (a new vault, or a deliberate change) collect a second, independent entry:
@@ -68,7 +68,7 @@ VAULT_PASS="$VAULT_PASS" bash ~/agent-fleet/setup/secrets/vault-manage.sh deploy
 
 6. **Claude Code shell isolation — CRITICAL.** Each `Bash()` call runs a separate shell — variables don't persist across calls, and a decrypted `vault.json` is cleaned up between calls. ALWAYS run the whole cycle in ONE `Bash()` call, chained with `&&`, under one `VAULT_PASS`. The verbs that change the vault write no plaintext and give the credential guard nothing to refuse:
    ```
-   VAULT_PASS=$(bash ~/agent-fleet/setup/scripts/ask-passphrase.sh) && \
+   VAULT_PASS=$(bash ~/agent-fleet/setup/scripts/ask-passphrase.sh "Vault passphrase (agent-fleet vault)") && \
    printf '%s' "$VALUE" | VAULT_PASS="$VAULT_PASS" bash ~/agent-fleet/setup/secrets/vault-manage.sh set <dotted.key> && \
    VAULT_PASS="$VAULT_PASS" bash ~/agent-fleet/setup/secrets/vault-manage.sh unset <old.dotted.key>
    ```
@@ -82,7 +82,7 @@ The user memorises the vault passphrase and nothing else. When a login's passwor
 
 1. **One key to tmpfs** (one Bash call; prints `path=… length=N`, never the value):
    ```
-   VAULT_PASS=$(bash ~/agent-fleet/setup/scripts/ask-passphrase.sh) && VAULT_PASS="$VAULT_PASS" bash ~/agent-fleet/setup/secrets/vault-manage.sh shm <dotted.key>
+   VAULT_PASS=$(bash ~/agent-fleet/setup/scripts/ask-passphrase.sh "Vault passphrase (agent-fleet vault)") && VAULT_PASS="$VAULT_PASS" bash ~/agent-fleet/setup/secrets/vault-manage.sh shm <dotted.key>
    ```
    Repeat for the login name if it is a vault key too — or collect both in the same call under the same `VAULT_PASS`.
 2. **Fill it through the browser** (Playwright `browser_run_code_unsafe`): open `file://<path>` in a second page, read its `textContent('body')` into a variable inside the browser, `.fill()` the password field with it, close that page and return only the length — the value never crosses into the tool result or the transcript. Submit by clicking the button, not Enter (passkey dialogs). The whole step is one function:
