@@ -57,6 +57,7 @@ Conditionally loaded files containing operational knowledge for specific tools a
 | `manufacturing-simulation-modelling.md` | Building or validating a discrete-event model of a real plant from its records | Plant structure, KPI definitions, planning rules, mining parameters from records, engine traps, validation |
 | `shopfloor-management-and-governance.md` | Shopfloor management, KPI boards, A3/8D, Hoshin Kanri, stage-gate or PDP governance | Board cascade, SQCDP, A3/8D, Hoshin Kanri, portfolio gates, what each yields for a model |
 | `ide-terminal-mode.md` | IDE integration: `af` in a VS Code / JetBrains terminal, `/ide`, `af --ide`, `af ide status\|autoconnect`, Remote-WSL, a session started from an IDE behaving oddly | Three ways to connect, what the IDE shows (Manual-mode diffs), recipes (VS Code, Remote-WSL, JetBrains Claude command = `af`, Windows IDE + WSL), how discovery works, traps (panel + terminal = two sessions, `--ide` needs one IDE, lock role) |
+| `multi-account.md` | Several Claude accounts on one machine: `swap`, `cswap`, claude-swap, `af --account` / `--hotswap`, a switch proposal in the statusline (`→ <acct>?`), `afx cswap-setup` / `afx cswap-timer` | Install and pin, the `swap` verbs, the per-session store, the poll timer, what degrades without claude-swap / the timer / AFD, Linux/WSL scope (CFG-1174) |
 
 ## Adding New Knowledge Files
 
