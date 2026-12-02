@@ -225,6 +225,55 @@ test_confirm_flag_sets_confirm_mode() {
 }
 run_test "CONFIRM defaults to false" test_confirm_flag_sets_confirm_mode
 
+# ── 5. CFG-895: a dialog must say which secret it wants ─────────────────────
+# Two vault dialogs read only "Enter passphrase" and MG could not tell the vault passphrase
+# from an Amazon password (2026-11-03). No title → exit 2 + usage and NO dialog.
+# The mock WPF command stands in for the dialog: it records that it ran and keeps the .ps1.
+
+_run_ask() {   # args… → sets ASK_RC, ASK_OUT, ASK_ERR; the dialog marker is $TEST_TMPDIR/ask/dialog-shown
+    local d="$TEST_TMPDIR/ask"; rm -rf "$d"; mkdir -p "$d"
+    _ASK_PASS_WPF_CMD() { cp "$_ASK_PASS_WPF_PS1_FILE" "${_ASK_PASS_WPF_RESULT_FILE%/*}/shown.ps1"
+                          touch "${_ASK_PASS_WPF_RESULT_FILE%/*}/dialog-shown"; printf 'secret' > "$_ASK_PASS_WPF_RESULT_FILE"; }
+    export -f _ASK_PASS_WPF_CMD
+    ASK_RC=0
+    ASK_OUT=$(ASK_PASS_FORCE_METHOD=powershell_wpf _ASK_PASS_WPF_RESULT_FILE="$d/_vp_t.bin" \
+        _ASK_PASS_WPF_PS1_FILE="$d/_ask_vp_t.ps1" bash "$SCRIPT" "$@" 2>"$d/err") || ASK_RC=$?
+    ASK_ERR=$(cat "$d/err")
+    unset -f _ASK_PASS_WPF_CMD
+}
+
+test_no_title_refuses_without_dialog() {
+    _run_ask
+    assert_eq "2" "$ASK_RC" "no title exits 2 (measured $ASK_RC)" || return 1
+    assert_file_not_exists "$TEST_TMPDIR/ask/dialog-shown" "no dialog is opened without a title" || return 1
+    assert_contains "$ASK_ERR" "usage" "stderr carries the usage" || return 1
+    assert_eq "" "$ASK_OUT" "nothing on stdout"
+}
+run_test "CFG-895: no title → exit 2, usage, no dialog" test_no_title_refuses_without_dialog
+
+test_blank_title_refuses_without_dialog() {
+    _run_ask "  "
+    assert_eq "2" "$ASK_RC" "a blank title exits 2 (measured $ASK_RC)" || return 1
+    assert_file_not_exists "$TEST_TMPDIR/ask/dialog-shown" "no dialog for a blank title"
+}
+run_test "CFG-895: blank title → exit 2, no dialog" test_blank_title_refuses_without_dialog
+
+test_confirm_without_title_refuses() {
+    _run_ask --confirm
+    assert_eq "2" "$ASK_RC" "--confirm without a title exits 2 (measured $ASK_RC)" || return 1
+    assert_file_not_exists "$TEST_TMPDIR/ask/dialog-shown" "no dialog for --confirm without a title"
+}
+run_test "CFG-895: --confirm without title → exit 2, no dialog" test_confirm_without_title_refuses
+
+test_title_is_shown() {
+    _run_ask "Vault passphrase (cfg-agent-fleet vault)"
+    assert_eq "0" "$ASK_RC" "a titled prompt runs (measured $ASK_RC)" || return 1
+    assert_file_exists "$TEST_TMPDIR/ask/dialog-shown" "the dialog is opened" || return 1
+    assert_file_contains "$TEST_TMPDIR/ask/shown.ps1" "Vault passphrase (cfg-agent-fleet vault)" "the dialog shows the title" || return 1
+    assert_eq "secret" "$ASK_OUT" "the passphrase reaches stdout"
+}
+run_test "CFG-895: a title is shown in the dialog" test_title_is_shown
+
 # ── Summary ──────────────────────────────────────────────────────────────────
 
 suite_summary

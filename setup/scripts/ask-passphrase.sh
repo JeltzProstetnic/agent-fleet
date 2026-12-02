@@ -6,21 +6,27 @@
 # All UI prompts go to stderr so the result can be captured via $(...).
 #
 # Usage:
-#   PASS=$(bash ask-passphrase.sh)                        # single prompt, default title
-#   PASS=$(bash ask-passphrase.sh "Decrypt vault")        # single prompt, custom title
-#   PASS=$(bash ask-passphrase.sh --confirm "Encrypt")    # double prompt, verify match
+#   PASS=$(bash ask-passphrase.sh "Vault passphrase (agent-fleet vault)")          # single prompt
+#   PASS=$(bash ask-passphrase.sh --confirm "New vault passphrase (agent-fleet)")  # double prompt, verify match
+# The title is REQUIRED and must name the secret the dialog wants (CFG-895: two bare "Enter passphrase"
+# dialogs left MG unable to tell the vault passphrase from an Amazon password). Keep it ASCII (CFG-724).
 #
 # Exit codes:
 #   0 — passphrase collected successfully
 #   1 — user cancelled, empty input, or passphrase mismatch
+#   2 — no title (or a blank one): usage on stderr, no dialog opened
 
 set -euo pipefail
+
+_usage() {
+  echo 'usage: ask-passphrase.sh [--confirm] "<title naming the secret, e.g. Vault passphrase (agent-fleet vault)>"' >&2
+}
 
 # ---------------------------------------------------------------------------
 # Argument parsing
 # ---------------------------------------------------------------------------
 CONFIRM=false
-TITLE="Enter passphrase"
+TITLE=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -204,6 +210,12 @@ fi
 # ---------------------------------------------------------------------------
 # Main logic
 # ---------------------------------------------------------------------------
+if [[ -z "${TITLE//[[:space:]]/}" ]]; then
+  echo "ask-passphrase.sh: no title — the dialog must say which secret it wants; nothing opened." >&2
+  _usage
+  exit 2
+fi
+
 if [[ "$CONFIRM" == "false" ]]; then
   # Single-prompt mode
   if ! _prompt_once "$TITLE"; then

@@ -72,3 +72,13 @@ Related: [[deliverable-authoring]], [[presentation-design]], [[needs-to-requirem
 - **python-docx misses text.** `Paragraph.runs` skips runs inside `w:ins`, `w:hyperlink` and `w:sdt`, and `run.text`
   renders page/column breaks as `''` — iterate `paragraph._p.iter(qn('w:r'))` when nothing may be missed.
 
+## Validating a generated .docx offline (measured 2026-12-02)
+
+- **XSD check without Word:** the docx skill ships a validator — `env -C <skills dir>/<docx skill>/docx python3
+  scripts/office/validate.py <file.docx>` checks every OOXML part, IDs, relationships and content types and prints
+  `All validations PASSED!`. Run it on generated documents before handing them over.
+- **python-docx's stock template fails the XSD:** its `word/settings.xml` writes `<w:zoom>` without the required
+  `w:percent` — set `zoom.set(qn('w:percent'), '100')` when building from a bare `Document()`.
+- **Table widths for LibreOffice:** cell widths alone are ignored there; write the `w:tblGrid` `w:gridCol` widths too.
+- **Element order in `w:tblPr`:** `w:tblCellMar` must come before `w:tblLook`, or the XSD check fails.
+

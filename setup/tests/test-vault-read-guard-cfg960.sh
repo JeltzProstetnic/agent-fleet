@@ -536,6 +536,18 @@ test_cfg785_shm_bridge_recipe_passes() {
 run_test "CFG-785: the shm bridge recipe's own commands are not refused by the guard that closed the old route" \
     test_cfg785_shm_bridge_recipe_passes
 
+# ── CFG-895: the recipes now name the secret in the dialog title; the titled forms still pass ──
+test_cfg895_titled_recipes_pass() {
+    _fx
+    _allowed 'VAULT_PASS=$(bash ~/cfg-agent-fleet/setup/scripts/ask-passphrase.sh "Vault passphrase (cfg-agent-fleet vault)") && VAULT_PASS="$VAULT_PASS" bash ~/cfg-agent-fleet/secrets/vault-manage.sh shm broker.password' \
+        "the titled one-dialog shm step" || return 1
+    _allowed 'VAULT_PASS=$(bash ~/cfg-agent-fleet/setup/scripts/ask-passphrase.sh "Vault passphrase (cfg-agent-fleet vault)") && VAULT_PASS="$VAULT_PASS" bash ~/cfg-agent-fleet/secrets/vault-manage.sh keys ppx_survey_' \
+        "the titled key-name listing" || return 1
+    _allowed 'VAULT_PASS=$(bash ~/agent-fleet/setup/scripts/ask-passphrase.sh "Vault passphrase (agent-fleet vault)") && VAULT_PASS="$VAULT_PASS" bash ~/agent-fleet/setup/secrets/vault-manage.sh shm broker.password' \
+        "the template's titled shm step"
+}
+run_test "CFG-895: titled ask-passphrase recipes are not refused by the guard" test_cfg895_titled_recipes_pass
+
 # ── CFG-1008: the key-delete and key-list recipes (vault-ops.md) pass the guard ──
 test_cfg1008_unset_and_keys_recipes_pass() {
     _fx
