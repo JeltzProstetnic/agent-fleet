@@ -427,6 +427,24 @@ deploy_afleet() {
             fi
         fi
     fi
+
+    deploy_swap_shortcut
+}
+
+# CFG-1174 D2: `swap` (setup/scripts/swap.sh, the account command) as a guarded link beside af — through
+# install_swap_shortcut (setup/lib.sh, sourced in a subshell like install_af_shortcut above): never over
+# or shadowing an unrelated `swap`; nothing on native Windows, where swap.sh is Linux/WSL only (CFG-1178).
+deploy_swap_shortcut() {
+    local swap_src="$SCRIPT_DIR/setup/scripts/swap.sh" conflict="" rc=0
+    [ -f "$swap_src" ] || return 0
+    conflict=$( source "$SCRIPT_DIR/setup/lib.sh" >/dev/null 2>&1 && install_swap_shortcut "$swap_src" "$HOME/.local/bin/swap" ); rc=$?
+    case "$rc" in
+        0) log_info "Deployed: swap → setup/scripts/swap.sh (account command)" ;;
+        2) ;;
+        *) if [ -n "$conflict" ]; then log_warn "Skipped 'swap' link: an unrelated 'swap' exists at $conflict — use 'afx swap'"
+           else log_warn "Skipped 'swap' link: could not load setup/lib.sh"; fi ;;
+    esac
+    return 0
 }
 
 deploy_aliases() {

@@ -186,6 +186,47 @@ test_interactive_shell_af_without_conflict() {
     run_deploy_aliases
     assert_eq "af is $TEST_TMPDIR/home/.local/bin/af" "$(interactive_type_af)" "interactive af"
 }
+# ── CFG-1174 D2: deploy_afleet also links ~/.local/bin/swap → setup/scripts/swap.sh, under the same guard as af ──
+test_swap_link_deployed_and_idempotent() {
+    local swap="$TEST_TMPDIR/home/.local/bin/swap"
+    run_deploy_afleet
+    [[ -L "$swap" ]] || { echo "    swap link not created"; cat "$TEST_TMPDIR/deploy.log"; return 1; }
+    assert_eq "$REPO_ROOT/setup/scripts/swap.sh" "$(readlink "$swap")" "an absolute link to the repo's swap.sh"
+    assert_file_contains "$TEST_TMPDIR/deploy.log" "Deployed: swap" || return 1
+    run_deploy_afleet                      # a later SessionEnd `sync.sh deploy`: same link, no complaint
+    assert_eq "$REPO_ROOT/setup/scripts/swap.sh" "$(readlink "$swap")"
+    assert_file_not_contains "$TEST_TMPDIR/deploy.log" "Skipped 'swap'"
+}
+run_test "deploy links swap → setup/scripts/swap.sh and is idempotent" test_swap_link_deployed_and_idempotent
+
+test_swap_link_never_shadows_unrelated_swap() {
+    mkdir -p "$TEST_TMPDIR/other"; printf '#!/bin/sh\necho users-own-swap\n' > "$TEST_TMPDIR/other/swap"; chmod +x "$TEST_TMPDIR/other/swap"
+    local EXTRA_PATH="$TEST_TMPDIR/other" swap="$TEST_TMPDIR/home/.local/bin/swap"
+    run_deploy_afleet
+    [[ ! -e "$swap" && ! -L "$swap" ]] || { echo "    deploy linked swap although another swap is on PATH"; return 1; }
+    assert_file_contains "$TEST_TMPDIR/deploy.log" "$TEST_TMPDIR/other/swap" || return 1
+    assert_eq "$TEST_TMPDIR/other/swap" "$( PATH="$TEST_TMPDIR/home/.local/bin:$EXTRA_PATH:/usr/bin:/bin"; command -v swap )"
+}
+run_test "deploy never shadows an unrelated swap on PATH (skips, names it)" test_swap_link_never_shadows_unrelated_swap
+
+test_swap_link_leaves_foreign_file_at_target() {
+    local swap="$TEST_TMPDIR/home/.local/bin/swap"; mkdir -p "$TEST_TMPDIR/home/.local/bin"
+    printf '#!/bin/sh\necho mine\n' > "$swap"; chmod +x "$swap"
+    run_deploy_afleet
+    [[ ! -L "$swap" ]] || { echo "    the user's own swap file was replaced by our link"; return 1; }
+    assert_eq "mine" "$(sh "$swap")"
+    assert_file_contains "$TEST_TMPDIR/deploy.log" "Skipped 'swap'"
+}
+run_test "deploy leaves an unrelated swap file at ~/.local/bin/swap alone" test_swap_link_leaves_foreign_file_at_target
+
+test_swap_link_not_on_msys() {
+    local swap="$TEST_TMPDIR/home/.local/bin/swap"
+    run_deploy_afleet msys
+    [[ ! -e "$swap" && ! -L "$swap" ]] || { echo "    swap linked on native Windows (swap.sh is Linux/WSL only, CFG-1178)"; return 1; }
+    assert_file_not_contains "$TEST_TMPDIR/deploy.log" "swap"
+}
+run_test "MSYS: no swap link and no warning (Linux/WSL only for now)" test_swap_link_not_on_msys
+
 run_test "no conflict: an interactive shell runs af through the deployed link" \
     test_interactive_shell_af_without_conflict
 

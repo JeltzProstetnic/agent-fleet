@@ -1,0 +1,10 @@
+# claude-swap poll: statusline state + switch PROPOSAL only; the user confirms with `swap confirm` (CFG-917, CFG-1174).
+# Generic unit: `afx cswap-timer install` (setup/scripts/cswap-timer.sh) writes a copy into ~/.config/systemd/user/
+# with ExecStart pointing at the installed config repo. Edit here, in the repo.
+[Unit]
+Description=claude-swap: propose an account switch before the active one hits its limit
+
+[Service]
+Type=oneshot
+Environment=CLAUDE_CONFIG_DIR=%h/.cc-mirror/mclaude/config
+ExecStart=/bin/bash %h/agent-fleet/setup/scripts/cswap-poll.sh

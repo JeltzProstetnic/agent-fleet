@@ -597,6 +597,36 @@ _af_unrelated_on_path() {
     return 1
 }
 
+# Install `swap`, the account command (setup/scripts/swap.sh, CFG-1174 D2), at <target> (normally
+# ~/.local/bin/swap) as a link to <src>. Same contract and guard as install_af_shortcut: 0 when
+# installed/refreshed; 1 with the path of an unrelated `swap` on stdout — at <target>, or anywhere
+# on PATH, in which case our own earlier link is withdrawn — and nothing installed; 2 on native
+# Windows, where swap.sh refuses to run (CFG-1178), so no link is made. Ours = a link to a swap.sh.
+install_swap_shortcut() {
+    local src="$1" target="$2" other
+    if [[ "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then return 2; fi
+    if [[ -L "$target" || -e "$target" ]]; then
+        _swap_is_ours "$target" || { echo "$target"; return 1; }
+    fi
+    if other="$(_swap_unrelated_on_path "$target")"; then
+        if [[ -L "$target" || -e "$target" ]]; then rm -f "$target"; fi
+        echo "$other"; return 1
+    fi
+    mkdir -p "$(dirname "$target")"
+    ln -sfn "$src" "$target"
+}
+_swap_is_ours() { [[ -L "$1" ]] && [[ "$(basename "$(readlink "$1")")" == swap.sh ]]; }
+_swap_unrelated_on_path() {   # the first `swap` on PATH that is neither <target> nor ours; 1 if none
+    local target="$1" cand
+    while IFS= read -r cand; do
+        [[ "$cand" == /* ]] || continue
+        [[ "$cand" -ef "$target" ]] && continue
+        _swap_is_ours "$cand" && continue
+        echo "$cand"; return 0
+    done < <(type -a -P swap 2>/dev/null || true)
+    return 1
+}
+
 # ============================================================================
 # DISTRO DETECTION
 # ============================================================================

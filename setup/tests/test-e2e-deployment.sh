@@ -177,6 +177,27 @@ if [[ "$PHASE" == "all" || "$PHASE" == "deploy" || "$PHASE" == "verify" ]]; then
     # --- Version file ---
     echo "  Checking version..."
     assert_exists ".agent-fleet-version" "$AF_DIR/.agent-fleet-version"
+
+    # --- Multi-account swap layer degrades cleanly where claude-swap is absent (CFG-1174 S1, D5) ---
+    echo "  Checking the swap layer without claude-swap..."
+    if command -v cswap &>/dev/null || [[ -x "$HOME/.local/bin/cswap" ]]; then
+        echo "    SKIP: cswap is installed here (the degrade path needs a machine without it)"
+        SKIP=$((SKIP + 1))
+    elif [[ ! -f "$AF_DIR/setup/scripts/swap.sh" ]]; then
+        echo "    SKIP: swap.sh not in this template yet"
+        SKIP=$((SKIP + 1))
+    else
+        SWAP_RC=0; SWAP_OUT=$(bash "$AF_DIR/setup/scripts/swap.sh" global x 2>&1) || SWAP_RC=$?
+        assert "swap global without claude-swap exits 2" "2" "$SWAP_RC"
+        assert "swap global without claude-swap prints one line naming afx cswap-setup" "1" "$(printf '%s\n' "$SWAP_OUT" | grep -c 'afx cswap-setup' || true)"
+        POLL_RC=0; bash "$AF_DIR/setup/scripts/cswap-poll.sh" >/dev/null 2>&1 || POLL_RC=$?
+        assert "cswap-poll without claude-swap exits 0" "0" "$POLL_RC"
+        if [[ -e "${XDG_STATE_HOME:-$HOME/.local/state}/cswap-fleet/status.json" ]]; then
+            FAIL=$((FAIL + 1)); ERRORS="${ERRORS}\n  FAIL: cswap-poll wrote status.json although claude-swap is absent"
+        else
+            PASS=$((PASS + 1))
+        fi
+    fi
 fi
 
 # ============================================================
