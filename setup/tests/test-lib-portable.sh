@@ -289,7 +289,8 @@ for _f in global/hooks/config-check.sh global/hooks/checks/04-auto-fix.sh sync-l
           global/hooks/checks/27-unscoped-kill.sh global/hooks/checks/28-azure-ai.sh global/hooks/checks/29-life-awaiting.sh \
           global/hooks/cloud-publish-guard.sh global/hooks/cloud-routine-guard.sh global/hooks/commit-verify.sh \
           global/hooks/compound-cd-warn.sh global/hooks/context-budget.sh global/hooks/credential-read-guard.sh \
-          global/hooks/critical-edit-notify.sh global/hooks/email-file-guard.sh global/hooks/kill-guard.sh \
+          global/hooks/critical-edit-notify.sh global/hooks/email-file-guard.sh global/hooks/fork-guard.sh \
+          global/hooks/kill-guard.sh \
           global/hooks/lib-afd-ask.sh global/hooks/lib-afd-asked.sh global/hooks/lib-afd-forward.sh \
           global/hooks/lib-afd-msg.sh global/hooks/lib-afd-pool.sh global/hooks/lib-afd-scan.sh \
           global/hooks/lib-commit-message-strip.sh global/hooks/lib-commit-scan.sh global/hooks/lib-hook-stdin.sh \
