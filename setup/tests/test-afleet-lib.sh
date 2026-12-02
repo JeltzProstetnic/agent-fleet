@@ -88,6 +88,20 @@ EOF
 }
 run_test "parse_registry skips header and separator rows" test_parse_registry_skips_headers
 
+# CFG-1174 D8: registry.md is runtime state (gitignored in the template), so a fresh install gets the registry
+# parse_registry writes when it is missing; `af <project>`, `remote-session.sh start <project>` and `care <project>`
+# resolve names from it, so that registry must yield its own row through the same parser.
+test_parse_registry_auto_created_registry_parses() {
+    local reg="$TEST_TMPDIR/fresh/registry.md" output n
+    source_lib_and_run "$reg" "/dev/null" "$TEST_TMPDIR/fleet-x" parse_registry >/dev/null 2>&1
+    assert_file_exists "$reg" "parse_registry wrote a registry" || return 1
+    output=$(source_lib_and_run "$reg" "/dev/null" "$TEST_TMPDIR/fleet-x" parse_registry 2>/dev/null)
+    n=$(grep -c . <<<"$output")
+    assert_eq 1 "$(( n >= 1 ))" "the auto-created registry yields at least one name|path row (measured $n)" || return 1
+    assert_eq "fleet-x|$HOME/fleet-x" "$(head -1 <<<"$output")" "its row names the config repo and its absolute path"
+}
+run_test "parse_registry's auto-created registry parses (CFG-1174 D8)" test_parse_registry_auto_created_registry_parses
+
 test_parse_registry_missing_creates_minimal() {
     local reg="$TEST_TMPDIR/no-such-registry.md"
 

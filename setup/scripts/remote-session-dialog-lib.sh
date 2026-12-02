@@ -1,0 +1,431 @@
+#!/usr/bin/env bash
+# remote-session-dialog-lib.sh — read and answer ONE Claude Code approval dialog in another session (CFG-1023 slice 2).
+# Sourced by remote-session.sh (the driver) after remote-session-lib.sh; not sourced by the shipped libs.
+#
+# A dialog is answered by the option NUMBER the user picked, counted in screen order (decision Q-1023-OPTREF); "all future
+# MCP servers" is allowed when the user picks it (Q-1023-ALLFUTURE); a checklist (several new MCP servers) by the
+# subset of boxes to keep ticked (Q-1023-MULTI). The cursor is never assumed: the screen is read before the first
+# key (lib-rs-screen.py options), and after EVERY key the screen must show exactly that key's effect — the cursor one
+# step on, the box flipped, the options unchanged — or the answer stops there, before any Enter. Enter is pressed
+# once, only with the cursor on the chosen option (or on `Enable selected`), and the dialog must then be gone.
+# Claude Code ignores keys for ~250 ms after a dialog mounts and after a refused key; such a key shows no effect, so
+# the answer stops (exit 4) — never retried blind. Enter on a checklist ITEM toggles its box in Claude Code (review
+# nit 7): the verb presses Enter only on `Enable selected`.
+# Real screens and findings: setup/tests/fixtures/cfg1023/, docs/research/cfg1023-dialog-captures-2026-11-27.md.
+#
+# Overridable: RS_SCREEN_PY, RS_ANSWER_STEP_WAIT (s for a key's effect to show, default 3), RS_ANSWER_GONE_WAIT (s
+# for the dialog to close after Enter, default 15), RS_ANSWER_POLL (s between screen reads, default 0.2).
+
+RS_SCREEN_PY="${RS_SCREEN_PY:-$RS_LIB_DIR/lib-rs-screen.py}"
+RS_ANSWER_LABELS="folder-trust mcp-server external-imports"
+RS_ANSWER_TYPED=0     # set by rs_answer_dialog: 1 once a key went in
+RS_ANSWER_PICKED=""   # set by rs_answer_dialog: what was chosen, quoted from the screen
+
+# rs_read_dialog <pid> — the dialog on <pid>'s screen: RS_DLG_KIND, RS_DLG_N, RS_DLG_CURSOR (1-based, or n+1 for
+# the checklist's `Enable selected`), RS_DLG_TEXT[i], RS_DLG_BOX[i] (1 ticked, 0 not, - none), RS_DLG_SIG (kind,
+# count and texts: what a key must not change). 1 when no dialog with a cursor can be read.
+rs_read_dialog() {
+    local out head n on box text
+    RS_DLG_KIND="" RS_DLG_N=0 RS_DLG_CURSOR="" RS_DLG_SIG="" RS_DLG_TEXT=() RS_DLG_BOX=()
+    out=$(rs_screen_text "$1" 2>/dev/null | python3 "$RS_SCREEN_PY" options 2>/dev/null) || return 1
+    head="${out%%$'\n'*}"
+    [[ "$head" =~ ^kind=([a-z-]+)\ n=([0-9]+)\ cursor=([0-9]+|action)$ ]] || return 1
+    RS_DLG_KIND="${BASH_REMATCH[1]}" RS_DLG_N="${BASH_REMATCH[2]}" RS_DLG_CURSOR="${BASH_REMATCH[3]}"
+    [[ "$RS_DLG_CURSOR" == action ]] && RS_DLG_CURSOR=$(( RS_DLG_N + 1 ))
+    while IFS=$'\t' read -r n on box text; do
+        [[ "$n" =~ ^[0-9]+$ ]] || continue
+        RS_DLG_TEXT[n]="$text" RS_DLG_BOX[n]="$box"
+    done <<<"${out#*$'\n'}"
+    RS_DLG_SIG="$RS_DLG_KIND|$RS_DLG_N|${RS_DLG_TEXT[*]}"
+}
+
+# rs_send_key <pid> <up|down|space|enter> [target] — ONE named key, sent alone (tmux key name / Konsole bytes / WSL
+# tty-inject.py --key, byte by byte — see its docstring on split arrows); [target] as for rs_type_text. 2 / 3 only
+# when nothing went in (its own refusals, tty-inject.py 2 / 3); a tmux or Konsole failure is 1 — qdbus exits 2 on any
+# D-Bus error, NoReply after its timeout included, with the key still queued (re-review MINOR 2). 3 no input target or the gate was not passed for <pid>.
+rs_send_key() {
+    rs_gate_armed "$1" || return 3   # CFG-1083 F1: no key into a pid the gate was not passed for
+    local t name bytes; t="${3:-$(rs_input_target "$1")}"; set -- "$1" "$2" $t
+    case "$2" in
+        up) name=Up bytes=$'\e[A' ;; down) name=Down bytes=$'\e[B' ;;
+        space) name=Space bytes=' ' ;; enter) name=Enter bytes=$'\r' ;; *) return 2 ;;
+    esac
+    [[ "$3" == wsl ]] || rs_alive "$1" || return 3
+    case "$3" in
+        tmux)    "$RS_TMUX" send-keys -t "$4" "$name" || return 1 ;;
+        konsole) "$RS_QDBUS" "$4" "$5" org.kde.konsole.Session.sendText "$bytes" >/dev/null || return 1 ;;
+        wsl)     $RS_INJECT "$RS_INJECTOR" --expect-pid "$1" --key "$2" "$4" >/dev/null ;;
+        *)       return 3 ;;
+    esac
+}
+
+# _rs_dlg_expect <pid> <cursor> [<box-no> <box-state>] — wait until the screen shows the same dialog with the cursor on
+# <cursor> (and box <box-no> in <box-state>); 1 when it does not within RS_ANSWER_STEP_WAIT (RS_DLG_* hold the last read).
+_rs_dlg_expect() {
+    local sig="$RS_DLG_SIG" end; end=$(( SECONDS + ${RS_ANSWER_STEP_WAIT:-3} ))
+    while :; do
+        if rs_read_dialog "$1" && [[ "$RS_DLG_SIG" == "$sig" && "$RS_DLG_CURSOR" == "$2" ]] \
+            && { [[ -z "${3:-}" ]] || [[ "${RS_DLG_BOX[$3]}" == "$4" ]]; }; then return 0; fi
+        (( SECONDS >= end )) && { [[ -n "$RS_DLG_SIG" ]] || RS_DLG_SIG="$sig"; return 1; }
+        sleep "${RS_ANSWER_POLL:-0.2}"
+    done
+}
+
+# _rs_dlg_sent <rc> — after a key send that failed with <rc>: 3 when nothing has gone in yet (rs_send_key returns 2/3
+# only then — review finding 6), else 4 with RS_ANSWER_TYPED set (tty-inject 4/5, a tmux or Konsole failure)
+_rs_dlg_sent() {
+    (( RS_ANSWER_TYPED == 0 )) && [[ "$1" == 2 || "$1" == 3 ]] && return 3
+    RS_ANSWER_TYPED=1; return 4
+}
+
+# _rs_dlg_key <pid> <target> <key> <cursor-after> [<box-no> <box-state>] — send <key>, then require its effect
+_rs_dlg_key() {
+    local sig="$RS_DLG_SIG" n="$RS_DLG_N" want now
+    rs_send_key "$1" "$3" "$2" || { _rs_dlg_sent $?; local rc=$?; RS_REASON="the key $3 could not be delivered to pid $1"; return $rc; }
+    RS_ANSWER_TYPED=1
+    _rs_dlg_expect "$1" "${@:4}" && return 0
+    want="the cursor on $(_rs_dlg_pos "$4" "$n")${5:+ with box $5 $([[ "$6" == 1 ]] && echo ticked || echo unticked)}"
+    if [[ -z "$RS_DLG_KIND" ]]; then now="no dialog it can read"
+    elif [[ "$RS_DLG_SIG" != "$sig" ]]; then now="a different dialog ($RS_DLG_KIND, $RS_DLG_N options)"
+    else now="the cursor on $(_rs_dlg_pos "$RS_DLG_CURSOR" "$n")${5:+, box $5 $([[ "${RS_DLG_BOX[$5]}" == 1 ]] && echo ticked || echo unticked)}"; fi
+    RS_REASON="after the $3 key the screen shows $now, expected $want — stopped there, Enter NOT pressed"
+    return 4
+}
+
+# _rs_dlg_pos <cursor> <n> — "option <cursor>", or for n+1 the action line: "'Submit'" in a multiSelect,
+# "'Enable selected'" in a checklist
+_rs_dlg_pos() {
+    if (( $1 <= $2 )); then echo "option $1"; elif [[ "$RS_DLG_KIND" == ask-multi ]]; then echo "'Submit'"; else echo "'Enable selected'"; fi
+}
+
+# _rs_dlg_rank <cursor> — the cursor's place in screen order. A checklist's `Enable selected` (n+1) is its last line;
+# a multiSelect draws `Submit` (n+1) BETWEEN its Other line (n-1) and `Chat about this` (n) — live proof 2026-11-29
+# finding L1, fixture 23 — so there n and n+1 swap places. Its own inverse.
+_rs_dlg_rank() {
+    if [[ "$RS_DLG_KIND" == ask-multi ]] && (( $1 >= RS_DLG_N )); then echo $(( $1 == RS_DLG_N ? RS_DLG_N + 1 : RS_DLG_N ))
+    else echo "$1"; fi
+}
+
+# _rs_dlg_move <pid> <target> <position> — the cursor to <position>, one verified key at a time, in screen order
+_rs_dlg_move() {
+    local at to; to=$(_rs_dlg_rank "$3")
+    while (( RS_DLG_CURSOR != $3 )); do
+        at=$(_rs_dlg_rank "$RS_DLG_CURSOR")
+        if (( at < to )); then _rs_dlg_key "$1" "$2" down "$(_rs_dlg_rank $(( at + 1 )))" || return
+        else _rs_dlg_key "$1" "$2" up "$(_rs_dlg_rank $(( at - 1 )))" || return; fi
+    done
+}
+
+# rs_answer_dialog <pid> <label> <option>... — answer the <label> dialog on <pid>'s screen: a single-choice dialog with
+# ONE option number, a checklist with the numbers of the boxes to keep ticked. 0 answered (the dialog is gone,
+# RS_ANSWER_PICKED says what was chosen); 3 nothing typed — refused, or the first key not delivered (RS_REASON); 4 keys
+# went in and the answer did not complete (RS_REASON). The caller passed the typing gate (rs_safety_check) for <pid>.
+rs_answer_dialog() {
+    local pid="$1" label="$2" shown tgt i want=() keep=() wanted
+    shift 2; RS_REASON="" RS_ANSWER_TYPED=0 RS_ANSWER_PICKED=""
+    shown=$(rs_screen_dialog "$pid") || { RS_REASON="pid $pid shows no dialog — nothing typed"; return 3; }
+    [[ "$shown" == ask ]] && { RS_REASON="pid $pid shows $(dialog_label ask), not $label — answer-dialog never answers it; nothing typed"; return 3; }
+    [[ "$shown" == "$label" ]] || { RS_REASON="pid $pid shows the $shown dialog, not $label — nothing typed"; return 3; }
+    rs_read_dialog "$pid" || { RS_REASON="the options of pid $pid's $label dialog cannot be read from its screen — nothing typed"; return 3; }
+    case "$RS_DLG_KIND" in
+        single|checklist) ;;
+        *) RS_REASON="pid $pid's screen reads as $RS_DLG_KIND, not an approval dialog — nothing typed"; return 3 ;;
+    esac
+    for i in "$@"; do
+        [[ "$i" =~ ^[1-9][0-9]*$ ]] && (( i <= RS_DLG_N )) \
+            || { RS_REASON="option $i is not one of the $label dialog's $RS_DLG_N options — nothing typed"; return 3; }
+        [[ " ${want[*]} " == *" $i "* ]] && { RS_REASON="option $i is named twice — nothing typed"; return 3; }
+        want+=("$i")
+    done
+    (( ${#want[@]} )) || { RS_REASON="no option given — nothing typed"; return 3; }
+    [[ "$RS_DLG_KIND" == single && ${#want[@]} -ne 1 ]] \
+        && { RS_REASON="the $label dialog takes ONE option, got ${#want[@]} (${want[*]}) — nothing typed"; return 3; }
+    tgt=$(rs_input_target "$pid") || { RS_REASON="no input target for pid $pid — nothing typed"; return 3; }
+    if [[ "$RS_DLG_KIND" == single ]]; then
+        RS_ANSWER_PICKED="option ${want[0]} '${RS_DLG_TEXT[${want[0]}]}'"
+        _rs_dlg_move "$pid" "$tgt" "${want[0]}" || return
+    else
+        for (( i = 1; i <= RS_DLG_N; i++ )); do
+            [[ " ${want[*]} " == *" $i "* ]] && wanted=1 || wanted=0
+            (( wanted )) && keep+=("$i '${RS_DLG_TEXT[i]}'")
+            [[ "${RS_DLG_BOX[i]}" == "$wanted" ]] && continue
+            _rs_dlg_move "$pid" "$tgt" "$i" || return
+            _rs_dlg_key "$pid" "$tgt" space "$i" "$i" "$wanted" || return
+        done
+        RS_ANSWER_PICKED="enabled ${keep[*]}"
+        _rs_dlg_move "$pid" "$tgt" $(( RS_DLG_N + 1 )) || return
+    fi
+    rs_send_key "$pid" enter "$tgt" || { _rs_dlg_sent $?; local rc=$?
+        RS_REASON="Enter could not be delivered to pid $pid — the cursor sits on the choice"; return $rc; }
+    RS_ANSWER_TYPED=1
+    _rs_dlg_wait_gone "$pid" "$label" && return 0
+    RS_REASON="Enter pressed on $RS_ANSWER_PICKED, but pid $pid still shows the $label dialog after ${RS_ANSWER_GONE_WAIT:-15} s — Enter NOT repeated"
+    return 4
+}
+
+# _rs_dlg_wait_gone <pid> <label> — 0 once the screen no longer shows the <label> dialog. The same dialog still
+# readable (same signature) is never gone, whatever the word heuristic says (re-review MINOR 1). Not readable, or a
+# different one: gone when rs_screen_dialog no longer names <label> either, or after RS_ANSWER_GONE_READS (default 3)
+# such reads in a row (review finding 2: a log tail keeps an answered dialog's words); one alone is a partial frame.
+_rs_dlg_wait_gone() {
+    local end sig="$RS_DLG_SIG" odd=0; end=$(( SECONDS + ${RS_ANSWER_GONE_WAIT:-15} ))
+    while :; do
+        if rs_read_dialog "$1" && [[ "$RS_DLG_SIG" == "$sig" ]]; then odd=0
+        elif [[ "$(rs_screen_dialog "$1")" != "$2" ]]; then return 0
+        elif (( ++odd >= ${RS_ANSWER_GONE_READS:-3} )); then return 0; fi
+        (( SECONDS >= end )) && return 1
+        sleep "${RS_ANSWER_POLL:-0.2}"
+    done
+}
+
+# rs_dialog_report <pid> — for the user's choice (read-only): the dialog's name, its options numbered in screen order,
+# and the answer-dialog line to run once the user picked; 1 when no dialog with options is on screen
+rs_dialog_report() {
+    local shown i mark how
+    shown=$(rs_screen_dialog "$1") || return 1
+    if [[ "$shown" == ask ]] && ! rs_read_dialog "$1"; then   # a layout the parser refuses
+        echo "pid $1 shows $(dialog_label ask); its options cannot be read here — answer it in that terminal"
+        return 0
+    fi
+    [[ "$shown" == ask ]] || rs_read_dialog "$1" || return 1
+    echo "pid $1 shows $(dialog_label "$shown") — $RS_DLG_N options, the cursor on $RS_DLG_CURSOR:"
+    for (( i = 1; i <= RS_DLG_N; i++ )); do
+        mark=""; [[ "${RS_DLG_BOX[i]}" == 1 ]] && mark="[✔] "; [[ "${RS_DLG_BOX[i]}" == 0 ]] && mark="[ ] "
+        echo "  $i. $mark${RS_DLG_TEXT[i]}"
+    done
+    case "$RS_DLG_KIND" in
+        single)    how="<one number>" ;;
+        checklist) how="\"<the numbers of the boxes to keep ticked>\"" ;;
+        ask-single|ask-multi)
+            local q; q=$(rs_screen_text "$1" 2>/dev/null | python3 "$RS_SCREEN_PY" questions 2>/dev/null)
+            if [[ "$q" != 1 ]]; then echo "a ${q:-?}-question AskUserQuestion: answer handles one question only — answer it in that terminal"; return 0; fi
+            q=$(rs_screen_text "$1" 2>/dev/null | python3 "$RS_SCREEN_PY" question 2>/dev/null)
+            echo "  the question: ${q:-(its text cannot be read here: no pin possible)}"
+            if [[ "$RS_DLG_KIND" == ask-single ]]; then
+                echo "answer with: remote-session.sh $1 answer <one number> | answer text \"<line>\" (the user's pick only — in a care shift or by the user's explicit order)"
+            else
+                echo "answer with: remote-session.sh $1 answer \"<the numbers of the boxes to tick>\" [text \"<line>\"] | answer text \"<line>\" (the user's pick only — in a care shift or by the user's explicit order)"
+            fi
+            [[ -n "$q" ]] && echo "  and add: question $(printf %q "$q")   (the answer is then refused when another question stands there)"
+            return 0 ;;
+        *)         echo "this is not an approval dialog: answer-dialog does not answer it"; return 0 ;;
+    esac
+    [[ " $RS_ANSWER_LABELS " == *" $shown "* ]] || { echo "answer-dialog does not answer this dialog (unnamed selector)"; return 0; }
+    echo "answer with: remote-session.sh $1 answer-dialog $shown $how (the user's pick only — in a care shift or by the user's explicit order)"
+}
+
+# ── answer: ONE one-question AskUserQuestion (CFG-1023) ──────────────────────────────────────────────────────────────
+# Real screens (captured at the console 2026-11-28, fixtures 16–22): a single-select answers on Enter with the cursor on the
+# option; a multiSelect has `[ ]` boxes (Space toggles the one under the cursor, Enter on a box ALSO toggles it — never
+# pressed there), `Type something` (the automatic Other: typed text replaces the line and ticks it), `Submit` between
+# the boxes and `Chat about this`, and Enter on Submit opens the review page, answered by Enter on `1. Submit answers`.
+# Every key's effect is read back from the screen before the next; a call with more than one question, the review
+# page, `Chat about this` or `Type something` by number are refused before any key. A pinned question (Q-1023-PIN (a),
+# decided 2026-11-29: `question "<text>"`, the text `dialog` printed) must be the screen's before the first key and again
+# before the question page's Enter; without a pin the verb answers by position.
+
+RS_ANSWER_USAGE='remote-session.sh <pid|project> answer <N | "N M …"> [text "<line>"] [question "<text>"] | answer text "<line>" [question "<text>"]'
+
+# rs_answer_args <N | "N M …"> [text "<line>"] [question "<text>"] | text "<line>" [question "<text>"] — sets ANS_OPTS,
+# ANS_TEXT, ANS_QUESTION (Q-1023-PIN (a): optional; normalised by lib-rs-screen.py norm); 1 with RS_REASON on a bad shape
+rs_answer_args() {
+    ANS_OPTS=() ANS_TEXT="" ANS_QUESTION="" RS_REASON="usage: $RS_ANSWER_USAGE"
+    # at most three digits per number: bash arithmetic wraps a longer one below any range (Fable 2026-11-29 finding 2)
+    if [[ "${1:-}" =~ ^[1-9][0-9]{0,2}( +[1-9][0-9]{0,2})*$ ]]; then read -r -a ANS_OPTS <<<"$1"; shift; fi
+    while (( $# )); do
+        [[ "$1" == text || "$1" == question ]] && (( $# >= 2 )) || return 1
+        [[ "$1" == text && -n "$ANS_TEXT" || "$1" == question && -n "$ANS_QUESTION" ]] && { RS_REASON="answer $1 is named twice"; return 1; }
+        [[ -n "${2//[[:space:]]/}" ]] || { RS_REASON="answer $1 needs a non-empty line"; return 1; }
+        [[ "$2" != *[[:cntrl:]]* ]] || { RS_REASON="answer $1 takes ONE line, without control characters"; return 1; }
+        case "$1" in
+            text)
+                [[ -z "$ANS_TEXT" ]] || return 1
+                (( ${#2} <= 500 )) || { RS_REASON="answer text is longer than 500 characters"; return 1; }
+                ANS_TEXT="${2#"${2%%[![:space:]]*}"}"; ANS_TEXT="${ANS_TEXT%"${ANS_TEXT##*[![:space:]]}"}"   # the screen shows it stripped
+                # '-' reads as an option to tmux and tty-inject; a leading digit may act as a number key (uncaptured): refused
+                [[ "$ANS_TEXT" != [-0-9]* ]] || { RS_REASON="answer text may not start with '-' or a digit — rephrase it"; return 1; } ;;
+            question)   # never typed: compared with the screen's question only
+                [[ -z "$ANS_QUESTION" ]] || return 1
+                (( ${#2} <= 1000 )) || { RS_REASON="answer question is longer than 1000 characters"; return 1; }
+                ANS_QUESTION=$(printf '%s' "$2" | python3 "$RS_SCREEN_PY" norm 2>/dev/null)   # as the screen's is read
+                [[ -n "$ANS_QUESTION" ]] || { RS_REASON="answer question needs visible text"; return 1; } ;;
+        esac
+        shift 2
+    done
+    (( ${#ANS_OPTS[@]} )) || [[ -n "$ANS_TEXT" ]]
+}
+
+# rs_option_hint <option> — the answer verb's real shape, for a --option/--text/--question the driver refused (Fable
+# 2026-11-29 finding 9: a headless caller asked for `answer --option N | --text …`)
+rs_option_hint() {
+    case "$1" in --option|--option=*|--text|--text=*|--question|--question=*) echo " — answer takes its answer as words: $RS_ANSWER_USAGE" ;; esac
+}
+
+# _rs_ask_pin <pid> — 0 when no question is pinned, or the screen shows the pinned question within RS_ANSWER_STEP_WAIT:
+# read until it does, as every other check here — a half-drawn frame reads as no question (Fable pin review finding 1).
+# 1 with RS_REASON saying what the last read showed: another question, or none it could read.
+_rs_ask_pin() {
+    [[ -z "$ANS_QUESTION" ]] && return 0
+    local on end; end=$(( SECONDS + ${RS_ANSWER_STEP_WAIT:-3} ))
+    while :; do
+        on=$(rs_screen_text "$1" 2>/dev/null | python3 "$RS_SCREEN_PY" question 2>/dev/null)
+        [[ "$on" == "$ANS_QUESTION" ]] && return 0
+        (( SECONDS >= end )) && break
+        sleep "${RS_ANSWER_POLL:-0.2}"
+    done
+    if [[ -n "$on" ]]; then RS_REASON="pid $1's screen asks '$on', not the pinned '$ANS_QUESTION'"
+    else RS_REASON="the question on pid $1's screen could not be read within ${RS_ANSWER_STEP_WAIT:-3} s to match the pinned '$ANS_QUESTION'"; fi
+    return 1
+}
+
+# _rs_ask_repin <pid> — the pin checked again right before the question page's Enter: 0 it still matches; else 3 with
+# no key in yet ("nothing typed"), 4 once keys went in (Enter NOT pressed)
+_rs_ask_repin() {
+    _rs_ask_pin "$1" && return 0
+    if (( RS_ANSWER_TYPED )); then RS_REASON="$RS_REASON (read again before the Enter) — stopped there, Enter NOT pressed"; return 4; fi
+    RS_REASON="$RS_REASON — nothing typed"; return 3
+}
+
+# rs_answer_dry <pid> — the dry run's view of an answer: the dialog report, and a pin that would refuse at once
+rs_answer_dry() {
+    rs_dialog_report "$1" || { echo "  (no question on its screen now — a real run refuses, exit 3)"; return 0; }
+    _rs_ask_pin "$1" || echo "  ($RS_REASON — a real run refuses, exit 3)"
+}
+
+# rs_send_dialog_text <pid> <text> [target] — <text> typed alone into a dialog's field: no clearing key, no Enter. Codes
+# as rs_send_key.
+rs_send_dialog_text() {
+    rs_gate_armed "$1" || return 3
+    local t; t="${3:-$(rs_input_target "$1")}"; set -- "$1" "$2" $t
+    [[ "$3" == wsl ]] || rs_alive "$1" || return 3
+    case "$3" in
+        tmux)    "$RS_TMUX" send-keys -t "$4" -l "$2" || return 1 ;;
+        konsole) "$RS_QDBUS" "$4" "$5" org.kde.konsole.Session.sendText "$2" >/dev/null || return 1 ;;
+        wsl)     $RS_INJECT "$RS_INJECTOR" --expect-pid "$1" --no-cr "$4" "$2" >/dev/null ;;
+        *)       return 3 ;;
+    esac
+}
+
+# _rs_ask_type <pid> <target> <position> <text> <multi> — type <text> on the Other line (the cursor is on it), then
+# require the screen to show it there (ticked in a multiSelect)
+_rs_ask_type() {
+    local end; rs_send_dialog_text "$1" "$4" "$2" || { _rs_dlg_sent $?; local rc=$?
+        RS_REASON="the text could not be delivered to pid $1"; return $rc; }
+    RS_ANSWER_TYPED=1; end=$(( SECONDS + ${RS_ANSWER_STEP_WAIT:-3} ))
+    while :; do
+        rs_read_dialog "$1" && [[ "$RS_DLG_CURSOR" == "$3" && "${RS_DLG_TEXT[$3]}" == "$4" ]] \
+            && { (( ! $5 )) || [[ "${RS_DLG_BOX[$3]}" == 1 ]]; } && return 0
+        (( SECONDS >= end )) && break
+        sleep "${RS_ANSWER_POLL:-0.2}"
+    done
+    RS_REASON="after typing the text the screen does not show it on the Other line — stopped there, Enter NOT pressed"
+    return 4
+}
+
+# _rs_ask_wait <pid> <review-ok> — after an Enter: 0 the question is gone, 5 the review page is up (only when
+# <review-ok> is 1), 1 the same screen still stands after RS_ANSWER_GONE_WAIT. With <review-ok> 0 (after the review
+# page's own Enter) "gone" needs RS_ANSWER_GONE_READS reads in a row that are not the review page: rs_screen_dialog
+# never names that page, so it is no evidence there (Fable 2026-11-29 finding 1).
+_rs_ask_wait() {
+    local end sig="$RS_DLG_SIG" odd=0; end=$(( SECONDS + ${RS_ANSWER_GONE_WAIT:-15} ))
+    while :; do
+        if rs_read_dialog "$1"; then
+            if [[ "$RS_DLG_KIND" == ask-review ]]; then (( $2 )) && return 5; odd=0
+            elif [[ "$RS_DLG_SIG" == "$sig" ]]; then odd=0
+            elif (( ++odd >= ${RS_ANSWER_GONE_READS:-3} )); then return 0; fi
+        elif (( $2 )) && [[ "$(rs_screen_dialog "$1")" != ask ]]; then return 0   # never names the review page (finding 1)
+        elif (( ++odd >= ${RS_ANSWER_GONE_READS:-3} )); then return 0; fi
+        (( SECONDS >= end )) && { RS_DLG_SIG="$sig"; return 1; }
+        sleep "${RS_ANSWER_POLL:-0.2}"
+    done
+}
+
+# _rs_ask_settle <pid> — the review page read twice, RS_ANSWER_SETTLE (default 0.3 s) apart, the same both times
+# (Claude Code ignores keys for ~250 ms after a page mounts); 1 when it does not hold still within RS_ANSWER_STEP_WAIT
+_rs_ask_settle() {
+    local end a; end=$(( SECONDS + ${RS_ANSWER_STEP_WAIT:-3} ))
+    while (( SECONDS <= end )); do
+        if rs_read_dialog "$1" && [[ "$RS_DLG_KIND" == ask-review ]]; then
+            a="$RS_DLG_SIG|$RS_DLG_CURSOR"; sleep "${RS_ANSWER_SETTLE:-0.3}"
+            rs_read_dialog "$1" && [[ "$RS_DLG_SIG|$RS_DLG_CURSOR" == "$a" ]] && return 0
+        else sleep "${RS_ANSWER_POLL:-0.2}"; fi
+    done
+    return 1
+}
+
+# _rs_ask_enter <pid> <target> <what> — Enter once; RS_REASON names <what> when it cannot be delivered
+_rs_ask_enter() {
+    rs_send_key "$1" enter "$2" || { _rs_dlg_sent $?; local rc=$?; RS_REASON="Enter could not be delivered to pid $1 — the cursor sits on $3"; return $rc; }
+    RS_ANSWER_TYPED=1
+}
+
+# rs_answer_ask <pid> — answer the one-question AskUserQuestion on <pid>'s screen with ANS_OPTS / ANS_TEXT / ANS_QUESTION
+# (rs_answer_args). 0 answered (RS_ANSWER_PICKED); 3 nothing typed (RS_REASON); 4 keys went in, the answer did not
+# complete (RS_REASON). The caller passed the typing gate (rs_safety_check) for <pid>.
+rs_answer_ask() {
+    local pid="$1" shown q tgt other chat multi=0 i keep=() w
+    RS_REASON="" RS_ANSWER_TYPED=0 RS_ANSWER_PICKED=""
+    shown=$(rs_screen_dialog "$pid") || { RS_REASON="pid $pid shows no question — nothing typed"; return 3; }
+    [[ "$shown" == ask ]] || { RS_REASON="pid $pid shows $(dialog_label "$shown"), not an AskUserQuestion (answer-dialog answers it) — nothing typed"; return 3; }
+    rs_read_dialog "$pid" || { RS_REASON="the question on pid $pid's screen cannot be read — nothing typed"; return 3; }
+    case "$RS_DLG_KIND" in
+        ask-single) ;; ask-multi) multi=1 ;;
+        *) RS_REASON="pid $pid shows the $RS_DLG_KIND page, not an open question — nothing typed"; return 3 ;;
+    esac
+    q=$(rs_screen_text "$pid" 2>/dev/null | python3 "$RS_SCREEN_PY" questions 2>/dev/null)
+    [[ "$q" == 1 ]] || { RS_REASON="pid $pid shows a ${q:-?}-question AskUserQuestion; answer handles one question only — answer it in that terminal; nothing typed"; return 3; }
+    _rs_ask_pin "$pid" || { RS_REASON="$RS_REASON — nothing typed"; return 3; }
+    other=$(( RS_DLG_N - 1 )) chat=$RS_DLG_N
+    [[ "${RS_DLG_TEXT[chat]}" == "Chat about this" && "${RS_DLG_TEXT[other]}" == "Type something"* && "${RS_DLG_BOX[other]}" != 1 ]] \
+        || { RS_REASON="pid $pid's question does not end with an empty 'Type something' and 'Chat about this' — nothing typed"; return 3; }
+    for i in "${ANS_OPTS[@]}"; do
+        (( i < other )) || { RS_REASON="option $i is not one of the question's $(( other - 1 )) options ('Type something' takes a text, 'Chat about this' is never answered) — nothing typed"; return 3; }
+        [[ " ${keep[*]} " == *" $i "* ]] && { RS_REASON="option $i is named twice — nothing typed"; return 3; }
+        keep+=("$i")
+    done
+    local ok=$multi
+    (( ${#ANS_OPTS[@]} == 1 )) && [[ -z "$ANS_TEXT" ]] && ok=1
+    (( ${#ANS_OPTS[@]} == 0 )) && [[ -n "$ANS_TEXT" ]] && ok=1
+    (( ok )) || { RS_REASON="a single-select takes ONE option or a text, got ${#ANS_OPTS[@]} option(s)${ANS_TEXT:+ and a text} — nothing typed"; return 3; }
+    tgt=$(rs_input_target "$pid") || { RS_REASON="no input target for pid $pid — nothing typed"; return 3; }
+    if (( ! multi )); then
+        if [[ -n "$ANS_TEXT" ]]; then
+            RS_ANSWER_PICKED="text '$ANS_TEXT'"
+            _rs_dlg_move "$pid" "$tgt" "$other" || return; _rs_ask_type "$pid" "$tgt" "$other" "$ANS_TEXT" 0 || return
+        else
+            RS_ANSWER_PICKED="option ${ANS_OPTS[0]} '${RS_DLG_TEXT[${ANS_OPTS[0]}]}'"
+            _rs_dlg_move "$pid" "$tgt" "${ANS_OPTS[0]}" || return
+        fi
+        _rs_ask_repin "$pid" || return
+        _rs_ask_enter "$pid" "$tgt" "$RS_ANSWER_PICKED" || return
+        _rs_ask_wait "$pid" 1; case $? in
+            0) return 0 ;;
+            5) ;;   # a review page after all: confirmed below, as for a multiSelect
+            *) RS_REASON="Enter pressed on $RS_ANSWER_PICKED, but pid $pid still shows the question after ${RS_ANSWER_GONE_WAIT:-15} s — Enter NOT repeated"; return 4 ;;
+        esac
+    else
+        keep=()
+        for (( i = 1; i < other; i++ )); do
+            [[ " ${ANS_OPTS[*]} " == *" $i "* ]] && w=1 || w=0
+            (( w )) && keep+=("$i '${RS_DLG_TEXT[i]}'")
+            [[ "${RS_DLG_BOX[i]}" == "$w" ]] && continue
+            _rs_dlg_move "$pid" "$tgt" "$i" || return
+            _rs_dlg_key "$pid" "$tgt" space "$i" "$i" "$w" || return
+        done
+        RS_ANSWER_PICKED="ticked ${keep[*]:-nothing}${ANS_TEXT:+ and text '$ANS_TEXT'}"
+        _rs_dlg_move "$pid" "$tgt" "$other" || return
+        [[ -n "$ANS_TEXT" ]] && { _rs_ask_type "$pid" "$tgt" "$other" "$ANS_TEXT" 1 || return; }
+        _rs_dlg_key "$pid" "$tgt" down $(( RS_DLG_N + 1 )) || return    # from the Other line onto Submit
+        _rs_ask_repin "$pid" || return
+        _rs_ask_enter "$pid" "$tgt" "Submit" || return
+        _rs_ask_wait "$pid" 1
+        [[ $? == 5 ]] || { RS_REASON="Enter pressed on Submit, but pid $pid shows no review page — Enter NOT repeated"; return 4; }
+    fi
+    _rs_ask_settle "$pid" || { RS_REASON="the review page did not hold still on pid $pid's screen — stopped there, Enter NOT pressed"; return 4; }
+    [[ "$RS_DLG_CURSOR" == 1 && "${RS_DLG_TEXT[1]}" == "Submit answers" ]] \
+        || { RS_REASON="the review page's cursor is not on '1. Submit answers' — stopped there, Enter NOT pressed"; return 4; }
+    _rs_ask_enter "$pid" "$tgt" "'Submit answers'" || return
+    _rs_ask_wait "$pid" 0 && return 0
+    RS_REASON="Enter pressed on 'Submit answers', but the review page on pid $pid is not confirmed gone after ${RS_ANSWER_GONE_WAIT:-15} s — Enter NOT repeated"
+    return 4
+}

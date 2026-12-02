@@ -1,0 +1,608 @@
+#!/usr/bin/env bash
+# Tests for the driver's `answer` action (remote-session.sh + remote-session-dialog-lib.sh rs_answer_ask) — CFG-1023:
+# answer ONE one-question AskUserQuestion in another session, by the option number the user picked,
+# the boxes to tick, or the text for "Type something" (the automatic Other), and only on the user's explicit answer.
+#
+# The target is a fixture /proc pid whose tmux pane is a fake: `send-keys` drives a small AskUserQuestion simulator
+# and `capture-pane` prints its screen in Claude Code 2.1.280's layout, as captured at the console
+# 2026-11-28 (setup/tests/fixtures/cfg1023/16-22, docs/research/cfg1023-dialog-captures-2026-11-27.md 13-18):
+#   single — a lone ` ☐ Header` line (no tab row), `1. …` options, `Type something.`, a rule, `Chat about this`,
+#            guide `Enter to select · ↑/↓ to navigate · Esc to cancel`; Enter on an option answers at once.
+#   multi  — a tab row `←  ☐ Header  ✔ Submit  →`, `[ ]` boxes (Space toggles the box under the cursor), typed text on
+#            `Type something` replaces it and ticks it, `Submit` between the boxes and `Chat about this`; Enter on
+#            Submit opens the review page (`Ready to submit your answers?` / `1. Submit answers` / `2. Cancel`), Enter
+#            on `1. Submit answers` answers. Enter on a box toggles it (the verb never presses it there).
+# Flags in $ASK: stuck (keys do nothing), noreview (Enter on Submit does nothing), reviewstick (Enter on the review page
+# does nothing and the next read is a partial frame — Fable review 2026-11-29 finding 1), multiq (a two-question tab row),
+# approval (the screen shows the folder-trust dialog instead), qchange (any key replaces the question text — Q-1023-PIN),
+# noq (no question line under the header), partialat (holds a cursor value, e.g. `submit`: the 2nd screen read with the
+# cursor there is a half-drawn frame — Fable pin review 2026-11-29 finding 1). $ASK/keys: every key or TEXT:<text>, one per line.
+source "$(dirname "$0")/test-helpers.sh"
+source "$(dirname "$0")/lib-remote-session-fixture.sh"
+suite_header "remote-session.sh answer (CFG-1023: one-question AskUserQuestion)"
+
+# q_setup <single|multi> <cursor> <option>... — a claude pid at a one-question AskUserQuestion in fake tmux pane %9
+q_setup() {
+    a_setup
+    ASK="$TEST_TMPDIR/ask"; rm -rf "$ASK"; mkdir -p "$ASK" "$TEST_TMPDIR/fb"; : > "$ASK/keys"; export ASK
+    python3 - "$@" > "$ASK/state.json" <<'PY'
+import json, sys
+kind, cursor, opts = sys.argv[1], sys.argv[2], sys.argv[3:]
+cursor = int(cursor) if cursor.isdigit() else cursor   # `submit`: a multiSelect with the cursor on its Submit line
+print(json.dumps({"kind": kind, "cursor": cursor, "opts": opts, "ticked": [0] * (len(opts) + 1), "other": "",
+                  "page": "question", "answered": None, "q": "Pick some?" if kind == "multi" else "Pick one?"}))
+PY
+    cat > "$ASK/sim.py" <<'PY'
+import json, os, sys
+D = os.environ["ASK"]; F = D + "/state.json"; s = json.load(open(F))
+k, multi = len(s["opts"]), s["kind"] == "multi"
+other, chat = k + 1, k + 2            # positions: 1..k options, k+1 Type something, k+2 Chat; multi: "submit" after k+1
+order = list(range(1, other + 1)) + (["submit"] if multi else []) + [chat]
+def flag(n): return os.path.exists(D + "/" + n)
+if sys.argv[1] == "key" and s["answered"] is None and not flag("stuck"):
+    key, c = sys.argv[2], s["cursor"]
+    if flag("qchange"): s["q"] = "Something else?"
+    if s["page"] == "review":
+        if key == "Down": s["cursor"] = 2
+        elif key == "Up": s["cursor"] = 1
+        elif key == "Enter" and flag("reviewstick"): open(D + "/partial", "w").write("1")
+        elif key == "Enter": s["answered"] = ([i + 1 for i in range(other) if s["ticked"][i]] + ([s["other"]] if s["other"] else [])) if c == 1 else "CANCEL"
+    elif key in ("Down", "Up"):
+        i = order.index(c) + (1 if key == "Down" else -1)
+        s["cursor"] = order[max(0, min(len(order) - 1, i))]
+    elif key == "Space" and multi and c != "submit" and c <= other: s["ticked"][c - 1] ^= 1
+    elif key.startswith("TEXT:") and c == other:
+        s["other"] = key[5:]
+        if multi: s["ticked"][other - 1] = 1
+    elif key == "Enter":
+        if c == chat: s["answered"] = "CHAT"
+        elif multi and c == "submit":
+            if not flag("noreview"): s["page"], s["cursor"] = "review", 1
+        elif multi: s["ticked"][c - 1] ^= 1          # Enter on a box toggles it in Claude Code
+        else: s["answered"] = ["text", s["other"]] if c == other else c
+    json.dump(s, open(F, "w")); sys.exit(0)
+BANNER = " ▐▛███▜▌   Claude Code v2.1.280\n  /tmp/proj\n" + "─" * 40 + "\n❯ \n" + "─" * 40 + "\n  ⏵⏵ auto mode on"
+if s["answered"] is not None:
+    print(BANNER); sys.exit(0)
+if flag("approval"):
+    print("─" * 40 + "\n  Quick safety check: Is this a project you created or one you trust?\n  ❯ No, exit\n"
+          "    Yes, I trust this folder\n  Enter to confirm · Esc to cancel"); sys.exit(0)
+if s["page"] == "review" and os.path.exists(D + "/partial"):
+    os.remove(D + "/partial"); print("Review your answers"); sys.exit(0)   # a partial frame: no option drawn yet
+if s["page"] == "review":
+    sel = [s["opts"][i] for i in range(k) if s["ticked"][i]] + ([s["other"]] if s["other"] else [])
+    print("←  ☒ Colors  ✔ Submit  →\nReview your answers\n ● Pick some?\n   → " + ", ".join(sel)
+          + "\nReady to submit your answers?\n" + ("❯ 1. Submit answers\n  2. Cancel" if s["cursor"] == 1
+          else "  1. Submit answers\n❯ 2. Cancel")); sys.exit(0)
+c = s["cursor"]
+if flag("partialat") and s["page"] == "question" and open(D + "/partialat").read().strip() == str(c):
+    n = int(open(D + "/partial-n").read()) + 1 if os.path.exists(D + "/partial-n") else 1
+    open(D + "/partial-n", "w").write(str(n))
+    if n == 2:   # a half-drawn frame: the head and part of the question, no option, no guide
+        print(("←  ☐ Colors  ✔ Submit  →" if multi else " ☐ Pick") + "\nPick s"); sys.exit(0)
+def mark(p): return "❯ " if c == p else "  "
+out = []
+if multi:
+    out.append("←  ☐ Colors  ☐ Size  ✔ Submit  →" if flag("multiq") else "←  ☐ Colors  ✔ Submit  →")
+    out += [] if flag("noq") else [s["q"]]
+    for i, o in enumerate(s["opts"], 1):
+        out += [mark(i) + "%d. [%s] %s" % (i, "✔" if s["ticked"][i - 1] else " ", o), "         about " + o]
+    out.append(mark(other) + "%d. [%s] %s" % (other, "✔" if s["ticked"][other - 1] else " ", s["other"] or "Type something"))
+    out.append(("   ❯ " if c == "submit" else "     ") + "Submit")
+else:
+    out += [" ☐ Pick"] + ([] if flag("noq") else [s["q"]])
+    for i, o in enumerate(s["opts"], 1):
+        out += [mark(i) + "%d. %s" % (i, o), "     about " + o]
+    out.append(mark(other) + "%d. %s" % (other, s["other"] or "Type something."))
+out += ["─" * 40, mark(chat) + "%d. Chat about this" % chat,
+        "Enter to select · ↑/↓ to navigate · " + ("ctrl+g to edit in VS Code · " if c == other else "") + "Esc to cancel"]
+print("\n".join(out))
+PY
+    cat > "$TEST_TMPDIR/fb/tmux" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  display)      cat "$ASK/pane-tty" ;;
+  capture-pane) python3 "$ASK/sim.py" show ;;
+  send-keys)    if [[ "$4" == -l ]]; then echo "TEXT:$5" >> "$ASK/keys"; python3 "$ASK/sim.py" key "TEXT:$5"; exit 0; fi
+                echo "$4" >> "$ASK/keys"; python3 "$ASK/sim.py" key "$4" ;;
+esac
+EOF
+    chmod +x "$TEST_TMPDIR/fb/tmux"
+    Q_PID=$(a_spawn claude /dev/pts/42 /tmp/proj claude)
+    printf '{"pid":%s,"sessionId":"sid-%s","cwd":"/tmp/proj","status":"waiting"}\n' "$Q_PID" "$Q_PID" > "$CC/sessions/$Q_PID.json"
+    printf 'TMUX_PANE=%%9\0' > "$PROC/$Q_PID/environ"; echo /dev/pts/42 > "$ASK/pane-tty"
+}
+q_teardown() { unset ASK; a_teardown; }
+# q_run <driver args after the pid> — the driver's main on Q_PID, its keys going to the fake pane. The waits are 2, not
+# 1: they count bash's whole SECONDS, so 1 left 0–1 s for the 3 reads "gone" needs after the review page (~80 ms
+# each), and back-to-back tests phase-lock near a second's end — t_multi_subset failed 13/20 in a loop (2026-11-29);
+# a second poll read inside STEP_WAIT=1 died the same way (Fable pin review finding 5).
+q_run() {
+    ( source "$RS"; RS_TMUX="$TEST_TMPDIR/fb/tmux" RS_ANSWER_STEP_WAIT=2 RS_ANSWER_GONE_WAIT=2 RS_ANSWER_POLL=0.05
+      RS_START_PID=1 main "$Q_PID" "$@" 2>&1 )
+}
+q_keys()     { paste -sd' ' "$ASK/keys"; }
+q_answered() { python3 -c 'import json,os; print(json.load(open(os.environ["ASK"]+"/state.json"))["answered"])'; }
+ORD=(--ordered "fixture: the user picked this answer")
+
+# ── single-select ────────────────────────────────────────────────────────────
+t_single_option() {
+    q_setup single 1 Alpha Beta
+    local out rc; out=$(q_run answer 2 "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "answered: $out" || { q_teardown; return 1; }
+    assert_eq "Down Enter" "$(q_keys)" "one verified Down, then Enter" || { q_teardown; return 1; }
+    assert_eq 2 "$(q_answered)" "the question took option 2" || { q_teardown; return 1; }
+    assert_contains "$out" "option 2 'Beta'" "the report quotes the option chosen"
+    q_teardown
+}
+run_test "single: answer 2 → Down Enter, answered with Beta" t_single_option
+
+t_single_cursor_there() {
+    q_setup single 1 Alpha Beta
+    local out rc; out=$(q_run answer 1 "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "answered: $out" || { q_teardown; return 1; }
+    assert_eq "Enter" "$(q_keys)" "the cursor already on 1: Enter alone" || { q_teardown; return 1; }
+    assert_eq 1 "$(q_answered)" "option 1"
+    q_teardown
+}
+run_test "single: answer 1 with the cursor on 1 → Enter alone" t_single_cursor_there
+
+t_single_text() {
+    q_setup single 1 Alpha Beta
+    local out rc; out=$(q_run answer text "hello world" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "answered: $out" || { q_teardown; return 1; }
+    assert_eq "Down Down TEXT:hello world Enter" "$(q_keys)" "cursor onto 'Type something', the text, then Enter" || { q_teardown; return 1; }
+    assert_eq "['text', 'hello world']" "$(q_answered)" "answered with the typed text" || { q_teardown; return 1; }
+    assert_contains "$out" "text 'hello world'" "the report quotes the text"
+    q_teardown
+}
+run_test "single: answer text \"hello world\" → onto Type something, text, Enter" t_single_text
+
+t_single_refusals() {
+    q_setup single 1 Alpha Beta
+    local out rc o
+    for o in 3 4 9 "1 2"; do
+        out=$(q_run answer "$o" "${ORD[@]}"); rc=$?
+        assert_eq 3 "$rc" "answer '$o' is refused before any key: $out" || { q_teardown; return 1; }
+    done
+    out=$(q_run answer 1 text "x" "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "a single-select takes an option OR a text, not both: $out" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }
+    assert_eq "None" "$(q_answered)" "the question is still open"
+    q_teardown
+}
+run_test "single: 'Type something' (3) and 'Chat about this' (4) by number, 9, two options, option+text → refused, nothing typed" t_single_refusals
+
+# ── multiSelect ──────────────────────────────────────────────────────────────
+t_multi_subset() {
+    q_setup multi 1 Red Green Blue
+    local out rc; out=$(q_run answer "1 3" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "answered: $out" || { q_teardown; return 1; }
+    assert_eq "Space Down Down Space Down Down Enter Enter" "$(q_keys)" \
+        "tick 1 and 3 (boxes start unticked), onto Submit, Enter, then Enter on 'Submit answers'" || { q_teardown; return 1; }
+    assert_eq "[1, 3]" "$(q_answered)" "exactly Red and Blue" || { q_teardown; return 1; }
+    assert_contains "$out" "1 'Red'" "the report names the boxes" || { q_teardown; return 1; }
+    assert_contains "$out" "3 'Blue'" "both of them"
+    q_teardown
+}
+run_test "multi: answer \"1 3\" → Space Down Down Space, Submit, review, answered [1, 3]" t_multi_subset
+
+t_multi_with_text() {
+    q_setup multi 1 Red Green Blue
+    local out rc; out=$(q_run answer 2 text "hi there" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "answered: $out" || { q_teardown; return 1; }
+    assert_eq "Down Space Down Down TEXT:hi there Down Enter Enter" "$(q_keys)" \
+        "tick 2, onto Type something, the text (it ticks itself), Submit, review" || { q_teardown; return 1; }
+    assert_eq "[2, 4, 'hi there']" "$(q_answered)" "Green and the typed text"
+    q_teardown
+}
+run_test "multi: answer 2 text \"hi there\" → tick 2, type the Other text, submit" t_multi_with_text
+
+t_multi_text_only() {
+    q_setup multi 1 Red Green
+    local out rc; out=$(q_run answer text "only this" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "answered: $out" || { q_teardown; return 1; }
+    assert_eq "Down Down TEXT:only this Down Enter Enter" "$(q_keys)" "no box, the text, submit" || { q_teardown; return 1; }
+    assert_eq "[3, 'only this']" "$(q_answered)" "only the typed text"
+    q_teardown
+}
+run_test "multi: answer text \"only this\" → the Other text alone" t_multi_text_only
+
+t_multi_other_by_number_refused() {
+    q_setup multi 1 Red Green
+    local out rc; out=$(q_run answer "1 3" "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "box 3 is 'Type something': it takes a text, never a number: $out" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed"
+    q_teardown
+}
+run_test "multi: the Other box by number is refused (use text), nothing typed" t_multi_other_by_number_refused
+
+# ── what is refused, and failures after keys went in ─────────────────────────
+t_multi_question_refused() {
+    q_setup multi 1 Red Green
+    touch "$ASK/multiq"
+    local out rc; out=$(q_run answer 1 "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "a two-question AskUserQuestion is not answered here: $out" || { q_teardown; return 1; }
+    assert_contains "$out" "2-question" "says why" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed"
+    q_teardown
+}
+run_test "a two-question AskUserQuestion is refused (one question only), nothing typed" t_multi_question_refused
+
+t_approval_dialog_refused() {
+    q_setup single 1 Alpha Beta
+    touch "$ASK/approval"
+    local out rc; out=$(q_run answer 2 "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "an approval dialog is answer-dialog's, not answer's: $out" || { q_teardown; return 1; }
+    assert_contains "$out" "folder-trust" "names the dialog it saw" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed"
+    q_teardown
+}
+run_test "an approval dialog on screen is refused by answer, nothing typed" t_approval_dialog_refused
+
+t_stuck_stops_before_enter() {
+    q_setup single 1 Alpha Beta
+    touch "$ASK/stuck"
+    local out rc; out=$(q_run answer 2 "${ORD[@]}"); rc=$?
+    assert_eq 4 "$rc" "a key without effect stops the answer: $out" || { q_teardown; return 1; }
+    assert_eq "Down" "$(q_keys)" "one Down, no Enter" || { q_teardown; return 1; }
+    assert_contains "$out" "Enter NOT pressed" "says so"
+    q_teardown
+}
+run_test "a key that shows no effect stops the answer before Enter (exit 4)" t_stuck_stops_before_enter
+
+t_no_review_page() {
+    q_setup multi 1 Red Green
+    touch "$ASK/noreview"
+    local out rc; out=$(q_run answer 1 "${ORD[@]}"); rc=$?
+    assert_eq 4 "$rc" "Enter on Submit without the review page is a failure after keys: $out" || { q_teardown; return 1; }
+    assert_eq "Space Down Down Down Enter" "$(q_keys)" "one Enter on Submit, never a second" || { q_teardown; return 1; }
+    assert_eq "None" "$(q_answered)" "not answered"
+    q_teardown
+}
+run_test "multi: no review page after Submit → exit 4, Enter not repeated" t_no_review_page
+
+t_gate_refuses() {
+    q_setup single 1 Alpha Beta
+    local out rc; out=$(q_run answer 2); rc=$?
+    assert_eq 3 "$rc" "no care shift and no --ordered: the typing gate refuses: $out" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed"
+    q_teardown
+}
+run_test "the typing gate: no care shift, no --ordered → refused, nothing typed" t_gate_refuses
+
+t_usage() {
+    q_setup single 1 Alpha Beta
+    local out rc a
+    for a in "" "0" "1 x" "text" "text|" "1|text" "text|two|lines"; do
+        local args=(); IFS='|' read -r -a args <<<"$a"
+        [[ "$a" == "text|two|lines" ]] && args=(text $'two\nlines')
+        [[ "$a" == "text|" ]] && args=(text "")
+        out=$(q_run answer "${args[@]}" "${ORD[@]}"); rc=$?
+        assert_eq 2 "$rc" "answer '${a//$'\n'/\\n}' is a usage error: $out" || { q_teardown; return 1; }
+    done
+    assert_eq "" "$(q_keys)" "nothing typed"
+    q_teardown
+}
+run_test "usage: no answer, 0, a non-number, text without a line, an empty or two-line text → exit 2" t_usage
+
+t_dialog_report_names_answer() {
+    q_setup single 1 Alpha Beta
+    local out rc; out=$(q_run dialog); rc=$?
+    assert_eq 0 "$rc" "read: $out" || { q_teardown; return 1; }
+    assert_contains "$out" "2. Beta" "the options, numbered" || { q_teardown; return 1; }
+    assert_contains "$out" "answer <one number> | answer text" "and the answer line to run" || { q_teardown; return 1; }
+    assert_contains "$out" "the user's pick only" "with the user's pick only (decision Q-CARE-HINT, 2026-11-29)" || { q_teardown; return 1; }
+    assert_contains "$out" "by the user's explicit order" "the hint's scope is worded for any user (CFG-1174 D9)" || { q_teardown; return 1; }
+    assert_not_contains "$out" "by his " "never the owner's pronoun" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "read-only"
+    q_teardown
+}
+run_test "dialog on a one-question AskUserQuestion lists its options and the answer line" t_dialog_report_names_answer
+
+t_dry_run() {
+    q_setup single 1 Alpha Beta
+    local out rc; out=$(q_run answer 2 --dry-run "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "dry run: $out" || { q_teardown; return 1; }
+    assert_contains "$out" "DRY-RUN" "a plan" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed"
+    q_teardown
+}
+run_test "--dry-run plans the answer and types nothing" t_dry_run
+
+# ── Fable review 2026-11-29 (docs/research/cfg1023-answer-fable-review-2026-11-29.md) ──────────────────────────
+t_review_enter_not_taken_is_no_answer() {   # finding 1 (BLOCKER)
+    q_setup multi 1 Red Green
+    touch "$ASK/reviewstick"
+    local out rc; out=$(q_run answer 1 "${ORD[@]}"); rc=$?
+    assert_eq 4 "$rc" "a review-page Enter that did not take is a failure, never 'answered': $out" || { q_teardown; return 1; }
+    assert_eq "None" "$(q_answered)" "the question is not answered" || { q_teardown; return 1; }
+    assert_eq "Space Down Down Down Enter Enter" "$(q_keys)" "one Enter on the review page, never a second" || { q_teardown; return 1; }
+    assert_contains "$out" "review page" "says where it stopped"
+    q_teardown
+}
+run_test "finding 1: Enter on 'Submit answers' not taken + a partial frame → exit 4, not 'answered'" t_review_enter_not_taken_is_no_answer
+
+t_huge_number_is_usage() {   # finding 2
+    q_setup multi 1 Red Green
+    local out rc n
+    for n in 18446744073709551615 9223372036854775808 1000; do
+        out=$(q_run answer "$n" "${ORD[@]}"); rc=$?
+        assert_eq 2 "$rc" "an option number of $n is a usage error (bash arithmetic wraps): $out" || { q_teardown; return 1; }
+    done
+    assert_eq "" "$(q_keys)" "nothing typed"
+    q_teardown
+}
+run_test "finding 2: an option number longer than three digits is a usage error, nothing typed" t_huge_number_is_usage
+
+t_text_outer_space_stripped() {   # finding 6
+    q_setup single 1 Alpha Beta
+    local out rc; out=$(q_run answer text "  hi there " "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "answered: $out" || { q_teardown; return 1; }
+    assert_eq "Down Down TEXT:hi there Enter" "$(q_keys)" "the text is typed without its outer spaces" || { q_teardown; return 1; }
+    assert_eq "['text', 'hi there']" "$(q_answered)" "and read back as typed"
+    q_teardown
+}
+run_test "finding 6: outer whitespace of the text is stripped before typing" t_text_outer_space_stripped
+
+t_text_dash_or_digit_refused() {   # findings 7, 8
+    q_setup single 1 Alpha Beta
+    local out rc t
+    for t in "-x hello" "--force" "4 more days" "2"; do
+        out=$(q_run answer text "$t" "${ORD[@]}"); rc=$?
+        assert_eq 2 "$rc" "a text starting with '${t:0:1}' is refused (uncaptured / unsafe key path): $out" || { q_teardown; return 1; }
+    done
+    assert_eq "" "$(q_keys)" "nothing typed"
+    q_teardown
+}
+run_test "findings 7-8: a text starting with '-' or a digit is refused, nothing typed" t_text_dash_or_digit_refused
+
+# ── Q-1023-PIN (a), decided 2026-11-29: an optional question "<text>"; refused before any key when the screen differs ──
+t_pin_single_match() {
+    q_setup single 1 Alpha Beta
+    local out rc; out=$(q_run answer 2 question "Pick one?" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "the pinned question is the one on screen: answered: $out" || { q_teardown; return 1; }
+    assert_eq "Down Enter" "$(q_keys)" "the same keys as without the pin" || { q_teardown; return 1; }
+    assert_eq 2 "$(q_answered)" "option 2"
+    q_teardown
+}
+run_test "pin: answer 2 question \"Pick one?\" with that question on screen → answered" t_pin_single_match
+
+t_pin_whitespace() {
+    q_setup single 1 Alpha Beta
+    local out rc; out=$(q_run answer 1 question "  Pick   one? " "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "outer and repeated whitespace do not count: $out" || { q_teardown; return 1; }
+    assert_eq 1 "$(q_answered)" "option 1"
+    q_teardown
+}
+run_test "pin: whitespace is collapsed before the comparison" t_pin_whitespace
+
+t_pin_mismatch() {
+    q_setup single 1 Alpha Beta
+    local out rc; out=$(q_run answer 2 question "Pick two?" "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "another question on screen: refused before any key: $out" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }
+    assert_eq "None" "$(q_answered)" "still open" || { q_teardown; return 1; }
+    assert_contains "$out" "Pick one?" "names the question on screen" || { q_teardown; return 1; }
+    assert_contains "$out" "Pick two?" "and the one pinned"
+    q_teardown
+}
+run_test "pin: the screen shows another question → exit 3, nothing typed, both texts named" t_pin_mismatch
+
+t_pin_multi_text_either_order() {
+    local out rc order
+    for order in tq qt; do
+        q_setup multi 1 Red Green Blue
+        if [[ $order == tq ]]; then out=$(q_run answer "1 3" text "x y" question "Pick some?" "${ORD[@]}"); rc=$?
+        else out=$(q_run answer "1 3" question "Pick some?" text "x y" "${ORD[@]}"); rc=$?; fi
+        assert_eq 0 "$rc" "$order: answered: $out" || { q_teardown; return 1; }
+        assert_eq "Space Down Down Space Down TEXT:x y Down Enter Enter" "$(q_keys)" "$order: ticks, the text, Submit, review" || { q_teardown; return 1; }
+        assert_eq "[1, 3, 4, 'x y']" "$(q_answered)" "$order: Red, Blue and the text" || { q_teardown; return 1; }
+        q_teardown
+    done
+}
+run_test "pin: a multiSelect with boxes, text and question, text/question in either order → answered" t_pin_multi_text_either_order
+
+t_pin_changed_while_answering() {
+    local out rc kind
+    for kind in single multi; do
+        q_setup "$kind" 1 Red Green
+        touch "$ASK/qchange"
+        if [[ $kind == single ]]; then out=$(q_run answer 2 question "Pick one?" "${ORD[@]}"); rc=$?
+        else out=$(q_run answer 1 question "Pick some?" "${ORD[@]}"); rc=$?; fi
+        assert_eq 4 "$rc" "$kind: the question changed after keys went in: exit 4: $out" || { q_teardown; return 1; }
+        assert_not_contains " $(q_keys) " " Enter " "$kind: Enter never pressed" || { q_teardown; return 1; }
+        assert_contains "$out" "Enter NOT pressed" "$kind: says so" || { q_teardown; return 1; }
+        assert_eq "None" "$(q_answered)" "$kind: not answered" || { q_teardown; return 1; }
+        q_teardown
+    done
+}
+run_test "pin: the question changes while the keys go in → exit 4 before the question page's Enter" t_pin_changed_while_answering
+
+t_pin_unreadable_question() {
+    q_setup single 1 Alpha Beta
+    touch "$ASK/noq"
+    local out rc; out=$(q_run answer 2 question "Pick one?" "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "a pin needs a readable question: $out" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }
+    q_teardown
+    q_setup single 1 Alpha Beta
+    touch "$ASK/noq"
+    out=$(q_run answer 2 "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "without a pin the verb still answers by position: $out" || { q_teardown; return 1; }
+    assert_eq 2 "$(q_answered)" "option 2"
+    q_teardown
+}
+run_test "pin: no question text readable → refused with a pin, answered by position without one" t_pin_unreadable_question
+
+t_pin_usage() {
+    q_setup single 1 Alpha Beta
+    local out rc a args
+    for a in "2|question" "2|question|" "2|question|a|question|b" "2|text|x|text|y" "question|Pick one?" "2|question|two-lines"; do
+        IFS='|' read -r -a args <<<"$a"
+        [[ "$a" == "2|question|" ]] && args=(2 question "")
+        [[ "$a" == "2|question|two-lines" ]] && args=(2 question $'Pick\none?')
+        out=$(q_run answer "${args[@]}" "${ORD[@]}"); rc=$?
+        assert_eq 2 "$rc" "answer '${a}' is a usage error: $out" || { q_teardown; return 1; }
+    done
+    assert_eq "" "$(q_keys)" "nothing typed"
+    q_teardown
+}
+run_test "pin usage: question without text, empty, twice, two lines; text twice; a question alone → exit 2" t_pin_usage
+
+t_dialog_report_shows_question() {
+    q_setup multi 1 Red Green
+    local out rc; out=$(q_run dialog); rc=$?
+    assert_eq 0 "$rc" "read: $out" || { q_teardown; return 1; }
+    assert_contains "$out" "Pick some?" "the report prints the question" || { q_teardown; return 1; }
+    assert_contains "$out" "and add: question $(printf %q 'Pick some?')" "and how to pin it, ready to paste" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "read-only"
+    q_teardown
+}
+run_test "dialog prints the question text and the question \"<text>\" pin" t_dialog_report_shows_question
+
+t_dry_run_names_pin() {
+    q_setup single 1 Alpha Beta
+    local out rc; out=$(q_run answer 2 question "Pick one?" --dry-run "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "dry run: $out" || { q_teardown; return 1; }
+    assert_contains "$out" "'Pick one?'" "the plan names the pinned question" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed"
+    q_teardown
+}
+run_test "--dry-run names the pinned question" t_dry_run_names_pin
+
+t_option_shape_hint() {   # Fable finding 9: a headless caller asked for --option N / --text …
+    q_setup single 1 Alpha Beta
+    local out rc a
+    for a in --option --text --question --option=2; do
+        out=$(q_run answer "$a" 2 "${ORD[@]}"); rc=$?
+        assert_eq 2 "$rc" "$a is refused: $out" || { q_teardown; return 1; }
+        assert_contains "$out" 'answer <N | "N M …"> [text "<line>"] [question "<text>"]' "$a: the hint shows the real shape" || { q_teardown; return 1; }
+    done
+    assert_eq "" "$(q_keys)" "nothing typed"
+    q_teardown
+}
+run_test "finding 9: --option / --text / --question get a hint with the real answer shape, nothing typed" t_option_shape_hint
+
+# ── Fable pin review 2026-11-29 (docs/research/cfg1023-pin-fable-review-2026-11-29.md) ─────────────────────────
+t_pin_partial_frame_absorbed() {   # finding 1 (MAJOR)
+    local out rc kind
+    for kind in multi single; do
+        q_setup "$kind" 1 Red Green Blue
+        if [[ $kind == multi ]]; then echo submit > "$ASK/partialat"; out=$(q_run answer "1 3" question "Pick some?" "${ORD[@]}"); rc=$?
+        else echo 2 > "$ASK/partialat"; out=$(q_run answer 2 question "Pick one?" "${ORD[@]}"); rc=$?; fi
+        assert_eq 0 "$rc" "$kind: one half-drawn frame at the re-pin read is polled past, not an abort: $out" || { q_teardown; return 1; }
+        assert_eq 1 "$(( $(cat "$ASK/partial-n" 2>/dev/null || echo 0) >= 3 ))" "$kind: the partial frame was served at the re-pin read and read past (≥3 reads at that cursor, got $(cat "$ASK/partial-n" 2>/dev/null))" || { q_teardown; return 1; }
+        if [[ $kind == multi ]]; then assert_eq "[1, 3]" "$(q_answered)" "multi: Red and Blue" || { q_teardown; return 1; }
+        else assert_eq 2 "$(q_answered)" "single: option 2" || { q_teardown; return 1; }; fi
+        q_teardown
+    done
+}
+run_test "pin finding 1: a partial frame at the re-pin read is polled past (multi on Submit, single on the option)" t_pin_partial_frame_absorbed
+
+t_repin_wording() {   # finding 2: exit 3 says "nothing typed", exit 4 "Enter NOT pressed", neither claims "changed"
+    q_setup single 1 Alpha Beta
+    local r
+    r=$( source "$RS"; RS_TMUX="$TEST_TMPDIR/fb/tmux" RS_ANSWER_STEP_WAIT=1 RS_ANSWER_POLL=0.05
+         ANS_QUESTION="Pick two?" RS_ANSWER_TYPED=0; _rs_ask_repin "$Q_PID"; echo "rc=$? $RS_REASON"
+         ANS_QUESTION="Pick two?" RS_ANSWER_TYPED=1; _rs_ask_repin "$Q_PID"; echo "rc=$? $RS_REASON" )
+    local no_key typed; no_key=$(sed -n 1p <<<"$r"); typed=$(sed -n 2p <<<"$r")
+    assert_contains "$no_key" "rc=3 " "no key yet: exit 3" || { q_teardown; return 1; }
+    assert_contains "$no_key" "nothing typed" "no key yet: says nothing was typed" || { q_teardown; return 1; }
+    assert_not_contains "$no_key" "Enter NOT pressed" "no key yet: no claim about an Enter" || { q_teardown; return 1; }
+    assert_contains "$typed" "rc=4 " "keys went in: exit 4" || { q_teardown; return 1; }
+    assert_contains "$typed" "Enter NOT pressed" "keys went in: Enter not pressed" || { q_teardown; return 1; }
+    assert_contains "$typed" "'Pick one?'" "names what the screen asks" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "the re-pin types nothing"
+    q_teardown
+}
+run_test "pin finding 2: re-pin before any key exits 3 'nothing typed'; after keys 4 'Enter NOT pressed'" t_repin_wording
+
+t_dry_run_checks_pin() {   # finding 3
+    q_setup single 1 Alpha Beta
+    local out rc; out=$(q_run answer 2 question "Pick two?" --dry-run "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "a dry run plans: $out" || { q_teardown; return 1; }
+    assert_contains "$out" "a real run refuses" "and says the pin does not match the screen" || { q_teardown; return 1; }
+    assert_contains "$out" "'Pick one?'" "naming the screen's question" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed"
+    q_teardown
+}
+run_test "pin finding 3: --dry-run evaluates the pin and names a refusal" t_dry_run_checks_pin
+
+t_pin_unicode_space() {   # finding 4
+    local out rc p
+    for p in "$(printf 'Pick\xc2\xa0one?')" "$(printf 'Pick one?\xe2\x80\x8b')" "$(printf 'Pick\xe3\x80\x80one?')"; do
+        q_setup single 1 Alpha Beta
+        out=$(q_run answer 2 question "$p" "${ORD[@]}"); rc=$?
+        assert_eq 0 "$rc" "a pin with an NBSP / zero-width / ideographic space matches the screen's text: $out" || { q_teardown; return 1; }
+        q_teardown
+    done
+    q_setup single 1 Alpha Beta
+    out=$(q_run answer 2 question "$(printf '\xc2\xa0\xe2\x80\x8b')" "${ORD[@]}"); rc=$?
+    assert_eq 2 "$rc" "a pin of only invisible characters is a usage error, never an empty pin: $out" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed"
+    q_teardown
+}
+run_test "pin finding 4: Unicode spaces and zero-width characters normalise on both sides; an invisible-only pin is refused" t_pin_unicode_space
+
+t_pin_parse_messages() {   # finding 6
+    q_setup single 1 Alpha Beta
+    local out
+    out=$(q_run answer 2 bogus "" "${ORD[@]}")
+    assert_contains "$out" "usage:" "an unknown keyword is a usage error, not 'needs a non-empty line'" || { q_teardown; return 1; }
+    out=$(q_run answer 2 question a question b "${ORD[@]}")
+    assert_contains "$out" "named twice" "a second question pair says so" || { q_teardown; return 1; }
+    out=$(q_run answer text x text y "${ORD[@]}")
+    assert_contains "$out" "named twice" "a second text pair says so"
+    q_teardown
+}
+run_test "pin finding 6: an unknown keyword gets the usage, a duplicate pair 'named twice'" t_pin_parse_messages
+
+t_dialog_hint_pasteable() {   # finding 9
+    q_setup single 1 Alpha Beta
+    python3 - <<'PY'
+import json, os; F = os.environ["ASK"] + "/state.json"; s = json.load(open(F)); s["q"] = 'Use "quotes" and $HOME?'; json.dump(s, open(F, "w"))
+PY
+    local out want; out=$(q_run dialog); want="question $(printf %q 'Use "quotes" and $HOME?')"
+    assert_contains "$out" "$want" "the pin is printed ready to paste, shell-quoted" || { q_teardown; return 1; }
+    out=$(q_run answer 2 question 'Use "quotes" and $HOME?' "${ORD[@]}")
+    assert_eq 2 "$(q_answered)" "and that text round-trips into the pin: $out"
+    q_teardown
+}
+run_test "pin finding 9: dialog prints the pin shell-quoted, and it round-trips" t_dialog_hint_pasteable
+
+# ── live proof 2026-11-29 finding L1: a multiSelect draws Submit BETWEEN the Other line and `Chat about this` ─────
+# (fixture 23, captured at the console). The verb numbers Submit n+1, after Chat (n); moving by those numbers
+# expected Up from Submit to land on Chat — the real Up lands on the Other line, so it stopped (exit 4) after one key.
+t_multi_from_submit() {
+    q_setup multi submit Red Green Blue
+    local out rc; out=$(q_run answer "1 3" question "Pick some?" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "the cursor starting on Submit: answered: $out" || { q_teardown; return 1; }
+    assert_eq "Up Up Up Up Space Down Down Space Down Down Enter Enter" "$(q_keys)" "Up from Submit lands on the Other line" || { q_teardown; return 1; }
+    assert_eq "[1, 3]" "$(q_answered)" "Red and Blue"
+    q_teardown
+}
+run_test "L1: a multiSelect with the cursor on Submit → Up to the boxes, answered" t_multi_from_submit
+
+t_multi_from_chat() {
+    q_setup multi 5 Red Green Blue
+    local out rc; out=$(q_run answer 1 "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "the cursor starting on 'Chat about this': answered: $out" || { q_teardown; return 1; }
+    assert_eq "Up Up Up Up Up Space Down Down Down Down Enter Enter" "$(q_keys)" "Up from Chat passes Submit" || { q_teardown; return 1; }
+    assert_eq "[1]" "$(q_answered)" "Red"
+    q_teardown
+}
+run_test "L1: a multiSelect with the cursor on 'Chat about this' → Up past Submit, answered" t_multi_from_chat
+
+t_multi_submit_named() {
+    q_setup multi 4 Red Green
+    touch "$ASK/stuck"
+    local out rc; out=$(q_run answer 1 "${ORD[@]}"); rc=$?
+    assert_eq 4 "$rc" "a stuck key from Chat stops the answer: $out" || { q_teardown; return 1; }
+    assert_contains "$out" "'Submit'" "the expected place is named Submit" || { q_teardown; return 1; }
+    assert_not_contains "$out" "Enable selected" "never the checklist's line"
+    q_teardown
+}
+run_test "L1: a multiSelect's Submit line is named 'Submit' in a stop message, not 'Enable selected'" t_multi_submit_named
+
+suite_summary

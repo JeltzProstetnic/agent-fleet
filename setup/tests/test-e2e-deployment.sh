@@ -198,6 +198,27 @@ if [[ "$PHASE" == "all" || "$PHASE" == "deploy" || "$PHASE" == "verify" ]]; then
             PASS=$((PASS + 1))
         fi
     fi
+
+    # --- The session driver answers on a machine with no live session (CFG-1174 S2) ---
+    echo "  Checking the session driver with no live session..."
+    if [[ ! -f "$AF_DIR/setup/scripts/remote-session.sh" || ! -f "$AF_DIR/setup/scripts/fleet-session.sh" ]]; then
+        echo "    SKIP: the session driver is not in this template yet"
+        SKIP=$((SKIP + 1))
+    else
+        RS_RC=0; bash "$AF_DIR/setup/scripts/remote-session.sh" --help >/dev/null 2>&1 || RS_RC=$?
+        assert "remote-session --help exits 0" "0" "$RS_RC"
+        RS_RC=0; RS_OUT=$(bash "$AF_DIR/setup/scripts/remote-session.sh" nosuch exit 2>&1) || RS_RC=$?
+        assert "remote-session on an unknown project exits 2" "2" "$RS_RC"
+        assert "remote-session names the missing live session" "1" "$(printf '%s\n' "$RS_OUT" | grep -c 'no live claude session' || true)"
+        FS_OUT=$(bash "$AF_DIR/setup/scripts/fleet-session.sh" list 2>&1 || true)
+        assert "fleet-session list says no live sessions" "1" "$(printf '%s\n' "$FS_OUT" | grep -c 'no live sessions' || true)"
+        FS_RC=0; FS_OUT=$(bash "$AF_DIR/setup/scripts/fleet-session.sh" care status 2>&1) || FS_RC=$?
+        if [[ -f "$AF_DIR/global/hooks/lib-care.sh" ]]; then
+            assert "fleet-session care status reads the care state" "0" "$FS_RC"
+        else   # care ships in S3; until then the driver says what is missing
+            assert "fleet-session care status without lib-care.sh exits 4" "4" "$FS_RC"
+        fi
+    fi
 fi
 
 # ============================================================
