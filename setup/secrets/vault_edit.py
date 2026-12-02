@@ -5,6 +5,9 @@ Called only by vault-manage.sh, which decrypts the vault into a tmpfs scratch fi
 in VAULT_TREE_PLAIN. Prints key NAMES, deploy_to targets and counts — never a value.
 
   keys [<pattern>]         names under a dotted prefix; no * means "starts with" (keys ppx_survey_).
+  index                    every dotted path to a value, one per line, sorted (an empty object counts
+                           as one path; _meta is left out as keys leaves it out) — the passphrase-free
+                           key index vault-manage.sh writes to secrets/.vault-keys (CFG-1010).
   unset [--yes] <key>...   every key is checked against the vault as it was BEFORE anything is
                            removed: one malformed or absent key refuses the lot, nothing written. A
                            last segment `prefix*` (a literal prefix of at least 3 characters, so
@@ -83,6 +86,21 @@ def keys(pat):
         v, full = get(path[:-1] + [n]), ".".join(path[:-1] + [n])
         print("  %s: [%s]" % (full, ", ".join(sorted(v))) if isinstance(v, dict) else "  %s" % full)
     print("%d key(s) match %s" % (len(names), pat or "(all)"))
+
+
+def index():  # every dotted path to a value (an empty object counts as one), _meta left out; names only
+    def walk(node, path):
+        if isinstance(node, dict) and node:
+            for k, v in node.items():
+                walk(v, path + [k])
+        else:
+            paths.append(".".join(path))
+    paths = []
+    for k, v in data.items():
+        if k != "_meta":
+            walk(v, [k])
+    for p in sorted(paths):
+        print(p)
 
 
 def bad(k):  # an empty segment, a * before the last segment, or a * after fewer than 3 literal chars
@@ -164,5 +182,7 @@ def unset(args):
 
 if mode == "keys":
     keys(args[0] if args else "")
+elif mode == "index":
+    index()
 else:
     unset(args)
