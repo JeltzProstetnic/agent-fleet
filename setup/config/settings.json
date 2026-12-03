@@ -363,6 +363,16 @@
             "timeout": 43260
           }
         ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.claude/hooks/safe-run.sh shutdown-follow-stop.sh",
+            "timeout": 10
+          }
+        ]
       }
     ]
   },
