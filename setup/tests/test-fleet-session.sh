@@ -32,11 +32,11 @@ f_setup() {
 EOF
     # The script is run from a tree named fleet-x (setup/scripts linked to the real one), so the caretaker project
     # defaults to that name — the config repo the script lives in (CFG-1174 D7). Its conf is a fixture path: the
-    # repo's real setup/config/fleet-session-private.conf is never read (absent here = every reply readable, D6).
+    # repo's real setup/config/fleet-session-confidential.conf is never read (absent here = every reply readable, D6).
     mkdir -p "$TEST_TMPDIR/fleet-x/setup"; ln -sfn "$REPO_ROOT/setup/scripts" "$TEST_TMPDIR/fleet-x/setup/scripts"
     FS_RUN="$TEST_TMPDIR/fleet-x/setup/scripts/fleet-session.sh"
-    export FLEET_SESSION_CONF="$TEST_TMPDIR/fleet-session-private.conf"; rm -f "$FLEET_SESSION_CONF"
-    unset FLEET_SESSION_CARETAKER FLEET_SESSION_PRIVATE_ROOT FLEET_SESSION_PRIVATE_PARENT
+    export FLEET_SESSION_CONF="$TEST_TMPDIR/fleet-session-confidential.conf"; rm -f "$FLEET_SESSION_CONF"
+    unset FLEET_SESSION_CARETAKER FLEET_SESSION_CONFIDENTIAL_ROOT FLEET_SESSION_CONFIDENTIAL_PARENT
     export FLEET_SESSION_RS="$TEST_TMPDIR/rs-stub" STUB_LOG="$TEST_TMPDIR/rs-calls"
     : > "$STUB_LOG"; rm -f "$STUB_LOG.rc" "$STUB_LOG.out" "$STUB_LOG.err"
     cat > "$FLEET_SESSION_RS" << 'EOF'
@@ -69,7 +69,7 @@ f_teardown() {
     local p; for p in "${F_BG[@]}"; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
     unset RS_REGISTRY FLEET_SESSION_RS STUB_LOG CARE_FILE CARE_STATE_DIR CARE_AFK_FILE CARE_LOG CARE_LIB CARE_PROC
     unset RS_GATE_LOG RS_POLL FLEET_SESSION_SIDECARS CARE_CLAUDE_PID FLEET_SESSION_MAX_CHARS
-    unset FLEET_SESSION_AFD AFD_LOG AFD_STUB_RC FLEET_SESSION_CONF FLEET_SESSION_CARETAKER FLEET_SESSION_PRIVATE_ROOT FLEET_SESSION_PRIVATE_PARENT
+    unset FLEET_SESSION_AFD AFD_LOG AFD_STUB_RC FLEET_SESSION_CONF FLEET_SESSION_CARETAKER FLEET_SESSION_CONFIDENTIAL_ROOT FLEET_SESSION_CONFIDENTIAL_PARENT
     a_teardown
 }
 # f_stub <rc> [stdout] [stderr] — what the stub remote-session answers on its next calls
@@ -376,29 +376,29 @@ test_read_waiting_and_empty() {
 }
 run_test "read: a waiting session names the dialog, then the last reply; no reply yet → said" test_read_waiting_and_empty
 
-# CFG-1174 D6: the private family comes from setup/config/fleet-session-private.conf (private_root, private_parent) —
+# CFG-1174 D6: the confidential family comes from setup/config/fleet-session-confidential.conf (confidential_root, confidential_parent) —
 # FLEET_SESSION_CONF here, so the repo's real conf is never read. Comments, blank lines and ~ are allowed in it.
-test_read_private_family_status_only() {
+test_read_confidential_family_status_only() {
     f_setup; local a b c d t
-    printf '# the private family\n\nprivate_root=~/corp\nprivate_parent = corp\n' > "$FLEET_SESSION_CONF"
+    printf '# the confidential family\n\nconfidential_root=~/corp\nconfidential_parent = corp\n' > "$FLEET_SESSION_CONF"
     a=$(f_session "$HOME/corp/sub" idle); t=$(f_transcript "$a"); f_reply_transcript "$t"
     b=$(f_session "$HOME/corp-ext" busy /dev/pts/41); t=$(f_transcript "$b"); f_reply_transcript "$t"
     c=$(f_session "$HOME/corp" idle /dev/pts/42); t=$(f_transcript "$c"); f_reply_transcript "$t"
     d=$(f_session "$HOME/alpha" idle /dev/pts/43); t=$(f_transcript "$d"); f_reply_transcript "$t"
     f_run read corp-sub
     assert_eq 0 "$RC" "exit 0"
-    assert_eq "corp-sub: idle (a private session: its content stays there, status only)" "$OUT" "a project nested under private_root: status only"
+    assert_eq "corp-sub: idle (a confidential session: its content stays there, status only)" "$OUT" "a project nested under confidential_root: status only"
     f_run read corp-ext
-    assert_eq "corp-ext: busy (a private session: its content stays there, status only)" "$OUT" "a registry child of private_parent outside private_root: status only"
+    assert_eq "corp-ext: busy (a confidential session: its content stays there, status only)" "$OUT" "a registry child of confidential_parent outside confidential_root: status only"
     f_run read corp --wait 1
-    assert_eq "corp: idle (a private session: its content stays there, status only)" "$OUT" "the private parent itself: status only, --wait or not"
+    assert_eq "corp: idle (a confidential session: its content stays there, status only)" "$OUT" "the private parent itself: status only, --wait or not"
     f_run read "$a"
     assert_not_contains "$OUT" "03:12" "by pid too: no text"
     f_run read alpha
     assert_contains "$OUT" "03:12" "a project outside the family: its text is read (control)"
     f_teardown
 }
-run_test "read: a session of the conf's private family (under private_root or a registry child of private_parent) returns status only, never text" test_read_private_family_status_only
+run_test "read: a session of the conf's confidential family (under confidential_root or a registry child of confidential_parent) returns status only, never text" test_read_confidential_family_status_only
 
 test_read_no_conf_everything_readable() {
     f_setup; local a b t
@@ -412,16 +412,16 @@ test_read_no_conf_everything_readable() {
     : > "$FLEET_SESSION_CONF"
     f_run read corp-sub
     assert_contains "$OUT" "03:12" "an empty conf is the same as none"
-    FLEET_SESSION_PRIVATE_ROOT="$HOME/corp" f_run read corp-sub
-    assert_eq "corp-sub: idle (a private session: its content stays there, status only)" "$OUT" "FLEET_SESSION_PRIVATE_ROOT alone makes the family"
-    FLEET_SESSION_PRIVATE_PARENT=corp f_run read corp-ext
-    assert_eq "corp-ext: idle (a private session: its content stays there, status only)" "$OUT" "FLEET_SESSION_PRIVATE_PARENT alone too"
-    printf 'private_root=~/elsewhere\n' > "$FLEET_SESSION_CONF"
-    FLEET_SESSION_PRIVATE_ROOT="$HOME/corp" f_run read corp-sub
+    FLEET_SESSION_CONFIDENTIAL_ROOT="$HOME/corp" f_run read corp-sub
+    assert_eq "corp-sub: idle (a confidential session: its content stays there, status only)" "$OUT" "FLEET_SESSION_CONFIDENTIAL_ROOT alone makes the family"
+    FLEET_SESSION_CONFIDENTIAL_PARENT=corp f_run read corp-ext
+    assert_eq "corp-ext: idle (a confidential session: its content stays there, status only)" "$OUT" "FLEET_SESSION_CONFIDENTIAL_PARENT alone too"
+    printf 'confidential_root=~/elsewhere\n' > "$FLEET_SESSION_CONF"
+    FLEET_SESSION_CONFIDENTIAL_ROOT="$HOME/corp" f_run read corp-sub
     assert_contains "$OUT" "status only" "the env overrides the conf"
     f_teardown
 }
-run_test "read: no conf or an empty one → every session's reply is readable; FLEET_SESSION_PRIVATE_ROOT/_PARENT override" test_read_no_conf_everything_readable
+run_test "read: no conf or an empty one → every session's reply is readable; FLEET_SESSION_CONFIDENTIAL_ROOT/_PARENT override" test_read_no_conf_everything_readable
 
 test_read_resolution() {
     f_setup; local a b

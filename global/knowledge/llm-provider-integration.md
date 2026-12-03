@@ -103,8 +103,22 @@ When an LLM returns a JSON object of translations, a language with its own quota
 1. Number the inputs (`{"1": text}`) and tell the model never to use ASCII `"` inside a value.
 2. On `JSONDecodeError`, repair by escaping every `"` that has neither `{`, `,` or `:` before it nor `:`, `,` or `}` after it, ignoring spaces.
 3. Re-validate each value after the repair.
+4. A „…" followed by a comma needs more care: treat the `"` as closing only when what follows the comma is a key with
+   a colon, `{`, `[`, or a JSON literal/number followed by `,` `]` `}`. The plain "a comma ends the value" rule broke
+   French answers and misfires on German prose; string-array members need the same care (measured 2026-12-02,
+   Azure Foundry Opus 4.5).
 
 Reference implementation: a fleet i18n project's `_repair()` helper.
+
+## Structured extraction: five measured traps (2026-12-02, Azure Foundry Opus 4.5)
+
+- Asked to copy a place label from the prompt, the model returned the bracket index or appended headings (6 of 8
+  failed languages): reference items by their bracket number (`nr`) and resolve it in code; never reinterpret a
+  returned label.
+- Long finding lists ran past 12,000 output tokens: require every finding that decides the verdict, cap the rest
+  (e.g. at 15) and state the cap in the output.
+- Temperature 0 still varies run to run: one retry per item recovered most unusable answers.
+- Validate before caching (a `validate=` callable), and accept only `stop_reason == end_turn`.
 
 ---
 

@@ -379,6 +379,177 @@ test_placeholder_followed_by_quote_then_junk_still_blocks() {
 run_test "Q-IV-HIST: a placeholder then quote then trailing text still blocks" \
     test_placeholder_followed_by_quote_then_junk_still_blocks
 
+# ── 4f. CFG-891: three more false negatives, and the value rule that makes the third safe ──
+# Measured by the CFG-890 build (2026-10-30), pre-existing: (1) a Python dict quotes its
+# keys with ', and the prefix allowed only " — a single-quoted key with a real value
+# passed. (2) The sibling 40+-base64 rule for key/token/secret had the same quoting gap,
+# so a JSON-quoted "api_key" with a 40+ char base64 value passed. (3) The keyword match
+# was case-sensitive, so every UPPERCASE .env key with a real value (DB_PASSWORD, then
+# the value) passed. Case-insensitivity alone would block the reference shapes an .env
+# file is full of (a path, a $VAR, an empty value), so the value rule gains exemptions
+# beside the ALL_CAPS placeholder: a variable reference, a path, a URL without userinfo
+# and a sub-floor value — each judged per value, each pinned below at the edge where it
+# stops. The minimum value length stays at six, the floor the CFG-890 rule and the
+# fingerprint tokenizer already use. The known false positives — a `********` or a
+# `<redacted>` value after a lowercase key — are unchanged.
+# All values are fictional. The pragma on a PASS-case line below exempts that line of
+# THIS file for the older rules still deployed when it is committed; the fixture content
+# inside the quotes carries no marker, so the test still exercises the guard.
+
+test_blocks_python_dict_single_quoted_password() {
+    local repo; repo="$(_mkrepo)"
+    _stage "$repo" "app/settings.py" "DATABASES = {'host': 'db', 'password': 'Xk9vQ2mLp4Rt', 'port': 5432}"  # pragma: allowlist secret
+    local rc=0; _run_guard "$repo" "git commit -m settings" 2>/dev/null || rc=$?
+    assert_eq "2" "$rc" "a single-quoted Python dict key with a real-looking value must BLOCK (measured rc=$rc)"
+}
+run_test "CFG-891 (1): a single-quoted Python dict password key with a real value blocks" test_blocks_python_dict_single_quoted_password
+
+test_allows_python_dict_single_quoted_placeholder() {
+    local repo; repo="$(_mkrepo)"
+    _stage "$repo" "app/settings.py" "DATABASES = {'host': 'db', 'password': 'YOUR_PASSWORD_HERE', 'port': 5432}"
+    local rc=0; _run_guard "$repo" "git commit -m settings" 2>/dev/null || rc=$?
+    assert_eq "0" "$rc" "the placeholder exemption must follow the ' widening (measured rc=$rc)"
+}
+run_test "CFG-891 (1): Python dict 'password': 'YOUR_PASSWORD_HERE' passes" test_allows_python_dict_single_quoted_placeholder
+
+test_blocks_json_quoted_api_key_base64() {
+    local repo; repo="$(_mkrepo)"
+    _stage "$repo" "config/client.json" '{"endpoint": "https://api.example.com", "api_key": "QWxhZGRpbjpvcGVuIHNlc2FtZQ9KzRlN2YxYjA4ZTk3Mw=="}'  # pragma: allowlist secret
+    local rc=0; _run_guard "$repo" "git commit -m client" 2>/dev/null || rc=$?
+    assert_eq "2" "$rc" 'a JSON-quoted "api_key" with a 40+ char base64 value must BLOCK (measured rc='"$rc"')' || return 1
+    repo="$(_mkrepo)"
+    _stage "$repo" "deploy/.env" 'API_KEY=QWxhZGRpbjpvcGVuIHNlc2FtZQ9KzRlN2YxYjA4ZTk3Mw=='  # pragma: allowlist secret
+    rc=0; _run_guard "$repo" "git commit -m env" 2>/dev/null || rc=$?
+    assert_eq "2" "$rc" "the same rule must reach an UPPERCASE .env key (measured rc=$rc)"
+}
+run_test "CFG-891 (2): JSON \"api_key\": \"<40+ base64>\" blocks, and so does API_KEY=<40+ base64>" test_blocks_json_quoted_api_key_base64
+
+test_blocks_uppercase_env_password_with_real_value() {
+    local repo; repo="$(_mkrepo)"
+    _stage "$repo" "deploy/.env" 'DB_PASSWORD=Xk9vQ2mLp4Rt'  # pragma: allowlist secret
+    local rc=0; _run_guard "$repo" "git commit -m env" 2>/dev/null || rc=$?
+    assert_eq "2" "$rc" "an UPPERCASE .env key with a real-looking value must BLOCK (measured rc=$rc)" || return 1
+    repo="$(_mkrepo)"
+    _stage "$repo" "docker-compose.yml" '      POSTGRES_PASSWORD: correct-horse-battery-staple'  # pragma: allowlist secret
+    rc=0; _run_guard "$repo" "git commit -m compose" 2>/dev/null || rc=$?
+    assert_eq "2" "$rc" "an UPPERCASE compose key with a lowercase passphrase value must BLOCK (measured rc=$rc)"
+}
+run_test "CFG-891 (3): DB_PASSWORD and POSTGRES_PASSWORD with real values block" test_blocks_uppercase_env_password_with_real_value
+
+test_allows_env_reference_shapes() {
+    # The shapes an .env or compose file is full of, none of them a credential. One repo,
+    # one commit: every line must pass together, as a real .env would carry them together.
+    local repo; repo="$(_mkrepo)"
+    _stage "$repo" "deploy/.env" 'PASSWORD_FILE=/run/secrets/db_password'
+    _stage "$repo" "deploy/.env" 'DB_PASSWORD='
+    _stage "$repo" "deploy/.env" 'DB_PASSWORD=${DB_PASSWORD}'
+    _stage "$repo" "deploy/.env" 'DB_PASSWORD=$DB_PASSWORD'
+    _stage "$repo" "deploy/.env" 'DB_PASSWORD=${DB_PASSWORD:-}'
+    _stage "$repo" "deploy/.env" 'DB_PASSWORD=$(cat /run/secrets/db_password)'
+    _stage "$repo" "deploy/.env" 'DB_PASSWORD=CHANGE_ME'
+    _stage "$repo" "deploy/.env" 'PRIVATE_KEY=/etc/ssl/private/server.key'
+    _stage "$repo" "deploy/.env" 'PRIVATE_KEY=./certs/server.key'
+    _stage "$repo" "deploy/.env" 'PRIVATE_KEY=~/.ssh/id_ed25519'
+    _stage "$repo" "deploy/.env" 'DB_PASSWORD=op://Fleet/postgres/password'
+    _stage "$repo" "deploy/.env" 'PRIVATE_KEY=file:///run/secrets/tls.key'
+    _stage "$repo" "docker-compose.yml" '      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}'
+    local rc=0; _run_guard "$repo" "git commit -m env" 2>/dev/null || rc=$?
+    assert_eq "0" "$rc" "path, empty, variable, placeholder and URL values after an UPPERCASE key must pass (measured rc=$rc)"
+}
+run_test "CFG-891 (3): PASSWORD_FILE=/path, DB_PASSWORD=, \${VAR}, \$VAR, \$(…), CHANGE_ME, a path and a URL pass" test_allows_env_reference_shapes
+
+test_reference_exemptions_apply_to_lowercase_keys_too() {
+    # Measured 2026-12-02 against the CFG-890 rule: both of these BLOCKED. One value rule
+    # for every key, so an Ansible template and a key path pass after a lowercase key as well.
+    local repo; repo="$(_mkrepo)"
+    _stage "$repo" "roles/db/defaults/main.yml" 'db_password: {{vault_db_password}}'  # pragma: allowlist secret
+    _stage "$repo" "roles/db/defaults/main.yml" 'private_key: /etc/ssh/id_rsa'  # pragma: allowlist secret
+    local rc=0; _run_guard "$repo" "git commit -m role" 2>/dev/null || rc=$?
+    assert_eq "0" "$rc" "a template reference and a path after a lowercase key must pass (measured rc=$rc)"
+}
+run_test "CFG-891 (3): {{template}} and /path values pass after a lowercase key too" test_reference_exemptions_apply_to_lowercase_keys_too
+
+test_allows_shapes_measured_on_fleet_content() {
+    # Measured 2026-12-02 over six fleet repos: every committed line the widened keyword
+    # match would newly block and the old one did not, by value SHAPE (never by value).
+    # The fixtures below reproduce each false-positive class found: a template placeholder
+    # wrapped in underscores (the fleet's own mcp.json.template), a Python expression
+    # after a single-quoted key (an unquoted value there is code, not a literal), an
+    # f-string interpolation, a command substitution whole or mid-value, and a value
+    # under six chars once its quotes and closers are taken off.
+    local repo; repo="$(_mkrepo)"
+    _stage "$repo" "setup/config/mcp.json.template" '      "TWITTER_ACCESS_SECRET": "__TWITTER_ACCESS_SECRET__",'
+    _stage "$repo" "scripts/oauth.py" "    'client_secret': cfg.client_secret,"
+    _stage "$repo" "scripts/oauth.py" "    'client_secret': os.environ['LINKEDIN_CLIENT_SECRET'],"
+    _stage "$repo" "scripts/kc.py" '    f"KC_PASSWORD={kc_pw}",'
+    _stage "$repo" "scripts/smoke.sh" 'PASSWORD="$(cat /run/secrets/pw)"'
+    _stage "$repo" "scripts/smoke.sh" 'SECRET="fixture-$(date +%s)"'
+    _stage "$repo" "tests/t.sh" "    local body='{\"SECRET\": \"x\"}}'"
+    _stage "$repo" "scripts/kc.py" "    'PASSWORD=%s\\n'"
+    local rc=0; _run_guard "$repo" "git commit -m shapes" 2>/dev/null || rc=$?
+    assert_eq "0" "$rc" "__PLACEHOLDER__, a Python expression, {f-string}, \$(cmd) and a sub-floor value must pass (measured rc=$rc)"
+}
+run_test "CFG-891: the false-positive shapes measured on fleet content pass" test_allows_shapes_measured_on_fleet_content
+
+test_reference_exemptions_do_not_swallow_a_following_value() {
+    # Minified JSON puts the rest of the object into the value token. An exemption that
+    # ended in .* would let a real value ride behind a URL, a $(…) or a path.
+    local repo rc
+    repo="$(_mkrepo)"
+    _stage "$repo" "config/min.json" '{"password":"op://x/y","secret":"Xk9vQ2mLp4Rt"}'  # pragma: allowlist secret
+    rc=0; _run_guard "$repo" "git commit -m min" 2>/dev/null || rc=$?
+    assert_eq "2" "$rc" "a real value behind a URL in minified JSON must BLOCK (measured rc=$rc)" || return 1
+    repo="$(_mkrepo)"
+    _stage "$repo" "config/min.json" '{"password":"$(x)","secret":"Xk9vQ2mLp4Rt"}'  # pragma: allowlist secret
+    rc=0; _run_guard "$repo" "git commit -m min" 2>/dev/null || rc=$?
+    assert_eq "2" "$rc" "a real value behind a \$(…) in minified JSON must BLOCK (measured rc=$rc)" || return 1
+    repo="$(_mkrepo)"
+    _stage "$repo" "config/min.json" '{"password":"/run/x","secret":"Xk9vQ2mLp4Rt"}'  # pragma: allowlist secret
+    rc=0; _run_guard "$repo" "git commit -m min" 2>/dev/null || rc=$?
+    assert_eq "2" "$rc" "a real value behind a path in minified JSON must BLOCK (measured rc=$rc)"
+}
+run_test "CFG-891: an exemption never swallows a following value in minified JSON" test_reference_exemptions_do_not_swallow_a_following_value
+
+test_reference_exemptions_stop_at_the_edge() {
+    # Each exemption pinned where it ends: a value that merely resembles a reference blocks.
+    local repo rc
+    repo="$(_mkrepo)"
+    _stage "$repo" "deploy/.env" 'SECRET=redis://:Xk9vQ2mLp4Rt@cache:6379/0'  # pragma: allowlist secret
+    rc=0; _run_guard "$repo" "git commit -m env" 2>/dev/null || rc=$?
+    assert_eq "2" "$rc" "a URL with userinfo carries the credential it names and must BLOCK (measured rc=$rc)" || return 1
+    repo="$(_mkrepo)"
+    _stage "$repo" "deploy/.env" 'DB_PASSWORD=${DB_PASSWORD:-Xk9vQ2mLp4Rt}'  # pragma: allowlist secret
+    rc=0; _run_guard "$repo" "git commit -m env" 2>/dev/null || rc=$?
+    assert_eq "2" "$rc" "a non-empty default inside \${…} is a committed literal and must BLOCK (measured rc=$rc)" || return 1
+    repo="$(_mkrepo)"
+    _stage "$repo" "deploy/.env" 'DB_PASSWORD=$ecretPa55w0rd'  # pragma: allowlist secret
+    rc=0; _run_guard "$repo" "git commit -m env" 2>/dev/null || rc=$?
+    assert_eq "2" "$rc" "a \$-prefixed value that is not an ALL_CAPS name must BLOCK (measured rc=$rc)" || return 1
+    repo="$(_mkrepo)"
+    _stage "$repo" "deploy/.env" 'DB_PASSWORD=/Xk9vQ2mLp4Rt'  # pragma: allowlist secret
+    rc=0; _run_guard "$repo" "git commit -m env" 2>/dev/null || rc=$?
+    assert_eq "2" "$rc" "a single-segment slash value is not a path and must BLOCK (measured rc=$rc)" || return 1
+    repo="$(_mkrepo)"
+    _stage "$repo" "deploy/.env" 'DB_PASSWORD=changeme'  # pragma: allowlist secret
+    rc=0; _run_guard "$repo" "git commit -m env" 2>/dev/null || rc=$?
+    assert_eq "2" "$rc" "a lowercase word is a value by the CFG-890 convention (it blocks after a lowercase key too) and must BLOCK (measured rc=$rc)"
+}
+run_test "CFG-891 (3): userinfo URL, \${X:-default}, \$ecretPa55, /onesegment and changeme still block" test_reference_exemptions_stop_at_the_edge
+
+test_value_rule_fails_closed_when_a_regex_cannot_compile() {
+    # CFG-892 principle, applied to the value rule: a detector that cannot run refuses, it
+    # never silently passes. A grep that rejects one exemption regex (exit 2) must leave a
+    # reference-shaped value judged UNSAFE, not exempt — the unguarded `|| return 1` read
+    # "grep failed" and "no value left" alike as safe. Direct lib call: the guard's hook
+    # path cannot inject a broken regex.
+    local rc=0
+    bash -c 'source "$1"; SECRET_REF_PATH="("; printf "%s\n" "\$DB_PASSWORD" | _secret_values_unsafe' \
+        _ "$REPO_ROOT/global/hooks/lib-secret-detect.sh" 2>/dev/null || rc=$?
+    assert_eq "0" "$rc" "a value rule whose regex fails to compile must report the value unsafe (fail closed), measured rc=$rc"
+}
+run_test "CFG-891: the value rule fails closed when an exemption regex cannot compile" \
+    test_value_rule_fails_closed_when_a_regex_cannot_compile
+
 # ── 5. CFG-621 lesson: never match the commit MESSAGE ─────────────────────────
 # vault-read-guard.sh blocks commits because the word "more" appears in an -m
 # body. This guard must read the staged diff only, so a message that quotes a

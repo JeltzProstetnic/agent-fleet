@@ -393,6 +393,60 @@ EOF
 }
 _win_case "cc-install-invariants.sh finds ~/.cc-mirror/bin/mclaude.cmd and reports it (no false LAUNCHER FAIL)" test_cmd_launcher_invariants_real
 
+# ── 10. two launchers on one side → ask once, remember (CFG-1118) ──────────────────────────
+# Git Bash can hold ~/.local/bin/mclaude AND ~/.cc-mirror/bin/mclaude.cmd. On the metal: the scan lists
+# both (.cmd first), af's chooser asks on the terminal (AFLEET_PROMPT_INPUT seam) and saves to
+# ~/.claude/.cc-launcher, hooks (_cc_launcher_find, builtins only) follow the saved choice, CC_LAUNCHER
+# overrides it, and a saved launcher that is gone is ignored.
+test_two_launchers_real() {
+    _stage_repo
+    cp "$REPO_ROOT/setup/scripts/afleet-launcher.sh" "$WT/repo/setup/scripts/"
+    cat > "$WT/t10.sh" <<'EOF'
+#!/usr/bin/env bash
+source "$HOME/repo/global/hooks/lib-portable.sh"
+source "$HOME/repo/setup/scripts/afleet-launcher.sh"
+mkdir -p "$HOME/.local/bin" "$HOME/.cc-mirror/bin" "$HOME/.claude"
+printf '#!/usr/bin/env bash\necho local\n' > "$HOME/.local/bin/mclaude"; chmod +x "$HOME/.local/bin/mclaude"
+printf '@echo off\r\necho cmd\r\n' > "$HOME/.cc-mirror/bin/mclaude.cmd"
+_cc_launcher_scan; echo "scan_n=${#_CC_LAUNCHERS[@]} first=${_CC_LAUNCHERS[0]##*/} second=${_CC_LAUNCHERS[1]##*/}"
+echo "cmd_is_x=$([ -x "$HOME/.cc-mirror/bin/mclaude.cmd" ] && echo y || echo n)"
+echo "cmd_runs=$("$HOME/.cc-mirror/bin/mclaude.cmd" 2>&1 | tr -d '\r')"
+echo "find_fresh=$(_cc_launcher_find)"
+printf '2\n' > "$HOME/answer"
+chosen=$(AFLEET_PROMPT_INPUT="$HOME/answer" afleet_choose_launcher 2>"$HOME/said" </dev/null); echo "chosen=$chosen"
+echo "said=$(tr '\n' '|' < "$HOME/said")"
+echo "saved=$(cat "$HOME/.claude/.cc-launcher" 2>/dev/null)"
+echo "find_saved=$(_cc_launcher_find)"
+echo "find_builtins=$(PATH=/nonexistent _cc_launcher_find 2>&1)"
+echo "find_env=$(CC_LAUNCHER="$HOME/.cc-mirror/bin/mclaude.cmd" _cc_launcher_find)"
+echo "second_run=$(AFLEET_PROMPT_INPUT=/dev/null afleet_choose_launcher 2>&1 </dev/null)"
+rm -f "$HOME/.local/bin/mclaude"
+echo "find_stale=$(_cc_launcher_find)"
+EOF
+    local out
+    out=$(_gb t10.sh)
+    echo "$out" | sed 's/^/    | /'
+    assert_contains "$out" "scan_n=2 first=mclaude.cmd second=mclaude" "both found, the .cmd (platform default) first" || return 1
+    # cmd_is_x is printed, not asserted (n on 2026-12-03, also after chmod +x): Git Bash never reports a
+    # .cmd as executable, which is why afleet.sh's _afleet_runnable accepts a .cmd by -f — bash runs it:
+    assert_contains "$out" "cmd_runs=cmd" "bash runs the .cmd directly although -x says no" || return 1
+    local fresh; fresh=$(echo "$out" | sed -n 's/^find_fresh=//p')
+    [[ "$fresh" == */.cc-mirror/bin/mclaude.cmd ]] || { echo "    nothing saved: _cc_launcher_find should give the .cmd, got '$fresh'"; return 1; }
+    local chosen; chosen=$(echo "$out" | sed -n 's/^chosen=//p')
+    [[ "$chosen" == */.local/bin/mclaude ]] || { echo "    answer 2 should pick ~/.local/bin/mclaude, got '$chosen'"; return 1; }
+    assert_contains "$out" "2 Claude Code launchers found" "the terminal prompt" || return 1
+    assert_contains "$out" "Your choice [1]:" "" || return 1
+    assert_contains "$out" "saved=$chosen" "saved to ~/.claude/.cc-launcher" || return 1
+    assert_contains "$out" "find_saved=$chosen" "hooks follow the saved choice" || return 1
+    assert_contains "$out" "find_builtins=$chosen" "with no PATH at all (builtins only)" || return 1
+    local env_over; env_over=$(echo "$out" | sed -n 's/^find_env=//p')
+    [[ "$env_over" == */.cc-mirror/bin/mclaude.cmd ]] || { echo "    CC_LAUNCHER should override the saved choice, got '$env_over'"; return 1; }
+    assert_contains "$out" "second_run=$chosen" "the second launch asks nothing and runs the saved choice" || return 1
+    local stale; stale=$(echo "$out" | sed -n 's/^find_stale=//p')
+    [[ "$stale" == */.cc-mirror/bin/mclaude.cmd ]] || { echo "    saved launcher gone: should fall back to the .cmd, got '$stale'"; return 1; }
+}
+_win_case "two launchers on Git Bash: asked once, saved, followed by hooks, CC_LAUNCHER overrides, stale choice ignored (CFG-1118)" test_two_launchers_real
+
 # ── 11. installer prerequisites on the metal (slice 3) ─────────────────────────────────────
 # Decision 2026-11-20: admin rights and the PowerShell rights the fleet needs are prerequisites — checked
 # and stated, never worked around. This host runs the probe NOT elevated with an effective policy of Restricted

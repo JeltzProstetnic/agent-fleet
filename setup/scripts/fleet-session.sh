@@ -8,9 +8,9 @@
 #   - a state change — start, stop, any line typed into a session, care on / off — happens only on the user's spoken
 #     yes: those verbs REQUIRE --ordered "<the user's words>" (exit 3 before anything runs) and pass them to
 #     remote-session.sh, whose gate logs them (~/.claude/logs/remote-session.log). The gate is never bypassed here.
-#   - every registered project may be started and talked to, but NO content of the PRIVATE family reaches the caller:
-#     `read` of a session under the conf's private_root, or of a registry project that is private_parent or has it as
-#     Parent, returns its status only, never reply text (setup/config/fleet-session-private.conf, CFG-1174 D6; no conf = all readable).
+#   - every registered project may be started and talked to, but NO content of the CONFIDENTIAL family reaches the caller:
+#     `read` of a session under the conf's confidential_root, or of a registry project that is confidential_parent or has it as
+#     Parent, returns its status only, never reply text (setup/config/fleet-session-confidential.conf, CFG-1174 D6; no conf = all readable).
 #   - caretaking runs through the existing caretaker (care.sh, knowledge/session-care.md): `care on` hands the
 #     `care …` line to the caretaker project's session — the config repo this script lives in, FLEET_SESSION_CARETAKER
 #     overrides (D7): sent to a live one, else it is started with that first line — then switches AFK on so the shift
@@ -35,8 +35,8 @@
 # sessions, 3 refused (no --ordered, the typing gate, a dialog, no transcript), 4 the action failed
 # (remote-session's or care.sh's message passed through).
 # Env (tests): FLEET_SESSION_RS (remote-session.sh), FLEET_SESSION_CARE (care.sh), FLEET_SESSION_AFD (afd), FLEET_SESSION_MAX_CHARS,
-# FLEET_SESSION_SIDECARS (the statusline's .context-budget-<sid>.json dir), FLEET_SESSION_CONF (the conf), FLEET_SESSION_PRIVATE_ROOT /
-# FLEET_SESSION_PRIVATE_PARENT (override its keys), FLEET_SESSION_CARETAKER, RS_REGISTRY, CARE_LIB, plus remote-session-lib.sh's
+# FLEET_SESSION_SIDECARS (the statusline's .context-budget-<sid>.json dir), FLEET_SESSION_CONF (the conf), FLEET_SESSION_CONFIDENTIAL_ROOT /
+# FLEET_SESSION_CONFIDENTIAL_PARENT (override its keys), FLEET_SESSION_CARETAKER, RS_REGISTRY, CARE_LIB, plus remote-session-lib.sh's
 # (RS_PROC, RS_CC_DIR, RS_POLL …) and lib-care.sh's (CARE_FILE …) knobs. Tests: setup/tests/test-fleet-session.sh
 
 set -uo pipefail
@@ -56,9 +56,9 @@ FS_AFD="${FLEET_SESSION_AFD:-$(command -v afd 2>/dev/null || echo "$HOME/.local/
 FS_MAX="${FLEET_SESSION_MAX_CHARS:-4000}"
 FS_SIDECARS="${FLEET_SESSION_SIDECARS:-${CONTEXT_BUDGET_DIR:-$HOME/.claude}}"
 FS_REG="${RS_REGISTRY:-$SCRIPT_DIR/../../registry.md}"
-FS_CONF="${FLEET_SESSION_CONF:-$SCRIPT_DIR/../config/fleet-session-private.conf}"   # the private family (D6); absent = none
+FS_CONF="${FLEET_SESSION_CONF:-$SCRIPT_DIR/../config/fleet-session-confidential.conf}"   # the confidential family (D6); absent = none
 FS_CARETAKER="${FLEET_SESSION_CARETAKER:-$(basename "$(cd "$SCRIPT_DIR/../.." && pwd)")}"   # the config repo this script lives in (D7)
-FS_PRIVATE_ROOT="" FS_PRIVATE_PARENT=""
+FS_CONFIDENTIAL_ROOT="" FS_CONFIDENTIAL_PARENT=""
 VERB="" TARGET="" TEXT="" ORDERED="" WAIT="" END_WAIT="" WORDS=() FS_TMP="" HEADLESS=0
 FS_PID="" FS_CWD="" FS_HITS=0 FS_REASON="" FS_NAME="" RS_RC=0 RS_OUT="" RS_ERR=""
 
@@ -149,24 +149,24 @@ fs_registry_row() {
 }
 # fs_label <cwd> — how a session is named: its registry project, else its (worktree-stripped) dir basename
 fs_label() { local r d="${1%%/.claude/worktrees/*}"; r=$(fs_registry_row "$1"); echo "${r%%|*}"; [[ -n "$r" ]] || echo "${d##*/}"; }
-# fs_conf — FS_PRIVATE_ROOT / FS_PRIVATE_PARENT from the conf (`key=value` lines, # comments, ~ allowed); the env wins (D6)
+# fs_conf — FS_CONFIDENTIAL_ROOT / FS_CONFIDENTIAL_PARENT from the conf (`key=value` lines, # comments, ~ allowed); the env wins (D6)
 fs_conf() {
     local k v
     [[ -f "$FS_CONF" ]] && while IFS='=' read -r k v; do
         k="${k//[[:space:]]/}"; v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
-        case "$k" in private_root) FS_PRIVATE_ROOT="${v/#\~/$HOME}" ;; private_parent) FS_PRIVATE_PARENT="$v" ;; esac
+        case "$k" in confidential_root) FS_CONFIDENTIAL_ROOT="${v/#\~/$HOME}" ;; confidential_parent) FS_CONFIDENTIAL_PARENT="$v" ;; esac
     done < <(grep -v '^[[:space:]]*#' "$FS_CONF")
-    [[ -z "${FLEET_SESSION_PRIVATE_ROOT:-}" ]] || FS_PRIVATE_ROOT="${FLEET_SESSION_PRIVATE_ROOT/#\~/$HOME}"
-    [[ -z "${FLEET_SESSION_PRIVATE_PARENT:-}" ]] || FS_PRIVATE_PARENT="$FLEET_SESSION_PRIVATE_PARENT"
-    FS_PRIVATE_ROOT="${FS_PRIVATE_ROOT%/}"
+    [[ -z "${FLEET_SESSION_CONFIDENTIAL_ROOT:-}" ]] || FS_CONFIDENTIAL_ROOT="${FLEET_SESSION_CONFIDENTIAL_ROOT/#\~/$HOME}"
+    [[ -z "${FLEET_SESSION_CONFIDENTIAL_PARENT:-}" ]] || FS_CONFIDENTIAL_PARENT="$FLEET_SESSION_CONFIDENTIAL_PARENT"
+    FS_CONFIDENTIAL_ROOT="${FS_CONFIDENTIAL_ROOT%/}"
 }
-# fs_private <cwd> — 0 when the session belongs to the private family (D6): under private_root, or its registry project
-# is private_parent or has it as Parent. Nothing configured → never.
-fs_private() {
+# fs_confidential <cwd> — 0 when the session belongs to the confidential family (D6): under confidential_root, or its registry project
+# is confidential_parent or has it as Parent. Nothing configured → never.
+fs_confidential() {
     local d="${1%%/.claude/worktrees/*}" r
-    [[ -n "$FS_PRIVATE_ROOT" ]] && [[ "$d" == "$FS_PRIVATE_ROOT" || "$d" == "$FS_PRIVATE_ROOT"/* ]] && return 0
-    [[ -n "$FS_PRIVATE_PARENT" ]] || return 1
-    r=$(fs_registry_row "$1"); [[ "${r%%|*}" == "$FS_PRIVATE_PARENT" || "${r#*|}" == "$FS_PRIVATE_PARENT" ]]
+    [[ -n "$FS_CONFIDENTIAL_ROOT" ]] && [[ "$d" == "$FS_CONFIDENTIAL_ROOT" || "$d" == "$FS_CONFIDENTIAL_ROOT"/* ]] && return 0
+    [[ -n "$FS_CONFIDENTIAL_PARENT" ]] || return 1
+    r=$(fs_registry_row "$1"); [[ "${r%%|*}" == "$FS_CONFIDENTIAL_PARENT" || "${r#*|}" == "$FS_CONFIDENTIAL_PARENT" ]]
 }
 # fs_ctx <sessionId> — the statusline's context % for that session, when its sidecar exists (cheap; else nothing)
 fs_ctx() {
@@ -285,13 +285,13 @@ do_show() {
     echo "showing $FS_NAME: a Windows Terminal tab attached to tmux session $name"
 }
 
-# do_read — read-only: nothing is typed, so no --ordered. The private family (D6) → status only (E49).
+# do_read — read-only: nothing is typed, so no --ordered. The confidential family (D6) → status only (E49).
 do_read() {
     fs_resolve "$TARGET" || die "$FS_REASON" 2
     local label status tr text; label=$(fs_label "$FS_CWD"); fs_conf
     [[ -z "$WAIT" ]] || fs_wait_idle "$FS_PID" "$WAIT" || true
     status=$(rs_session_field "$FS_PID" status); status="${status:-unknown}"
-    if fs_private "$FS_CWD"; then echo "$label: $status (a private session: its content stays there, status only)"; return 0; fi
+    if fs_confidential "$FS_CWD"; then echo "$label: $status (a confidential session: its content stays there, status only)"; return 0; fi
     if [[ "$status" == busy ]]; then
         echo "$label: ${WAIT:+still }busy${WAIT:+ after $WAIT s}, no finished reply yet"; return 0
     fi

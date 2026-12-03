@@ -42,22 +42,58 @@ SECRET_ALLOW_MARK='pragma: allowlist secret'
 
 # AKIA is bounded: an AWS key id is a standalone 20-char token, while a base64 run (a data
 # URI, a certificate body) can contain AKIA + 16 [0-9A-Z] mid-string and is not one (CFG-662).
-SECRET_PATTERNS='sk-ant-[A-Za-z0-9-]{20,}|sk-[A-Za-z0-9]{20,}|(^|[^A-Za-z0-9+/])AKIA[0-9A-Z]{16}($|[^A-Za-z0-9+/])|AIzaSy[A-Za-z0-9_-]{33}|ghp_[A-Za-z0-9]{36,}|gho_[A-Za-z0-9]{36,}|xoxb-[A-Za-z0-9-]+|xoxp-[A-Za-z0-9-]+|-----BEGIN RSA|-----BEGIN PRIVATE KEY|-----BEGIN OPENSSH PRIVATE KEY|(key|token|secret)[[:space:]]*[:=][[:space:]]*[A-Za-z0-9+/]{40,}={0,2}'  # pragma: allowlist secret
+SECRET_PATTERNS='sk-ant-[A-Za-z0-9-]{20,}|sk-[A-Za-z0-9]{20,}|(^|[^A-Za-z0-9+/])AKIA[0-9A-Z]{16}($|[^A-Za-z0-9+/])|AIzaSy[A-Za-z0-9_-]{33}|ghp_[A-Za-z0-9]{36,}|gho_[A-Za-z0-9]{36,}|xoxb-[A-Za-z0-9-]+|xoxp-[A-Za-z0-9-]+|-----BEGIN RSA|-----BEGIN PRIVATE KEY|-----BEGIN OPENSSH PRIVATE KEY'  # pragma: allowlist secret
+
+# The quote that may wrap a key or a value (" in JSON, ' in a Python dict) and what may trail
+# a value: closing quotes and brackets, a comma or semicolon, including the shell quote that
+# ends a fixture string (Q-IV-HIST / CFG-1054). Both optional.
+SECRET_QUOTE=$'["\']?'
+SECRET_CLOSE=$'[]}),;"\']*$'
+
+# A key/token/secret assignment whose value is a 40+ char base64 run (an API key, a JWT
+# segment) blocks in any case and any quoting — "api_key": "…" and API_KEY=… alike; before
+# CFG-891 the quote after the key defeated it and a real key in a .json went through.
+SECRET_B64_ASSIGN="(key|token|secret)${SECRET_QUOTE}[[:space:]]*[:=][[:space:]]*${SECRET_QUOTE}[A-Za-z0-9+/]{40,}={0,2}"  # pragma: allowlist secret
 
 # A keyword assignment (password, passphrase, secret or private_key, then : or =) is
-# judged on its VALUE (CFG-890). The key may be JSON-quoted — "password": … — which
-# the old pattern never matched, so a real credential in a .json went through. The
-# value is exempt only when it is shaped like an ALL_CAPS placeholder, e.g.
-# CHANGE_ME_PASSWORD or YOUR_PASSWORD_HERE: a capital, then capitals and underscores
-# with at most two digits, six chars or more, optionally quoted, optionally followed
-# by closing punctuation (including a closing shell quote — Q-IV-HIST / CFG-1054).
-# A lowercase letter, a symbol or a third digit makes it a value, and it blocks.
-# Each assignment is judged alone: never the whole line (a placeholder beside a
-# real value does not cover it) and never the filename (a .example name proves
-# nothing). ERE has no lookahead, so the value is extracted with -o and tested
-# on its own.
-SECRET_KEY_PREFIX='(password|passphrase|secret|private_key)"?[[:space:]]*[:=][[:space:]]*'  # pragma: allowlist secret
-SECRET_PLACEHOLDER='^"?[A-Z][A-Z0-9_]{5,}"?[]}),;'"'"']*$'
+# judged on its VALUE (CFG-890). The key is matched in ANY case — an UPPERCASE .env key,
+# DB_PASSWORD=…, carries a credential as readily as a lowercase YAML key — and may be
+# quoted: "password": … (JSON, value quoted or not, as before) or 'password': … (a Python
+# dict, Ruby, PowerShell), where only a QUOTED value is a literal — an unquoted one is an
+# expression, cfg.client_secret or os.environ[…], and is not read (CFG-891; the old
+# pattern matched neither the ' nor the capitals, and real values went through).
+# The value — six or more non-space chars after the separator, the floor the fingerprint
+# tokenizer uses too — is exempt only when it has one of these shapes, none a credential:
+#   placeholder  CHANGE_ME_PASSWORD, "YOUR_PASSWORD_HERE", "__GITHUB_TOKEN__": optional
+#                underscores, a capital, then capitals and underscores with at most two
+#                digits, six chars or more. A lowercase letter, a symbol or a third digit
+#                makes it a value, and it blocks. The value stays case-SENSITIVE: ALL_CAPS
+#                is what makes a placeholder.
+#   variable     $DB_PASSWORD, ${db_password}, ${X:?msg}, ${X:-}, "$(cat /run/secrets/x)",
+#                "pre-$(cmd)", {{ vault_pw }}, ${{ secrets.X }}, f"…={kc_pw}". A non-empty
+#                default inside ${…} is a committed literal and is not exempt; a bare $name
+#                must be ALL_CAPS ($ecretPa55 is not); $(…) anywhere is run-time output.
+#                A value is one whitespace-free token, so a ${X:?message with spaces} or a
+#                $(cmd with args) is seen cut short: both forms accept a missing closer.
+#   path         /run/secrets/x, ./certs/server.key, ~/.ssh/id_ed25519 — absolute with two
+#                segments, or ./ ../ ~/ relative. A bare relative path (certs/x.key) is not
+#                exempt: it reads like a base64 run with a slash in it.
+#   URL          op://Fleet/pg/password, file:///run/secrets/x — a scheme and NO '@': a
+#                redis://:pw@host URL carries the credential it names, and blocks.
+#   short        "x"}}' or %s\n' — fewer than six chars once the quotes and the closing
+#                punctuation are taken off: the floor applies to the credential, not to
+#                the punctuation around it.
+# Every exemption is bounded by the value's own characters, never by .*: minified JSON
+# puts the rest of the object in the same token, and a real value behind a URL or a $(…)
+# must still block. Each assignment is judged alone: never the whole line (a placeholder
+# beside a real value does not cover it) and never the filename (a .example name proves
+# nothing). ERE has no lookahead, so the value is extracted with -o and tested on its own.
+SECRET_KEY_PREFIX="(password|passphrase|secret|private_key)('[[:space:]]*[:=][[:space:]]*[\"']|\"?[[:space:]]*[:=][[:space:]]*)"  # pragma: allowlist secret
+SECRET_PLACEHOLDER="^${SECRET_QUOTE}"'_*[A-Z][A-Z0-9_]{5,}'"${SECRET_CLOSE}"
+SECRET_REF_VARIABLE="^${SECRET_QUOTE}"'(\$(\{[A-Za-z_][A-Za-z0-9_]*(\}|:?[-+]\}|:?\?[^}]*\}?)|[A-Z_][A-Z0-9_]*)|[^$]*\$\([^)]*\)?|\$?\{\{[^}]*\}\}|\{[A-Za-z0-9_.]+\})'"${SECRET_CLOSE}"
+SECRET_REF_PATH="^${SECRET_QUOTE}"'((\.\.?|~)/[A-Za-z0-9._~/-]*|/[A-Za-z0-9._~-]*/[A-Za-z0-9._~/-]*)'"${SECRET_CLOSE}"
+SECRET_REF_URL="^${SECRET_QUOTE}"$'[A-Za-z][A-Za-z0-9+.-]+://[^@"\'[:space:]]*'"${SECRET_CLOSE}"
+SECRET_SHORT="^${SECRET_QUOTE}"$'[^]}),;"\'[:space:]]{0,5}'"${SECRET_CLOSE}"
 
 # Candidate tokens: anything that could be a credential. Splitting on whitespace
 # alone misses a value inside quotes, a table cell or a sentence ending in a period,
@@ -115,6 +151,23 @@ secret_value_status() {  # <repo-root>
     fi
 }
 
+# The matched values of keyword assignments, one per line: keyword in any case (-i and sed's
+# I flag — GNU sed, which every fleet platform incl. Git-Bash has), value with its case kept.
+_secret_assigned_values() {  # added lines on stdin
+    grep -oiE "${SECRET_KEY_PREFIX}[^[:space:]]{6,}" 2>/dev/null | sed -E "s/^${SECRET_KEY_PREFIX}//I"
+}
+
+# Exit 0 when any value on stdin is a credential: neither a reference nor short, and either
+# not placeholder-shaped or a placeholder with three or more digits (X9K2M4P7Q1R5 is a key).
+_secret_values_unsafe() {
+    local rest rc=0
+    rest=$(grep -Ev "${SECRET_REF_VARIABLE}|${SECRET_REF_PATH}|${SECRET_REF_URL}|${SECRET_SHORT}") || rc=$?
+    [ "$rc" -eq 1 ] && return 1   # every value is a reference or short
+    [ "$rc" -ge 2 ] && return 0   # grep could not run the rule: fail closed (CFG-892), never silently off
+    printf '%s\n' "$rest" | grep -Evq "$SECRET_PLACEHOLDER" && return 0
+    printf '%s\n' "$rest" | grep -Eq '([0-9][^0-9]*){3}'
+}
+
 secret_detect() {  # <repo-root>; added lines on stdin
     local root="$1" added hits="" values
     added=$(cat)
@@ -122,14 +175,13 @@ secret_detect() {  # <repo-root>; added lines on stdin
     [ -n "$added" ] || return 0
 
     # ── Detector 1: shape ─────────────────────────────────────────────────────
-    if printf '%s' "$added" | grep -Eq "$SECRET_PATTERNS" 2>/dev/null; then
+    if printf '%s' "$added" | grep -Eq "$SECRET_PATTERNS" 2>/dev/null \
+       || printf '%s' "$added" | grep -Eiq "$SECRET_B64_ASSIGN" 2>/dev/null; then
         hits="shape"
     fi
     if [ -z "$hits" ]; then
-        values=$(printf '%s' "$added" | grep -oE "${SECRET_KEY_PREFIX}[^[:space:]]{6,}" 2>/dev/null \
-                 | sed -E "s/^${SECRET_KEY_PREFIX}//")
-        if [ -n "$values" ] && { printf '%s\n' "$values" | grep -Evq "$SECRET_PLACEHOLDER" \
-                                || printf '%s\n' "$values" | grep -Eq '([0-9][^0-9]*){3}'; }; then
+        values=$(printf '%s' "$added" | _secret_assigned_values)
+        if [ -n "$values" ] && printf '%s\n' "$values" | _secret_values_unsafe; then
             hits="shape"
         fi
     fi

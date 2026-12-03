@@ -192,6 +192,13 @@ if [[ "$PHASE" == "all" || "$PHASE" == "deploy" || "$PHASE" == "verify" ]]; then
         assert "swap global without claude-swap prints one line naming afx cswap-setup" "1" "$(printf '%s\n' "$SWAP_OUT" | grep -c 'afx cswap-setup' || true)"
         POLL_RC=0; bash "$AF_DIR/setup/scripts/cswap-poll.sh" >/dev/null 2>&1 || POLL_RC=$?
         assert "cswap-poll without claude-swap exits 0" "0" "$POLL_RC"
+        # MG Q-1174-E2E-AF: the per-session store initialises without claude-swap. A sandbox fleet without
+        # .setup-pending, so parse_registry auto-creates a registry that resolves the project.
+        HS_HOME=$(mktemp -d); mkdir -p "$HS_HOME/fleet-x"; cp -r "$AF_DIR/setup" "$HS_HOME/fleet-x/"; : > "$HS_HOME/fleet-x/sync.sh"
+        HS_RC=0; HS_OUT=$(HOME="$HS_HOME" CONFIG_REPO="$HS_HOME/fleet-x" bash "$AF_DIR/setup/scripts/afleet.sh" --hotswap --dry-run fleet-x 2>&1) || HS_RC=$?
+        assert "af --hotswap --dry-run without claude-swap exits 0" "0" "$HS_RC"
+        assert "af --hotswap --dry-run plans a hot-swap account store" "1" "$(printf '%s\n' "$HS_OUT" | grep -c 'with a hot-swap account store' || true)"
+        rm -rf "$HS_HOME"
         if [[ -e "${XDG_STATE_HOME:-$HOME/.local/state}/cswap-fleet/status.json" ]]; then
             FAIL=$((FAIL + 1)); ERRORS="${ERRORS}\n  FAIL: cswap-poll wrote status.json although claude-swap is absent"
         else

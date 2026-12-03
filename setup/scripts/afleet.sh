@@ -5,15 +5,21 @@
 set -uo pipefail  # NO set -e — launcher must NEVER crash. Every section handles its own errors.
 
 # ── Fallback launch ──────────────────────────────────────────────────────────
+# A launcher af can run: executable, or a Windows .cmd — under Git Bash cc-mirror's mclaude.cmd is never
+# -x (not even after chmod +x, measured 2026-12-03) yet bash runs it directly (CFG-1118).
+_afleet_runnable() { [[ -n "$1" ]] && { [[ -x "$1" ]] || [[ "$1" == *.cmd && -f "$1" ]]; }; }
+
 # If anything critical fails, launch Claude Code directly (degraded but alive).
 _fallback_launch() {
     echo "" >&2
     echo "  !! AFLEET DEGRADED LAUNCH — $1" >&2
     echo "  Launching Claude Code directly (no sync, no project detection)." >&2
     echo "" >&2
-    local launcher=""
-    for c in "$HOME/.local/bin/mclaude" "$HOME/.cc-mirror/bin/mclaude.cmd" "$(command -v mclaude 2>/dev/null || true)" "$(command -v claude 2>/dev/null || true)"; do
-        [[ -n "$c" && -x "$c" ]] && launcher="$c" && break
+    # CFG-1118: the chosen launcher first (CC_LAUNCHER, then ~/.claude/.cc-launcher), then the known places.
+    local launcher="" saved=""
+    [[ -f "$HOME/.claude/.cc-launcher" ]] && { read -r saved < "$HOME/.claude/.cc-launcher" 2>/dev/null || true; }
+    for c in "${CC_LAUNCHER:-}" "${saved%$'\r'}" "$HOME/.local/bin/mclaude" "$HOME/.cc-mirror/bin/mclaude.cmd" "$(command -v mclaude 2>/dev/null || true)" "$(command -v claude 2>/dev/null || true)"; do
+        _afleet_runnable "$c" && launcher="$c" && break
     done
     if [[ -z "$launcher" ]]; then
         echo "  FATAL: Neither mclaude nor claude found." >&2; exit 1
@@ -118,6 +124,11 @@ fi
 _AFLEET_DIR="$(dirname "$(_readlink_f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")"
 if [[ -f "$_AFLEET_DIR/afleet-lib.sh" ]] && bash -n "$_AFLEET_DIR/afleet-lib.sh" 2>/dev/null; then
     source "$_AFLEET_DIR/afleet-lib.sh" || _fallback_launch "afleet-lib.sh sourcing failed"
+    # CFG-1118: which launcher to run when two are installed (afleet_choose_launcher). Optional —
+    # without it launch_mclaude walks the known places as before.
+    if [[ -f "$_AFLEET_DIR/afleet-launcher.sh" ]] && bash -n "$_AFLEET_DIR/afleet-launcher.sh" 2>/dev/null; then
+        source "$_AFLEET_DIR/afleet-launcher.sh" || true
+    fi
 else
     _fallback_launch "afleet-lib.sh missing or has syntax errors"
 fi
@@ -586,6 +597,7 @@ resolve_project() {
     SHOW_MODEL_PICKER=false
     MCP_MODE="none"        # none | minimal | all  (CFG-506; default none by design)
     AFLEET_IDE="${AFLEET_IDE:-0}"   # CFG-991: pass --ide to the CLI; opt-in per launch, default off
+    AFLEET_LAUNCHER_ASK="${AFLEET_LAUNCHER_ASK:-0}"   # CFG-1118: --launcher asks again which launcher af runs
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -605,6 +617,8 @@ resolve_project() {
                 echo "  afleet --dash       Alias for --pick (backwards compat)"
                 echo "  afleet --cwd <dir>  Override working directory for project detection"
                 echo "  afleet --all        Include P4-P5 projects in picker"
+                echo "  afleet --launcher   Ask again which Claude Code launcher af runs when more than one is installed"
+                echo "                      (asked once, saved in ~/.claude/.cc-launcher; CC_LAUNCHER=<path> overrides it)"
                 echo ""
                 echo "IDE (CFG-991 — run af in the VS Code / JetBrains terminal, or /ide in the session):"
                 echo "  afleet --ide        Also pass --ide to Claude Code (connects when exactly one IDE has the folder open)"
@@ -651,6 +665,8 @@ resolve_project() {
             # IDE terminal mode (CFG-991): --ide is handed to the CLI; `ide …` only reports or
             # writes the opt-in, never launches — everything after the word is its own.
             --ide) AFLEET_IDE=1; shift ;;
+            # Two launchers installed (CFG-1118): ask again which one af runs, and save the answer.
+            --launcher) AFLEET_LAUNCHER_ASK=1; shift ;;
             ide)
                 shift
                 if [[ -f "$_AFLEET_DIR/afleet-ide.sh" ]]; then
@@ -880,21 +896,35 @@ _afleet_ide_preflight_note() {
     bash "$_AFLEET_DIR/afleet-ide.sh" preflight "$TARGET_DIR" >&2 || true
 }
 
+# Sets MCLAUDE to the launcher this launch runs, "" when none (CFG-1118): afleet-lib's
+# afleet_choose_launcher — CC_LAUNCHER, the choice saved in ~/.claude/.cc-launcher, or, with two
+# installed and nothing saved (or --launcher), one asked for on the terminal — then the old walk of
+# the known places and PATH when the lib is not loaded or its answer is not executable here.
+_afleet_resolve_launcher() {
+    MCLAUDE=""
+    local _ask=""; [[ "${AFLEET_LAUNCHER_ASK:-0}" == 1 ]] && _ask=1
+    if type afleet_choose_launcher &>/dev/null; then
+        MCLAUDE="$(afleet_choose_launcher ${_ask:+--ask})" || MCLAUDE=""
+    fi
+    _afleet_runnable "$MCLAUDE" && return 0
+    MCLAUDE=""
+    local candidate
+    for candidate in "${CC_LAUNCHER:-}" "$HOME/.local/bin/mclaude" "$HOME/.cc-mirror/bin/mclaude.cmd" "$(command -v mclaude 2>/dev/null || true)"; do
+        _afleet_runnable "$candidate" && MCLAUDE="$candidate" && break
+    done
+}
+
 launch_mclaude() {
     local _cc_extra; _cc_extra="$(_afleet_cc_extra_args)"
+    _afleet_resolve_launcher   # before the dry-run report, so a dry run shows (and may ask) the launcher too
     if [[ "$DRY_RUN" == "1" ]]; then
-        echo "DRY_RUN: would cd to $TARGET_DIR and exec mclaude${ACCOUNT_ARG:+ as account $ACCOUNT_ARG}${AFLEET_CONTINUE:+ (continuing)}$([[ "$AFLEET_HOTSWAP" == 1 ]] && echo ' with a hot-swap account store')${_cc_extra:+ with$_cc_extra}"
+        echo "DRY_RUN: would cd to $TARGET_DIR and exec mclaude${ACCOUNT_ARG:+ as account $ACCOUNT_ARG}${AFLEET_CONTINUE:+ (continuing)}$([[ "$AFLEET_HOTSWAP" == 1 ]] && echo ' with a hot-swap account store')${_cc_extra:+ with$_cc_extra}${MCLAUDE:+ via $MCLAUDE}"
         afleet_release_dry_run_locks
         exit 0
     fi
 
     cd "$TARGET_DIR" 2>/dev/null || { echo "  Warning: cannot cd to $TARGET_DIR — using HOME" >&2; cd "$HOME"; }
     _afleet_ide_preflight_note
-
-    MCLAUDE=""
-    for candidate in "$HOME/.local/bin/mclaude" "$HOME/.cc-mirror/bin/mclaude.cmd" "$(command -v mclaude 2>/dev/null || true)"; do
-        [[ -x "$candidate" ]] && MCLAUDE="$candidate" && break
-    done
 
     if [[ -z "$MCLAUDE" ]]; then
         echo "Error: mclaude not found. Install via cc-mirror." >&2

@@ -3,10 +3,11 @@
 
 Usage: python3 json-merge.py <base> <live> <override>
 
-- hooks, statusLine, spinnerTipsEnabled, enabledPlugins, feedbackDrafts: base wins
-  when base sets them (authoritative; feedbackDrafts "off" disables SendFeedback, CFG-909)
+- hooks, statusLine, spinnerTipsEnabled, enabledPlugins, feedbackDrafts, disableClaudeAiConnectors: base wins
+  when base sets them (authoritative; feedbackDrafts "off" disables SendFeedback, CFG-909; claude.ai connectors
+  off, UN-039)
 - env: live preserved, base merged on top (secrets survive, new vars added)
-- permissions.allow: union of both (deduped)
+- permissions.allow and permissions.deny: union of both (deduped)
 - permissions.defaultMode: base wins when base sets it (CFG-756)
 - live-only keys (effortLevel, etc.): preserved
 - __HOME__ in base is substituted with $HOME from environment
@@ -74,13 +75,19 @@ def main():
     base_perms = set(base.get('permissions', {}).get('allow', []))
     result['permissions'] = live.get('permissions', {})
     result['permissions']['allow'] = sorted(live_perms | base_perms)
+    # permissions.deny: union too, so the template's vendor-lockout denies (UN-039, CFG-1195) reach every machine
+    live_deny = set(live.get('permissions', {}).get('deny', []))
+    base_deny = set(base.get('permissions', {}).get('deny', []))
+    if live_deny or base_deny:
+        result['permissions']['deny'] = sorted(live_deny | base_deny)
     # permissions.defaultMode: base is authoritative (CFG-756 — CC 2.1.284+
     # silently defaults to AUTO when unset, so the fleet pins it explicitly)
     if 'defaultMode' in base.get('permissions', {}):
         result['permissions']['defaultMode'] = base['permissions']['defaultMode']
 
     # These sections: base is authoritative (latest hooks, structure)
-    for key in ['hooks', 'statusLine', 'spinnerTipsEnabled', 'enabledPlugins', 'feedbackDrafts']:
+    for key in ['hooks', 'statusLine', 'spinnerTipsEnabled', 'enabledPlugins', 'feedbackDrafts',
+                'disableClaudeAiConnectors']:
         if key in base:
             result[key] = base[key]
 

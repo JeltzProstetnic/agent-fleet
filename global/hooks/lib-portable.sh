@@ -71,17 +71,42 @@ _cc_launcher_path() {
     fi
 }
 
-# First existing launcher for <variant>: the platform's own location first, then the other one
-# (cc-mirror versions differ in where they write it). Prints the path; 1 when none exists.
-_cc_launcher_find() {
+# ---- Which launcher, when more than one exists (CFG-1118) --------------------------------------
+# One side can hold both locations (Git Bash with ~/.local/bin/mclaude AND ~/.cc-mirror/bin/mclaude.cmd).
+# _cc_launcher_find then takes, in this order: CC_LAUNCHER (env, when that file exists) → the choice
+# `af` saved in ~/.claude/.cc-launcher (one line, the path; ignored once that file is gone or names
+# another variant) → the first found, platform default first, as before. Only `af` asks
+# (afleet-lib.sh afleet_choose_launcher); hooks come here on every call, so: builtins only.
+_cc_launcher_choice_file() { printf '%s\n' "$HOME/.claude/.cc-launcher"; }
+
+# Sets _CC_LAUNCHERS to every existing launcher for <variant>, the platform default first — the same
+# two locations _cc_launcher_path knows, without its subshell. rc 1 when none exists.
+_cc_launcher_scan() {
     local variant="${1:-mclaude}" c
-    for c in "$(_cc_launcher_path "$variant")" "$HOME/.local/bin/${variant}" "$HOME/.cc-mirror/bin/${variant}.cmd"; do
-        if [[ -f "$c" ]]; then
-            echo "$c"
-            return 0
-        fi
-    done
-    return 1
+    local a="$HOME/.local/bin/${variant}" b="$HOME/.cc-mirror/bin/${variant}.cmd"
+    _CC_LAUNCHERS=()
+    if _is_native_windows; then set -- "$b" "$a"; else set -- "$a" "$b"; fi
+    for c in "$@"; do [[ -f "$c" ]] && _CC_LAUNCHERS+=("$c"); done
+    [[ ${#_CC_LAUNCHERS[@]} -gt 0 ]]
+}
+
+# Prints the saved choice for <variant> when the file it names still exists; rc 1 otherwise.
+_cc_launcher_saved() {
+    local variant="${1:-mclaude}" f="$HOME/.claude/.cc-launcher" saved=""
+    [[ -f "$f" ]] || return 1
+    read -r saved < "$f" 2>/dev/null || true
+    saved="${saved%$'\r'}"
+    [[ -n "$saved" && -f "$saved" ]] || return 1
+    case "${saved##*/}" in "$variant"|"$variant.cmd") printf '%s\n' "$saved" ;; *) return 1 ;; esac
+}
+
+# The launcher for <variant>: CC_LAUNCHER → saved choice → first found. Prints the path; 1 when none.
+_cc_launcher_find() {
+    local variant="${1:-mclaude}"
+    if [[ -n "${CC_LAUNCHER:-}" && -f "$CC_LAUNCHER" ]]; then printf '%s\n' "$CC_LAUNCHER"; return 0; fi
+    _cc_launcher_saved "$variant" && return 0
+    _cc_launcher_scan "$variant" || return 1
+    printf '%s\n' "${_CC_LAUNCHERS[0]}"
 }
 
 # ---- Python resolution (CFG-1087 slice 2) -------------------------------------------------------

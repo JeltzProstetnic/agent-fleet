@@ -497,6 +497,104 @@ test_ide_flag_reaches_launch() {
 }
 run_test "--ide (CFG-991) reaches the launch as a passthrough flag" test_ide_flag_reaches_launch
 
+# ── --launcher / two launchers found (CFG-1118) ───────────────────────────────
+# With ~/.local/bin/mclaude AND ~/.cc-mirror/bin/mclaude.cmd (Git Bash) af asks once which one to run,
+# saves the answer in ~/.claude/.cc-launcher and launches it from then on; `af --launcher` asks again;
+# CC_LAUNCHER overrides; nobody able to answer → first found, nothing saved, the launch still happens.
+
+_second_launcher() {   # adds ~/.cc-mirror/bin/mclaude.cmd beside the mock ~/.local/bin/mclaude
+    local home="$TEST_TMPDIR/home"
+    mkdir -p "$home/.cc-mirror/bin" "$home/.claude/hooks"
+    printf '@echo off\n' > "$home/.cc-mirror/bin/mclaude.cmd"; chmod +x "$home/.cc-mirror/bin/mclaude.cmd"
+    # the deployed hook lib, as on a real machine — afleet.sh sources it from ~/.claude/hooks/ when the
+    # config repo (a mock here) has none; the chooser lives on its _cc_launcher_scan
+    cp "$REPO_ROOT/global/hooks/lib-portable.sh" "$home/.claude/hooks/"
+}
+# The scan lists the platform default first: the .cmd on Git Bash (this suite also runs there), ~/.local/bin
+# elsewhere — so "first"/"second" here, not fixed paths. <home> → path.
+_lx_first()  { if [[ "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then echo "$1/.cc-mirror/bin/mclaude.cmd"; else echo "$1/.local/bin/mclaude"; fi; }
+_lx_second() { if [[ "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then echo "$1/.local/bin/mclaude"; else echo "$1/.cc-mirror/bin/mclaude.cmd"; fi; }
+
+test_help_mentions_launcher_flag() {
+    local output; output=$(bash "$SCRIPT" --help 2>&1)
+    assert_contains "$output" "--launcher" "help lists the re-ask flag" || return 1
+    assert_contains "$output" "CC_LAUNCHER" "and the override variable"
+}
+run_test "--help lists --launcher and CC_LAUNCHER (CFG-1118)" test_help_mentions_launcher_flag
+
+test_two_launchers_ask_once_then_remember() {
+    local env_dir; env_dir=$(create_mock_env)
+    local home="$TEST_TMPDIR/home"; mkdir -p "$home/project-alpha"; _second_launcher
+    printf '2\n' > "$TEST_TMPDIR/answer"
+    local output
+    output=$(CONFIG_REPO="$env_dir" HOME="$home" AFLEET_DRY_RUN=1 AFLEET_PROMPT_INPUT="$TEST_TMPDIR/answer" \
+             bash "$SCRIPT" project-alpha </dev/null 2>&1)
+    assert_contains "$output" "2 Claude Code launchers found" "af asks" || return 1
+    assert_contains "$output" "1) $(_lx_first "$home")" "with a numbered list, the platform default first" || return 1
+    assert_contains "$output" "2) $(_lx_second "$home")" "and the other one second" || return 1
+    assert_contains "$output" "DRY_RUN: would cd to $home/project-alpha" "and still launches" || return 1
+    assert_contains "$output" "via $(_lx_second "$home")" "the chosen launcher (answer 2)" || return 1
+    assert_eq "$(_lx_second "$home")" "$(cat "$home/.claude/.cc-launcher" 2>/dev/null)" "saved in ~/.claude/.cc-launcher" || return 1
+    # second launch: nobody could answer now, and nobody needs to
+    output=$(CONFIG_REPO="$env_dir" HOME="$home" AFLEET_DRY_RUN=1 AFLEET_PROMPT_INPUT=/dev/null \
+             bash "$SCRIPT" project-alpha </dev/null 2>&1)
+    assert_not_contains "$output" "launchers found" "asked once only" || return 1
+    assert_contains "$output" "via $(_lx_second "$home")" "the saved choice is launched"
+}
+run_test "two launchers found → af asks once, saves, and remembers on the next launch" test_two_launchers_ask_once_then_remember
+
+test_two_launchers_nobody_answers_still_launches() {
+    local env_dir; env_dir=$(create_mock_env)
+    local home="$TEST_TMPDIR/home"; mkdir -p "$home/project-alpha"; _second_launcher
+    local output rc=0
+    output=$(CONFIG_REPO="$env_dir" HOME="$home" AFLEET_DRY_RUN=1 AFLEET_PROMPT_INPUT=/dev/null \
+             bash "$SCRIPT" project-alpha </dev/null 2>&1) || rc=$?
+    assert_eq "0" "$rc" || return 1
+    assert_contains "$output" "DRY_RUN: would cd to $home/project-alpha" "the launch is not blocked" || return 1
+    assert_contains "$output" "via $(_lx_first "$home")" "the first found, as before" || return 1
+    assert_file_not_exists "$home/.claude/.cc-launcher" "nothing saved unasked"
+}
+run_test "two launchers, no terminal to answer on → launches the first found, saves nothing" test_two_launchers_nobody_answers_still_launches
+
+test_launcher_flag_asks_again() {
+    local env_dir; env_dir=$(create_mock_env)
+    local home="$TEST_TMPDIR/home"; mkdir -p "$home/project-alpha"; _second_launcher
+    _lx_second "$home" > "$home/.claude/.cc-launcher"
+    printf '1\n' > "$TEST_TMPDIR/answer"
+    local output
+    output=$(CONFIG_REPO="$env_dir" HOME="$home" AFLEET_DRY_RUN=1 AFLEET_PROMPT_INPUT="$TEST_TMPDIR/answer" \
+             bash "$SCRIPT" --launcher project-alpha </dev/null 2>&1)
+    assert_not_contains "$output" "Unknown option" "--launcher is a known flag" || return 1
+    assert_contains "$output" "Your choice [1]:" "asks although a choice is saved" || return 1
+    assert_contains "$output" "via $(_lx_first "$home")" "runs the new answer (1 = the platform default)" || return 1
+    assert_eq "$(_lx_first "$home")" "$(cat "$home/.claude/.cc-launcher")" "and saves it"
+}
+run_test "af --launcher asks again on request" test_launcher_flag_asks_again
+
+test_one_launcher_unchanged() {
+    local env_dir; env_dir=$(create_mock_env)
+    local home="$TEST_TMPDIR/home"; mkdir -p "$home/project-alpha"
+    local output
+    output=$(CONFIG_REPO="$env_dir" HOME="$home" AFLEET_DRY_RUN=1 AFLEET_PROMPT_INPUT=/dev/null \
+             bash "$SCRIPT" project-alpha </dev/null 2>&1)
+    assert_not_contains "$output" "launchers found" "one launcher: no question" || return 1
+    assert_contains "$output" "via $home/.local/bin/mclaude" || return 1
+    assert_file_not_exists "$home/.claude/.cc-launcher" "nothing saved"
+}
+run_test "one launcher found → nothing changes, no prompt" test_one_launcher_unchanged
+
+test_cc_launcher_env_overrides() {
+    local env_dir; env_dir=$(create_mock_env)
+    local home="$TEST_TMPDIR/home"; mkdir -p "$home/project-alpha"; _second_launcher
+    _lx_first "$home" > "$home/.claude/.cc-launcher"
+    local output
+    output=$(CONFIG_REPO="$env_dir" HOME="$home" AFLEET_DRY_RUN=1 AFLEET_PROMPT_INPUT=/dev/null \
+             CC_LAUNCHER="$(_lx_second "$home")" bash "$SCRIPT" project-alpha </dev/null 2>&1)
+    assert_not_contains "$output" "launchers found" || return 1
+    assert_contains "$output" "via $(_lx_second "$home")" "CC_LAUNCHER wins over the saved choice"
+}
+run_test "CC_LAUNCHER overrides the saved choice at launch" test_cc_launcher_env_overrides
+
 test_default_launch_has_no_ide_flag() {
     local env_dir; env_dir=$(create_mock_env)
     local home="$TEST_TMPDIR/home"; mkdir -p "$home/project-alpha"

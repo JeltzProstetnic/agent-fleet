@@ -1,0 +1,20 @@
+# fleet-session-confidential.conf — the CONFIDENTIAL family for `fleet-session.sh read` (CFG-1174 D6).
+#
+# A headless caller (a voice assistant, a `claude -p`) may start, talk to and stop every registered
+# project through fleet-session.sh, but `read` of a session in the confidential family returns its STATUS
+# only, never reply text — content of that family stays in its sessions. Every other verb (list,
+# start, send, stop, care) is unaffected. No conf, an empty one, or no matching key → every
+# session's reply is readable.
+#
+# Keys (`key=value`, one per line; # comments and blank lines are ignored; ~ is allowed in a path):
+#   confidential_root=<dir>     sessions whose cwd is this directory or anything under it
+#   confidential_parent=<name>  sessions of that registry project, or of a project whose Parent column names it
+#
+# Tests and other callers may override both with FLEET_SESSION_CONFIDENTIAL_ROOT / FLEET_SESSION_CONFIDENTIAL_PARENT,
+# or point FLEET_SESSION_CONF at another file.
+#
+# Copy this file to fleet-session-confidential.conf beside it and fill in your own values; the real conf is
+# personal (an employer's or a client's project family) and is never shipped with the template.
+#
+# confidential_root=~/work
+# confidential_parent=work

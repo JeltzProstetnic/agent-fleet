@@ -196,6 +196,44 @@ touch "$_h/.cc-mirror/bin/mclaude.cmd"
 assert_eq "_cc_launcher_find: the platform default wins when both exist" "$_h/.cc-mirror/bin/mclaude.cmd" "$( HOME="$_h"; OSTYPE=msys; _cc_launcher_find )"
 assert_eq "_cc_launcher_find: Linux default" "$_h/.local/bin/mclaude" "$( HOME="$_h"; OSTYPE=linux-gnu; unset PLATFORM; _cc_launcher_find )"
 
+# === launcher choice (CFG-1118) ===
+# Two launchers can sit on one side (Git Bash with ~/.local/bin/mclaude AND ~/.cc-mirror/bin/mclaude.cmd).
+# Precedence in _cc_launcher_find: CC_LAUNCHER (env, when that file exists) → the choice `af` saved in
+# ~/.claude/.cc-launcher (one line, the path; ignored once that file is gone) → the first found, as
+# before. Hooks source this lib on every call and never ask — so builtins only, no subprocess.
+echo "=== launcher choice: _cc_launcher_scan / _cc_launcher_saved / CC_LAUNCHER (CFG-1118) ==="
+
+assert_eq "_cc_launcher_scan is defined" "function" "$(type -t _cc_launcher_scan 2>/dev/null || echo missing)"
+assert_eq "_cc_launcher_saved is defined" "function" "$(type -t _cc_launcher_saved 2>/dev/null || echo missing)"
+assert_eq "_cc_launcher_choice_file is ~/.claude/.cc-launcher" "$_h/.claude/.cc-launcher" "$( HOME="$_h"; _cc_launcher_choice_file )"
+# both launchers exist here (created above)
+assert_eq "_cc_launcher_scan: both found, platform default first (msys)" "$_h/.cc-mirror/bin/mclaude.cmd $_h/.local/bin/mclaude" "$( HOME="$_h"; OSTYPE=msys; _cc_launcher_scan; echo "${_CC_LAUNCHERS[*]}" )"
+assert_eq "_cc_launcher_scan: both found, platform default first (linux)" "$_h/.local/bin/mclaude $_h/.cc-mirror/bin/mclaude.cmd" "$( HOME="$_h"; OSTYPE=linux-gnu; unset PLATFORM; _cc_launcher_scan; echo "${_CC_LAUNCHERS[*]}" )"
+assert_eq "_cc_launcher_scan: counts two" "2" "$( HOME="$_h"; OSTYPE=msys; _cc_launcher_scan; echo "${#_CC_LAUNCHERS[@]}" )"
+assert_eq "_cc_launcher_scan: a variant nobody installed counts zero, rc 1" "1 0" "$( HOME="$_h"; OSTYPE=msys; rc=0; _cc_launcher_scan xclaude || rc=$?; echo "$rc ${#_CC_LAUNCHERS[@]}" )"
+assert_eq "_cc_launcher_saved: nothing saved → rc 1, prints nothing" "1 []" "$( HOME="$_h"; rc=0; s=$(_cc_launcher_saved) || rc=$?; echo "$rc [$s]" )"
+mkdir -p "$_h/.claude"; printf '%s\r\n' "$_h/.local/bin/mclaude" > "$_h/.claude/.cc-launcher"   # CRLF: a Windows editor may have written it
+assert_eq "_cc_launcher_saved prints the saved path (CRLF stripped)" "$_h/.local/bin/mclaude" "$( HOME="$_h"; _cc_launcher_saved )"
+assert_eq "_cc_launcher_find: the saved choice beats the platform default" "$_h/.local/bin/mclaude" "$( HOME="$_h"; OSTYPE=msys; unset CC_LAUNCHER; _cc_launcher_find )"
+assert_eq "_cc_launcher_find: CC_LAUNCHER beats the saved choice" "$_h/.cc-mirror/bin/mclaude.cmd" "$( HOME="$_h"; OSTYPE=msys; CC_LAUNCHER="$_h/.cc-mirror/bin/mclaude.cmd"; _cc_launcher_find )"
+assert_eq "_cc_launcher_find: a CC_LAUNCHER that does not exist is ignored" "$_h/.local/bin/mclaude" "$( HOME="$_h"; OSTYPE=msys; CC_LAUNCHER="$_h/nowhere/mclaude"; _cc_launcher_find )"
+assert_eq "_cc_launcher_find: an empty CC_LAUNCHER is no override" "$_h/.local/bin/mclaude" "$( HOME="$_h"; OSTYPE=msys; CC_LAUNCHER=""; _cc_launcher_find )"
+assert_eq "_cc_launcher_find: the saved mclaude is not another variant's launcher" "1" "$( HOME="$_h"; OSTYPE=msys; unset CC_LAUNCHER; _to_rc _cc_launcher_find xclaude )"
+echo "$_h/gone/mclaude" > "$_h/.claude/.cc-launcher"
+assert_eq "_cc_launcher_saved: a saved path that is gone → rc 1" "1" "$( HOME="$_h"; _to_rc _cc_launcher_saved )"
+assert_eq "_cc_launcher_find: a stale saved choice falls back to the first found" "$_h/.cc-mirror/bin/mclaude.cmd" "$( HOME="$_h"; OSTYPE=msys; unset CC_LAUNCHER; _cc_launcher_find )"
+: > "$_h/.claude/.cc-launcher"
+assert_eq "_cc_launcher_find: an empty choice file is ignored" "$_h/.cc-mirror/bin/mclaude.cmd" "$( HOME="$_h"; OSTYPE=msys; unset CC_LAUNCHER; _cc_launcher_find )"
+echo "$_h/.cc-mirror/bin/mclaude.cmd" > "$_h/.claude/.cc-launcher"; rm -f "$_h/.local/bin/mclaude"
+assert_eq "_cc_launcher_find: one launcher left and it is the saved one" "$_h/.cc-mirror/bin/mclaude.cmd" "$( HOME="$_h"; OSTYPE=linux-gnu; unset PLATFORM CC_LAUNCHER; _cc_launcher_find )"
+rm -f "$_h/.cc-mirror/bin/mclaude.cmd"; touch "$_h/.local/bin/mclaude"
+assert_eq "_cc_launcher_find: the saved one removed, the remaining one is used" "$_h/.local/bin/mclaude" "$( HOME="$_h"; OSTYPE=msys; unset CC_LAUNCHER; _cc_launcher_find )"
+# the hook hot path: no external command at all (an empty PATH would make one exit 127)
+assert_eq "_cc_launcher_find runs on builtins alone (PATH empty, saved choice present)" "$_h/.local/bin/mclaude" "$( HOME="$_h"; OSTYPE=msys; PATH=/nonexistent; unset CC_LAUNCHER; _cc_launcher_find 2>&1 )"
+touch "$_h/.cc-mirror/bin/mclaude.cmd"; rm -f "$_h/.claude/.cc-launcher"
+assert_eq "_cc_launcher_scan runs on builtins alone (PATH empty, two found)" "2" "$( HOME="$_h"; OSTYPE=msys; PATH=/nonexistent; _cc_launcher_scan 2>&1; echo "${#_CC_LAUNCHERS[@]}" )"
+assert_eq "_cc_launcher_find: nothing saved, nothing in the env → first found, as before" "$_h/.cc-mirror/bin/mclaude.cmd" "$( HOME="$_h"; OSTYPE=msys; unset CC_LAUNCHER; _cc_launcher_find )"
+
 # === Python resolution (CFG-1087 slice 2) ===
 # Git for Windows: `python3` is often only the Microsoft Store redirector, which prints "Python was
 # not found; run without arguments to install from the Microsoft Store…" and EXITS 0 (measured
