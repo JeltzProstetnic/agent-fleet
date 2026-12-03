@@ -39,12 +39,17 @@ rs_unstamp() { rm -f "$(rs_follow_dir)/stamp.$1" 2>/dev/null; return 0; }
 # never count. A QUOTED completion is not the session's own either — a line inside a ``` / ~~~ fence or on a
 # `>` blockquote line is dropped before the test (a live answer that quotes the row must never /exit a
 # session; 0 of 274 real completions were written that way). The `Next: /exit|/clear` hint is read from the
-# same visible text. Two judges share this script, RS_SHUTDOWN_MODE selects:
+# same visible text. Three judges share this script, RS_SHUTDOWN_MODE selects:
 #   last   exit 0 when the LAST completed turn after the offset is a completion (rs_shutdown_reported —
 #          remote-session's end-exit / cls-restart: a later prompt and its answer VOID the shutdown there)
 #   first  print the hint ("exit" | "clear" | "none") of the FIRST completed turn after the offset and exit 0;
 #          exit 1 when none (rs_shutdown_turn — the watcher: it is cancelled by the user's prompts itself,
 #          and a synthetic turn that starts and ends between two polls must not hide the shutdown)
+#   stop   print "<byte offset where the LAST turn began> <hint>" and exit 0 when that turn's final assistant
+#          text is a completion — ended (turn_duration seen) or still OPEN: Claude Code writes the turn_duration
+#          row only after its Stop hooks return (rs_shutdown_stop_turn — the Stop hook, CFG-1201); exit 1 when
+#          not. A tool call after the line, or a later turn, is not a completion here.
+# The rows are read as bytes, so the offsets are byte offsets (the ones tail -c and the hook's stat work in).
 RS_SHUTDOWN_PY='import json,os,re,sys
 mode = os.environ.get("RS_SHUTDOWN_MODE", "last")
 def visible(text):
@@ -58,15 +63,19 @@ def visible(text):
 def completion(text):
     return text is not None and re.search(r"(?m)^[\s*_#-]*Shutdown complete", visible(text)) is not None
 hint_re = re.compile(r"Next:\s*`?/(exit|clear)\b")
+def hint(text):
+    m = hint_re.findall(visible(text)); return m[-1] if m else "none"
 last, done, first = None, False, None
-for line in sys.stdin:
+start, pos, ended = 0, 0, None   # stop: where the current turn began; its judgement once its turn_duration row landed
+for line in sys.stdin.buffer:
+    at = pos; pos += len(line)
     try: d = json.loads(line)
     except Exception: continue
     if d.get("type") == "system" and d.get("subtype") == "turn_duration":
         ok = completion(last)
         done = ok
-        if ok and first is None:
-            m = hint_re.findall(visible(last)); first = m[-1] if m else "none"
+        if ok and first is None: first = hint(last)
+        ended = (ok, hint(last) if ok else "none")
         last = None
     elif d.get("type") == "assistant":
         c = (d.get("message") or {}).get("content")
@@ -74,18 +83,40 @@ for line in sys.stdin:
         for b in c or []:
             if b.get("type") == "text": last = b.get("text") or ""
             elif b.get("type") == "tool_use": last = None
+        ended = None
     elif d.get("type") == "user":
         c = (d.get("message") or {}).get("content")
-        if not (isinstance(c, list) and any(b.get("type") == "tool_result" for b in c)): last = None
+        if not (isinstance(c, list) and any(b.get("type") == "tool_result" for b in c)):
+            last = None; start = at; ended = None
 if mode == "last": sys.exit(0 if done else 1)
-if first is None: sys.exit(1)
-print(first)'
+if mode == "first":
+    if first is None: sys.exit(1)
+    print(first); sys.exit(0)
+ok, h = ended if ended is not None else (completion(last), hint(last) if completion(last) else "none")
+if not ok: sys.exit(1)
+print(start, h)'
 
 # rs_shutdown_turn <transcript> <offset> — the watcher's judge: 0 and the hint ("exit" | "clear" | "none") of
 # the first turn after byte <offset> that completed the shutdown; 1 when there is none (or no transcript).
 rs_shutdown_turn() {
     [[ -f "$1" ]] || return 1
     tail -c +"$(( $2 + 1 ))" "$1" 2>/dev/null | RS_SHUTDOWN_MODE=first python3 -c "$RS_SHUTDOWN_PY"
+}
+
+# rs_shutdown_stop_turn <transcript> [window] — the Stop hook's judge (CFG-1201): 0 and "<offset> <hint>" when the
+# transcript's LAST turn — ended, or still open at Stop time — has a completion as its final assistant text;
+# <offset> is the byte where that turn began (its prompt row), the arming offset the watcher then judges from
+# (rs_shutdown_turn finds this very turn once its turn_duration row lands); <hint> exit | clear | none. 1 when
+# not (or no transcript). Only the last [window] bytes are read (RS_SHUTDOWN_WINDOW, 1 MiB): a turn's closing text
+# is always within them; a turn longer than the window gets the window's start as its offset — mid-turn, mid-row,
+# which the judges skip as a cut row — and is still found from there.
+rs_shutdown_stop_turn() {
+    local w="${2:-${RS_SHUTDOWN_WINDOW:-1048576}}" size base out
+    [[ -f "$1" && "$w" =~ ^[0-9]+$ ]] || return 1
+    size=$(stat -c %s "$1" 2>/dev/null) || return 1
+    base=$(( size > w ? size - w : 0 ))
+    out=$(tail -c +"$(( base + 1 ))" "$1" 2>/dev/null | RS_SHUTDOWN_MODE=stop python3 -c "$RS_SHUTDOWN_PY") || return 1
+    echo "$(( base + ${out%% *} )) ${out##* }"
 }
 
 # rs_shutdown_next <transcript> <offset> — "exit" | "clear" | "": that turn's hint alone (nothing when none)

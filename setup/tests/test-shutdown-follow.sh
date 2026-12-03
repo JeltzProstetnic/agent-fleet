@@ -3,7 +3,9 @@
 # session by itself: global/hooks/shutdown-follow.sh (UserPromptSubmit: arm / cancel / stamp) and
 # setup/scripts/shutdown-follow.sh (the detached watcher: wait for "Shutdown complete", type /clear or
 # /exit, submit `startup` only while caretaking is active), plus remote-session-follow-lib.sh (the
-# typing stamp, the "Next:" hint). Layers as in test-remote-session.sh (fixtures: lib-remote-session-fixture.sh):
+# typing stamp, the "Next:" hint). The Stop hook that arms the same watcher on a shutdown the session started
+# itself (CFG-1201) has its own suite, test-shutdown-follow-stop.sh. Layers as in test-remote-session.sh
+# (fixtures: lib-remote-session-fixture.sh, incl. the hook sandbox, Layer H):
 #   H. the hook on Claude Code's UserPromptSubmit JSON, the watcher replaced by a recording stub
 #   A. the watcher on a fixture /proc + fake transcripts, keystrokes stubbed (the w_main pattern)
 #   B. REAL ptys: the hook arms, the user types `cls`/`end` into a fake claude under script(1), the real
@@ -20,34 +22,9 @@ SAFE_RUN="$REPO_ROOT/global/hooks/safe-run.sh"
 suite_header "shutdown-follow (CFG-1043 / CFG-1044: cls → /clear, end → /exit by the session itself)"
 
 # ── H: the hook ───────────────────────────────────────────────────────────────
-# h_setup: a sandboxed HOME, the claude pid fixed (SHUTDOWN_FOLLOW_PID), the watcher a stub that records
-# its argv in $H_LAUNCH (H_SLEEP: seconds it keeps running, then writes $H_LAUNCH.done).
-h_setup() {
-    export HOME="$TEST_TMPDIR/home"; mkdir -p "$HOME/.claude/logs" "$HOME/.claude/hooks"
-    export SHUTDOWN_FOLLOW_DIR="$HOME/.local/state/shutdown-follow" SHUTDOWN_FOLLOW_PID=4242
-    export SHUTDOWN_FOLLOW_SCRIPT="$TEST_TMPDIR/watcher" SHUTDOWN_FOLLOW_LOG="$HOME/.claude/logs/shutdown-follow.log"
-    export H_LAUNCH="$TEST_TMPDIR/launched"; unset SHUTDOWN_FOLLOW_STAMP_TTL
-    H_TR="$HOME/t.jsonl"; printf '%0100d' 0 > "$H_TR"   # 100 bytes: the arming offset
-    H_STATE="$SHUTDOWN_FOLLOW_DIR/4242"
-    cat > "$SHUTDOWN_FOLLOW_SCRIPT" << 'EOF'
-#!/usr/bin/env bash
-printf '%s\n' "$*" > "$H_LAUNCH"
-sleep "${H_SLEEP:-0}"; echo done > "$H_LAUNCH.done"
-EOF
-    chmod +x "$SHUTDOWN_FOLLOW_SCRIPT"
-}
-h_teardown() { unset SHUTDOWN_FOLLOW_DIR SHUTDOWN_FOLLOW_PID SHUTDOWN_FOLLOW_SCRIPT SHUTDOWN_FOLLOW_LOG H_LAUNCH H_SLEEP; }
-# h_prompt <text> [source] — the hook on a UserPromptSubmit payload; OUT = stdout, RC = exit code
-h_prompt() {
-    local json; json=$(python3 -c 'import json,sys
-d = {"hook_event_name": "UserPromptSubmit", "session_id": "sess-h", "prompt": sys.argv[1], "cwd": "/home/user/x", "transcript_path": sys.argv[2]}
-if len(sys.argv) > 3 and sys.argv[3]: d["source"] = sys.argv[3]
-print(json.dumps(d))' "$1" "$H_TR" "${2:-}")
-    OUT=$(printf '%s' "$json" | bash "$HOOK" 2>"$TEST_TMPDIR/hook.err"); RC=$?
-}
-h_wait_launch() { local i; for i in $(seq 1 30); do [[ -s "$H_LAUNCH" ]] && return 0; sleep 0.1; done; return 1; }
-h_state() { sed -n "${1}p" "$H_STATE" 2>/dev/null; }   # 1 token, 2 keywords, 3 transcript, 4 offset, 5 session, 6 epoch
-h_stamp() { printf '%s\n%s\n%s\n' "$1" "${2:-$(date +%s)}" "${3:-}" > "$SHUTDOWN_FOLLOW_DIR/stamp.4242"; }
+# h_setup / h_teardown / h_prompt / h_wait_launch / h_state / h_stamp — the hook sandbox (a sandboxed HOME, the
+# claude pid fixed, the watcher a recording stub) is Layer H of lib-remote-session-fixture.sh since the Stop
+# hook's suite (test-shutdown-follow-stop.sh, CFG-1201) shares it.
 
 test_hook_arms_on_cls() {
     h_setup; h_prompt "cls"
@@ -85,7 +62,9 @@ test_hook_word_rule() {
 run_test "hook: word boundary — end-to-end/backend/cls_x never arm, 'the end.' and CLS do" test_hook_word_rule
 
 test_hook_synthetic_turns_neither_arm_nor_cancel() {
-    h_setup; h_prompt "cls"; assert_file_exists "$H_STATE"; local tok; tok=$(h_state 1); rm -f "$H_LAUNCH"
+    # wait for the detached stub's record before removing it: an rm that races the launch makes "no second
+    # watcher" below read the FIRST watcher's late write (seen under parallel suite load, 2026-12-03)
+    h_setup; h_prompt "cls"; assert_file_exists "$H_STATE"; local tok; tok=$(h_state 1); assert_success h_wait_launch; rm -f "$H_LAUNCH"
     h_prompt $'<task-notification>\n<summary>agent ran cls and end</summary>\n</task-notification>'
     assert_eq "$tok" "$(h_state 1)" "a task notification quoting cls keeps the pending watcher, same token"
     h_prompt $'<agent-message from="x">\n[Subagent hand-back] please cls now'
@@ -111,7 +90,7 @@ test_hook_cancel_and_rearm() {
 run_test "hook: a later prompt cancels; cls/end again re-arms with a new token" test_hook_cancel_and_rearm
 
 test_hook_stamped_prompt_cancels_but_never_arms() {
-    h_setup; h_prompt "cls"; local tok; tok=$(h_state 1); rm -f "$H_LAUNCH"
+    h_setup; h_prompt "cls"; local tok; tok=$(h_state 1); assert_success h_wait_launch; rm -f "$H_LAUNCH"
     h_stamp "cls"; h_prompt "cls"
     assert_file_not_exists "$H_STATE" "a prompt remote-session typed itself (fresh stamp) cancels the pending watcher"
     assert_file_not_exists "$SHUTDOWN_FOLLOW_DIR/stamp.4242" "the stamp is consumed once"
@@ -153,7 +132,7 @@ test_hook_fast_path_and_missing_watcher() {
 run_test "hook: the fast path is quick and silent; a missing watcher script arms nothing" test_hook_fast_path_and_missing_watcher
 
 test_hook_detaches_under_safe_run() {
-    h_setup; cp "$HOOK" "$REPO_ROOT/global/hooks/lib-hook-stdin.sh" "$HOME/.claude/hooks/"
+    h_setup; cp "$HOOK" "$REPO_ROOT/global/hooks/lib-hook-stdin.sh" "$REPO_ROOT/global/hooks/lib-shutdown-follow.sh" "$HOME/.claude/hooks/"
     export H_SLEEP=3; local s e json
     json=$(python3 -c 'import json; print(json.dumps({"session_id": "sess-h", "prompt": "cls", "cwd": "/x", "transcript_path": "/none"}))')
     s=$(date +%s); OUT=$(printf '%s' "$json" | bash "$SAFE_RUN" shutdown-follow.sh 2>&1); e=$(date +%s)

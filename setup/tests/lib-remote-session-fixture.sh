@@ -136,6 +136,37 @@ t_meta()   { printf '{"type":"user","isMeta":true,"message":{"role":"user","cont
 t_queued() { printf '{"type":"queue-operation","operation":"enqueue","content":%s}\n' "$(t_json "$2")" >> "$1"; }
 t_qop()    { printf '{"type":"queue-operation","operation":"%s","content":%s}\n' "$2" "$(t_json "$3")" >> "$1"; }
 
+# ── Layer H: the shutdown-follow hook sandbox (test-shutdown-follow.sh, test-shutdown-follow-stop.sh) ──────────
+# h_setup: a sandboxed HOME, the claude pid fixed (SHUTDOWN_FOLLOW_PID 4242), the watcher a stub that records
+# its argv in $H_LAUNCH (H_SLEEP: seconds it keeps running, then writes $H_LAUNCH.done). H_TR is the transcript
+# the payloads name (100 bytes: the prompt hook's arming offset), H_STATE the record the hooks write.
+h_setup() {
+    export HOME="$TEST_TMPDIR/home"; mkdir -p "$HOME/.claude/logs" "$HOME/.claude/hooks"
+    export SHUTDOWN_FOLLOW_DIR="$HOME/.local/state/shutdown-follow" SHUTDOWN_FOLLOW_PID=4242
+    export SHUTDOWN_FOLLOW_SCRIPT="$TEST_TMPDIR/watcher" SHUTDOWN_FOLLOW_LOG="$HOME/.claude/logs/shutdown-follow.log"
+    export H_LAUNCH="$TEST_TMPDIR/launched"; unset SHUTDOWN_FOLLOW_STAMP_TTL
+    H_TR="$HOME/t.jsonl"; printf '%0100d' 0 > "$H_TR"   # 100 bytes: the arming offset
+    H_STATE="$SHUTDOWN_FOLLOW_DIR/4242"
+    cat > "$SHUTDOWN_FOLLOW_SCRIPT" << 'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$H_LAUNCH"
+sleep "${H_SLEEP:-0}"; echo done > "$H_LAUNCH.done"
+EOF
+    chmod +x "$SHUTDOWN_FOLLOW_SCRIPT"
+}
+h_teardown() { unset SHUTDOWN_FOLLOW_DIR SHUTDOWN_FOLLOW_PID SHUTDOWN_FOLLOW_SCRIPT SHUTDOWN_FOLLOW_LOG H_LAUNCH H_SLEEP; }
+# h_prompt <text> [source] — the prompt hook ($HOOK, default the repo's) on a UserPromptSubmit payload; OUT = stdout, RC = exit code
+h_prompt() {
+    local json; json=$(python3 -c 'import json,sys
+d = {"hook_event_name": "UserPromptSubmit", "session_id": "sess-h", "prompt": sys.argv[1], "cwd": "/home/user/x", "transcript_path": sys.argv[2]}
+if len(sys.argv) > 3 and sys.argv[3]: d["source"] = sys.argv[3]
+print(json.dumps(d))' "$1" "$H_TR" "${2:-}")
+    OUT=$(printf '%s' "$json" | bash "${HOOK:-$REPO_ROOT/global/hooks/shutdown-follow.sh}" 2>"$TEST_TMPDIR/hook.err"); RC=$?
+}
+h_wait_launch() { local i; for i in $(seq 1 30); do [[ -s "$H_LAUNCH" ]] && return 0; sleep 0.1; done; return 1; }
+h_state() { sed -n "${1}p" "$H_STATE" 2>/dev/null; }   # 1 token, 2 keywords, 3 transcript, 4 offset, 5 session, 6 epoch
+h_stamp() { printf '%s\n%s\n%s\n' "$1" "${2:-$(date +%s)}" "${3:-}" > "$SHUTDOWN_FOLLOW_DIR/stamp.4242"; }
+
 # ── rs_submit_line with the keystrokes stubbed (Layer A) ──────────────────────
 # s_submit <text> — rs_submit_line into the fixture session S_PID: each key burst is logged to S_KEYS
 # ("clear" / "text:<t>" / "enter"); the S_ON-th Enter makes the session record the prompt in its

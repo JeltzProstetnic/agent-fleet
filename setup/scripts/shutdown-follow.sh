@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # shutdown-follow.sh — the watcher behind global/hooks/shutdown-follow.sh (CFG-1043 / CFG-1044): a session
-# typing its own follow-up command after a `cls` / `end` shutdown. Launched detached by the hook when a
-# real prompt holds `cls` or `end` as a word; it waits until the session's TRANSCRIPT, after the arming
+# typing its own follow-up command after a `cls` / `end` shutdown. Launched detached by that hook when a
+# real prompt holds `cls` or `end` as a word, or by global/hooks/shutdown-follow-stop.sh (Stop, CFG-1201) when
+# a turn ended on the completion line with no watcher armed — a shutdown the session started itself; the record
+# is the same 6 lines either way. It waits until the session's TRANSCRIPT, after the arming
 # offset, shows a turn that ENDED on a "Shutdown complete" line (rs_shutdown_reported, CFG-1001) and the
 # session's record is neither busy nor waiting (a dialog), then types — as remote-session.sh types a
 # command line: the input line cleared, the text, a gap, Enter alone, the dialog guard read before each —
