@@ -86,22 +86,22 @@ test_green_color_low_usage() {
 }
 run_test "green color for low usage (<50%)" test_green_color_low_usage
 
-test_yellow_color_medium_usage() {
-    local raw_output
-    raw_output=$(echo "$(make_json "Test" 75 200000 75000 0 0)" | bash "$SCRIPT_PATH")
-    # Bright yellow: \033[93m — used for 70-79% usage
-    local yellow_esc=$'\033[93m'
-    assert_contains "$raw_output" "$yellow_esc" "70-79% usage should use bright yellow ANSI color"
+# CRI bands (CFG-1242, the owner's Q-1242-CRI "4 bands"): <50 green · 50-59 yellow (cls due at the next stop) ·
+# 60-79 orange (automatic cls once idle 15 min, under care/AFOS) · 80+ red (automatic cls with countdown).
+# The escape is read right before the context bar ("] <esc><bar>"), so a persona or 5h colour cannot satisfy it.
+ctx_esc() {   # ctx_esc <pct> → the escape that colours the context bar, made visible with cat -v
+    echo "$(make_json "Test" "$1" 200000 0 0 0)" | bash "$SCRIPT_PATH" | sed -n 's/^.*\] \(\x1b\[[0-9;]*m\)[▓░].*$/\1/p' | cat -v
 }
-run_test "yellow color for medium usage (70-79%)" test_yellow_color_medium_usage
-
-test_yellow_at_boundary_70() {
-    local raw_output
-    raw_output=$(echo "$(make_json "Test" 70 200000 70000 0 0)" | bash "$SCRIPT_PATH")
-    local yellow_esc=$'\033[93m'
-    assert_contains "$raw_output" "$yellow_esc" "exactly 70% should use bright yellow"
+test_cri_four_bands() {
+    local p want got fails=0
+    for p in 0:32 49:32 50:93 59:93 60:38\;5\;208 79:38\;5\;208 80:31 95:31; do
+        want="^[[${p#*:}m"; got=$(ctx_esc "${p%%:*}")
+        echo "    ${p%%:*}% → $got"
+        [ "$got" = "$want" ] || { echo "    expected $want"; fails=$((fails + 1)); }
+    done
+    assert_eq "0" "$fails" "every CRI band boundary has its colour"
 }
-run_test "yellow color at boundary (exactly 70%)" test_yellow_at_boundary_70
+run_test "CRI: four bands at every boundary (CFG-1242)" test_cri_four_bands
 
 test_red_color_high_usage() {
     local raw_output
@@ -588,10 +588,10 @@ test_5h_colour_thresholds() {
     for pair in "40:"$'\033[32m' "55:"$'\033[36m' "65:"$'\033[38;5;208m' "75:"$'\033[93m' "85:"$'\033[31m'; do
         pct="${pair%%:*}"; esc="${pair#*:}"
         seg=$(five_h_segment "$(make_json "TestModel" 10 | add_rl "{\"five_hour\":{\"used_percentage\":$pct,\"resets_at\":1793000000}}" | bash "$SCRIPT_PATH")")
-        assert_contains "$seg" "$esc" "5h at ${pct}% uses the context bar's colour for that band" || return 1
+        assert_contains "$seg" "$esc" "5h at ${pct}% keeps the usage bands (5, cyan first)" || return 1
     done
 }
-run_test "5h window: same colour bands as the context bar" test_5h_colour_thresholds
+run_test "5h window: keeps the usage colour bands (the CRI's 4 bands are context-only, CFG-1242)" test_5h_colour_thresholds
 
 test_5h_float_percentage_rounded() {
     # CC sends round(utilization*1000)/10, i.e. one decimal; show it rounded half-up.

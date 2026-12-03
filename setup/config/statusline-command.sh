@@ -2,7 +2,8 @@
 # Context usage statusline for Claude Code
 # Shows: project [Model] ▓▓▓▓░░░░░░ 108k/200k (54%) $12.34 {persona} 5h ▓▓░░░░░░░░ 23% ↻14:05
 # The 5h segment (rolling usage window) appears only when CC supplies rate_limits.five_hour.
-# Color: green <50%, cyan 50-59%, orange 60-69%, yellow 70-79%, red 80%+
+# Context bar (CRI, CFG-1242): green <50%, yellow 50-59%, orange 60-79%, red 80%+.
+# 5h / 7d / cswap segments: green <50%, cyan 50-59%, orange 60-69%, yellow 70-79%, red 80%+
 # Persona indicator reads from ~/.claude/.active-persona (written by Claude)
 input=$(cat)
 python3 -c "
@@ -141,7 +142,17 @@ try:
         if p >= 50:
             return '\033[36m'        # cyan (first warning)
         return '\033[32m'            # green
-    c = band_colour(pct_int)
+    def ctx_colour(p):
+        # CRI, context only (CFG-1242, the owner's Q-1242-CRI '4 bands'): the bands of the automatic cls. The 5h, 7d
+        # and cswap segments keep band_colour.
+        if p >= 80:
+            return '\033[31m'        # red: automatic cls with a 10 s countdown (care / AFOS)
+        if p >= 60:
+            return '\033[38;5;208m'  # orange: automatic cls once idle 15 min (care / AFOS)
+        if p >= 50:
+            return '\033[93m'        # bright yellow: cls due at the next natural stop
+        return '\033[32m'            # green
+    c = ctx_colour(pct_int)
     r = '\033[0m'
     dim = '\033[2m'
     bar = '\u2593' * filled + '\u2591' * empty

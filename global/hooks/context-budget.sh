@@ -41,18 +41,36 @@ except Exception:
     fi
 fi
 
-# Checkpoint nudge when context >70% (fires once until compaction resets)
-CHECKPOINT_THRESHOLD=70
-CHECKPOINT_MARKER="${CHECKPOINT_MARKER:-$HOME/.claude/.checkpoint-nudged}"
+# One-shot nudges, banded like the statusline CRI (CFG-1242, the owner's Q-1242-HOOK "50 / 60 / 80"):
+# CLS_DUE once at 50 % — not for a session under an active care shift, whose caretaker gave it its own limit
+# (Q-1242-CARENUM) — and CHECKPOINT_NEEDED once at 60 % and once more at 80 % (one line when a turn jumps both).
+# Markers per session (base + .cls50/.ckpt60/.ckpt80; CHECKPOINT_MARKER overrides the base); all reset below 50 %
+# (compaction keeps the session id).
+ONESHOT_BASE="${CHECKPOINT_MARKER:-$HOME/.claude/.ctx-oneshot-${_session_id:-nosid}}"
+_under_care() {   # pure bash: the care state file is "<state> <epoch> <owner> <project> <sid> <threshold> [scope…]"
+    local f="${CARE_FILE:-$HOME/.afd-care}" s e o p sid t scope label
+    [[ -f "$f" ]] || return 1
+    read -r s e o p sid t scope < "$f" 2>/dev/null || [[ -n "$s" ]] || return 1
+    [[ "$s" == active ]] || return 1
+    [[ -n "$_session_id" && "$sid" == "$_session_id" ]] && return 1   # the caretaker itself
+    [[ -z "$scope" ]] && return 0                                       # no scope = every live session
+    label="${CLAUDE_PROJECT_DIR:-$PWD}"; label="${label%/}"; label="${label##*/}"
+    [[ " $scope " == *" $label "* ]]
+}
 if [[ -n "$PCT" ]]; then
-    if [[ "$PCT" -ge "$CHECKPOINT_THRESHOLD" ]]; then
-        if [[ ! -f "$CHECKPOINT_MARKER" ]]; then
-            OUTPUT="${OUTPUT:+$OUTPUT | }CHECKPOINT_NEEDED: context at ${PCT}%, update session-context.md"
-            touch "$CHECKPOINT_MARKER"
+    if [[ "$PCT" -ge 50 ]]; then
+        if [[ ! -f "$ONESHOT_BASE.cls50" ]] && ! _under_care; then
+            OUTPUT="${OUTPUT:+$OUTPUT | }CLS_DUE: context at ${PCT}%, tell the user once, at your next natural stop, that cls is due"
+            touch "$ONESHOT_BASE.cls50"
+            # once per session: sweep other sessions' markers older than 7 days
+            [[ -z "${CHECKPOINT_MARKER:-}" ]] && find "$HOME/.claude" -maxdepth 1 -name '.ctx-oneshot-*' -mtime +7 -delete 2>/dev/null
         fi
+        _ckpt=""
+        if [[ "$PCT" -ge 60 && ! -f "$ONESHOT_BASE.ckpt60" ]]; then _ckpt=1; touch "$ONESHOT_BASE.ckpt60"; fi
+        if [[ "$PCT" -ge 80 && ! -f "$ONESHOT_BASE.ckpt80" ]]; then _ckpt=1; touch "$ONESHOT_BASE.ckpt80"; fi
+        [[ -n "$_ckpt" ]] && OUTPUT="${OUTPUT:+$OUTPUT | }CHECKPOINT_NEEDED: context at ${PCT}%, update session-context.md"
     else
-        # Context dropped (post-compaction or /clear) — reset marker
-        rm -f "$CHECKPOINT_MARKER"
+        rm -f "$ONESHOT_BASE.cls50" "$ONESHOT_BASE.ckpt60" "$ONESHOT_BASE.ckpt80"
     fi
 fi
 

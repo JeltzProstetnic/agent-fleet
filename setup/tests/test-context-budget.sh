@@ -154,63 +154,96 @@ test_hook_warning_at_90pct() {
 }
 run_test "hook at 90%+ usage" test_hook_warning_at_90pct
 
-# ── CFG-178: Context checkpoint nudge at >70% ─────────────────────────────
+# ── CFG-1242 (was CFG-178 at 70 %): one-shot nudges at 50 / 60 / 80 % ─────────
+# The owner's Q-1242-HOOK "50 / 60 / 80": CLS_DUE once at 50 % (never for a session under an active care shift —
+# Q-1242-CARENUM: care keeps the agreed limit it gives the session), CHECKPOINT_NEEDED once at 60 % and once more at
+# 80 %. CHECKPOINT_MARKER is the marker base path (tests); markers reset when context drops below 50 %.
 
-test_checkpoint_nudge_at_72pct() {
-    echo '{"pct":72,"remaining":28,"size":200000,"used_k":144}' > "$SIDECAR"
-    local marker="$TMPDIR_CB/.ckpt-72"
-    rm -f "$marker"
-    local output
-    output=$(CONTEXT_BUDGET_PATH="$SIDECAR" CHECKPOINT_MARKER="$marker" bash "$HOOK_PATH")
-    assert_contains "$output" "CHECKPOINT_NEEDED" "hook should emit CHECKPOINT_NEEDED at 72%"
-    rm -f "$marker"
+cb_run() {   # cb_run <pct> <marker base> [VAR=value…] — one hook run at <pct>, its output
+    local pct="$1" base="$2"; shift 2
+    printf '{"pct":%s,"remaining":%s,"size":1000000,"used_k":%s}' "$pct" $((100 - pct)) $((pct * 10)) > "$SIDECAR"
+    env CONTEXT_BUDGET_PATH="$SIDECAR" CHECKPOINT_MARKER="$base" CARE_FILE="$TMPDIR_CB/no-care" "$@" bash "$HOOK_PATH" 2>/dev/null
 }
-run_test "checkpoint nudge at 72%" test_checkpoint_nudge_at_72pct
+has() { [[ "$1" == *"$2"* ]] && echo "$2" || echo "-"; }
 
-test_no_checkpoint_nudge_at_60pct() {
-    echo '{"pct":60,"remaining":40,"size":200000,"used_k":120}' > "$SIDECAR"
-    local marker="$TMPDIR_CB/.ckpt-60"
-    rm -f "$marker"
-    local output
-    output=$(CONTEXT_BUDGET_PATH="$SIDECAR" CHECKPOINT_MARKER="$marker" bash "$HOOK_PATH")
-    assert_not_contains "$output" "CHECKPOINT_NEEDED" "hook should NOT emit CHECKPOINT_NEEDED at 60%"
+test_cls_due_once_from_50() {
+    local b="$TMPDIR_CB/os-cls" o49 o50 o55
+    rm -f "$b".*
+    o49=$(cb_run 49 "$b"); o50=$(cb_run 50 "$b"); o55=$(cb_run 55 "$b")
+    echo "    49%: $(has "$o49" CLS_DUE)  50%: $(has "$o50" CLS_DUE) $(has "$o50" CHECKPOINT_NEEDED)  55%: $(has "$o55" CLS_DUE)"
+    assert_not_contains "$o49" "CLS_DUE" "no CLS_DUE below 50%" &&
+    assert_contains "$o50" "CLS_DUE" "CLS_DUE at 50%" &&
+    assert_not_contains "$o50" "CHECKPOINT_NEEDED" "no CHECKPOINT_NEEDED at 50%" &&
+    assert_not_contains "$o55" "CLS_DUE" "CLS_DUE only once"
 }
-run_test "no checkpoint nudge at 60%" test_no_checkpoint_nudge_at_60pct
+run_test "CLS_DUE once from 50% (CFG-1242)" test_cls_due_once_from_50
 
-test_checkpoint_nudge_at_85pct() {
-    echo '{"pct":85,"remaining":15,"size":200000,"used_k":170}' > "$SIDECAR"
-    local marker="$TMPDIR_CB/.ckpt-85"
-    rm -f "$marker"
-    local output
-    output=$(CONTEXT_BUDGET_PATH="$SIDECAR" CHECKPOINT_MARKER="$marker" bash "$HOOK_PATH")
-    assert_contains "$output" "CHECKPOINT_NEEDED" "hook should emit CHECKPOINT_NEEDED at 85%"
-    rm -f "$marker"
+test_checkpoint_once_at_60_and_again_at_80() {
+    local b="$TMPDIR_CB/os-ckpt" o59 o60 o70 o80 o90
+    rm -f "$b".*
+    o59=$(cb_run 59 "$b"); o60=$(cb_run 60 "$b"); o70=$(cb_run 70 "$b"); o80=$(cb_run 80 "$b"); o90=$(cb_run 90 "$b")
+    echo "    59: $(has "$o59" CHECKPOINT_NEEDED)  60: $(has "$o60" CHECKPOINT_NEEDED)  70: $(has "$o70" CHECKPOINT_NEEDED)  80: $(has "$o80" CHECKPOINT_NEEDED)  90: $(has "$o90" CHECKPOINT_NEEDED)"
+    assert_not_contains "$o59" "CHECKPOINT_NEEDED" "none at 59%" &&
+    assert_contains "$o60" "CHECKPOINT_NEEDED" "first at 60%" &&
+    assert_not_contains "$o70" "CHECKPOINT_NEEDED" "not again at 70%" &&
+    assert_contains "$o80" "CHECKPOINT_NEEDED" "second at 80%" &&
+    assert_not_contains "$o90" "CHECKPOINT_NEEDED" "not again at 90%"
 }
-run_test "checkpoint nudge at 85%" test_checkpoint_nudge_at_85pct
+run_test "CHECKPOINT_NEEDED once at 60%, once more at 80% (CFG-1242)" test_checkpoint_once_at_60_and_again_at_80
 
-test_checkpoint_nudge_not_repeated() {
-    echo '{"pct":75,"remaining":25,"size":200000,"used_k":150}' > "$SIDECAR"
-    local marker="$TMPDIR_CB/.checkpoint-nudged"
-    # First call: should emit
-    local out1
-    out1=$(CONTEXT_BUDGET_PATH="$SIDECAR" CHECKPOINT_MARKER="$marker" bash "$HOOK_PATH")
-    assert_contains "$out1" "CHECKPOINT_NEEDED" "first call should emit nudge"
-    # Second call: should NOT emit (marker exists)
-    local out2
-    out2=$(CONTEXT_BUDGET_PATH="$SIDECAR" CHECKPOINT_MARKER="$marker" bash "$HOOK_PATH")
-    assert_not_contains "$out2" "CHECKPOINT_NEEDED" "second call should suppress nudge (marker exists)"
-    rm -f "$marker"
+test_jump_to_85_gives_one_checkpoint_and_cls_due() {
+    local b="$TMPDIR_CB/os-jump" o n
+    rm -f "$b".*
+    o=$(cb_run 85 "$b")
+    n=$(grep -o "CHECKPOINT_NEEDED" <<< "$o" | wc -l)
+    echo "    85% on the first turn: $(has "$o" CLS_DUE), CHECKPOINT_NEEDED x$n"
+    assert_contains "$o" "CLS_DUE" "CLS_DUE on a jump past 50%" &&
+    assert_eq "1" "$n" "exactly one CHECKPOINT_NEEDED on a jump past 80%" &&
+    assert_not_contains "$(cb_run 86 "$b")" "CHECKPOINT_NEEDED" "the 80% one-shot was used by the jump"
 }
-run_test "checkpoint nudge fires once then suppressed" test_checkpoint_nudge_not_repeated
+run_test "a jump past 80% gives one CHECKPOINT_NEEDED, then none (CFG-1242)" test_jump_to_85_gives_one_checkpoint_and_cls_due
 
-test_checkpoint_marker_cleared_on_low_pct() {
-    local marker="$TMPDIR_CB/.checkpoint-nudged"
-    touch "$marker"
-    echo '{"pct":30,"remaining":70,"size":1000000,"used_k":300}' > "$SIDECAR"
-    CONTEXT_BUDGET_PATH="$SIDECAR" CHECKPOINT_MARKER="$marker" bash "$HOOK_PATH" >/dev/null
-    assert_file_not_exists "$marker" "marker should be cleared when pct drops below threshold (post-compact)"
+test_markers_reset_below_50() {
+    local b="$TMPDIR_CB/os-reset" o
+    rm -f "$b".*
+    cb_run 82 "$b" >/dev/null; cb_run 30 "$b" >/dev/null
+    o=$(cb_run 62 "$b")
+    echo "    after a drop to 30%, at 62%: $(has "$o" CLS_DUE) $(has "$o" CHECKPOINT_NEEDED)"
+    assert_contains "$o" "CLS_DUE" "CLS_DUE again after compaction" &&
+    assert_contains "$o" "CHECKPOINT_NEEDED" "CHECKPOINT_NEEDED again after compaction"
 }
-run_test "checkpoint marker cleared after compaction (low pct)" test_checkpoint_marker_cleared_on_low_pct
+run_test "markers reset when context drops below 50% (compaction)" test_markers_reset_below_50
+
+test_no_cls_due_under_care() {
+    local b="$TMPDIR_CB/os-care" cf="$TMPDIR_CB/care-file" o_in o_out o_armed o_owner
+    printf 'active 1796000000 123 coord caretaker-sid 75 alpha beta\n' > "$cf"
+    rm -f "$b".*; o_in=$(cb_run 65 "$b" CARE_FILE="$cf" CLAUDE_PROJECT_DIR=/x/alpha)
+    rm -f "$b".*; o_out=$(cb_run 65 "$b" CARE_FILE="$cf" CLAUDE_PROJECT_DIR=/x/gamma)
+    printf 'active 1796000000 123 coord caretaker-sid 75\n' > "$cf"
+    rm -f "$b".*; o_owner=$(printf '{"session_id":"caretaker-sid"}' | cb_run 65 "$b" CARE_FILE="$cf" CLAUDE_PROJECT_DIR=/x/coord)
+    printf 'armed 1796000000 123 coord caretaker-sid 75\n' > "$cf"
+    rm -f "$b".*; o_armed=$(cb_run 65 "$b" CARE_FILE="$cf" CLAUDE_PROJECT_DIR=/x/alpha)
+    echo "    alpha in scope: $(has "$o_in" CLS_DUE) $(has "$o_in" CHECKPOINT_NEEDED) | gamma out of scope: $(has "$o_out" CLS_DUE) | the caretaker itself: $(has "$o_owner" CLS_DUE) | care only armed: $(has "$o_armed" CLS_DUE)"
+    assert_not_contains "$o_in" "CLS_DUE" "no CLS_DUE for a session under care" &&
+    assert_contains "$o_in" "CHECKPOINT_NEEDED" "the checkpoint still comes under care" &&
+    assert_contains "$o_out" "CLS_DUE" "a session outside the care scope gets CLS_DUE" &&
+    assert_contains "$o_owner" "CLS_DUE" "the caretaker is not under its own care" &&
+    assert_contains "$o_armed" "CLS_DUE" "armed (not yet active) care does not count"
+}
+run_test "no CLS_DUE for a session under an active care shift (Q-1242-CARENUM)" test_no_cls_due_under_care
+
+test_old_session_markers_are_swept() {
+    local h="$TMPDIR_CB/home-sweep" old new
+    mkdir -p "$h/.claude"; old="$h/.claude/.ctx-oneshot-oldsid.cls50"; new="$h/.claude/.ctx-oneshot-recent.ckpt60"
+    touch -d '8 days ago' "$old"; touch "$new"
+    printf '{"pct":55,"remaining":45,"size":1000000,"used_k":550}' > "$SIDECAR"
+    printf '{"session_id":"s-now"}' | env HOME="$h" CONTEXT_BUDGET_PATH="$SIDECAR" CARE_FILE="$TMPDIR_CB/no-care" bash "$HOOK_PATH" >/dev/null 2>&1
+    echo "    8-day-old marker: $([[ -e $old ]] && echo kept || echo swept), recent: $([[ -e $new ]] && echo kept || echo swept), this session's: $(ls $h/.claude | grep -c s-now)"
+    assert_file_not_exists "$old" "a marker older than 7 days is swept" &&
+    assert_file_exists "$new" "a recent marker stays" &&
+    assert_file_exists "$h/.claude/.ctx-oneshot-s-now.cls50" "this session's marker lives under ~/.claude"
+}
+run_test "session markers older than 7 days are swept (CFG-1242)" test_old_session_markers_are_swept
 
 # ── CFG-31b: Mid-session mobile branch check ──────────────────────────────
 
