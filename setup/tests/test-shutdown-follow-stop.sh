@@ -9,7 +9,11 @@
 # ended on "Shutdown complete. Next: /clear" — no watcher armed, the user had to type /clear himself.
 # Transcripts are built as Claude Code has written them when a Stop hook runs (measured 2026-12-03, CC 2.1.280):
 # the turn's rows up to its final text and NO turn_duration row yet — that row and stop_hook_summary land ~20 ms
-# after the Stop hooks return.
+# after the Stop hooks return. The final TEXT row is not guaranteed either (the live proof of 13:27 failed on
+# exactly that: the hook ran, the tail held no completion, nothing was armed; a replay on the finished bytes armed),
+# so the hook judges the Stop payload's own `last_assistant_message` (CC 2.1.280: the last assistant message's text
+# blocks joined, trimmed, omitted when empty) when the field is there — s_stop_msg sends it, s_stop (no field) is
+# the older Claude Code.
 source "$(dirname "$0")/test-helpers.sh"
 source "$(dirname "$0")/lib-remote-session-fixture.sh"
 
@@ -33,10 +37,22 @@ s_stop() {
 print(json.dumps({"hook_event_name": "Stop", "session_id": sys.argv[2], "transcript_path": sys.argv[1], "cwd": "/home/user/x", "stop_hook_active": False}))' "${1:-$H_TR}" "${2:-sess-h}")
     OUT=$(printf '%s' "$json" | bash "$STOP_HOOK" 2>"$TEST_TMPDIR/stop.err"); RC=$?
 }
+# s_stop_msg <last_assistant_message> [transcript] [session id] — the Stop payload as CC 2.1.280 sends it: the turn's
+# final text in last_assistant_message (trimmed, as CC does), whether or not the transcript holds that row yet
+s_stop_msg() {
+    local json; json=$(python3 -c 'import json,sys
+print(json.dumps({"hook_event_name": "Stop", "session_id": sys.argv[3], "transcript_path": sys.argv[2], "cwd": "/home/user/x",
+                  "stop_hook_active": False, "last_assistant_message": sys.argv[1].strip(), "background_tasks": [], "session_crons": []}))' \
+        "$1" "${2:-$H_TR}" "${3:-sess-h}")
+    OUT=$(printf '%s' "$json" | bash "$STOP_HOOK" 2>"$TEST_TMPDIR/stop.err"); RC=$?
+}
 # s_turn <prompt> <final text> [tool result] — one turn as it stands at Stop time: the prompt row, a tool call and
 # its result, the final text, no turn_duration; echoes the byte offset where the turn began
 s_turn() { local at; at=$(t_size "$H_TR"); t_user "$H_TR" "$1"; t_tool "$H_TR"; t_result "$H_TR" "${3:-ok}"; t_text "$H_TR" "$2"; echo "$at"; }
 s_done_turn() { s_turn "$1" "$2" >/dev/null; t_end "$H_TR"; }   # an earlier, ended turn
+# s_open_turn <prompt> [tool result] — the turn as the 13:27 race left it at Stop time: the prompt row, a tool call and
+# its result, and NOT yet the final text row; echoes the byte offset where the turn began
+s_open_turn() { local at; at=$(t_size "$H_TR"); t_user "$H_TR" "$1"; t_tool "$H_TR"; t_result "$H_TR" "${2:-ok}"; echo "$at"; }
 
 test_stop_arms_on_completion_turn() {
     s_setup; s_done_turn "hello" "Working on it."
@@ -178,9 +194,136 @@ for g in d.get("hooks", {}).get("Stop", []):
 }
 run_test "stop hook: registered under Stop in the settings template, through safe-run.sh" test_stop_hook_registered_through_safe_run
 
+# ── P: the Stop payload's own text — the 2026-12-03 13:27 race ───────────────────
+# The live proof failed: the hook ran (21 ms, no error) and armed nothing, because the turn's final text row was
+# not on disk yet when it read the transcript's tail. Claude Code 2.1.280 sends that text itself, as
+# last_assistant_message; the hook judges it with the transcript judge's rules and takes only the OFFSET from the
+# transcript — this turn's prompt row, which IS on disk at turn start.
+test_stop_payload_arms_before_the_text_row_lands() {
+    s_setup; s_done_turn "hello" "Working on it."
+    s_done_turn "end" "Shutdown complete. Next: /exit"   # an OLD completion before this turn: must not decide anything
+    local at size; at=$(s_open_turn "please wrap up now"); size=$(t_size "$H_TR")
+    s_stop_msg $'**Repo:** pushed.\n\nShutdown complete. Next: /clear'
+    assert_eq 0 "$RC" "exit 0"; assert_eq "" "$OUT" "nothing on stdout"; assert_eq "" "$(cat "$TEST_TMPDIR/stop.err")" "nothing on stderr"
+    assert_eq "$size" "$(t_size "$H_TR")" "the transcript still lacks the final text row when the hook returns (the race, measured $size bytes)"
+    assert_file_exists "$H_STATE" "armed from the payload's last_assistant_message although the transcript has no completion yet"
+    assert_eq cls "$(h_state 2)" "Next: /clear → cls"; assert_eq "$H_TR" "$(h_state 3)"
+    assert_eq "$at" "$(h_state 4)" "the arming offset is where THIS turn's prompt row begins (byte $at), found without the text row"
+    assert_eq sess-h "$(h_state 5)" "the session id"
+    assert_success h_wait_launch; local tok; tok=$(h_state 1)
+    assert_contains "$(cat "$H_LAUNCH")" "--pid 4242 --token $tok" "the watcher is launched for the pid with the fresh token"
+    assert_file_contains "$SHUTDOWN_FOLLOW_LOG" "armed (cls)" "logged"
+    assert_file_contains "$SHUTDOWN_FOLLOW_LOG" "last_assistant_message" "and the log says the payload decided, the row being absent"
+    assert_failure rs_shutdown_turn "$H_TR" "$at"   # the watcher's judge sees no completed turn yet: it keeps waiting
+    t_text "$H_TR" $'**Repo:** pushed.\n\nShutdown complete. Next: /clear'; t_end "$H_TR"   # Claude Code catches up
+    assert_eq clear "$(rs_shutdown_turn "$H_TR" "$at")" "once the text and turn_duration rows land, the watcher's judge finds THIS turn from the offset, with its own hint (not the old /exit)"
+    : > "$H_TR"; rm -f "$H_STATE" "$H_LAUNCH"; at=$(s_open_turn "end"); s_stop_msg $'Handover written.\n\nShutdown complete. Next: /exit'
+    assert_eq end "$(h_state 2)" "Next: /exit → end"; assert_eq "$at" "$(h_state 4)"
+    s_teardown
+}
+run_test "stop hook: the payload's last_assistant_message is a completion, the transcript has the prompt row but not the text row yet → armed at this turn's offset (the 2026-12-03 13:27 race)" test_stop_payload_arms_before_the_text_row_lands
+
+test_stop_payload_text_row_lands_while_the_hook_runs() {
+    s_setup; local at w before after; at=$(s_open_turn "cls"); before=$(t_size "$H_TR")
+    ( sleep 0.4; t_text "$H_TR" "Shutdown complete. Next: /clear"; t_end "$H_TR" ) & w=$!   # Claude Code, writing the rows late
+    s_stop_msg "Shutdown complete. Next: /clear"; after=$(t_size "$H_TR")
+    assert_eq 0 "$RC"; assert_file_exists "$H_STATE" "armed (the text row was $([[ "$after" == "$before" ]] && echo 'still in flight' || echo 'already down') when the hook returned)"
+    assert_eq cls "$(h_state 2)"; assert_eq "$at" "$(h_state 4)" "offset = this turn's prompt row"
+    assert_success h_wait_launch
+    wait "$w"; assert_eq clear "$(rs_shutdown_turn "$H_TR" "$at")" "the watcher's judge finds the turn once the rows are down"
+    s_teardown
+}
+run_test "stop hook: the final text row written by a background writer after the hook started → armed all the same" test_stop_payload_text_row_lands_while_the_hook_runs
+
+test_stop_payload_quoted_or_mid_sentence_never_arms() {
+    s_setup; local txt
+    for txt in $'The row reads:\n```\nShutdown complete. Next: /clear\n```\nShall I?' \
+               $'You wrote:\n> Shutdown complete. Next: /exit\n\nbut nothing is done.' \
+               'The checklist ends with the line "Shutdown complete. Next: /clear" — not there yet.'; do
+        : > "$H_TR"; rm -f "$H_STATE" "$H_LAUNCH"; s_open_turn "q" >/dev/null; s_stop_msg "$txt"
+        assert_eq 0 "$RC"; assert_eq "" "$OUT"
+        assert_file_not_exists "$H_STATE" "the payload's completion in a fence, a > quote or mid-sentence never arms ($(printf '%.30s' "$txt")...)"
+        assert_file_not_exists "$H_LAUNCH" "nothing launched"
+    done
+    # the payload's text is an ordinary answer while the transcript's tail still holds an OLD completion: the payload
+    # is this turn's text and decides — nothing armed, and nothing logged (not a shutdown turn)
+    : > "$H_TR"; s_done_turn "end" "Shutdown complete. Next: /exit"; s_open_turn "and now?" >/dev/null; s_stop_msg "Noted, carrying on."
+    assert_eq 0 "$RC"; assert_file_not_exists "$H_STATE" "an old completion in the tail does not make this turn one"
+    assert_file_not_exists "$SHUTDOWN_FOLLOW_LOG" "and nothing logged"
+    s_teardown
+}
+run_test "stop hook: the payload's line in a fence, a > quote or mid-sentence never arms; an old completion in the tail does not either" test_stop_payload_quoted_or_mid_sentence_never_arms
+
+test_stop_payload_completion_without_hint_arms_nothing() {
+    s_setup; s_open_turn "x" >/dev/null; s_stop_msg "Shutdown complete."
+    assert_eq 0 "$RC"; assert_file_not_exists "$H_STATE" "no Next: hint in the payload → nothing to type → nothing armed"
+    assert_file_not_exists "$H_LAUNCH"; assert_file_contains "$SHUTDOWN_FOLLOW_LOG" "hint" "the log says why"
+    s_teardown
+}
+run_test "stop hook: the payload's completion without 'Next: /clear' or '/exit' arms nothing, logged" test_stop_payload_completion_without_hint_arms_nothing
+
+test_stop_payload_never_arms_twice() {
+    s_setup; h_prompt "cls"; assert_file_exists "$H_STATE"; local tok; tok=$(h_state 1); assert_success h_wait_launch; rm -f "$H_LAUNCH"
+    s_open_turn "cls" >/dev/null; s_stop_msg "Shutdown complete. Next: /clear"
+    assert_eq 0 "$RC"; assert_eq "$tok" "$(h_state 1)" "the prompt hook's fresh watcher stays, same token"
+    assert_file_not_exists "$H_LAUNCH" "no second watcher launched"
+    assert_file_contains "$SHUTDOWN_FOLLOW_LOG" "already armed" "logged"
+    s_teardown
+}
+run_test "stop hook: with the payload too, a fresh record (the typed cls) is never doubled" test_stop_payload_never_arms_twice
+
+test_stop_payload_without_completion_is_fast_and_silent() {
+    s_setup; s_open_turn "hello" >/dev/null
+    local s e; s=$(date +%s%N); s_stop_msg "Working on it."; e=$(date +%s%N)
+    assert_eq 0 "$RC"; assert_eq "" "$OUT"; assert_eq "" "$(cat "$TEST_TMPDIR/stop.err")" "nothing on stderr"
+    assert_file_not_exists "$H_STATE" "nothing armed"; assert_file_not_exists "$H_LAUNCH"
+    assert_file_not_exists "$SHUTDOWN_FOLLOW_LOG" "no log line: an ordinary turn end is not an event"
+    assert_eq 1 "$(( (e - s) / 1000000 < 1000 ))" "the common path returns in under a second (measured $(( (e - s) / 1000000 )) ms)"
+    s_teardown
+}
+run_test "stop hook: a payload text without the completion line → exit 0 at once, nothing armed or logged" test_stop_payload_without_completion_is_fast_and_silent
+
+# Without the field (an older Claude Code) the transcript decides exactly as before: the row there → armed; the row
+# not there yet → silence. The race stays open there, and this test documents it.
+test_stop_without_field_the_transcript_decides_as_before() {
+    s_setup; local at; at=$(s_open_turn "cls"); s_stop
+    assert_eq 0 "$RC"; assert_eq "" "$OUT"; assert_file_not_exists "$H_STATE" "no field, no text row yet: nothing armed (the older Claude Code's race)"
+    assert_file_not_exists "$SHUTDOWN_FOLLOW_LOG" "and nothing logged"
+    t_text "$H_TR" "Shutdown complete. Next: /clear"; s_stop
+    assert_file_exists "$H_STATE" "no field, the row there: armed from the transcript as before"
+    assert_eq cls "$(h_state 2)"; assert_eq "$at" "$(h_state 4)" "same offset"
+    assert_success h_wait_launch
+    s_teardown
+}
+run_test "stop hook: without last_assistant_message the transcript decides as before (row → armed, no row → silent)" test_stop_without_field_the_transcript_decides_as_before
+
 # ── rs_shutdown_stop_turn: the Stop hook's judge ──────────────────────────────
 # The LAST turn, ended or still open (Claude Code writes the turn_duration row only after its Stop hooks return),
-# and the byte where that turn began.
+# and the byte where that turn began. With a third argument — the Stop payload's own text — that text is judged as
+# the turn's final text and only the offset is read from the transcript.
+test_shutdown_stop_turn_with_given_text() {
+    a_setup; local t="$TEST_TMPDIR/t.jsonl"; : > "$t"; local at
+    t_user "$t" "cls"; t_text "$t" "Shutdown complete. Next: /exit"; t_end "$t"   # an older completion
+    at=$(t_size "$t"); t_user "$t" "wrap up — ü"; t_tool "$t"; t_result "$t" "ok"   # the open turn, its text row not down yet
+    assert_failure rs_shutdown_stop_turn "$t"   # from the transcript alone there is nothing to judge — the race's silent miss
+    assert_eq "$at clear" "$(rs_shutdown_stop_turn "$t" "" $'Pushed.\n\nShutdown complete. Next: /clear')" "the given text judged as the turn's final text, the offset (bytes) from the transcript's prompt row"
+    assert_eq "$at none" "$(rs_shutdown_stop_turn "$t" "" "Shutdown complete.")" "no hint → none"
+    assert_failure rs_shutdown_stop_turn "$t" "" $'```\nShutdown complete. Next: /clear\n```'
+    assert_failure rs_shutdown_stop_turn "$t" "" $'> Shutdown complete. Next: /clear'
+    assert_failure rs_shutdown_stop_turn "$t" "" 'It will say "Shutdown complete. Next: /clear" later.'
+    assert_failure rs_shutdown_stop_turn "$t" "" "Noted."
+    # a text longer than one environment string may be (128 KiB, MAX_ARG_STRLEN): still judged — not passed as a value
+    local big; big="$(printf 'line %0200d\n' $(seq 1 700))"$'\n'"Shutdown complete. Next: /clear"
+    assert_eq "$at clear" "$(rs_shutdown_stop_turn "$t" "" "$big")" "a ${#big}-byte text (over the 128 KiB env limit) is judged all the same"
+    t_text "$t" "Shutdown complete. Next: /clear"
+    assert_eq "$at clear" "$(rs_shutdown_stop_turn "$t" "")" "an empty text = none given: the transcript's own row decides"
+    assert_eq "$at exit" "$(rs_shutdown_stop_turn "$t" "" "Shutdown complete. Next: /exit")" "a text given is what Claude Code says the turn ended on — it wins over the row"
+    t_end "$t"; assert_eq clear "$(rs_shutdown_turn "$t" "$at")" "and the watcher's judge, from that offset, finds exactly this turn once its turn_duration row is down"
+    assert_failure rs_shutdown_stop_turn "$TEST_TMPDIR/missing.jsonl" "" "Shutdown complete. Next: /clear"   # no transcript, no offset
+    a_teardown
+}
+run_test "rs_shutdown_stop_turn: a given text is judged by the same rules, the offset still comes from the transcript" test_shutdown_stop_turn_with_given_text
+
 test_shutdown_stop_turn() {
     a_setup; local t="$TEST_TMPDIR/t.jsonl"; : > "$t"; local at
     t_user "$t" "cls"; t_text "$t" "Shutdown complete. Next: /exit"; t_end "$t"   # an older completion

@@ -48,10 +48,17 @@ rs_unstamp() { rm -f "$(rs_follow_dir)/stamp.$1" 2>/dev/null; return 0; }
 #   stop   print "<byte offset where the LAST turn began> <hint>" and exit 0 when that turn's final assistant
 #          text is a completion — ended (turn_duration seen) or still OPEN: Claude Code writes the turn_duration
 #          row only after its Stop hooks return (rs_shutdown_stop_turn — the Stop hook, CFG-1201); exit 1 when
-#          not. A tool call after the line, or a later turn, is not a completion here.
+#          not. A tool call after the line, or a later turn, is not a completion here. With RS_SHUTDOWN_TEXT_FD
+#          set, the text on that fd IS the turn's final text (the Stop payload's last_assistant_message): it is
+#          judged by the same rules in place of the transcript's last text, which may not be on disk yet
+#          (2026-12-03 13:27: the hook ran before Claude Code wrote the final text row); the offset still comes
+#          from the transcript. An fd, not an env value: one env string is capped at 128 KiB (E2BIG, silently).
 # The rows are read as bytes, so the offsets are byte offsets (the ones tail -c and the hook's stat work in).
 RS_SHUTDOWN_PY='import json,os,re,sys
 mode = os.environ.get("RS_SHUTDOWN_MODE", "last")
+own = None   # stop: the final text as the Stop payload carries it, read from the fd RS_SHUTDOWN_TEXT_FD names
+if os.environ.get("RS_SHUTDOWN_TEXT_FD"):
+    own = os.fdopen(int(os.environ["RS_SHUTDOWN_TEXT_FD"]), encoding="utf-8", errors="replace").read().rstrip("\n") or None
 def visible(text):
     out, fence = [], False
     for l in text.splitlines():
@@ -92,6 +99,7 @@ if mode == "last": sys.exit(0 if done else 1)
 if mode == "first":
     if first is None: sys.exit(1)
     print(first); sys.exit(0)
+if own is not None: ended, last = None, own
 ok, h = ended if ended is not None else (completion(last), hint(last) if completion(last) else "none")
 if not ok: sys.exit(1)
 print(start, h)'
@@ -103,19 +111,22 @@ rs_shutdown_turn() {
     tail -c +"$(( $2 + 1 ))" "$1" 2>/dev/null | RS_SHUTDOWN_MODE=first python3 -c "$RS_SHUTDOWN_PY"
 }
 
-# rs_shutdown_stop_turn <transcript> [window] — the Stop hook's judge (CFG-1201): 0 and "<offset> <hint>" when the
-# transcript's LAST turn — ended, or still open at Stop time — has a completion as its final assistant text;
+# rs_shutdown_stop_turn <transcript> [window] [text] — the Stop hook's judge (CFG-1201): 0 and "<offset> <hint>" when
+# the transcript's LAST turn — ended, or still open at Stop time — has a completion as its final assistant text;
 # <offset> is the byte where that turn began (its prompt row), the arming offset the watcher then judges from
 # (rs_shutdown_turn finds this very turn once its turn_duration row lands); <hint> exit | clear | none. 1 when
 # not (or no transcript). Only the last [window] bytes are read (RS_SHUTDOWN_WINDOW, 1 MiB): a turn's closing text
 # is always within them; a turn longer than the window gets the window's start as its offset — mid-turn, mid-row,
-# which the judges skip as a cut row — and is still found from there.
+# which the judges skip as a cut row — and is still found from there. A non-empty [text] is the turn's final text as
+# Claude Code reports it (the Stop payload's last_assistant_message, CC 2.1.280) and is judged in place of the
+# transcript's last text — which the 2026-12-03 13:27 race showed may not be on disk yet; the offset still comes
+# from the transcript, whose prompt row is down at turn start.
 rs_shutdown_stop_turn() {
     local w="${2:-${RS_SHUTDOWN_WINDOW:-1048576}}" size base out
     [[ -f "$1" && "$w" =~ ^[0-9]+$ ]] || return 1
     size=$(stat -c %s "$1" 2>/dev/null) || return 1
     base=$(( size > w ? size - w : 0 ))
-    out=$(tail -c +"$(( base + 1 ))" "$1" 2>/dev/null | RS_SHUTDOWN_MODE=stop python3 -c "$RS_SHUTDOWN_PY") || return 1
+    out=$(tail -c +"$(( base + 1 ))" "$1" 2>/dev/null | RS_SHUTDOWN_MODE=stop RS_SHUTDOWN_TEXT_FD="${3:+3}" python3 -c "$RS_SHUTDOWN_PY" 3<<<"${3:-}") || return 1
     echo "$(( base + ${out%% *} )) ${out##* }"
 }
 
