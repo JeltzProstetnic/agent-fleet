@@ -5,13 +5,14 @@
 # open stuff, open it." Reporting a path is not showing someone a file, and neither is
 # SendUserFile — it delivers a reference and reports success, which is why it misleads.
 #
-# Usage:  bash open-file.sh <path> [<path> ...]
+# Usage:  bash open-file.sh [--ordered "<words>"] <path> [<path> ...]
 #
 # Env:
 #   OPEN_FILE_DRY=1        resolve and print the decision, launch nothing (tests)
 #   OPEN_FILE_MACHINE=<m>  override machine detection (tests)
 #   OPEN_FILE_WIN_STAGE=<dir>  Windows-native staging dir for WSL launches
 #   OPEN_FILE_TEXT_EXE=<exe>   Windows editor for the notepad row (default notepad.exe)
+#   OPEN_FILE_ORDERED_LOG=<path>  log file for --ordered opens (default: aos-shell state dir)
 #
 # The file-type → application mapping is held as DATA, one row set per machine, so a
 # new type is a table row rather than a new branch.
@@ -174,8 +175,48 @@ _launch_wsl() {
     printf 'open-file: launched %s -> %s\n' "${exe:-<default app>}" "$path"
 }
 
+# ── Ordered-open logging (UN-059) ──────────────────────────────────────────
+# When the USER orders a file opened (--ordered "their words"), the open is recorded so the
+# aos-shell can distinguish it from agent-internal staging (which also lands in cc-open).
+# One JSON line per file, written with python3 json.dumps so quotes and backslashes in the
+# user's words are escaped correctly. The log directory must already exist — the script never
+# creates it, so on machines without aos-shell this is a silent no-op.
+_ORDERED_WORDS=""
+_ORDERED_LOG="${OPEN_FILE_ORDERED_LOG:-$HOME/cfg-agent-fleet/prototypes/aos-shell/state/ordered-opens.jsonl}"
+
+_log_ordered() {   # <abs-linux-path> <windows-path-or-empty>
+    local lpath="$1" wpath="$2"
+    [ -n "$_ORDERED_WORDS" ] || return 0
+    local logdir; logdir="$(dirname "$_ORDERED_LOG")"
+    [ -d "$logdir" ] || return 0
+    python3 -c "
+import json, sys, time
+print(json.dumps({'ts': int(time.time()), 'path': sys.argv[1],
+                  'win': sys.argv[2], 'words': sys.argv[3]}))
+" "$lpath" "$wpath" "$_ORDERED_WORDS" >> "$_ORDERED_LOG" 2>/dev/null
+}
+
+# Predict the Windows path that _win_stage + wslpath would produce, without actually staging.
+# Used in dry mode so the log records the win value a real open would have written.
+_predict_win() {   # <abs-linux-path> → stdout
+    local src="$1" stage base
+    case "$src" in /mnt/*) ;; *) stage="${OPEN_FILE_WIN_STAGE:-/mnt/c/temp/cc-open}"; src="$stage/$(basename "$src")" ;; esac
+    wslpath -w "$src" 2>/dev/null || printf ''
+}
+
 # ── Main ────────────────────────────────────────────────────────────────────
-[ "$#" -ge 1 ] || { echo "usage: open-file.sh <path> [<path> ...]" >&2; exit 2; }
+[ "$#" -ge 1 ] || { echo "usage: open-file.sh [--ordered \"<words>\"] <path> [<path> ...]" >&2; exit 2; }
+
+# Parse --ordered before the paths. It consumes two positional args.
+if [ "$1" = "--ordered" ]; then
+    if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "open-file: --ordered requires a non-empty value" >&2
+        exit 2
+    fi
+    _ORDERED_WORDS="$2"
+    shift 2
+    [ "$#" -ge 1 ] || { echo "usage: open-file.sh --ordered \"<words>\" <path> [<path> ...]" >&2; exit 2; }
+fi
 
 _machine="$(_detect_machine)"
 _rc=0
@@ -190,11 +231,13 @@ for _path in "$@"; do
             echo "  $_abs"
         elif [ -n "${OPEN_FILE_DRY:-}" ]; then
             echo "open-file: [dry] would open with folder: $_abs"
+            _log_ordered "$_abs" "$(_predict_win "$_abs" 2>/dev/null || printf '')"
         else
             case "$_machine" in
                 wsl)         _launch_wsl folder "$_abs" || _rc=1 ;;
                 xdg-desktop) xdg-open "$_abs" >/dev/null 2>&1 & ;;
             esac
+            _log_ordered "$_abs" "$(wslpath -w "$_abs" 2>/dev/null || printf '')"
         fi
         continue
     fi
@@ -223,12 +266,18 @@ for _path in "$@"; do
 
     if [ -n "${OPEN_FILE_DRY:-}" ]; then
         echo "open-file: [dry] would open with $_app: $_abs"
+        _log_ordered "$_abs" "$(_predict_win "$_abs" 2>/dev/null || printf '')"
         continue
     fi
 
     case "$_machine" in
-        wsl)         _launch_wsl "$_app" "$_abs" || _rc=1 ;;
-        xdg-desktop) xdg-open "$_abs" >/dev/null 2>&1 & ;;
+        wsl)         _launch_wsl "$_app" "$_abs" || _rc=1
+                     # The staged Windows path: predict it from the same staging dir _launch_wsl used.
+                     _log_ordered "$_abs" "$(_predict_win "$_abs" 2>/dev/null || printf '')"
+                     ;;
+        xdg-desktop) xdg-open "$_abs" >/dev/null 2>&1 &
+                     _log_ordered "$_abs" ""
+                     ;;
     esac
 done
 

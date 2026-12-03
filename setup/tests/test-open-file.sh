@@ -313,6 +313,90 @@ else
     echo "  SKIP WSL launch tests: no /mnt/c on this host"
 fi
 
+echo ""
+echo "=== open-file.sh: --ordered flag (UN-059) ==="
+
+# ── --ordered without a value is a usage error ───────────────────────────
+if OPEN_FILE_DRY=1 OPEN_FILE_MACHINE=wsl bash "$HELPER" --ordered 2>/dev/null; then
+    fail "UN-059: --ordered without a value should exit 2"
+else
+    _oc=$?
+    if [ "$_oc" -eq 2 ]; then
+        pass "UN-059: --ordered without a value is a usage error (exit 2)"
+    else
+        fail "UN-059: --ordered without a value should exit 2, got $_oc"
+    fi
+fi
+
+# ── --ordered with empty string is a usage error ─────────────────────────
+if OPEN_FILE_DRY=1 OPEN_FILE_MACHINE=wsl bash "$HELPER" --ordered "" "$(_mk ordered-empty.png)" 2>/dev/null; then
+    fail "UN-059: --ordered with empty string should exit 2"
+else
+    _oc=$?
+    if [ "$_oc" -eq 2 ]; then
+        pass "UN-059: --ordered with empty string is a usage error (exit 2)"
+    else
+        fail "UN-059: --ordered with empty string should exit 2, got $_oc"
+    fi
+fi
+
+# ── --ordered with words containing quote and backslash → valid JSON ─────
+_ordered_log="$_tmp/ordered-opens.jsonl"
+_ordered_stage="$_tmp/ordered-stage"
+mkdir -p "$_ordered_stage"
+_ordered_file="$(_mk 'ordered test.png')"
+OPEN_FILE_DRY=1 OPEN_FILE_MACHINE=wsl \
+    OPEN_FILE_WIN_STAGE="$_ordered_stage" \
+    OPEN_FILE_ORDERED_LOG="$_ordered_log" \
+    bash "$HELPER" --ordered 'show me the "big\\plan"' "$_ordered_file" 2>/dev/null
+if [ -f "$_ordered_log" ]; then
+    # Must be valid JSON with the words intact (quote and backslash preserved)
+    _words="$(python3 -c "import json,sys; d=json.loads(sys.stdin.readline()); print(d['words'])" < "$_ordered_log" 2>/dev/null)"
+    if [ "$_words" = 'show me the "big\\plan"' ]; then
+        pass "UN-059: --ordered writes valid JSON with special chars intact"
+    else
+        fail "UN-059: words in JSON were mangled: $_words"
+    fi
+    # Must have ts, path, win fields
+    _has_fields="$(python3 -c "
+import json,sys
+d=json.loads(sys.stdin.readline())
+print('ok' if all(k in d for k in ('ts','path','win','words')) else 'missing')
+" < "$_ordered_log" 2>/dev/null)"
+    if [ "$_has_fields" = "ok" ]; then
+        pass "UN-059: JSON line has ts, path, win, words fields"
+    else
+        fail "UN-059: JSON line missing required fields"
+    fi
+else
+    fail "UN-059: --ordered did not create the log file"
+fi
+
+# ── Without --ordered flag, no log line ──────────────────────────────────
+_no_flag_log="$_tmp/no-flag-opens.jsonl"
+: > "$_no_flag_log"
+OPEN_FILE_DRY=1 OPEN_FILE_MACHINE=wsl \
+    OPEN_FILE_ORDERED_LOG="$_no_flag_log" \
+    bash "$HELPER" "$(_mk noflag.png)" 2>/dev/null
+if [ -s "$_no_flag_log" ]; then
+    fail "UN-059: without --ordered, log file should stay empty"
+else
+    pass "UN-059: without --ordered, no log line written"
+fi
+
+# ── Log directory missing → no file created but open still succeeds ──────
+_missing_dir_log="$_tmp/nonexistent-dir/ordered-opens.jsonl"
+_miss_file="$(_mk miss-test.txt)"
+OPEN_FILE_DRY=1 OPEN_FILE_MACHINE=wsl \
+    OPEN_FILE_ORDERED_LOG="$_missing_dir_log" \
+    bash "$HELPER" --ordered "open this" "$_miss_file" 2>/dev/null
+_miss_rc=$?
+if [ "$_miss_rc" -eq 0 ] && [ ! -f "$_missing_dir_log" ]; then
+    pass "UN-059: missing log dir → no file created, open still succeeds"
+else
+    fail "UN-059: missing log dir should not create file (rc=$_miss_rc, exists=$([ -f "$_missing_dir_log" ] && echo yes || echo no))"
+fi
+
 echo "── Summary ──"
 echo "  Total:   $((PASSED + FAILED))"
 echo "  Passed:  $PASSED"
