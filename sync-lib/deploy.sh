@@ -2,7 +2,7 @@
 # sync-lib/deploy.sh — Deploy command: push config from repo to live locations
 # Sourced by sync.sh. Do not run directly.
 #
-# Provides: cmd_deploy, deploy_settings, deploy_hooks, deploy_skills,
+# Provides: cmd_deploy, deploy_statusline, deploy_settings, deploy_hooks, deploy_skills,
 #           deploy_agents, deploy_afd, deploy_afleet, deploy_repro, deploy_aliases,
 #           deploy_project_rules, deploy_rosters, check_settings_health,
 #           apply_project_icons
@@ -63,14 +63,8 @@ cmd_deploy() {
         log_info "Created: ~/dms-inbox/ (DMS drop folder)"
     fi
 
-    # Statusline script (canonical: setup/config/statusline-command.sh → ~/.claude/statusline-command.sh)
-    if [ -f "$SCRIPT_DIR/setup/config/statusline-command.sh" ]; then
-        cp "$SCRIPT_DIR/setup/config/statusline-command.sh" "$CLAUDE_HOME/statusline-command.sh"
-        chmod +x "$CLAUDE_HOME/statusline-command.sh"
-        log_info "Deployed: statusline-command.sh → $CLAUDE_HOME/"
-        # Clean up legacy statusline.sh if it exists
-        [ -f "$CLAUDE_HOME/statusline.sh" ] && rm -f "$CLAUDE_HOME/statusline.sh" && log_info "Removed legacy statusline.sh"
-    fi
+    # Statusline script and its opt-in compact layout module
+    deploy_statusline
 
     # Deploy custom skills to cc-mirror config (where CC actually reads them)
     deploy_skills
@@ -115,6 +109,22 @@ cmd_deploy() {
     rm -f "$SCRIPT_DIR/.sync-failed"
 
     log_info "Deploy complete."
+}
+
+# Statusline (canonical: setup/config/statusline-command.sh → ~/.claude/statusline-command.sh).
+# statusline_compact.py goes beside it: the script loads the opt-in compact layout from its own dir.
+deploy_statusline() {
+    [ -f "$SCRIPT_DIR/setup/config/statusline-command.sh" ] || return 0
+    cp "$SCRIPT_DIR/setup/config/statusline-command.sh" "$CLAUDE_HOME/statusline-command.sh"
+    chmod +x "$CLAUDE_HOME/statusline-command.sh"
+    log_info "Deployed: statusline-command.sh → $CLAUDE_HOME/"
+    if [ -f "$SCRIPT_DIR/setup/config/statusline_compact.py" ]; then
+        cp "$SCRIPT_DIR/setup/config/statusline_compact.py" "$CLAUDE_HOME/statusline_compact.py"
+        log_info "Deployed: statusline_compact.py → $CLAUDE_HOME/"
+    fi
+    # Clean up legacy statusline.sh if it exists
+    [ -f "$CLAUDE_HOME/statusline.sh" ] && rm -f "$CLAUDE_HOME/statusline.sh" && log_info "Removed legacy statusline.sh"
+    return 0
 }
 
 deploy_settings() {
