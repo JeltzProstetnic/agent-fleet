@@ -144,7 +144,7 @@ def _left(s, step):
         badge = f'\033[1;38;2;255;255;255;48;5;{s["project_colour"]}m {proj} {R}'
     else:
         badge = f'\033[1;38;5;{s["project_colour"]}m{proj}{R}'
-    model = f'[{plain_model(s["model"])}]' if step < 4 else short_model(s['model'])
+    model = f'[{plain_model(s["model"])}]' if step < 4 else short_model(plain_model(s['model']))
     c = s['ctx_colour']
     ctx = ''
     if step < 1:

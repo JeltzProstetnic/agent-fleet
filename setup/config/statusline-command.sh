@@ -6,7 +6,10 @@
 # Persona indicator reads from ~/.claude/.active-persona (written by Claude)
 input=$(cat)
 # The opt-in compact layout module (statusline_compact.py) is loaded from beside this script.
-export STATUSLINE_DIR="$(dirname "$(readlink -f "$0")")"
+# Only when $0 is the script file itself (not 'bash -c' text), so the module is never looked up elsewhere.
+STATUSLINE_DIR=''
+[ -f "$0" ] && STATUSLINE_DIR="$(dirname "$(readlink -f "$0")")"
+export STATUSLINE_DIR
 python3 -c "
 import json, sys, os
 
@@ -533,14 +536,21 @@ try:
         _lay = os.environ.get('STATUSLINE_LAYOUT', '').strip()
         if not _lay:
             try:
-                _lay = open(os.path.expanduser('~/.claude/.statusline-layout')).read().strip()
+                with open(os.path.expanduser('~/.claude/.statusline-layout')) as _lf:
+                    _lay = _lf.read().strip()
             except OSError:
                 _lay = ''
-        if _lay == 'compact':
+        # The module is loaded only from the script's own directory, never from a relative path
+        # (that would resolve against the working directory, i.e. the project).
+        _sdir = os.environ.get('STATUSLINE_DIR', '')
+        if _lay == 'compact' and os.path.isabs(_sdir):
             import importlib.util as _iu
             _sd = (rl.get('seven_day') if isinstance(rl, dict) else None) or {}
-            _wp = max(0, min(100, int(float(_sd['used_percentage']) + 0.5))) if isinstance(_sd, dict) and _sd.get('used_percentage') is not None else None
-            _spec = _iu.spec_from_file_location('statusline_compact', os.path.join(os.environ.get('STATUSLINE_DIR', ''), 'statusline_compact.py'))
+            try:  # a bad seven_day value drops only the 7d segment
+                _wp = max(0, min(100, int(float(_sd['used_percentage']) + 0.5))) if isinstance(_sd, dict) and _sd.get('used_percentage') is not None else None
+            except (TypeError, ValueError):
+                _wp = None
+            _spec = _iu.spec_from_file_location('statusline_compact', os.path.join(_sdir, 'statusline_compact.py'))
             _mod = _iu.module_from_spec(_spec); _spec.loader.exec_module(_mod)
             line = _mod.render({
                 'project': project, 'model': model, 'pct': pct_int, 'used_k': used_k, 'total_k': total_k,

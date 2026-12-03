@@ -12,8 +12,10 @@ source "$(dirname "$0")/test-helpers.sh"
 suite_header "statusline compact layout"
 
 SCRIPT_PATH="$REPO_ROOT/setup/config/statusline-command.sh"
-# The fleet directory comes from CONFIG_REPO; keep the running session's value out of the suite.
-unset CONFIG_REPO
+# Keep the running shell's or session's statusline settings out of the suite (the fleet directory comes
+# from CONFIG_REPO; the others change layout, glyph, width, margin, cost and model display).
+unset CONFIG_REPO STATUSLINE_LAYOUT STATUSLINE_BAR_GLYPH STATUSLINE_WIDTH STATUSLINE_RIGHT_MARGIN \
+      STATUSLINE_SHOW_COST AFLEET_LOCAL_MODEL AFLEET_LOCAL_CTX
 
 AMBER='48;5;214'
 BADGE='1;38;2;255;255;255;48;5;214'   # bold white on amber; the background is fixed, so light/dark mode does not change it
@@ -87,6 +89,7 @@ test_wide_one_line() {
     assert_contains "$l1" "Gears" "full persona" || return 1
     assert_contains "$l1" "5h $FILLED" "5h: bar right after the label" || return 1
     assert_contains "$l1" "$FILLED 12%" "5h: percentage last" || return 1
+    assert_contains "$l1" "$RESET_SYM " "5h: reset icon and time present" || return 1
     [ "$(_col_of "$RESET_SYM" "$l1")" -lt "$(_col_of "5h $FILLED" "$l1")" ] || { assert_eq "reset first" "not" "5h order: reset icon and time, label, bar, percentage"; return 1; }
     # 3% rounds to 0 of 10 cells, so the whole 7d bar is empty cells — the same glyph, dim gray.
     assert_contains "$l1" "7d $FILLED$FILLED$FILLED$FILLED$FILLED$FILLED$FILLED$FILLED$FILLED$FILLED" "7d bar (10 cells)" || return 1
@@ -156,8 +159,8 @@ test_initials_model_and_colours() {
     assert_not_contains "$OUT" "48;5;" "other projects carry no badge (no background colour)" || return 1
     local c1; c1=$(printf '%s' "$OUT" | grep -oE '1;38;5;[0-9]+m(data-tools|dt)' | head -1)
     [ -n "$c1" ] || { assert_eq "coloured name" "none" "the project name itself is coloured (bold 256-colour foreground)"; return 1; }
-    _render 20 "$(_json /x/data-tools "Fable 5.2" 12 3)"
-    assert_eq "$c1" "$(printf '%s' "$OUT" | grep -oE '1;38;5;[0-9]+m(data-tools|dt)' | head -1)" "a project's colour is stable" || return 1
+    _render 20 "$(_json /x/data-tools "Fable 5.2" 12 3)"   # a second process: the colour must not depend on hash() seeding
+    assert_eq "$c1" "$(printf '%s' "$OUT" | grep -oE '1;38;5;[0-9]+m(data-tools|dt)' | head -1)" "a project's colour is stable across processes" || return 1
     _render 20 "$(_json /x/notebook "Sonnet 5.5" 12 3)"
     assert_eq "not" "$(_line 1 | cut -d' ' -f1)" "single-word project → first three letters" || return 1
     _render 20 "$(_json /x/myProject "Opus 5.5" 12 3)"
@@ -167,6 +170,62 @@ test_initials_model_and_colours() {
 }
 run_test "rules: initials (hyphen, single word, camelCase), model short form, per-project colour" \
     test_initials_model_and_colours
+
+test_unparsed_model_never_wider() {
+    _compact_on
+    local j w l1; j=$(_json /x/sp "Claude Opus 4 (1M context)" 40)
+    for w in 60 50 42 39 38 36; do   # 39 and below: the steps that shorten the model name
+        _render "$w" "$j"; l1=$(_line 1)
+        echo "    measured: cols=$w l1=[$l1] ($(_vlen "$l1") wide)"
+        assert_not_contains "$l1" "1M context" "cols $w: a model name the short form cannot parse loses its suffix in every step" || return 1
+        [ "$(_vlen "$l1")" -le $(( w - 4 )) ] || { assert_eq "<= $(( w - 4 ))" "$(_vlen "$l1")" "cols $w: line fits"; return 1; }
+    done
+}
+run_test "rules: an unparsable model name is never made wider by the shortening steps" test_unparsed_model_never_wider
+
+test_bad_week_value_keeps_compact() {
+    _compact_on
+    _render 200 '{"model":{"display_name":"Opus 5.5"},"workspace":{"project_dir":"/home/u/agent-fleet"},"context_window":{"used_percentage":25,"context_window_size":1000000,"current_usage":{"input_tokens":250000}},"rate_limits":{"five_hour":{"used_percentage":12,"resets_at":1893000000},"seven_day":{"used_percentage":"n/a"}}}'
+    echo "    measured: l1=[$(_line 1)]"
+    assert_contains "$OUT" "$AMBER" "a non-numeric seven_day value keeps the compact layout" || return 1
+    assert_contains "$(_line 1)" "12%" "…with the 5h segment" || return 1
+    assert_not_contains "$(_line 1)" "7d " "…and no 7d segment"
+}
+run_test "robustness: a non-numeric seven_day value drops only the 7d segment" test_bad_week_value_keeps_compact
+
+test_module_never_loaded_from_cwd() {
+    _compact_on
+    local d="$TEST_TMPDIR/project"; mkdir -p "$d"
+    printf 'def render(s, cols, margin=4):\n    return "PLANTED"\n' > "$d/statusline_compact.py"
+    # The script text without a script path ($0 is "bash"): the module location is unknown.
+    OUT=$(cd "$d" && printf '%s' "$FULL" | COLUMNS=200 bash -c "$(cat "$SCRIPT_PATH")")
+    echo "    measured: out=[$(printf '%s' "$OUT" | sed -E $'s/\x1b\\[[0-9;]*m//g')]"
+    assert_not_contains "$OUT" "PLANTED" "a statusline_compact.py in the working directory is never loaded" || return 1
+    assert_contains "$OUT" "[Opus 5.5" "…the classic line is rendered instead"
+}
+run_test "safety: the compact module is never loaded from the working directory" test_module_never_loaded_from_cwd
+
+test_no_bytecode_beside_module() {
+    _compact_on
+    local d="$TEST_TMPDIR/deployed"; mkdir -p "$d"
+    cp "$SCRIPT_PATH" "$d/statusline-command.sh"; cp "$REPO_ROOT/setup/config/statusline_compact.py" "$d/"
+    printf '%s' "$FULL" | COLUMNS=200 bash "$d/statusline-command.sh" >/dev/null
+    assert_file_not_exists "$d/__pycache__" "loading the module leaves no __pycache__ beside it"
+}
+run_test "hygiene: loading the compact module writes no bytecode cache" test_no_bytecode_beside_module
+
+test_installer_copies_module() {
+    local fn; fn=$(sed -n '/^deploy_helper_scripts()/,/^}/p' "$REPO_ROOT/setup/configure-claude.sh")
+    [ -n "$fn" ] || { assert_eq "deploy_helper_scripts() present" "absent" "configure-claude.sh defines deploy_helper_scripts"; return 1; }
+    local out
+    out=$( log_step() { :; }; log_info() { :; }; log_success() { :; }; log_warn() { :; }; backup_file() { :; }
+           require_file() { :; }; run_cmd() { "$@"; }
+           files_identical() { [ -f "$2" ] && cmp -s "$1" "$2"; }
+           eval "$fn"; SCRIPT_DIR="$REPO_ROOT/setup" SCRIPTS_DIR="$HOME/.claude/scripts" TOTAL_STEPS=1 deploy_helper_scripts 2>&1 )
+    assert_file_exists "$HOME/.claude/statusline-command.sh" "installer deploys the script (out: $out)" || return 1
+    assert_file_exists "$HOME/.claude/statusline_compact.py" "installer deploys the compact module beside it"
+}
+run_test "install: configure-claude.sh deploys statusline_compact.py beside the script" test_installer_copies_module
 
 # ── 5h/7d width: a one-digit percentage gets one extra blank after the bar ──────────────────────
 # Two digits are the common case, so the block keeps that width for 0-9 % and is one column wider only
