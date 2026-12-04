@@ -50,6 +50,59 @@ rs_typed_on_users_words() {
 # give-up cleared it): the stamp goes with it
 rs_unstamp() { rm -f "$(rs_follow_dir)/stamp.$1" 2>/dev/null; return 0; }
 
+# ── the driver marker (CFG-1277) ──────────────────────────────────────────────
+# A driver (remote-session.sh end-exit / cls-restart / relaunch) types the follow-up command itself, so while it
+# drives a shutdown the session's own shutdown-follow mechanism must type none. The stamp keeps the PROMPT hook from
+# arming on the driver's `end` / `cls`; the Stop hook (CFG-1201) arms on the completion turn and had no way to know a
+# driver was waiting — 2026-12-04 09:52 the driver and the watcher it armed both typed /exit into one input line, the
+# session got `/exit/exit` as a message, the relaunch gave up. So before its first key the driver leaves
+# "<driver pid>\n<driver start ticks>\n<action>\n<epoch>" at $RS_FOLLOW_DIR/driver.<pid>, and both hooks and the
+# watcher stand down while that driver LIVES (rs_driver_live: the pid alive and, where /proc is readable, its start
+# time unchanged — a reused pid is not the driver). The driver removes it on every exit path (rs_driver_hold sets the
+# EXIT trap); a marker whose driver is gone is stale: ignored and removed by the next reader.
+RS_DRIVER_PID="" RS_DRIVER_ACTION=""   # rs_driver_live: the live driver's pid and action
+
+# rs_proc_start <pid> — its start time (clock ticks since boot: /proc/<pid>/stat field 22, the 20th word after the
+# comm's closing paren); nothing where /proc is not readable
+rs_proc_start() { local s; { read -r s < "/proc/$1/stat"; } 2>/dev/null || return 0; s="${s##*) }"; set -- $s; echo "${20:-}"; }
+
+# rs_driver_hold <target pid> <action> — leave the marker for <target pid>, naming THIS script ($$) as the driver, and
+# arrange its removal when the shell exits: `trap … EXIT` in the CALLER's shell — a subshell's, when called from one —
+# which is the point: every die, every return path. 0 held; 1 + RS_REASON when it cannot be written (the caller refuses
+# the action: without the marker two parties could type).
+rs_driver_hold() {
+    local d now tmp; d=$(rs_follow_dir); tmp="$d/driver.$1.tmp.$$"
+    RS_REASON=""; printf -v now '%(%s)T' -1
+    if ! mkdir -p "$d" 2>/dev/null || ! { printf '%s\n%s\n%s\n%s\n' "$$" "$(rs_proc_start $$)" "$2" "$now" > "$tmp" && mv -f "$tmp" "$d/driver.$1"; } 2>/dev/null; then
+        rm -f "$tmp" 2>/dev/null
+        RS_REASON="cannot write the driver marker $d/driver.$1 — the session's own shutdown-follow would type the follow-up too; nothing typed"
+        return 1
+    fi
+    # shellcheck disable=SC2064
+    trap "rs_driver_release $1" EXIT
+}
+
+# rs_driver_release <target pid> — remove the marker when it is ours ($$); another driver's stays. Never fails.
+rs_driver_release() {
+    local f p; f="$(rs_follow_dir)/driver.$1"
+    { read -r p; } 2>/dev/null < "$f" || return 0
+    [[ "$p" == "$$" ]] && rm -f "$f" 2>/dev/null
+    return 0
+}
+
+# rs_driver_live <target pid> — 0 while a LIVE driver holds <target pid>'s shutdown (RS_DRIVER_PID / RS_DRIVER_ACTION
+# name it); 1 with no marker, or one whose driver is gone — stale, removed here. A pid alive with another start time is
+# a reused pid, not the driver. Pure bash: the hooks call it on every Enter and every turn end.
+rs_driver_live() {
+    local f p st act; f="$(rs_follow_dir)/driver.$1"
+    RS_DRIVER_PID="" RS_DRIVER_ACTION=""
+    { read -r p; read -r st; read -r act; } 2>/dev/null < "$f" || return 1   # stderr first: a missing file says nothing
+    if [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null && { [[ -z "$st" ]] || [[ "$(rs_proc_start "$p")" == "$st" ]]; }; then
+        RS_DRIVER_PID="$p" RS_DRIVER_ACTION="$act"; return 0
+    fi
+    rm -f "$f" 2>/dev/null; return 1
+}
+
 # ── the shutdown turn ─────────────────────────────────────────────────────────
 # A turn COMPLETED the shutdown when it ended (system/turn_duration) and its last assistant text has a line
 # starting "Shutdown complete" (CFG-1001): tool output, a quoted phrase, or the phrase followed by more work

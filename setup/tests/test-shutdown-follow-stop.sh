@@ -297,6 +297,25 @@ test_stop_without_field_the_transcript_decides_as_before() {
 }
 run_test "stop hook: without last_assistant_message the transcript decides as before (row → armed, no row → silent)" test_stop_without_field_the_transcript_decides_as_before
 
+# CFG-1277 (2026-12-04 09:52): the caretaker's relaunch typed `end` — stamped, so the prompt hook armed nothing — and THIS
+# hook armed a watcher on the completion with no way to know a driver was waiting to type /exit itself; both typed it.
+# The driver now holds driver.<pid> while it drives; this hook arms nothing while that driver lives.
+test_stop_live_driver_arms_nothing() {
+    s_setup; local drv; drv=$(x_sleeper); x_driver_marker 4242 "$drv" relaunch
+    s_turn "end" $'Handover pushed.\n\nShutdown complete. Next: /exit' >/dev/null; s_stop_msg $'Handover pushed.\n\nShutdown complete. Next: /exit'
+    assert_eq 0 "$RC" "exit 0"; assert_eq "" "$OUT" "nothing on stdout"
+    assert_file_not_exists "$H_STATE" "nothing armed: the driver types the /exit"
+    assert_file_not_exists "$H_LAUNCH" "no watcher launched"
+    assert_file_contains "$SHUTDOWN_FOLLOW_LOG" "driver (pid $drv, relaunch)" "the log names the driver and its action"
+    kill "$drv"; wait "$drv" 2>/dev/null
+    s_stop_msg $'Handover pushed.\n\nShutdown complete. Next: /exit'
+    assert_file_exists "$H_STATE" "the driver gone (its marker stale) → armed as before"
+    assert_eq end "$(h_state 2)"; assert_success h_wait_launch
+    assert_file_not_exists "$SHUTDOWN_FOLLOW_DIR/driver.4242" "the stale marker was removed"
+    a_teardown; s_teardown
+}
+run_test "stop hook (CFG-1277): a completion while a live remote-session driver holds the shutdown → nothing armed, logged; the driver gone → armed" test_stop_live_driver_arms_nothing
+
 # ── rs_shutdown_stop_turn: the Stop hook's judge ──────────────────────────────
 # The LAST turn, ended or still open (Claude Code writes the turn_duration row only after its Stop hooks return),
 # and the byte where that turn began. With a third argument — the Stop payload's own text — that text is judged as

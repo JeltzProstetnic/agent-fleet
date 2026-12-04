@@ -117,6 +117,28 @@ test_hook_own_watchers_lines_change_nothing() {
 }
 run_test "hook: the pending watcher's own typed line (token in the stamp) changes nothing" test_hook_own_watchers_lines_change_nothing
 
+# CFG-1277: while a LIVE remote-session driver holds this pid's shutdown (the marker driver.<pid> it writes before its
+# `end` / `cls`), the hook arms nothing — the driver types the follow-up itself. The stamp is still consumed first (a
+# stale one would eat the user's next real cls for an hour), and a driver that is gone changes nothing.
+test_hook_live_driver_arms_nothing() {
+    h_setup; export SHUTDOWN_FOLLOW_LIB="$REPO_ROOT/setup/scripts/remote-session-follow-lib.sh"
+    local drv; drv=$(x_sleeper); x_driver_marker 4242 "$drv" end-exit
+    h_prompt "cls"
+    assert_eq 0 "$RC" "exit 0"; assert_eq "" "$OUT" "nothing on stdout"
+    assert_file_not_exists "$H_STATE" "nothing armed while the driver lives"
+    assert_file_not_exists "$H_LAUNCH" "no watcher launched"
+    assert_file_contains "$SHUTDOWN_FOLLOW_LOG" "driver" "the log names the driver"
+    h_stamp "end"; h_prompt "end"
+    assert_file_not_exists "$SHUTDOWN_FOLLOW_DIR/stamp.4242" "the stamp of a driver-typed line is consumed first, driver or not"
+    assert_file_not_exists "$H_STATE" "and still nothing armed"
+    kill "$drv"; wait "$drv" 2>/dev/null
+    h_prompt "cls"
+    assert_file_exists "$H_STATE" "the driver gone → the user's cls arms as before"
+    assert_file_not_exists "$SHUTDOWN_FOLLOW_DIR/driver.4242" "the stale marker was removed by the reader"
+    unset SHUTDOWN_FOLLOW_LIB; h_teardown
+}
+run_test "hook (CFG-1277): a live remote-session driver holding the shutdown → nothing armed; stamp consumed first; a dead driver → arms as before" test_hook_live_driver_arms_nothing
+
 test_hook_fast_path_and_missing_watcher() {
     h_setup; local s e
     s=$(date +%s%N); h_prompt "a prompt with nothing in it"; e=$(date +%s%N)
@@ -662,6 +684,97 @@ test_watcher_pid_gone_before_shutdown() {
 }
 run_test "watcher: the session gone before any shutdown → silent exit" test_watcher_pid_gone_before_shutdown
 
+# ── CFG-1277: a remote-session driver holds the shutdown — the watcher stands down ─────────────────────────────────
+# 2026-12-04 09:52: the caretaker's relaunch typed `end`; the Stop hook armed a watcher on the completion (the stamp
+# keeps only the PROMPT hook quiet); the driver and the watcher both typed /exit into one input line → `/exit/exit`
+# went out as a message, the pid lived on past the driver's 90 s, the relaunch gave up. The driver now writes
+# driver.<pid> (its pid, start ticks, action) before its first key; the watcher re-reads it every poll and before
+# every key, as it does its token, and stands down while that driver LIVES.
+test_watcher_live_driver_stands_down() {
+    f_setup; f_arm end; f_shutdown /exit
+    local drv; drv=$(x_sleeper); x_driver_marker "$F_PID" "$drv" end-exit
+    local rc; rc=$(f_run)
+    assert_eq 0 "$rc" "exit 0 (log: $(cat "$SHUTDOWN_FOLLOW_LOG"))"
+    assert_eq "" "$(f_keys)" "NOTHING typed: the driver types the /exit"
+    assert_success kill -0 "$F_PID"
+    assert_file_not_exists "$SHUTDOWN_FOLLOW_DIR/$F_PID" "the pending record is gone (a stale record would keep the Stop hook from arming later)"
+    assert_file_exists "$SHUTDOWN_FOLLOW_DIR/driver.$F_PID" "the driver's marker is the driver's to remove"
+    assert_file_contains "$SHUTDOWN_FOLLOW_LOG" "driver (pid $drv, end-exit)" "the log names the driver pid and action"
+    assert_eq "" "$(cat "$F_AFD")" "no Telegram: standing down is not a failure"
+    f_teardown
+}
+run_test "watcher (CFG-1277): a live remote-session driver holds the shutdown → stands down, nothing typed, record gone, log only" test_watcher_live_driver_stands_down
+
+test_watcher_dead_or_reused_driver_ignored() {
+    f_setup; f_arm end; f_shutdown /exit
+    x_driver_marker "$F_PID" "$(x_dead_pid)" relaunch
+    local rc; rc=$(f_run)
+    assert_eq 0 "$rc"; assert_eq "clear|text:/exit|enter" "$(f_keys)" "a marker whose driver is gone is stale: /exit typed as before"
+    assert_file_not_exists "$SHUTDOWN_FOLLOW_DIR/driver.$F_PID" "the stale marker is removed"
+    f_teardown; f_setup; f_arm end; f_shutdown /exit
+    local drv; drv=$(x_sleeper); x_driver_marker "$F_PID" "$drv" relaunch
+    printf '%s\n%s\n%s\n%s\n' "$drv" 1 relaunch "$(date +%s)" > "$SHUTDOWN_FOLLOW_DIR/driver.$F_PID"   # the pid lives, but started at another time
+    rc=$(f_run)
+    assert_eq 0 "$rc"; assert_eq "clear|text:/exit|enter" "$(f_keys)" "a live pid with another start time is a reused pid, not the driver: /exit typed"
+    f_teardown
+}
+run_test "watcher (CFG-1277): a marker of a driver that is gone, or of a reused pid, is stale — removed, /exit typed as before" test_watcher_dead_or_reused_driver_ignored
+
+test_watcher_driver_appearing_before_enter_gives_up() {
+    f_setup; f_arm end; f_shutdown /exit
+    local drv; drv=$(x_sleeper)
+    export F_ON_TEXT="x_driver_marker $F_PID $drv end-exit"
+    local rc; rc=$(f_run); unset F_ON_TEXT
+    assert_eq 0 "$rc" "stood down, exit 0"
+    assert_eq "clear|text:/exit|clear" "$(f_keys)" "a driver taking the shutdown between the text and the Enter → no Enter, the text cleared again"
+    assert_success kill -0 "$F_PID"
+    assert_file_contains "$SHUTDOWN_FOLLOW_LOG" "NOT entered" "logged as the F1 give-up"
+    f_teardown
+}
+run_test "watcher (CFG-1277): the driver marker appearing right before the Enter → no Enter, text cleared (checked before every key)" test_watcher_driver_appearing_before_enter_gives_up
+
+# ── X: the driver and the session's own watcher on ONE session (CFG-1277) ─────────────────────────────────────────
+# The 2026-12-04 incident on a fixture: the real driver (bash "$RS", its own pid) runs end-exit against a session
+# played by x_wsl_stub, which at the `end` Enter writes the completion turn AND fires the REAL Stop hook, exactly as
+# Claude Code does; the hook arms the REAL watcher (detached, typing through the same stub); the session dies
+# X_EXIT_DELAY s after a /exit (its SessionEnd). One party must type /exit — the session counts its Enters.
+test_x_end_exit_one_exit_only() {
+    x_setup; export X_STOP_HOOK="$REPO_ROOT/global/hooks/shutdown-follow-stop.sh" X_EXIT_DELAY=2
+    local out rc; out=$(bash "$RS" "$X_PID" end-exit --end-wait 15 --max-wait 15 --ordered "fixture: the user's order" 2>&1); rc=$?
+    sleep 1   # a watcher that typed late would have typed by now
+    assert_eq 0 "$rc" "end-exit completes: $out"
+    assert_eq 1 "$(x_enters end)" "end entered once"
+    assert_eq 1 "$(x_enters /exit)" "/exit entered ONCE — not by the driver and the watcher both (seq: $(paste -sd'|' "$X_SEQ"); log: $(grep -v tty-inject "$SHUTDOWN_FOLLOW_LOG" 2>/dev/null | paste -sd'|'))"
+    assert_failure kill -0 "$X_PID"
+    assert_file_not_exists "$SHUTDOWN_FOLLOW_DIR/driver.$X_PID" "the driver's marker is gone with the driver"
+    assert_file_not_exists "$SHUTDOWN_FOLLOW_DIR/$X_PID" "no watcher record left behind"
+    x_teardown
+}
+n_run_if "X (CFG-1277): the driver's end-exit + the Stop hook on its completion → /exit typed exactly once, the relaunch flow completes" \
+    test_x_end_exit_one_exit_only "$RS" "$REPO_ROOT/global/hooks/shutdown-follow-stop.sh"
+
+# A watcher armed EARLIER (the user's false `cls` arm ten minutes ago, still waiting) and the caretaker's cls-restart
+# arriving: the driver's `cls` would be stamped and the prompt hook would cancel that watcher — where the hook runs. The
+# marker covers the watcher the hook did not cancel: it stands down at its next poll.
+test_x_cls_restart_with_earlier_watcher() {
+    x_setup
+    printf '%s\n%s\n%s\n%s\n%s\n%s\n' tok-early cls "$X_TR" "$(t_size "$X_TR")" "sid-$X_PID" "$(date +%s)" > "$SHUTDOWN_FOLLOW_DIR/$X_PID"
+    setsid bash "$SHUTDOWN_FOLLOW_SCRIPT" --pid "$X_PID" --token tok-early --state-dir "$SHUTDOWN_FOLLOW_DIR" >>"$SHUTDOWN_FOLLOW_LOG" 2>&1 </dev/null &
+    assert_success x_wait_log "watching (cls)" 50 "the earlier watcher is up and polling"
+    local out rc; out=$(bash "$RS" "$X_PID" cls-restart --end-wait 15 --ordered "fixture: the user's order" 2>&1); rc=$?
+    sleep 1
+    assert_eq 0 "$rc" "cls-restart completes: $out"
+    assert_eq 1 "$(x_enters cls)" "cls entered once"
+    assert_eq 1 "$(x_enters /clear)" "/clear entered ONCE — the earlier watcher stood down (seq: $(paste -sd'|' "$X_SEQ"); log: $(grep -v tty-inject "$SHUTDOWN_FOLLOW_LOG" 2>/dev/null | paste -sd'|'))"
+    assert_eq 1 "$(x_enters startup)" "startup entered once"
+    assert_eq sid-cleared "$(rs_session_field "$X_PID" sessionId)" "the session was cleared"
+    assert_success kill -0 "$X_PID"
+    assert_file_contains "$SHUTDOWN_FOLLOW_LOG" "standing down" "the watcher logged why it typed nothing"
+    x_teardown
+}
+n_run_if "X (CFG-1277): a watcher armed earlier + the driver's cls-restart → /clear and startup typed exactly once each" \
+    test_x_cls_restart_with_earlier_watcher "$RS"
+
 # ── B: real ptys — the hook arms, the user types cls/end, the real watcher follows ─────────────
 # The hook launches the real watcher with this shell's environment: the fixture's RS_* for the root
 # injector, a sandboxed state dir and log, and short waits. The fake records the lines it receives.
@@ -669,6 +782,8 @@ if (( HAVE_ROOT )); then
 
 b_follow_env() {   # <cc dir> — export what the hook's watcher needs
     export SHUTDOWN_FOLLOW_DIR="$TEST_TMPDIR/sf-state" SHUTDOWN_FOLLOW_LOG="$TEST_TMPDIR/sf.log"
+    # THIS tree's watcher and judge lib, not CONFIG_REPO's (the hook's default) — a worktree run tested the main checkout's
+    export SHUTDOWN_FOLLOW_SCRIPT="$REPO_ROOT/setup/scripts/shutdown-follow.sh" SHUTDOWN_FOLLOW_LIB="$REPO_ROOT/setup/scripts/remote-session-follow-lib.sh"
     export SHUTDOWN_FOLLOW_WAIT=30 SHUTDOWN_FOLLOW_CLEAR_WAIT=20 SHUTDOWN_FOLLOW_EXIT_WAIT=20 SHUTDOWN_FOLLOW_PID="$B_CLA"
     export RS_PROC=/proc RS_WSL=1 RS_QDBUS=/bin/true RS_TMUX=/bin/false RS_POLL=0.3 RS_INJECT="$ROOT_INJECT" RS_SUBMIT_WAIT=2 RS_CC_DIR="$1"
     mkdir -p "$SHUTDOWN_FOLLOW_DIR" "$HOME/.local/bin"; printf '#!/usr/bin/env bash\nexit 0\n' > "$HOME/.local/bin/afd"; chmod +x "$HOME/.local/bin/afd"
@@ -676,7 +791,7 @@ b_follow_env() {   # <cc dir> — export what the hook's watcher needs
 b_follow_teardown() {
     rm -f "$SHUTDOWN_FOLLOW_DIR"/* 2>/dev/null   # cancels a watcher still polling
     unset SHUTDOWN_FOLLOW_DIR SHUTDOWN_FOLLOW_LOG SHUTDOWN_FOLLOW_WAIT SHUTDOWN_FOLLOW_CLEAR_WAIT SHUTDOWN_FOLLOW_EXIT_WAIT SHUTDOWN_FOLLOW_PID
-    unset RS_PROC RS_WSL RS_QDBUS RS_TMUX RS_POLL RS_INJECT RS_SUBMIT_WAIT RS_CC_DIR; b_teardown
+    unset SHUTDOWN_FOLLOW_SCRIPT SHUTDOWN_FOLLOW_LIB RS_PROC RS_WSL RS_QDBUS RS_TMUX RS_POLL RS_INJECT RS_SUBMIT_WAIT RS_CC_DIR; b_teardown
 }
 b_user_types() {   # <text> — the user's keystrokes: the line, then Enter alone (the injector's own gap)
     $ROOT_INJECT "$INJ" --expect-pid "$B_CLA" "$B_TTY" "$1" >/dev/null 2>&1

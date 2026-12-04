@@ -103,6 +103,10 @@ WORDS=""
 sf_cancel "a new prompt"
 [[ -n "$WORDS" ]] || exit 0
 
+# CFG-1277: a live remote-session driver holds this pid's shutdown (driver.<pid>, written before its `end` / `cls`; the
+# stamp above is consumed first) — it types the follow-up itself, so nothing is armed beside it, whoever typed this.
+if sf_driver_live; then sf_log "NOT armed ($WORDS): a live remote-session driver (pid $RS_DRIVER_PID, $RS_DRIVER_ACTION) holds this pid's shutdown and types the follow-up itself"; exit 0; fi
+
 # Arm (sf_arm, lib-shutdown-follow.sh): record the pending watcher from the transcript's size now — the turn this
 # prompt starts lies after it — then launch the watcher detached.
 OFFSET=0; [[ -n "$TRANSCRIPT" && -f "$TRANSCRIPT" ]] && OFFSET=$(stat -c %s "$TRANSCRIPT" 2>/dev/null || echo 0)

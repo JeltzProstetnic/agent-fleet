@@ -15,6 +15,11 @@
 #                             session id, epoch) to $STATE and launch the watcher detached (setsid, fds off the hook's
 #                             pipe — safe-run's capture would otherwise wait for it; the fleet's hook detach path,
 #                             config-auto-sync.sh Phase 0.55); 0 armed, 1 not (logged). Needs PID and STATE set.
+#   sf_driver_live          — 0 while a LIVE remote-session driver holds PID's shutdown (CFG-1277): the marker
+#                             $DIR/driver.<PID> a driver (end-exit / cls-restart / relaunch) writes before its first key,
+#                             judged by rs_driver_live (remote-session-follow-lib.sh, beside the watcher — or
+#                             SHUTDOWN_FOLLOW_LIB); RS_DRIVER_PID / RS_DRIVER_ACTION name it. Both hooks arm nothing
+#                             then: the driver types the follow-up itself. No lib, no marker, a driver gone → 1.
 
 DIR="${SHUTDOWN_FOLLOW_DIR:-$HOME/.local/state/shutdown-follow}"
 PROC="${SHUTDOWN_FOLLOW_PROC:-/proc}"
@@ -41,6 +46,11 @@ sf_claude_pid() {
         s="${s##*) }"; s="${s#* }"; p="${s%% *}"
     done
     return 1
+}
+
+sf_driver_live() {
+    declare -F rs_driver_live >/dev/null 2>&1 || source "${SHUTDOWN_FOLLOW_LIB:-${WATCHER%/*}/remote-session-follow-lib.sh}" 2>/dev/null || return 1
+    rs_driver_live "$PID"
 }
 
 sf_record_fresh() {

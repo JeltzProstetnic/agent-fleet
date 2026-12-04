@@ -325,6 +325,61 @@ rs_giveup_clear() {
     rs_submit_clear_note "$1" "$t"
 }
 
+# ── /exit's effect (CFG-1277) ─────────────────────────────────────────────────
+# A clean /exit leaves NO prompt row: Claude Code 2.1.280 records no row for the command (1 `<command-name>/exit` row
+# in 271 local transcripts, from an older build) — it writes its exit-time rows instead, `cost-state`, `last-prompt`
+# (the LAST real prompt), `cost-state`, `file-history-snapshot` (measured 2026-12-04: they landed at 09:53:09, the
+# second the /exit was entered), removes sessions/<pid>.json, and runs its SessionEnd hooks — ~55 s on that fleet —
+# before the pid goes (a relaunch's 90 s MAX_WAIT gave up 7 s before it did). A /exit that went out MERGED
+# (`/exit/exit`: a draft, or a second party's text, in the box) or garbled is a user prompt row the session answers;
+# one still unsent in the box leaves nothing at all.
+# rs_exit_acted <transcript> <offset> — what the transcript records after byte <offset>: "prompt" (a user prompt or a
+# queued one went out: the /exit did not go in cleanly), "acted" (no prompt, and Claude Code's exit-time rows: the
+# /exit was taken), "quiet" (nothing that tells — a cost-state alone lands at a turn's end too; the box may still hold
+# the text). No transcript: quiet.
+rs_exit_acted() {
+    [[ -f "$1" ]] || { echo quiet; return 0; }
+    tail -c +"$(( $2 + 1 ))" "$1" 2>/dev/null | python3 -c 'import json,sys
+acted = False
+for line in sys.stdin:
+    try: d = json.loads(line)
+    except Exception: continue
+    if not isinstance(d, dict): continue
+    t = d.get("type")
+    if t == "queue-operation" and d.get("operation") == "enqueue": print("prompt"); sys.exit(0)
+    if t == "user" and not d.get("isMeta"):
+        c = (d.get("message") or {}).get("content")
+        if isinstance(c, str) or (isinstance(c, list) and not any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c)):
+            print("prompt"); sys.exit(0)
+    if t in ("last-prompt", "file-history-snapshot"): acted = True
+print("acted" if acted else "quiet")'
+}
+
+# rs_wait_exited <pid> <max> <grace> [transcript] [offset] — after /exit was entered: wait <max> s for the pid to go
+# (rs_wait_gone: CC's background-work selector answered). Still alive, and the /exit was TAKEN — no dialog is up, no
+# prompt went out, and Claude Code wrote its exit-time rows (rs_exit_acted) or removed the session record — then
+# <grace> s more for its SessionEnd hooks, said on stderr. The driver's default grace is 120 s (RS_EXIT_GRACE): twice
+# the ~55 s SessionEnd took on 2026-12-04, so a deploy or push running slow still fits, while a SessionEnd that is
+# truly stuck is reported within 3.5 min of the /exit (90 + 120 s). 0 gone; 1 alive and not known to be taken (the
+# caller's leftover report, as before); 2 stuck on the background-work selector; 3 taken but alive <max>+<grace> s
+# later (RS_REASON: nothing of ours is in the box, nothing to clear).
+rs_wait_exited() {
+    local pid="$1" st why
+    rs_wait_gone "$pid" "$2" && return 0
+    (( RS_BG_DIALOG )) && return 2
+    rs_dialog_up "$pid" && return 1
+    st=$(rs_exit_acted "${4:-}" "${5:-0}")
+    case "$st" in
+        acted) why="its transcript holds Claude Code's exit-time rows and no prompt" ;;
+        quiet) [[ -f "$(rs_cc_dir_of "$pid")/sessions/$pid.json" ]] && return 1; why="its session record is gone and no prompt went out" ;;
+        *)     return 1 ;;
+    esac
+    echo "remote-session: /exit was taken by pid $pid ($why), still alive ${2}s later — its SessionEnd hooks run first (~55 s measured): waiting up to ${3}s more" >&2
+    rs_wait_gone "$pid" "$3" && return 0
+    RS_REASON="/exit was taken by pid $pid ($why), but it is still alive $(( $2 + $3 ))s after it — nothing of ours is in its input box, nothing cleared; its SessionEnd hooks may be stuck"
+    return 3
+}
+
 # rs_submit_giveup <pid> <text> <base> <boff> [target] — we stop, and our text must not stay in the input
 # box: rs_giveup_clear, then read the transcript once more — an Enter can land late. 0 when the prompt was
 # submitted or queued after all; else 1 with RS_REASON saying what happened and to read the transcript

@@ -620,6 +620,122 @@ test_relaunch_launcher_and_refusals() {
 }
 run_test "relaunch: WSL launcher form; no launcher / unknown account refused before the session is touched" test_relaunch_launcher_and_refusals
 
+# ── CFG-1277: the driver marker, and the /exit that was taken but whose pid outlives --max-wait ──────────────────────
+# 2026-12-04 09:52 (WSL): the caretaker's relaunch typed `end`; the session's own Stop hook armed the shutdown-follow
+# watcher on the completion; the driver AND the watcher typed /exit into one input line → `/exit/exit` went out as a
+# message; the driver waited its 90 s and gave up (exit 4, no new terminal), the pid died 7 s later on a clean /exit
+# typed 40 s before — Claude Code's SessionEnd hooks take ~55 s here. Two fixes: (1) the driver holds driver.<pid>
+# (remote-session-follow-lib.sh) from before its `end` / `cls` until it exits, and the hooks and the watcher stand down
+# while it lives (their suites test that side); (2) a /exit the session TOOK — no prompt went out, no dialog, and Claude
+# Code's exit-time rows in the transcript (or its record gone) — gets RS_EXIT_GRACE more seconds for SessionEnd.
+test_end_exit_holds_driver_marker() {
+    r_setup; local old; old=$(r_old); export SHUTDOWN_FOLLOW_DIR="$TEST_TMPDIR/sf-state"
+    local rc; r_run "$old" end-exit --end-wait 5 --max-wait 5 >/dev/null 2>&1; rc=$?
+    assert_eq 0 "$rc" "end-exit completes"
+    assert_file_exists "$R_TYPED.marker" "the marker was there when 'end' went in"
+    local dpid; dpid=$(sed -n 1p "$R_TYPED.marker")
+    assert_eq 1 "$(( dpid > 0 ))" "line 1 names a pid ($dpid)"; assert_success kill -0 "$dpid"
+    assert_eq "$(sed -n 's/^[^)]*) //p' "/proc/$dpid/stat" | awk '{print $20}')" "$(sed -n 2p "$R_TYPED.marker")" "line 2: that pid's start ticks (a reused pid is not the driver)"
+    assert_eq end-exit "$(sed -n 3p "$R_TYPED.marker")" "line 3: the action"
+    assert_file_not_exists "$SHUTDOWN_FOLLOW_DIR/driver.$old" "released when the driver exits (success)"
+    r_teardown "$old"; r_setup; old=$(r_old); export SHUTDOWN_FOLLOW_DIR="$TEST_TMPDIR/sf-state"
+    R_END_FAIL=1 r_run "$old" end-exit --end-wait 1 --max-wait 1 >/dev/null 2>&1; rc=$?
+    assert_eq 4 "$rc"; assert_file_exists "$R_TYPED.marker" "held before 'end' on the failing run too"
+    assert_file_not_exists "$SHUTDOWN_FOLLOW_DIR/driver.$old" "released on the exit-4 path (trap)"
+    r_teardown "$old"; r_setup; old=$(r_old); export SHUTDOWN_FOLLOW_DIR="$TEST_TMPDIR/sf-state"
+    r_status "$old" waiting   # a dialog: `end` refused before any key (exit 3)
+    r_run "$old" end-exit --end-wait 1 --max-wait 1 >/dev/null 2>&1; rc=$?
+    assert_eq 3 "$rc" "refused at a dialog"; assert_file_not_exists "$SHUTDOWN_FOLLOW_DIR/driver.$old" "no marker left behind a refusal"
+    unset SHUTDOWN_FOLLOW_DIR; r_teardown "$old"
+}
+run_test "CFG-1277: end-exit holds driver.<pid> (driver pid, start ticks, action) from before 'end' and releases it on every exit path" test_end_exit_holds_driver_marker
+
+test_cls_restart_and_relaunch_hold_driver_marker() {
+    r_setup; local old; old=$(r_old); export SHUTDOWN_FOLLOW_DIR="$TEST_TMPDIR/sf-state"
+    local rc; R_CLEAR_REC="$CC/sessions/$old.json" r_run "$old" cls-restart --end-wait 5 >/dev/null 2>&1; rc=$?
+    assert_eq 0 "$rc" "cls-restart completes"
+    assert_eq cls-restart "$(sed -n 3p "$R_TYPED.marker")" "held before 'cls', naming the action"
+    assert_file_not_exists "$SHUTDOWN_FOLLOW_DIR/driver.$old" "released after"
+    r_teardown "$old"; r_setup; old=$(r_old); export SHUTDOWN_FOLLOW_DIR="$TEST_TMPDIR/sf-state"
+    R_SPAWN=1 r_run "$old" relaunch --start-wait 10 --max-wait 10 >/dev/null 2>&1; rc=$?
+    assert_eq 0 "$rc" "relaunch completes"
+    assert_eq relaunch "$(sed -n 3p "$R_TYPED.marker")" "relaunch's end-exit holds it as 'relaunch'"
+    assert_file_not_exists "$SHUTDOWN_FOLLOW_DIR/driver.$old" "released (the end-exit subshell's trap)"
+    unset SHUTDOWN_FOLLOW_DIR; r_teardown "$old"
+}
+run_test "CFG-1277: cls-restart and relaunch hold the marker under their own action name and release it" test_cls_restart_and_relaunch_hold_driver_marker
+
+test_exit_acted_judge() {
+    a_setup; local tr="$TEST_TMPDIR/t.jsonl" off
+    t_user "$tr" "end"; t_text "$tr" "Shutdown complete. Next: /exit"; t_end "$tr"; off=$(t_size "$tr")
+    assert_eq quiet "$(rs_exit_acted "$tr" "$off")" "nothing after the offset: quiet (the box may still hold the text)"
+    printf '{"type":"cost-state","sessionId":"s"}\n' >> "$tr"
+    assert_eq quiet "$(rs_exit_acted "$tr" "$off")" "a cost-state alone (a turn's end lands one too) is not the exit"
+    t_exit_rows "$tr"
+    assert_eq acted "$(rs_exit_acted "$tr" "$off")" "Claude Code's exit-time rows, no prompt: the /exit was taken"
+    t_user "$tr" "/exit/exit"
+    assert_eq prompt "$(rs_exit_acted "$tr" "$off")" "a user prompt after the offset (the merged text) — not clean, whatever else landed"
+    : > "$tr"; off=0; t_queued "$tr" "/exit"
+    assert_eq prompt "$(rs_exit_acted "$tr" "$off")" "a queued prompt is a prompt"
+    : > "$tr"; t_blocks "$tr" "/exi t"; assert_eq prompt "$(rs_exit_acted "$tr" 0)" "a garbled line went out as text blocks: prompt"
+    : > "$tr"; t_meta "$tr" "x"; t_result "$tr" "y"; t_exit_rows "$tr"
+    assert_eq acted "$(rs_exit_acted "$tr" 0)" "a meta row or a tool result is not a prompt"
+    assert_eq quiet "$(rs_exit_acted "$TEST_TMPDIR/none.jsonl" 0)" "no transcript: quiet"
+    a_teardown
+}
+run_test "CFG-1277: rs_exit_acted — prompt (merged/garbled/queued went out) | acted (exit-time rows, no prompt) | quiet" test_exit_acted_judge
+
+test_exit_grace_when_taken() {
+    # taken: exit rows after /exit, the pid alive past --max-wait, dead within RS_EXIT_GRACE → the relaunch goes on
+    r_setup; local old; old=$(r_old); local out rc t0 took; t0=$SECONDS
+    out=$(R_SPAWN=1 R_EXIT_ROWS=1 R_EXIT_DELAY=3 RS_EXIT_GRACE=20 r_run "$old" relaunch --start-wait 10 --max-wait 1 2>&1); rc=$?
+    took=$(( SECONDS - t0 )); echo "  measured: relaunch took ${took}s with --max-wait 1, the pid dying 3 s after /exit"
+    assert_eq 0 "$rc" "the /exit was taken: waited past --max-wait, the pid died, the relaunch completed: $out"
+    assert_contains "$out" "SessionEnd" "the note says why it keeps waiting"
+    assert_eq "$old end|$old /exit|$(cat "$R_NEW") startup" "$(paste -sd'|' "$R_TYPED")" "/exit typed ONCE, then startup into the new pid"
+    assert_eq 2 "$(grep -c clear "$R_CLEARED")" "two clears — before end and before /exit — and no give-up clear: nothing of ours is in the box"
+    r_teardown "$old"
+    # taken, by the record alone: no exit rows (another Claude Code), the session record gone while the pid lives
+    r_setup; old=$(r_old)
+    ( for _ in $(seq 1 100); do grep -q "/exit" "$R_TYPED" 2>/dev/null && break; sleep 0.05; done; rm -f "$CC/sessions/$old.json" ) &
+    out=$(R_EXIT_DELAY=3 RS_EXIT_GRACE=20 r_run "$old" end-exit --max-wait 1 2>&1); rc=$?; wait
+    assert_eq 0 "$rc" "record gone + no prompt → taken → waited → done: $out"
+    assert_eq 2 "$(grep -c clear "$R_CLEARED")" "no give-up clear"
+    r_teardown "$old"
+}
+run_test "CFG-1277: a /exit the session took (exit rows, or its record gone) but a pid alive at --max-wait → waits RS_EXIT_GRACE more, then goes on" test_exit_grace_when_taken
+
+test_exit_no_grace_when_not_taken() {
+    # merged: `/exit/exit` went out as a message — fails at --max-wait as before (exit 4, MERGED), nothing launched
+    r_setup; local old; old=$(r_old); local out rc t0 took; t0=$SECONDS
+    out=$(R_SPAWN=1 R_EXIT_MERGED=1 R_EXIT_DELAY=30 RS_EXIT_GRACE=20 r_run "$old" relaunch --start-wait 10 --max-wait 1 2>&1); rc=$?
+    took=$(( SECONDS - t0 )); echo "  measured: gave up after ${took}s (--max-wait 1, grace 20 NOT used)"
+    assert_eq 4 "$rc" "exit 4: $out"; assert_contains "$out" "MERGED" "the transcript's merged line is reported"
+    (( took < 10 )) || { echo "    waited ${took}s — the grace must not apply to a merged /exit"; return 1; }
+    assert_file_not_exists "$R_LOG" "no new terminal"
+    r_teardown "$old"
+    # nothing in the transcript, the record still there: as today — the line may sit unsent → cleared, exit 4, no grace
+    r_setup; old=$(r_old); t0=$SECONDS
+    out=$(R_EXIT_DELAY=30 RS_EXIT_GRACE=20 r_run "$old" end-exit --max-wait 1 2>&1); rc=$?; took=$(( SECONDS - t0 ))
+    assert_eq 4 "$rc"; assert_contains "$out" "NOT in its transcript" "reported as possibly unsent"
+    assert_eq 3 "$(grep -c clear "$R_CLEARED")" "and cleared at the give-up (a third clear after end's and /exit's), as before"
+    (( took < 10 )) || { echo "    waited ${took}s — no grace without evidence the /exit was taken"; return 1; }
+    r_teardown "$old"
+    # a dialog after /exit: fails as before
+    r_setup; old=$(r_old)
+    out=$(R_EXIT_ROWS=1 R_EXIT_DELAY=30 R_DIALOG_AFTER=/exit RS_EXIT_GRACE=20 RS_DIALOG_WAIT=1 r_run "$old" end-exit --max-wait 1 2>&1); rc=$?
+    assert_eq 4 "$rc" "a dialog up after /exit: exit 4, no grace: $out"
+    r_teardown "$old"
+    # taken, but the pid outlives --max-wait AND the grace: exit 4 naming the whole wait, nothing cleared
+    r_setup; old=$(r_old)
+    out=$(R_EXIT_ROWS=1 R_EXIT_DELAY=30 RS_EXIT_GRACE=1 r_run "$old" end-exit --max-wait 1 2>&1); rc=$?
+    assert_eq 4 "$rc"; assert_contains "$out" "2s after it" "the report names max-wait + grace"
+    assert_contains "$out" "nothing cleared" "a taken /exit leaves nothing of ours in the box"
+    assert_eq 2 "$(grep -c clear "$R_CLEARED")" "no give-up clear"
+    r_teardown "$old"
+}
+run_test "CFG-1277: no grace for a /exit that went out merged, left no trace, or met a dialog; a taken one past the grace → exit 4 naming the wait" test_exit_no_grace_when_not_taken
+
 # ── a new session stuck at a Claude Code dialog (CFG-1022) ────────────────────
 # 2026-11-14 (WSL): `start delta --account max` waited 180 s and exited 4 "no new Claude Code session in ~/delta"
 # although claude pid 511128 ran there: it sat at the folder-trust dialog, and Claude Code writes no
@@ -998,6 +1114,36 @@ test_real_end_exit_flow() {
 }
 run_test "real pty: end-exit types end, waits for shutdown, then /exit" test_real_end_exit_flow
 
+# CFG-1277 on real ptys: the driver's end-exit against a fake whose exit takes FAKE_EXIT_DELAY s (its SessionEnd), the
+# REAL Stop hook run on the completion (as Claude Code fires it at turn end) with this tree's watcher and judge, the
+# fake's input reaching it through the root injector. One /exit must reach the fake; the driver's --max-wait (2 s) is
+# shorter than the fake's exit, so the driver also has to recognise the taken /exit and wait on.
+test_real_end_exit_one_exit_slow_session() {
+    local cc="$TEST_TMPDIR/cc"; mkdir -p "$cc/sessions"
+    export FAKE_EXIT_DELAY=5; b_spawn one "$cc"; unset FAKE_EXIT_DELAY; local one=$B_CLA recv1=$B_RECV
+    export SHUTDOWN_FOLLOW_DIR="$TEST_TMPDIR/sf-state" SHUTDOWN_FOLLOW_LOG="$TEST_TMPDIR/sf.log" SHUTDOWN_FOLLOW_PID="$one"
+    export SHUTDOWN_FOLLOW_SCRIPT="$REPO_ROOT/setup/scripts/shutdown-follow.sh" SHUTDOWN_FOLLOW_LIB="$REPO_ROOT/setup/scripts/remote-session-follow-lib.sh"
+    export SHUTDOWN_FOLLOW_WAIT=30 SHUTDOWN_FOLLOW_EXIT_WAIT=20 "${B_RS_ENV[@]}" RS_CC_DIR="$cc" RS_EXIT_GRACE=20
+    mkdir -p "$SHUTDOWN_FOLLOW_DIR" "$HOME/.local/bin"; printf '#!/usr/bin/env bash\nexit 0\n' > "$HOME/.local/bin/afd"; chmod +x "$HOME/.local/bin/afd"
+    bash "$RS" "$one" end-exit --end-wait 20 --max-wait 2 --ordered "test: the user's order" >"$TEST_TMPDIR/drv.out" 2>&1 & local drv=$!
+    local tr="$cc/projects/-fake/sid-init.jsonl" i
+    for i in $(seq 1 200); do grep -q turn_duration "$tr" 2>/dev/null && break; sleep 0.1; done
+    assert_file_contains "$recv1" "end" "the driver typed end and the fake completed its shutdown (transcript: $(wc -c < "$tr") bytes)"
+    python3 -c 'import json,sys
+print(json.dumps({"hook_event_name": "Stop", "session_id": "sid-init", "transcript_path": sys.argv[1], "cwd": "/x", "stop_hook_active": False,
+                  "last_assistant_message": "Shutdown complete. Next: /exit"}))' "$tr" | bash "$REPO_ROOT/global/hooks/shutdown-follow-stop.sh" 2>>"$TEST_TMPDIR/hook.err"
+    local rc; wait "$drv"; rc=$?
+    sleep 1
+    assert_eq 0 "$rc" "end-exit completed although the fake outlived --max-wait 2 (its exit took 5 s): $(cat "$TEST_TMPDIR/drv.out")"
+    assert_eq 1 "$(grep -cx '/exit' "$recv1")" "the fake received /exit exactly once (recv: $(paste -sd'|' "$recv1"); log: $(grep -v tty-inject "$SHUTDOWN_FOLLOW_LOG" 2>/dev/null | paste -sd'|'))"
+    assert_failure kill -0 "$one"
+    rm -f "$SHUTDOWN_FOLLOW_DIR"/* 2>/dev/null
+    unset SHUTDOWN_FOLLOW_DIR SHUTDOWN_FOLLOW_LOG SHUTDOWN_FOLLOW_PID SHUTDOWN_FOLLOW_SCRIPT SHUTDOWN_FOLLOW_LIB SHUTDOWN_FOLLOW_WAIT SHUTDOWN_FOLLOW_EXIT_WAIT
+    unset RS_PROC RS_WSL RS_QDBUS RS_TMUX RS_POLL RS_INJECT RS_START_PID RS_SUBMIT_WAIT RS_CC_DIR RS_EXIT_GRACE
+    b_teardown
+}
+run_test "real pty (CFG-1277): end-exit + the Stop hook on the completion → one /exit; a slow exit past --max-wait still completes" test_real_end_exit_one_exit_slow_session
+
 test_real_cls_restart_flow() {
     local cc="$TEST_TMPDIR/cc"; mkdir -p "$cc/sessions"
     b_spawn one "$cc"; local one=$B_CLA recv1=$B_RECV
@@ -1044,6 +1190,7 @@ else
     skip_test "real pty: refuse shared tty"              "$ROOT_WHY"
     skip_test "real pty: injector --expect-pid race"     "$ROOT_WHY"
     skip_test "real pty: end-exit flow"                  "$ROOT_WHY"
+    skip_test "real pty: end-exit + Stop hook, one /exit (CFG-1277)" "$ROOT_WHY"
     skip_test "real pty: cls-restart flow"               "$ROOT_WHY"
     skip_test "real pty: shutdown timeout"               "$ROOT_WHY"
     skip_test "real pty: remote-exit.sh alias"           "$ROOT_WHY"

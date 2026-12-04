@@ -24,7 +24,8 @@
 #   Whether the turn's prompt was typed or harness-delivered does not matter: the watcher's judge never asked (F5),
 #   and the self-restart's prompt row IS a task notification.
 #   A record already present and fresh (sf_record_fresh) — the prompt hook armed on the user's `cls` — means
-#   nothing to do; a stale one (older than any watcher lives: a crashed watcher) is replaced.
+#   nothing to do; a stale one (older than any watcher lives: a crashed watcher) is replaced. A live remote-session
+#   driver holding this pid's shutdown (driver.<pid>, CFG-1277) means nothing to do either: it types the follow-up.
 # FAST, exit 0 always, nothing on stdout (stdout is model context). The common path — no "Shutdown complete" in
 # the raw payload nor in the transcript's last SHUTDOWN_FOLLOW_TAIL bytes (64 KiB) — is one substring test and one
 # tail + grep, 2 ms measured, and logs nothing. Only then the pid walk, the payload's field (python: the text is an
@@ -77,6 +78,13 @@ esac
 # The race, when it happened, on record: the transcript alone (the judge without the payload text) says otherwise.
 if [[ -n "$TEXT" && "$(rs_shutdown_stop_turn "$TRANSCRIPT" "${SHUTDOWN_FOLLOW_WINDOW:-}")" != "$OUT" ]]; then
     sf_log "completion turn ($WORDS): the transcript alone would not arm — its final text row is not down yet (the 2026-12-03 race); judged from the payload's last_assistant_message"
+fi
+
+# CFG-1277: a live remote-session driver (end-exit / cls-restart / relaunch) holds this pid's shutdown — it typed the
+# `end` / `cls` (stamped, so the prompt hook armed nothing) and types the follow-up itself; arming here doubled the
+# /exit on 2026-12-04 09:52 (`/exit/exit` went out as a message). Nothing is armed while that driver lives.
+if sf_driver_live; then
+    sf_log "completion turn ($WORDS): a live remote-session driver (pid $RS_DRIVER_PID, $RS_DRIVER_ACTION) holds this shutdown and types the follow-up itself — nothing armed"; exit 0
 fi
 
 if [[ -e "$STATE" ]]; then

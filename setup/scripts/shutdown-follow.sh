@@ -30,6 +30,10 @@
 # cannot read — a plain terminal, macOS): that is probed once at the start, before anything is waited for.
 # `startup` after /clear needs an active care shift; without the care machinery (lib-care.sh) the care
 # line's first word is read directly, and a fleet without the file never submits it.
+# A shutdown a remote-session DRIVER drives (end-exit, cls-restart, relaunch — it types the follow-up itself) is
+# marked by driver.<pid> in the state dir (CFG-1277, rs_driver_live in remote-session-follow-lib.sh): while that
+# driver lives this watcher stands down — checked every poll and, like the token, right before every key — exit 0,
+# log only, its record removed (2026-12-04: a driver and a watcher both typed /exit into one line, `/exit/exit`).
 #
 # Q-TYPE-SELF: a session typing into ITSELF is exempt from CFG-1028's typing gate — rs_safety_check is
 # called here with caller == pid and allow_self=1, and the gate (rs_typing_allowed, remote-session-gate-lib.sh)
@@ -84,13 +88,14 @@ sf_done() { sf_pending && rm -f "$DIR/$PID" 2>/dev/null; return 0; }
 sf_status() { rs_session_field "$PID" status "$CC"; }
 sf_sid() { rs_session_field "$PID" sessionId "$CC"; }
 
-# sf_may_type — read right before every key: still ours (the token), still the session that armed us (its
-# record's session id — the user's own /clear fires no prompt hook), and its record neither busy (a prompt is
-# running — the user's, drained after the completion) nor waiting (a dialog). 0 go; 2 stand down silently
-# (cancelled, already cleared, busy); 1 a dialog (a failure to report). REASON says which.
+# sf_may_type — read right before every key: still ours (the token), no live driver holding this shutdown (CFG-1277),
+# still the session that armed us (its record's session id — the user's own /clear fires no prompt hook), and its
+# record neither busy (a prompt is running — the user's, drained after the completion) nor waiting (a dialog). 0 go;
+# 2 stand down silently (cancelled, a driver, already cleared, busy); 1 a dialog (a failure to report). REASON says which.
 sf_may_type() {
     local st sid
     sf_pending || { REASON="cancelled"; return 2; }
+    rs_driver_live "$PID" && { REASON="a live remote-session driver (pid $RS_DRIVER_PID, $RS_DRIVER_ACTION) holds this shutdown and types the follow-up itself"; return 2; }
     sid=$(sf_sid)
     if [[ -n "$sid" && -n "$SID_ARMED" && "$sid" != "$SID_ARMED" ]]; then
         REASON="session already cleared by someone else (record now $sid, armed on $SID_ARMED)"; return 2
@@ -150,13 +155,15 @@ sf_autocls_active() {
 
 # sf_wait_shutdown — poll until a turn after OFFSET completed the shutdown (rs_shutdown_turn: HINT = its Next:
 # hint) and the record is neither busy nor waiting. 0 ready; 1 no shutdown within WAIT; 2 cancelled; 3 the
-# session is gone; 4 the shutdown was seen but the record stayed busy/waiting until WAIT (RS_LAST_STATUS).
+# session is gone; 4 the shutdown was seen but the record stayed busy/waiting until WAIT (RS_LAST_STATUS); 5 a live
+# remote-session driver holds this shutdown (CFG-1277: it types the follow-up itself).
 sf_wait_shutdown() {
     local end=$(( SECONDS + WAIT )) st h
     RS_LAST_STATUS=""
     while :; do
         sf_pending || return 2
         rs_alive "$PID" || return 3
+        rs_driver_live "$PID" && return 5
         if (( SEEN )) || h=$(rs_shutdown_turn "$TRANSCRIPT" "$OFFSET"); then
             (( SEEN )) || { SEEN=1; HINT="$h"; sf_log "shutdown reported in $TRANSCRIPT after byte $OFFSET (Next: ${HINT:-none})"; }
             st=$(sf_status); RS_LAST_STATUS="$st"
@@ -239,6 +246,7 @@ main() {
         2) sf_log "cancelled"; exit 0 ;;
         3) sf_log "pid $PID is gone — nothing to do"; sf_done; exit 0 ;;
         4) sf_report "shutdown seen, but pid $PID stayed '${RS_LAST_STATUS:-?}' for ${WAIT}s — nothing typed"; sf_done; exit 4 ;;
+        5) sf_log "standing down: a live remote-session driver (pid $RS_DRIVER_PID, $RS_DRIVER_ACTION) holds pid $PID's shutdown and types the follow-up itself (CFG-1277) — nothing typed"; sf_done; exit 0 ;;
     esac
     local line; line=$(sf_decide); [[ -n "$line" ]] || { sf_done; exit 0; }
     # Q-TYPE-SELF: caller == pid, allow_self=1 — a session typing into itself (see the header). A path existed

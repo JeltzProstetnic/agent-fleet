@@ -4,7 +4,8 @@
 # Another session (e.g. the config repo's) can exit, shut down, or re-start THIS session without
 # touching the wrong one. Targeting is by device: the pid's own /dev/pts, re-verified at the
 # instant of injection. A session ends ONLY by `/exit` typed into it — never a signal. The
-# caller runs its own shutdown narration; this script only types and waits, and reports.
+# caller runs its own shutdown narration; this script only types and waits, and reports. While it drives a shutdown
+# (end-exit, cls-restart, relaunch) it holds driver.<pid> (CFG-1277, rs_driver_hold): the session's own shutdown-follow hooks and watcher stand down.
 #
 # A PROMPT (send's text, `startup`, start's --then line) is SUBMITTED, not just typed (CFG-1006):
 # the text, a 1 s gap, Enter as a separate keystroke, and done only when the session's transcript
@@ -94,7 +95,8 @@
 # Options:
 #   --dry-run      resolve + guard, print the plan, inject nothing
 #   --self         allow the target to be the calling session (default: refuse)
-#   --max-wait S   seconds to wait for a /exit to take     (default 90)
+#   --max-wait S   seconds to wait for a /exit to take (default 90); a /exit the session TOOK (its exit-time rows, or its
+#                  record gone; no prompt, no dialog) gets RS_EXIT_GRACE s more for its SessionEnd hooks (default 120, CFG-1277)
 #   --end-wait S   seconds to wait for a shutdown/clear    (default 1200)
 #   --account A    relaunch/start: the new session runs on claude-swap account A (af --account)
 #   --start-wait S relaunch/start: seconds for the new session to appear, then again to reach its prompt (180)
@@ -131,7 +133,7 @@ source "$SCRIPT_DIR/afleet-lib.sh"   # parse_registry: the registry rows af reso
 # shellcheck source=remote-session-launch.sh
 source "$SCRIPT_DIR/remote-session-launch.sh"   # launch_cmd / launch_opener / launch_reachable, --headless (CFG-1151)
 
-TARGET="" ACTION="" TEXT="" DRY=0 SELF=0 MAX_WAIT=90 END_WAIT=1200
+TARGET="" ACTION="" TEXT="" DRY=0 SELF=0 MAX_WAIT=90 END_WAIT=1200 EXIT_GRACE="${RS_EXIT_GRACE:-120}"
 ACCOUNT="" START_WAIT=180 STEP="" CALLER=0 AFCMD="" LAUNCH=() NEW=""
 THEN="" THEN_SET=0 ALLOW_SECOND=0 HEADLESS=0 ORDERED="" CARETAKER="" START_LINE="" ANS_LABEL="" ANS_OPTS=()
 
@@ -231,8 +233,6 @@ resolve_project() {
     PROJ_NAME="${m%%|*}"; PROJ_DIR="${m#*|}"; PROJ_DIR="${PROJ_DIR%/}"
 }
 
-# launch_cmd / launch_opener / launch_reachable: remote-session-launch.sh (sourced above; moved at the 600-line limit)
-
 # check_account — an unknown account is refused BEFORE the session ends (a typo would leave none)
 check_account() {
     [[ -z "$ACCOUNT" ]] && return 0
@@ -308,9 +308,11 @@ do_exit() {  # [exit-code when /exit cannot be typed: 3 alone, 4 after end-exit'
     local TR OFF; TR=$(rs_transcript_of "$PID") && OFF=$(stat -c %s "$TR") || { TR=""; OFF=0; }
     type_or_die "/exit" "${1:-3}"
     note "typed /exit into pid $PID"
-    if rs_wait_gone "$PID" "$MAX_WAIT"; then report_gone "$PID" exit; return 0; fi
+    rs_wait_exited "$PID" "$MAX_WAIT" "$EXIT_GRACE" "$TR" "$OFF"; local rc=$?   # CFG-1277: + EXIT_GRACE when the /exit was taken
+    (( rc == 0 )) && { report_gone "$PID" exit; return 0; }
     # the selector came up because /exit went out: nothing of ours is in the box, and no key goes into it
-    (( RS_BG_DIALOG )) && die "pid $PID stuck on CC's background-work selector. $(blind_note)" 4
+    (( rc == 2 )) && die "pid $PID stuck on CC's background-work selector. $(blind_note)" 4
+    (( rc == 3 )) && die "$RS_REASON. $(blind_note)" 4
     die "$(leftover_report /exit "pid $PID is still alive ${MAX_WAIT}s after it")" 4
 }
 
@@ -323,7 +325,7 @@ transcript_or_die() {
 }
 
 do_end_exit() {
-    local TR OFF; transcript_or_die
+    local TR OFF; transcript_or_die; rs_driver_hold "$PID" "$ACTION" || die "$RS_REASON" 3   # CFG-1277: hooks + watcher stand down
     type_or_die end 3
     note "typed end into pid $PID; waiting up to ${END_WAIT}s for its turn to end on 'Shutdown complete' (transcript)"
     rs_wait_shutdown "$PID" "$TR" "$OFF" "$END_WAIT" \
@@ -334,7 +336,7 @@ do_end_exit() {
 }
 
 do_cls_restart() {
-    local sid TR OFF; sid=$(rs_session_field "$PID" sessionId); transcript_or_die
+    local sid TR OFF; sid=$(rs_session_field "$PID" sessionId); transcript_or_die; rs_driver_hold "$PID" "$ACTION" || die "$RS_REASON" 3
     type_or_die cls 3
     note "typed cls into pid $PID; waiting up to ${END_WAIT}s for its turn to end on 'Shutdown complete' (transcript)"
     rs_wait_shutdown "$PID" "$TR" "$OFF" "$END_WAIT" \

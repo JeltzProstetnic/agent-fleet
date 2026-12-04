@@ -135,6 +135,28 @@ t_blocks() { printf '{"type":"user","message":{"role":"user","content":[{"type":
 t_meta()   { printf '{"type":"user","isMeta":true,"message":{"role":"user","content":%s}}\n' "$(t_json "$2")" >> "$1"; }
 t_queued() { printf '{"type":"queue-operation","operation":"enqueue","content":%s}\n' "$(t_json "$2")" >> "$1"; }
 t_qop()    { printf '{"type":"queue-operation","operation":"%s","content":%s}\n' "$2" "$(t_json "$3")" >> "$1"; }
+# t_exit_rows <transcript> [sid] — what Claude Code 2.1.280 appends the second a /exit is taken (measured 2026-12-04
+# 09:53:09, cfg-agent-fleet transcript 4381582d): no row for the command itself, but `cost-state`, `last-prompt` (the
+# LAST real prompt, not /exit), `cost-state`, `file-history-snapshot` — then its SessionEnd hooks run before the pid goes
+t_exit_rows() {
+    local s="${2:-sid-x}"
+    printf '{"type":"cost-state","sessionId":"%s","totalCostUSD":1.5}\n{"type":"last-prompt","lastPrompt":"end","leafUuid":"u1","sessionId":"%s"}\n{"type":"cost-state","sessionId":"%s","totalCostUSD":1.5}\n{"type":"file-history-snapshot","messageId":"m1","snapshot":{"messageId":"m1","trackedFileBackups":{}}}\n' "$s" "$s" "$s" >> "$1"
+}
+
+# ── the driver marker (CFG-1277) ──────────────────────────────────────────────
+# x_driver_marker <target pid> <driver pid> [action] — the marker remote-session.sh leaves at $SHUTDOWN_FOLLOW_DIR/driver.<pid>
+# while it drives a shutdown (rs_driver_hold, remote-session-follow-lib.sh: driver pid, its start ticks, action, epoch),
+# written by hand so no EXIT trap lands in the suite's shell. <driver pid>: a live sleeper for a driver that lives, a
+# reaped one for a driver that is gone.
+x_driver_marker() {
+    local d="${SHUTDOWN_FOLLOW_DIR:-$HOME/.local/state/shutdown-follow}" st=""
+    { read -r st < "/proc/$2/stat"; } 2>/dev/null && { st="${st##*) }"; set -- "$1" "$2" "${3:-end-exit}" $st; st="${23:-}"; }
+    mkdir -p "$d"; printf '%s\n%s\n%s\n%s\n' "$2" "$st" "${3:-end-exit}" "$(date +%s)" > "$d/driver.$1"
+}
+# x_sleeper — a live process to play a driver; killed by APIDS teardown (a_teardown)
+x_sleeper() { sleep 300 >/dev/null 2>&1 & APIDS+=("$!"); echo "$!"; }
+# x_dead_pid — the pid of a process that has exited (reaped: not reused until the pid space wraps)
+x_dead_pid() { local p; sleep 0 & p=$!; wait "$p" 2>/dev/null; echo "$p"; }
 
 # ── Layer H: the shutdown-follow hook sandbox (test-shutdown-follow.sh, test-shutdown-follow-stop.sh) ──────────
 # h_setup: a sandboxed HOME, the claude pid fixed (SHUTDOWN_FOLLOW_PID 4242), the watcher a stub that records
@@ -244,6 +266,10 @@ r_old() {  # [dir] → pid of a session there (default /home/user/demo), with a 
 # R_END_FAIL=1 → no "Shutdown complete"; R_SUBMIT_RC=<n> → rs_submit_line fails with <n>;
 # R_DIALOG_AFTER=<line> → entering that line brings up a dialog (the session's record turns "waiting");
 # R_CLEAR_REC=<record file> → entering /clear starts a fresh session there (new sessionId, status idle).
+# CFG-1277: R_EXIT_DELAY=<s> → the pid dies that many seconds after /exit is entered (its SessionEnd hooks), not at
+# once; R_EXIT_ROWS=1 → entering /exit appends Claude Code's exit-time rows to the pid's transcript (t_exit_rows);
+# R_EXIT_MERGED=1 → it appends a user prompt `/exit/exit` instead (the merged text went out as a message); entering
+# `end` / `cls` copies the driver marker of the pid (driver.<pid>, when held) to $R_TYPED.marker.
 # The typing gate (CFG-1028): a run here is the user's order — `--ordered` is appended, so the mechanics under test
 # are reached outside a care shift; R_GATE=1 leaves it off (test-remote-session-gate.sh tests the gate itself).
 # R_START_PID=<pid> → the shell that "launched" the script (rs_caller_pid walks up from it; default 1: no claude).
@@ -254,8 +280,15 @@ r_run() {
       local gate=(); [[ -n "${R_GATE:-}" ]] || gate=(--ordered "fixture: the user's order (R_GATE=1 tests the gate)")
       rs_clear_input() { echo "$1 clear" >> "$R_CLEARED"; return 0; }
       rs_type_text() { echo "$1 $2" >> "$R_TYPED"; printf '%s' "$2" > "$R_TYPED.box"; return 0; }
-      rs_press_enter() { local l; l=$(cat "$R_TYPED.box" 2>/dev/null); : > "$R_TYPED.box"
-          [[ "$l" == /exit ]] && kill "$1" 2>/dev/null
+      rs_press_enter() { local l tr; l=$(cat "$R_TYPED.box" 2>/dev/null); : > "$R_TYPED.box"
+          [[ "$l" == end || "$l" == cls ]] && cp "$(rs_follow_dir)/driver.$1" "$R_TYPED.marker" 2>/dev/null
+          if [[ "$l" == /exit ]]; then
+              tr=$(rs_transcript_of "$1" 2>/dev/null) || tr=""
+              [[ -n "$tr" && -n "${R_EXIT_ROWS:-}" ]] && t_exit_rows "$tr"
+              [[ -n "$tr" && -n "${R_EXIT_MERGED:-}" ]] && t_user "$tr" "/exit/exit"
+              # fds closed: a caller's $(...) would otherwise wait for this sleeper
+              if [[ -n "${R_EXIT_DELAY:-}" ]]; then ( sleep "$R_EXIT_DELAY"; kill "$1" 2>/dev/null ) >/dev/null 2>&1 </dev/null & else kill "$1" 2>/dev/null; fi
+          fi
           [[ "$l" == /clear && -n "${R_CLEAR_REC:-}" ]] && python3 -c 'import json,sys
 d = json.load(open(sys.argv[1])); d.update(sessionId="sid-cleared", status="idle"); json.dump(d, open(sys.argv[1], "w"))' "$R_CLEAR_REC"
           [[ -n "$l" && "$l" == "${R_DIALOG_AFTER:-}" ]] && r_status "$1" waiting; return 0; }
@@ -276,8 +309,94 @@ r_teardown() {
     local p; for p in "$@"; do kill "$p" 2>/dev/null; done
     unset RS_POLL R_BIN R_LOG R_NEW R_TYPED R_PROFILE RS_REGISTRY RS_ACCOUNT_CHECK RS_LAUNCH R_SPAWN R_STATUS R_END_FAIL
     unset R_SUBMITTED R_SUBMIT_RC R_CLEARED R_DIALOG_AFTER RS_KEY_GAP R_NOREC R_SCREEN R_GATE R_START_PID
+    unset R_EXIT_DELAY R_EXIT_ROWS R_EXIT_MERGED RS_EXIT_GRACE
     a_teardown
 }
+
+# ── X: one session typed into by a DRIVER and the session's own WATCHER (CFG-1277) ─────────────────────────────
+# x_wsl_stub <path> — RS_INJECT for RS_WSL=1 playing the SESSION both parties type into through the injector: the
+# probe is answered from the fixture /proc (as s_wsl_stub); every injection is logged to $X_SEQ ("clear" / "text:<t>"
+# / "enter:<box>"); an Enter acts on the input box as the session would —
+#   end / cls  → a user row, then the completion turn ("Shutdown complete. Next: /exit" | "/clear") in $X_TR, and the
+#                Stop hook $X_STOP_HOOK (when set) on Claude Code's Stop payload for it — as CC fires it at turn end;
+#                its env is this stub's, so the watcher it arms types through this very stub
+#   /exit      → Claude Code's exit-time rows (t_exit_rows), then the pid dies X_EXIT_DELAY s later (its SessionEnd)
+#   /clear     → the record gets a fresh session id (sid-cleared, idle)
+#   other text → a user row in the CURRENT session id's transcript ($X_TR_DIR/<sid>.jsonl)
+x_wsl_stub() {
+    cat > "$1" << 'EOF'
+#!/usr/bin/env bash
+if [[ "${1##*/}" == tty-probe.py ]]; then
+  d="$RS_PROC/$3"
+  case "$2" in
+    inspect) [[ -d "$d" ]] && kill -0 "$3" 2>/dev/null && printf 'alive=1\ntty=%s\nexe=%s\ncwd=%s\ncomm=%s\n' \
+               "$(readlink "$d/fd/0")" "$(basename "$(readlink "$d/exe")")" "$(readlink "$d/cwd")" "$(cat "$d/comm")" ;;
+    sharers) for d in "$RS_PROC"/[0-9]*; do [[ "$(readlink "$d/fd/0")" == "$3" ]] && echo "${d##*/} $(cat "$d/comm")"; done ;;
+  esac
+  exit 0
+fi
+shift; pid=""; pos=(); clear=0
+while (( $# )); do case "$1" in --expect-pid) pid="$2"; shift ;; --clear) clear=1; shift ;; --no-cr) ;; *) pos+=("$1") ;; esac; shift; done
+json() { python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$1"; }
+sid() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("sessionId",""))' "$X_REC"; }
+if (( clear )); then : > "$X_BOX"; echo clear >> "$X_SEQ"
+elif (( ${#pos[@]} > 1 )); then printf '%s' "${pos[1]}" >> "$X_BOX"; echo "text:${pos[1]}" >> "$X_SEQ"
+else
+  box=$(cat "$X_BOX" 2>/dev/null); : > "$X_BOX"; echo "enter:$box" >> "$X_SEQ"
+  case "$box" in
+    end|cls)
+      printf '{"type":"user","message":{"role":"user","content":%s}}\n' "$(json "$box")" >> "$X_TR"
+      [[ "$box" == end ]] && next=/exit || next=/clear
+      printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":%s}]}}\n{"type":"system","subtype":"turn_duration","durationMs":1000}\n' \
+          "$(json "Handover pushed.
+
+Shutdown complete. Next: $next")" >> "$X_TR"
+      if [[ -n "${X_STOP_HOOK:-}" ]]; then
+        python3 -c 'import json,sys
+print(json.dumps({"hook_event_name": "Stop", "session_id": sys.argv[1], "transcript_path": sys.argv[2], "cwd": "/home/user/x",
+                  "stop_hook_active": False, "last_assistant_message": "Handover pushed.\n\nShutdown complete. Next: " + sys.argv[3]}))' \
+            "$(sid)" "$X_TR" "$next" | bash "$X_STOP_HOOK" >/dev/null 2>>"$X_SEQ.hook.err"
+      fi ;;
+    /exit)
+      printf '{"type":"cost-state","sessionId":"s"}\n{"type":"last-prompt","lastPrompt":"end","leafUuid":"u","sessionId":"s"}\n{"type":"cost-state","sessionId":"s"}\n{"type":"file-history-snapshot","messageId":"m","snapshot":{}}\n' >> "$X_TR"
+      setsid bash -c "sleep ${X_EXIT_DELAY:-2}; kill $pid" >/dev/null 2>&1 </dev/null & ;;
+    /clear)
+      python3 -c 'import json,sys
+d = json.load(open(sys.argv[1])); d.update(sessionId="sid-cleared", status="idle"); json.dump(d, open(sys.argv[1], "w"))' "$X_REC" ;;
+    "") ;;
+    *) printf '{"type":"user","message":{"role":"user","content":%s}}\n' "$(json "$box")" >> "$X_TR_DIR/$(sid).jsonl" ;;
+  esac
+fi
+exit 0
+EOF
+    chmod +x "$1"
+}
+# x_setup — a fixture session X_PID (record idle, transcript X_TR) on RS_WSL=1 with x_wsl_stub as the injector, the
+# shutdown-follow state sandboxed, the REAL watcher and the repo's judge lib for the hooks, no care, no afd. The
+# driver runs as its own process (bash "$RS", RS_START_PID=1: no claude above it), so its $$ is a real driver pid.
+x_setup() {
+    a_setup; export RS_POLL=0.1 RS_KEY_GAP=0 RS_SUBMIT_WAIT=1 RS_DIALOG_WAIT=1 RS_SUBMIT_FIRST_WAIT=3 RS_WSL=1 RS_START_PID=1
+    X_PID=$(a_spawn claude /dev/pts/40 /home/user/x claude)
+    mkdir -p "$CC/projects/-x"; export X_TR_DIR="$CC/projects/-x" X_TR="$CC/projects/-x/sid-$X_PID.jsonl"; : > "$X_TR"
+    export X_REC="$CC/sessions/$X_PID.json" X_BOX="$TEST_TMPDIR/x.box" X_SEQ="$TEST_TMPDIR/x.seq" X_EXIT_DELAY="${X_EXIT_DELAY:-2}"
+    : > "$X_SEQ"; : > "$X_BOX"
+    export RS_INJECT="$TEST_TMPDIR/x-inject"; x_wsl_stub "$RS_INJECT"
+    export SHUTDOWN_FOLLOW_DIR="$TEST_TMPDIR/sf-state" SHUTDOWN_FOLLOW_LOG="$TEST_TMPDIR/sf.log" SHUTDOWN_FOLLOW_PID="$X_PID"
+    export SHUTDOWN_FOLLOW_SCRIPT="$REPO_ROOT/setup/scripts/shutdown-follow.sh" SHUTDOWN_FOLLOW_LIB="$REPO_ROOT/setup/scripts/remote-session-follow-lib.sh"
+    export SHUTDOWN_FOLLOW_WAIT=20 SHUTDOWN_FOLLOW_CLEAR_WAIT=10 SHUTDOWN_FOLLOW_EXIT_WAIT=10 RS_GATE_LOG="$TEST_TMPDIR/gate.log"
+    mkdir -p "$SHUTDOWN_FOLLOW_DIR"
+}
+x_teardown() {
+    rm -f "$SHUTDOWN_FOLLOW_DIR"/* 2>/dev/null   # cancels a watcher still polling
+    unset RS_POLL RS_KEY_GAP RS_SUBMIT_WAIT RS_DIALOG_WAIT RS_SUBMIT_FIRST_WAIT RS_START_PID X_TR_DIR X_TR X_REC X_BOX X_SEQ X_EXIT_DELAY X_STOP_HOOK
+    unset SHUTDOWN_FOLLOW_DIR SHUTDOWN_FOLLOW_LOG SHUTDOWN_FOLLOW_PID SHUTDOWN_FOLLOW_SCRIPT SHUTDOWN_FOLLOW_LIB
+    unset SHUTDOWN_FOLLOW_WAIT SHUTDOWN_FOLLOW_CLEAR_WAIT SHUTDOWN_FOLLOW_EXIT_WAIT RS_GATE_LOG
+    a_teardown
+}
+# x_enters <text> — how many Enters the session received with exactly <text> in its box
+x_enters() { grep -cx -- "enter:$1" "$X_SEQ" 2>/dev/null || true; }
+# x_wait_log <text> [tries] — wait for a line holding <text> in the shutdown-follow log (0.1 s per try)
+x_wait_log() { local i; for i in $(seq 1 "${2:-50}"); do grep -qF -- "$1" "$SHUTDOWN_FOLLOW_LOG" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
 
 # ── Claude Code dialogs as af's script(1) log records them (CC 2.1.280, measured 2026-11-14) ──────────────
 # The space between two words is a cursor move (ESC[<n>G), not a space, and lines end \r\r\n — so a plain grep
@@ -386,15 +505,18 @@ done_turn() { local t; t=$(tr_path) || return 0
   printf '{"type":"assistant","message":{"content":[{"type":"text","text":"Shutdown complete. Next: %s"}]}}\n{"type":"system","subtype":"turn_duration"}\n' "$1" >> "$t"; }
 user_msg() { local t; t=$(tr_path) || return 0
   python3 -c 'import json,sys;print(json.dumps({"type":"user","message":{"role":"user","content":sys.argv[1]}}))' "$1" >> "$t"; }
+# a taken /exit as CC 2.1.280 records it (CFG-1277): no row for the command, its exit-time rows instead
+exit_rows() { local t; t=$(tr_path) || return 0
+  printf '{"type":"cost-state","sessionId":"s"}\n{"type":"last-prompt","lastPrompt":"end","leafUuid":"u","sessionId":"s"}\n{"type":"cost-state","sessionId":"s"}\n{"type":"file-history-snapshot","messageId":"m","snapshot":{}}\n' >> "$t"; }
 [[ -n "${FAKE_LAZY_TR:-}" ]] || { t0=$(tr_path) && : > "$t0"; }
 while IFS= read -r -u 3 line; do   # one line per prompt keys.py submitted (on fd 3: fd 0 stays the pty)
-  user_msg "$line"
+  [[ "$line" == /exit ]] || user_msg "$line"
   case "$line" in
     end)     [[ -f "$out.ignore" ]] || { echo "Shutdown complete. Next: /exit"; done_turn /exit; } ;;
     cls)     [[ -f "$out.ignore" ]] || { echo "Shutdown complete. Next: /clear"; done_turn /clear; } ;;
     /clear)  echo "__SESSIONSTART__ fresh"; [[ -n "$json" ]] && newsid ;;
     startup) echo "__STARTUP__ running" ;;
-    /exit)   echo "__EXIT__"; exit 0 ;;
+    /exit)   echo "__EXIT__"; exit_rows; sleep "${FAKE_EXIT_DELAY:-0}"; exit 0 ;;   # FAKE_EXIT_DELAY: its SessionEnd hooks
   esac
 done 3< <(python3 "${0%/*}/keys.py" "$out")
 FAKE
