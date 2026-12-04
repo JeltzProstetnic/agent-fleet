@@ -381,6 +381,31 @@ test_watcher_clear_with_loop_submits_startup() {
 }
 run_test "watcher (CFG-1257): while THIS session's loop is active, startup follows /clear — not for an ended or another pid's loop" test_watcher_clear_with_loop_submits_startup
 
+# CFG-1242 S2: a session that ran `cls` because AFOS's automatic cls told it (lib-autocls.sh's flag ~/.afd-autocls.d/<pid>,
+# state due | woken | running for the session that armed us) gets `startup` after /clear too — AFOS never types, the
+# session restarts itself — and the flag goes once startup is in; a countdown still running, or another session's flag,
+# gives no startup.
+f_autocls() { mkdir -p "$HOME/.afd-autocls.d"; printf 'state=%s\nsid=%s\npct=83\nreason=countdown\n' "$1" "${2:-sid-$F_PID}" > "$HOME/.afd-autocls.d/${3:-$F_PID}"; }
+test_watcher_clear_with_autocls_submits_startup() {
+    f_setup; f_arm cls; f_shutdown /clear; f_autocls running
+    local rc; rc=$(f_run)
+    assert_eq 0 "$rc"
+    assert_eq "clear|text:/clear|enter|clear|text:startup|enter" "$(f_keys)" "/clear, then startup into the fresh session for AFOS's automatic cls (no care, no loop)"
+    assert_file_contains "$SHUTDOWN_FOLLOW_LOG" "AFOS's automatic cls" "logged as the automatic cls's startup"
+    assert_file_not_exists "$HOME/.afd-autocls.d/$F_PID" "the flag goes with the startup"
+    f_teardown; f_setup; f_arm cls; f_shutdown /clear; f_autocls countdown
+    rc=$(f_run)
+    assert_eq 0 "$rc"; assert_eq "clear|text:/clear|enter" "$(f_keys)" "a countdown still running: a cls of the user's own, no startup"
+    f_teardown; f_setup; f_arm cls; f_shutdown /clear; f_autocls running sid-other
+    rc=$(f_run)
+    assert_eq 0 "$rc"; assert_eq "clear|text:/clear|enter" "$(f_keys)" "a flag of another session id: no startup"
+    f_teardown; f_setup; f_arm cls; f_shutdown /clear; f_autocls running "sid-$F_PID" 99999
+    rc=$(f_run)
+    assert_eq 0 "$rc"; assert_eq "clear|text:/clear|enter" "$(f_keys)" "another pid's flag: no startup for this session"
+    f_teardown
+}
+run_test "watcher (CFG-1242): after AFOS's automatic cls, startup follows /clear and the flag goes — not for a countdown, another sid or pid" test_watcher_clear_with_autocls_submits_startup
+
 test_watcher_startup_confirmed_by_late_transcript() {
     f_setup; f_arm cls; f_shutdown /clear; f_care_active; export F_LATE=1
     local rc; rc=$(f_run); unset F_LATE

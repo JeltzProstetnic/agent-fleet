@@ -4,6 +4,7 @@
 # Reads ~/.claude/.context-budget.json (written by statusline.sh every turn)
 # Reads ~/.claude/.gpi-completed.json (written by gpi done / statusline log detection)
 # Outputs plain text lines for injection (UserPromptSubmit uses stdout, not JSON)
+# CFG-1242 S2: reads AFOS's automatic-cls flag for this session (lib-autocls.sh) — AUTO_CLS_DUE / AUTO_CLS_POSTPONED
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib-portable.sh" 2>/dev/null || true
 # _python3 (lib-portable, CFG-1087): on native Windows a bare python3 can be the Store stub. Fallback without the lib.
@@ -65,6 +66,13 @@ if [[ -n "$PCT" ]] && source "$(dirname "${BASH_SOURCE[0]}")/lib-loop.sh" 2>/dev
     _uc=0; _under_care && _uc=1
     loop_ctx_check "$_session_id" "$PCT" "$_uc"; _LOOPING="${LOOP_LOOPING:-0}"
     [[ -n "${LOOP_CTX_LINE:-}" ]] && OUTPUT="${OUTPUT:+$OUTPUT | }$LOOP_CTX_LINE"
+fi
+# CFG-1242 S2: AFOS's automatic cls reaches the session through its own hooks (lib-autocls.sh, flag ~/.afd-autocls.d/<claude
+# pid>): a due flag → AUTO_CLS_DUE once (the model runs the full cls itself), a postponed one → AUTO_CLS_POSTPONED and the
+# turn stamped, a woken one → running. AFOS types nothing (the typing gate takes no advance consent). No flag: pure bash.
+if source "$(dirname "${BASH_SOURCE[0]}")/lib-autocls.sh" 2>/dev/null && declare -F autocls_prompt_check >/dev/null; then
+    autocls_prompt_check "$_session_id"
+    [[ -n "${AUTOCLS_LINE:-}" ]] && OUTPUT="${OUTPUT:+$OUTPUT | }$AUTOCLS_LINE"
 fi
 if [[ -n "$PCT" ]]; then
     if [[ "$PCT" -ge 50 ]]; then

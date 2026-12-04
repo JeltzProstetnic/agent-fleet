@@ -10,7 +10,8 @@
 #
 # It also records the session's crons for context-budget.sh's detectors (CFG-911), first.
 # A wake also carries any AFK/DND switch made since the session's last turn (CFG-1036,
-# lib-afd-mode.sh); a switch alone never wakes a session.
+# lib-afd-mode.sh); a switch alone never wakes a session. A due automatic cls from AFOS
+# (CFG-1242 S2, lib-autocls.sh) wakes an idle session with AUTO_CLS_DUE too.
 # One waiter per session: a newer one (next turn) supersedes the older via a pid file.
 # Exits 0 (no wake) when Claude Code is gone, when superseded, or after AFD_IDLE_MAX
 # seconds; settings.json gives the hook a timeout 60 s longer than that.
@@ -43,6 +44,12 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-msg.sh" 2>/dev/null || exit 0
 source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-mode.sh" 2>/dev/null || true
 # CFG-1257: a DND that ended while this session idled wakes it when its project holds parked decisions (lib-dnd.sh).
 source "$(dirname "${BASH_SOURCE[0]}")/lib-dnd.sh" 2>/dev/null || true
+# CFG-1242 S2: AFOS's automatic cls — its flag (~/.afd-autocls.d/<claude pid>, lib-autocls.sh) says the cls is due, and this
+# waiter wakes the IDLE session with AUTO_CLS_DUE so it runs its own full cls; AFOS types nothing (the typing gate, CFG-1028,
+# takes no advance consent). A postponed flag turns due at the end of the turn that followed the click — judged by this
+# waiter's own start against the turn's stamp, so an older waiter alive through the turn never wakes mid-turn.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-autocls.sh" 2>/dev/null || true
+WAITER_START=$(date +%s)
 mode_note() {
     declare -F afd_mode_check >/dev/null || return 0
     afd_mode_check "$SID"
@@ -145,6 +152,13 @@ while (( $(date +%s) < DEADLINE )); do
         session_ending && stop_quietly
         release_pidfile; mode_note
         echo "$DND_END_LINE" >&2
+        exit 2
+    fi
+    # CFG-1242 S2: AFOS says this session's cls is due (and its record is idle) → wake it to run the full cls itself.
+    if declare -F autocls_wake_check >/dev/null && autocls_wake_check "$SID" "$WAITER_START" "$PARENT"; then
+        session_ending && stop_quietly
+        release_pidfile; mode_note
+        echo "$AUTOCLS_LINE" >&2
         exit 2
     fi
     # A waiting AskUserQuestion relay owns this project's queue (2026-10-20, #406/#408).
