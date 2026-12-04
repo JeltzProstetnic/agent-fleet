@@ -11,9 +11,11 @@
 # What this script does:
 #   1. Clones marketplace repos into plugins/marketplaces/ (Claude Code plugin format)
 #   2. Clones raw skill repos into ~/.local/share/skill-collections/ (for browsing)
-#   3. Adds enabledPlugins entries to settings.json
+#   3. Enables NO plugin globally — neither in the live settings.json nor in the repo's settings template
+#      (token budget rule; per-project enablement via setup-project-roster.sh). CFG-1294 removed a step that
+#      wrote all entries into setup/config/settings.json, which the next `sync.sh deploy` then enabled globally.
 #
-# Idempotent: safe to re-run. Skips already-cloned repos, merges plugin entries.
+# Idempotent: safe to re-run. Skips already-cloned repos.
 #
 
 set -euo pipefail
@@ -209,48 +211,6 @@ log_info "Global enabledPlugins in settings.json stays empty by design."
 
 log_success "Plugin registration complete (marketplace cached, per-project enablement deferred)"
 
-# ============================================================================
-# STEP 4: UPDATE SETTINGS TEMPLATE (if in agent-fleet repo)
-# ============================================================================
-
-# If we're running from within the agent-fleet repo, also update the template
-TEMPLATE_SETTINGS="${SCRIPT_DIR}/../config/settings.json"
-_PY_TEMPLATE_SETTINGS=$(_to_native_path "${TEMPLATE_SETTINGS}" 2>/dev/null || echo "${TEMPLATE_SETTINGS}")
-type _python3 &>/dev/null || _python3() { python3 "$@"; }   # lib.sh → lib-portable resolves past the Store stub on Git Bash (CFG-1087)
-if [[ -f "${TEMPLATE_SETTINGS}" ]]; then
-    print_header "Step 4: Update settings.json template"
-
-    if [[ "${DRY_RUN}" == "false" ]]; then
-        _python3 -c "
-import json
-
-template_path = '${_PY_TEMPLATE_SETTINGS}'
-with open(template_path, 'r') as f:
-    template = json.load(f)
-
-plugins = template.setdefault('enabledPlugins', {})
-entries = [line.split('|') for line in '''$(printf '%s\n' "${PLUGIN_ENTRIES[@]}")'''.strip().splitlines()]
-
-added = 0
-for key, enabled in entries:
-    if key not in plugins:
-        plugins[key] = enabled == 'true'
-        added += 1
-
-with open(template_path, 'w') as f:
-    json.dump(template, f, indent=2)
-    f.write('\n')
-
-print(f'  Added {added} new entries to template, {len(entries) - added} already present')
-"
-    else
-        echo "  [DRY RUN] Would update template at ${TEMPLATE_SETTINGS}"
-    fi
-
-    log_success "Template updated"
-else
-    log_info "Not in agent-fleet repo — skipping template update"
-fi
 
 # ============================================================================
 # SUMMARY
@@ -280,11 +240,8 @@ for entry in "${SKILL_COLLECTION_REPOS[@]}"; do
 done
 
 echo ""
-echo "Plugin entries registered in settings.json."
-echo ""
-echo "To enable/disable specific plugins, edit:"
-echo "  ${SETTINGS_FILE}"
-echo "  (under 'enabledPlugins')"
+echo "No plugin is enabled globally (token budget rule)."
+echo "Enable plugins per project: setup-project-roster.sh, or the project's .claude/settings.local.json"
 echo ""
 
 if [[ "${DRY_RUN}" == "true" ]]; then

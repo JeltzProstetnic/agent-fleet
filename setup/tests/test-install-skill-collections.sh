@@ -235,4 +235,23 @@ test_step3_no_global_plugins() {
 }
 run_test "step 3 confirms plugins are not enabled globally" test_step3_no_global_plugins
 
+# The real script, run for real, must leave the repo's settings template without plugins (CFG-1294). Measured on the Z8's
+# first `sync.sh setup` 2026-12-05: its step 4 wrote all nine plugin entries into setup/config/settings.json, and the next
+# `sync.sh deploy` (template enabledPlugins wins) enabled them globally — against step 3 and the plugin token-budget rule.
+# Runs a COPY of the script in a throwaway repo layout, with a stub git, so neither the network nor the real template is touched.
+test_real_run_keeps_template_plugins_empty() {
+    local root="$TEST_TMPDIR/real-run" out
+    mkdir -p "$root/repo/setup/scripts" "$root/repo/setup/config" "$root/home/.cc-mirror/mclaude/config" "$root/bin"
+    cp "$SCRIPT" "$root/repo/setup/scripts/"
+    echo '{"hooks": {}, "enabledPlugins": {}}' > "$root/repo/setup/config/settings.json"
+    echo '{"hooks": {}, "enabledPlugins": {}}' > "$root/home/.cc-mirror/mclaude/config/settings.json"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$root/bin/git"; chmod +x "$root/bin/git"
+    out=$(HOME="$root/home" PATH="$root/bin:$PATH" bash "$root/repo/setup/scripts/install-skill-collections.sh" --no-color 2>&1)
+    assert_eq "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("enabledPlugins"))' "$root/repo/setup/config/settings.json")" "{}" \
+        "the repo template's enabledPlugins stays empty after a real run ($(echo "$out" | tail -1))"
+    assert_eq "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("enabledPlugins"))' "$root/home/.cc-mirror/mclaude/config/settings.json")" "{}" \
+        "the live settings' enabledPlugins stays empty after a real run"
+}
+run_test "a real run never writes plugin entries into the settings template (CFG-1294)" test_real_run_keeps_template_plugins_empty
+
 suite_summary
