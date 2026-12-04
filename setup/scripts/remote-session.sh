@@ -78,6 +78,10 @@
 #                  pass the pid from the start/relaunch report (review nit 8).
 #   answer [N | "N M …"] [text "<line>"] [question "<text>"]  (CFG-1023, gated) answer ONE one-question
 #                  AskUserQuestion — option, boxes, Other text; a pinned question that differs is refused (dialog lib)
+#   answer-all q "<question>" [N | "N M …"] [text "<line>"] [q "<question>" …]  (CFG-1283, gated) answer a WHOLE
+#                  AskUserQuestion round: one group per question in the console's order, each pinned to its question's
+#                  text (the transcript's), walked tab by tab, then `Submit answers` on the review page; a question that
+#                  differs or does not move on stops it, Enter never repeated (round lib: exit 3 before any key, 4 after)
 #   answer-dialog <folder-trust|mcp-server|external-imports> <N | "N M …">  (CFG-1023, gated like every key) answer
 #                  that dialog with the option number the user picked — a checklist with the boxes to keep ticked —
 #                  one arrow/Space key at a time, each verified on screen, then Enter once; done when the dialog is
@@ -127,7 +131,9 @@ source "$SCRIPT_DIR/../../global/hooks/lib-portable.sh" 2>/dev/null && _is_nativ
 # shellcheck source=remote-session-lib.sh
 source "$SCRIPT_DIR/remote-session-lib.sh"
 # shellcheck source=remote-session-dialog-lib.sh
-source "$SCRIPT_DIR/remote-session-dialog-lib.sh"   # dialog / answer-dialog (CFG-1023)
+source "$SCRIPT_DIR/remote-session-dialog-lib.sh"   # dialog / answer / answer-dialog (CFG-1023)
+# shellcheck source=remote-session-round-lib.sh
+source "$SCRIPT_DIR/remote-session-round-lib.sh"    # answer-all: a whole AskUserQuestion round (CFG-1283)
 # shellcheck source=afleet-lib.sh
 source "$SCRIPT_DIR/afleet-lib.sh"   # parse_registry: the registry rows af resolves project names from
 # shellcheck source=remote-session-launch.sh
@@ -164,7 +170,7 @@ parse_args() {
     (( ${#pos[@]} >= 2 )) || die "usage: remote-session.sh <project|pid> <action> [options] | start <project> [options]"
     if [[ "${pos[0]}" == start ]]; then ACTION=start; TARGET="${pos[1]}"
     else TARGET="${pos[0]}"; ACTION="${pos[1]}"; fi
-    case "$ACTION" in send|exit|end-exit|cls-restart|relaunch|start|dialog|answer-dialog|answer) ;; *) die "unknown action '$ACTION'";; esac
+    case "$ACTION" in send|exit|end-exit|cls-restart|relaunch|start|dialog|answer-dialog|answer|answer-all) ;; *) die "unknown action '$ACTION'";; esac
     take_text "${pos[@]:2}"
     [[ -n "$ACCOUNT" && "$ACTION" != relaunch && "$ACTION" != start ]] && die "--account applies to relaunch and start only"
     (( THEN_SET )) && [[ "$ACTION" != start ]] && die "--then applies to start only"
@@ -180,6 +186,7 @@ parse_args() {
 # cut to its first word would still end in a success report (start "<order>" did exactly that).
 take_text() {
     [[ "$ACTION" == answer ]] && { rs_answer_args "$@" || die "$RS_REASON"; return 0; }
+    [[ "$ACTION" == answer-all ]] && { rs_round_args "$@" || die "$RS_REASON"; return 0; }   # CFG-1283
     if [[ "$ACTION" == answer-dialog ]]; then   # <label> "<N | N M …>" (CFG-1023)
         (( $# == 2 )) || die "usage: remote-session.sh <pid|project> answer-dialog <$(tr ' ' '|' <<<"$RS_ANSWER_LABELS")> <N | \"N M …\">"
         [[ " $RS_ANSWER_LABELS " == *" $1 "* ]] || die "answer-dialog answers $RS_ANSWER_LABELS — not '$1'"
@@ -371,16 +378,7 @@ submit_or_die() {
     esac
 }
 
-# dialog_label <name> — how a report names a Claude Code dialog (rs_screen_dialog's names)
-dialog_label() {
-    case "$1" in
-        folder-trust)     echo "the folder-trust dialog (\"Is this a project you created or one you trust?\")" ;;
-        external-imports) echo "the external-imports dialog (\"Allow external CLAUDE.md file imports?\")" ;;
-        mcp-server)       echo "the MCP-server approval dialog (\"New MCP server found in this project\")" ;;
-        ask)              echo "an AskUserQuestion or another 'Enter to select' picker (not an approval dialog)" ;;
-        *)                echo "a Claude Code selector (an option list waiting for a key)" ;;
-    esac
-}
+# dialog_label <name>: remote-session-dialog-lib.sh (moved there at the 600-line limit, CFG-1283)
 
 # stuck_report <pid> <dialog> <line> — CFG-1022: a claude sits at a Claude Code dialog. Nothing is ever typed into it:
 # a selector acts on single keys, and Enter on the folder-trust dialog picks its default, "No, exit". A human answers
@@ -541,6 +539,8 @@ print_plan() {  # <tty> <project> <dir>
                      rs_dialog_report "$PID" || echo "  (no dialog with options on its screen now — a real run refuses, exit 3)" ;;
         answer)      plan="answer the question${ANS_QUESTION:+ '$ANS_QUESTION'} with ${ANS_OPTS[*]:-no option}${ANS_TEXT:+ and text '$ANS_TEXT'}: verified keys, Enter once per page"
                      rs_answer_dry "$PID" ;;
+        answer-all)  plan="answer the $RS_ROUND_N-question round, each question pinned to its text: verified keys, Enter once per page"
+                     rs_round_dry "$PID" ;;
     esac
     if [[ "$ACTION" == start ]]; then echo "remote-session DRY-RUN: project=$2 dir=$3 action=start"
     else echo "remote-session DRY-RUN: project=$2 pid=$PID tty=$1 action=$ACTION"; fi
@@ -585,8 +585,8 @@ main() {
         end-exit)    do_end_exit ;;
         cls-restart) do_cls_restart ;;
         relaunch)    do_relaunch "$dir" ;;
-        answer|answer-dialog)
-                       if [[ "$ACTION" == answer ]]; then rs_answer_ask "$PID"; else rs_answer_dialog "$PID" "$ANS_LABEL" "${ANS_OPTS[@]}"; fi
+        answer|answer-dialog|answer-all)
+                       case "$ACTION" in answer) rs_answer_ask "$PID" ;; answer-all) rs_answer_round "$PID" ;; *) rs_answer_dialog "$PID" "$ANS_LABEL" "${ANS_OPTS[@]}" ;; esac
                        case $? in
                          0) note "answered pid $PID's ${ANS_LABEL:-question}${ANS_LABEL:+ dialog}: $RS_ANSWER_PICKED (it closed)" ;;
                          3) die "$RS_REASON" 3 ;;

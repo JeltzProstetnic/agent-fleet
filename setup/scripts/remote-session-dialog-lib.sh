@@ -21,6 +21,17 @@ RS_ANSWER_LABELS="folder-trust mcp-server external-imports"
 RS_ANSWER_TYPED=0     # set by rs_answer_dialog: 1 once a key went in
 RS_ANSWER_PICKED=""   # set by rs_answer_dialog: what was chosen, quoted from the screen
 
+# dialog_label <name> — how a report names a Claude Code dialog (rs_screen_dialog's names)
+dialog_label() {
+    case "$1" in
+        folder-trust)     echo "the folder-trust dialog (\"Is this a project you created or one you trust?\")" ;;
+        external-imports) echo "the external-imports dialog (\"Allow external CLAUDE.md file imports?\")" ;;
+        mcp-server)       echo "the MCP-server approval dialog (\"New MCP server found in this project\")" ;;
+        ask)              echo "an AskUserQuestion or another 'Enter to select' picker (not an approval dialog)" ;;
+        *)                echo "a Claude Code selector (an option list waiting for a key)" ;;
+    esac
+}
+
 # rs_read_dialog <pid> — the dialog on <pid>'s screen: RS_DLG_KIND, RS_DLG_N, RS_DLG_CURSOR (1-based, or n+1 for
 # the checklist's `Enable selected`), RS_DLG_TEXT[i], RS_DLG_BOX[i] (1 ticked, 0 not, - none), RS_DLG_SIG (kind,
 # count and texts: what a key must not change). 1 when no dialog with a cursor can be read.
@@ -198,7 +209,10 @@ rs_dialog_report() {
         checklist) how="\"<the numbers of the boxes to keep ticked>\"" ;;
         ask-single|ask-multi)
             local q; q=$(rs_screen_text "$1" 2>/dev/null | python3 "$RS_SCREEN_PY" questions 2>/dev/null)
-            if [[ "$q" != 1 ]]; then echo "a ${q:-?}-question AskUserQuestion: answer handles one question only — answer it in that terminal"; return 0; fi
+            if [[ "$q" != 1 ]]; then   # CFG-1283: the whole round needs every question's text, which the screen does not show — the transcript does
+                echo "a ${q:-?}-question AskUserQuestion: answer handles one question only — answer-all takes the whole round (q \"<question text>\" <N | \"N M …\"> [text \"<line>\"] per question, in the console's order, the texts from the session's transcript), else answer it in that terminal"
+                return 0
+            fi
             q=$(rs_screen_text "$1" 2>/dev/null | python3 "$RS_SCREEN_PY" question 2>/dev/null)
             echo "  the question: ${q:-(its text cannot be read here: no pin possible)}"
             if [[ "$RS_DLG_KIND" == ask-single ]]; then
@@ -359,73 +373,93 @@ _rs_ask_enter() {
     RS_ANSWER_TYPED=1
 }
 
-# rs_answer_ask <pid> — answer the one-question AskUserQuestion on <pid>'s screen with ANS_OPTS / ANS_TEXT / ANS_QUESTION
-# (rs_answer_args). 0 answered (RS_ANSWER_PICKED); 3 nothing typed (RS_REASON); 4 keys went in, the answer did not
-# complete (RS_REASON). The caller passed the typing gate (rs_safety_check) for <pid>.
-rs_answer_ask() {
-    local pid="$1" shown q tgt other chat multi=0 i keep=() w
-    RS_REASON="" RS_ANSWER_TYPED=0 RS_ANSWER_PICKED=""
-    shown=$(rs_screen_dialog "$pid") || { RS_REASON="pid $pid shows no question — nothing typed"; return 3; }
-    [[ "$shown" == ask ]] || { RS_REASON="pid $pid shows $(dialog_label "$shown"), not an AskUserQuestion (answer-dialog answers it) — nothing typed"; return 3; }
-    rs_read_dialog "$pid" || { RS_REASON="the question on pid $pid's screen cannot be read — nothing typed"; return 3; }
+# _rs_ask_validate <pid> — the question just read (RS_DLG_*) fits ANS_OPTS / ANS_TEXT: an open question (RS_ASK_MULTI 0/1),
+# an empty `Type something` (RS_ASK_OTHER, its line) and `Chat about this` at the end, every option among the real ones,
+# a single-select given ONE option or a text. 1 with RS_REASON, without a "nothing typed" suffix: the caller knows
+# whether keys went in (answer: none yet; answer-all: the earlier questions' keys, CFG-1283).
+_rs_ask_validate() {
+    local pid="$1" i seen=() ok
+    RS_ASK_MULTI=0 RS_ASK_OTHER=$(( RS_DLG_N - 1 ))
     case "$RS_DLG_KIND" in
-        ask-single) ;; ask-multi) multi=1 ;;
-        *) RS_REASON="pid $pid shows the $RS_DLG_KIND page, not an open question — nothing typed"; return 3 ;;
+        ask-single) ;; ask-multi) RS_ASK_MULTI=1 ;;
+        *) RS_REASON="pid $pid shows the $RS_DLG_KIND page, not an open question"; return 1 ;;
     esac
-    q=$(rs_screen_text "$pid" 2>/dev/null | python3 "$RS_SCREEN_PY" questions 2>/dev/null)
-    [[ "$q" == 1 ]] || { RS_REASON="pid $pid shows a ${q:-?}-question AskUserQuestion; answer handles one question only — answer it in that terminal; nothing typed"; return 3; }
-    _rs_ask_pin "$pid" || { RS_REASON="$RS_REASON — nothing typed"; return 3; }
-    other=$(( RS_DLG_N - 1 )) chat=$RS_DLG_N
-    [[ "${RS_DLG_TEXT[chat]}" == "Chat about this" && "${RS_DLG_TEXT[other]}" == "Type something"* && "${RS_DLG_BOX[other]}" != 1 ]] \
-        || { RS_REASON="pid $pid's question does not end with an empty 'Type something' and 'Chat about this' — nothing typed"; return 3; }
+    [[ "${RS_DLG_TEXT[RS_DLG_N]}" == "Chat about this" && "${RS_DLG_TEXT[RS_ASK_OTHER]}" == "Type something"* && "${RS_DLG_BOX[RS_ASK_OTHER]}" != 1 ]] \
+        || { RS_REASON="pid $pid's question does not end with an empty 'Type something' and 'Chat about this'"; return 1; }
     for i in "${ANS_OPTS[@]}"; do
-        (( i < other )) || { RS_REASON="option $i is not one of the question's $(( other - 1 )) options ('Type something' takes a text, 'Chat about this' is never answered) — nothing typed"; return 3; }
-        [[ " ${keep[*]} " == *" $i "* ]] && { RS_REASON="option $i is named twice — nothing typed"; return 3; }
-        keep+=("$i")
+        (( i < RS_ASK_OTHER )) || { RS_REASON="option $i is not one of the question's $(( RS_ASK_OTHER - 1 )) options ('Type something' takes a text, 'Chat about this' is never answered)"; return 1; }
+        [[ " ${seen[*]} " == *" $i "* ]] && { RS_REASON="option $i is named twice"; return 1; }
+        seen+=("$i")
     done
-    local ok=$multi
+    ok=$RS_ASK_MULTI
     (( ${#ANS_OPTS[@]} == 1 )) && [[ -z "$ANS_TEXT" ]] && ok=1
     (( ${#ANS_OPTS[@]} == 0 )) && [[ -n "$ANS_TEXT" ]] && ok=1
-    (( ok )) || { RS_REASON="a single-select takes ONE option or a text, got ${#ANS_OPTS[@]} option(s)${ANS_TEXT:+ and a text} — nothing typed"; return 3; }
-    tgt=$(rs_input_target "$pid") || { RS_REASON="no input target for pid $pid — nothing typed"; return 3; }
-    if (( ! multi )); then
+    (( ok )) || { RS_REASON="a single-select takes ONE option or a text, got ${#ANS_OPTS[@]} option(s)${ANS_TEXT:+ and a text}"; return 1; }
+}
+
+# _rs_ask_keys <pid> <target> — the keys of ONE question (after _rs_ask_validate), up to and including its Enter: a
+# single-select's option — or its Other text typed — and Enter on it; a multiSelect's boxes flipped, its text, Down onto
+# Submit and Enter there. The pin is read again right before that Enter (_rs_ask_repin). Sets RS_ANSWER_PICKED; the
+# caller judges the Enter's effect (the question gone, the review page, or the next question). Codes as rs_answer_ask.
+_rs_ask_keys() {
+    local pid="$1" tgt="$2" i w keep=()
+    if (( ! RS_ASK_MULTI )); then
         if [[ -n "$ANS_TEXT" ]]; then
             RS_ANSWER_PICKED="text '$ANS_TEXT'"
-            _rs_dlg_move "$pid" "$tgt" "$other" || return; _rs_ask_type "$pid" "$tgt" "$other" "$ANS_TEXT" 0 || return
+            _rs_dlg_move "$pid" "$tgt" "$RS_ASK_OTHER" || return; _rs_ask_type "$pid" "$tgt" "$RS_ASK_OTHER" "$ANS_TEXT" 0 || return
         else
             RS_ANSWER_PICKED="option ${ANS_OPTS[0]} '${RS_DLG_TEXT[${ANS_OPTS[0]}]}'"
             _rs_dlg_move "$pid" "$tgt" "${ANS_OPTS[0]}" || return
         fi
         _rs_ask_repin "$pid" || return
-        _rs_ask_enter "$pid" "$tgt" "$RS_ANSWER_PICKED" || return
-        _rs_ask_wait "$pid" 1; case $? in
-            0) return 0 ;;
-            5) ;;   # a review page after all: confirmed below, as for a multiSelect
-            *) RS_REASON="Enter pressed on $RS_ANSWER_PICKED, but pid $pid still shows the question after ${RS_ANSWER_GONE_WAIT:-15} s — Enter NOT repeated"; return 4 ;;
-        esac
-    else
-        keep=()
-        for (( i = 1; i < other; i++ )); do
-            [[ " ${ANS_OPTS[*]} " == *" $i "* ]] && w=1 || w=0
-            (( w )) && keep+=("$i '${RS_DLG_TEXT[i]}'")
-            [[ "${RS_DLG_BOX[i]}" == "$w" ]] && continue
-            _rs_dlg_move "$pid" "$tgt" "$i" || return
-            _rs_dlg_key "$pid" "$tgt" space "$i" "$i" "$w" || return
-        done
-        RS_ANSWER_PICKED="ticked ${keep[*]:-nothing}${ANS_TEXT:+ and text '$ANS_TEXT'}"
-        _rs_dlg_move "$pid" "$tgt" "$other" || return
-        [[ -n "$ANS_TEXT" ]] && { _rs_ask_type "$pid" "$tgt" "$other" "$ANS_TEXT" 1 || return; }
-        _rs_dlg_key "$pid" "$tgt" down $(( RS_DLG_N + 1 )) || return    # from the Other line onto Submit
-        _rs_ask_repin "$pid" || return
-        _rs_ask_enter "$pid" "$tgt" "Submit" || return
-        _rs_ask_wait "$pid" 1
-        [[ $? == 5 ]] || { RS_REASON="Enter pressed on Submit, but pid $pid shows no review page — Enter NOT repeated"; return 4; }
+        _rs_ask_enter "$pid" "$tgt" "$RS_ANSWER_PICKED"; return
     fi
-    _rs_ask_settle "$pid" || { RS_REASON="the review page did not hold still on pid $pid's screen — stopped there, Enter NOT pressed"; return 4; }
+    for (( i = 1; i < RS_ASK_OTHER; i++ )); do
+        [[ " ${ANS_OPTS[*]} " == *" $i "* ]] && w=1 || w=0
+        (( w )) && keep+=("$i '${RS_DLG_TEXT[i]}'")
+        [[ "${RS_DLG_BOX[i]}" == "$w" ]] && continue
+        _rs_dlg_move "$pid" "$tgt" "$i" || return
+        _rs_dlg_key "$pid" "$tgt" space "$i" "$i" "$w" || return
+    done
+    RS_ANSWER_PICKED="ticked ${keep[*]:-nothing}${ANS_TEXT:+ and text '$ANS_TEXT'}"
+    _rs_dlg_move "$pid" "$tgt" "$RS_ASK_OTHER" || return
+    [[ -n "$ANS_TEXT" ]] && { _rs_ask_type "$pid" "$tgt" "$RS_ASK_OTHER" "$ANS_TEXT" 1 || return; }
+    _rs_dlg_key "$pid" "$tgt" down $(( RS_DLG_N + 1 )) || return    # from the Other line onto Submit
+    _rs_ask_repin "$pid" || return
+    _rs_ask_enter "$pid" "$tgt" "Submit"
+}
+
+# _rs_ask_submit <pid> <target> — the review page: held still, its cursor on `1. Submit answers`, Enter once, then gone
+_rs_ask_submit() {
+    _rs_ask_settle "$1" || { RS_REASON="the review page did not hold still on pid $1's screen — stopped there, Enter NOT pressed"; return 4; }
     [[ "$RS_DLG_CURSOR" == 1 && "${RS_DLG_TEXT[1]}" == "Submit answers" ]] \
         || { RS_REASON="the review page's cursor is not on '1. Submit answers' — stopped there, Enter NOT pressed"; return 4; }
-    _rs_ask_enter "$pid" "$tgt" "'Submit answers'" || return
-    _rs_ask_wait "$pid" 0 && return 0
-    RS_REASON="Enter pressed on 'Submit answers', but the review page on pid $pid is not confirmed gone after ${RS_ANSWER_GONE_WAIT:-15} s — Enter NOT repeated"
+    _rs_ask_enter "$1" "$2" "'Submit answers'" || return
+    _rs_ask_wait "$1" 0 && return 0
+    RS_REASON="Enter pressed on 'Submit answers', but the review page on pid $1 is not confirmed gone after ${RS_ANSWER_GONE_WAIT:-15} s — Enter NOT repeated"
+    return 4
+}
+
+# rs_answer_ask <pid> — answer the one-question AskUserQuestion on <pid>'s screen with ANS_OPTS / ANS_TEXT / ANS_QUESTION
+# (rs_answer_args). 0 answered (RS_ANSWER_PICKED); 3 nothing typed (RS_REASON); 4 keys went in, the answer did not
+# complete (RS_REASON). The caller passed the typing gate (rs_safety_check) for <pid>.
+rs_answer_ask() {
+    local pid="$1" shown q tgt
+    RS_REASON="" RS_ANSWER_TYPED=0 RS_ANSWER_PICKED=""
+    shown=$(rs_screen_dialog "$pid") || { RS_REASON="pid $pid shows no question — nothing typed"; return 3; }
+    [[ "$shown" == ask ]] || { RS_REASON="pid $pid shows $(dialog_label "$shown"), not an AskUserQuestion (answer-dialog answers it) — nothing typed"; return 3; }
+    rs_read_dialog "$pid" || { RS_REASON="the question on pid $pid's screen cannot be read — nothing typed"; return 3; }
+    _rs_ask_validate "$pid" || { RS_REASON="$RS_REASON — nothing typed"; return 3; }
+    q=$(rs_screen_text "$pid" 2>/dev/null | python3 "$RS_SCREEN_PY" questions 2>/dev/null)
+    [[ "$q" == 1 ]] || { RS_REASON="pid $pid shows a ${q:-?}-question AskUserQuestion; answer handles one question only — answer-all takes the whole round, else answer it in that terminal; nothing typed"; return 3; }
+    _rs_ask_pin "$pid" || { RS_REASON="$RS_REASON — nothing typed"; return 3; }
+    tgt=$(rs_input_target "$pid") || { RS_REASON="no input target for pid $pid — nothing typed"; return 3; }
+    _rs_ask_keys "$pid" "$tgt" || return
+    _rs_ask_wait "$pid" 1; case $? in
+        0) return 0 ;;
+        5) _rs_ask_submit "$pid" "$tgt"; return ;;   # the review page: a multiSelect always, a single-select after all
+    esac
+    if (( RS_ASK_MULTI )); then RS_REASON="Enter pressed on Submit, but pid $pid shows no review page — Enter NOT repeated"
+    else RS_REASON="Enter pressed on $RS_ANSWER_PICKED, but pid $pid still shows the question after ${RS_ANSWER_GONE_WAIT:-15} s — Enter NOT repeated"; fi
     return 4
 }
