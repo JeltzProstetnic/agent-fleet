@@ -546,12 +546,18 @@ try:
         if _lay == 'compact' and os.path.isabs(_sdir):
             import importlib.util as _iu
             _sd = (rl.get('seven_day') if isinstance(rl, dict) else None) or {}
-            try:  # a bad seven_day value drops only the 7d segment
-                _wp = max(0, min(100, int(float(_sd['used_percentage']) + 0.5))) if isinstance(_sd, dict) and _sd.get('used_percentage') is not None else None
-            except (TypeError, ValueError):
-                _wp = None
+            _wp = None
+            if isinstance(_sd, dict) and _sd.get('used_percentage') is not None:
+                try:  # a bad seven_day value drops only the 7d segment
+                    _wp = max(0, min(100, int(float(_sd['used_percentage']) + 0.5)))
+                except (TypeError, ValueError):
+                    pass
+            # This process lives for one render, so a bytecode cache saves nothing; writing one would
+            # leave a __pycache__ directory in the user's config directory.
+            sys.dont_write_bytecode = True
             _spec = _iu.spec_from_file_location('statusline_compact', os.path.join(_sdir, 'statusline_compact.py'))
-            _mod = _iu.module_from_spec(_spec); _spec.loader.exec_module(_mod)
+            _mod = _iu.module_from_spec(_spec)
+            _spec.loader.exec_module(_mod)
             line = _mod.render({
                 'project': project, 'model': model, 'pct': pct_int, 'used_k': used_k, 'total_k': total_k,
                 'ctx_colour': c, 'persona': persona_name, 'persona_colour': persona_col, 'afk': afk_str,

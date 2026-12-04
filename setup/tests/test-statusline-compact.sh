@@ -209,8 +209,13 @@ test_no_bytecode_beside_module() {
     _compact_on
     local d="$TEST_TMPDIR/deployed"; mkdir -p "$d"
     cp "$SCRIPT_PATH" "$d/statusline-command.sh"; cp "$REPO_ROOT/setup/config/statusline_compact.py" "$d/"
-    printf '%s' "$FULL" | COLUMNS=200 bash "$d/statusline-command.sh" >/dev/null
-    assert_file_not_exists "$d/__pycache__" "loading the module leaves no __pycache__ beside it"
+    OUT=$(printf '%s' "$FULL" | COLUMNS=200 bash "$d/statusline-command.sh")
+    # Without the module loading, a missing cache would prove nothing.
+    assert_contains "$OUT" "$AMBER" "the module was loaded (compact badge rendered)" || return 1
+    # assert_file_not_exists tests -f only, so it cannot see a directory.
+    local found; found=$(ls -A "$d/__pycache__" 2>/dev/null)
+    echo "    measured: __pycache__ $([ -e "$d/__pycache__" ] && echo "present: [$found]" || echo absent)"
+    [ ! -e "$d/__pycache__" ] || { assert_eq "absent" "present" "loading the module leaves no __pycache__ beside it"; return 1; }
 }
 run_test "hygiene: loading the compact module writes no bytecode cache" test_no_bytecode_beside_module
 

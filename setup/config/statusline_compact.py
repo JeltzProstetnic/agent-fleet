@@ -22,9 +22,11 @@ import unicodedata
 
 R = '\033[0m'
 BAR_W = 10
-AMBER = 214  # the fleet's own project: the caution colour (between yellow 'caution' and red 'danger')
-# Project colours, never warm (amber is reserved for the fleet). Six well-separated hues: blue, cyan, green,
-# violet, orchid, pale blue; closest pair ΔE76 26 (141/176).
+# Reserved for the fleet's own project, so a session that can change every other project's
+# configuration is recognisable at a glance.
+AMBER = 214
+# Colours for all other projects. No warm hues, so none can be mistaken for the fleet's amber or for
+# the yellow/red context warnings; spaced far enough apart that neighbouring projects stay distinct.
 CALM = (33, 44, 78, 141, 176, 153)
 ANSI_RE = re.compile(r'\x1b\[[0-9;]*m')
 
@@ -58,28 +60,31 @@ def registered_projects(path):
     """Project names from registry.md's first table (header '| Project |'), in file order; [] if unreadable."""
     names, inside = [], False
     try:
-        for line in open(path):
-            cells = [c.strip() for c in line.strip().strip('|').split('|')]
-            if not line.startswith('|'):
-                if inside:
-                    break
-                continue
-            if cells[0] == 'Project':
-                inside = True
-            elif inside and cells[0] and not set(cells[0]) <= set('-: '):
-                names.append(cells[0])
+        with open(path) as f:
+            lines = f.readlines()
     except OSError:
         return []
+    for line in lines:
+        cells = [c.strip() for c in line.strip().strip('|').split('|')]
+        if not line.startswith('|'):
+            if inside:
+                break
+            continue
+        if cells[0] == 'Project':
+            inside = True
+        elif inside and cells[0] and not set(cells[0]) <= set('-: '):
+            names.append(cells[0])
     return names
 
 
 def project_colour(name, overrides_path, registry_path=None):
     """Overrides file > fleet amber > registry order (the fleet takes no slot) > md5 hash."""
     try:
-        for line in open(overrides_path):
-            k, _, v = line.strip().partition('=')
-            if k == name and v.strip().isdigit():
-                return int(v)
+        with open(overrides_path) as f:
+            for line in f:
+                k, _, v = line.strip().partition('=')
+                if k == name and v.strip().isdigit():
+                    return int(v)
     except OSError:
         pass
     fleet = fleet_name()
@@ -91,8 +96,9 @@ def project_colour(name, overrides_path, registry_path=None):
     return CALM[int(hashlib.md5(name.encode()).hexdigest(), 16) % len(CALM)]
 
 
-CELL = '\U0001FB86'  # UPPER seven-eighths block: 87.5% of the cell height, top-anchored
-EMPTY_COLOUR = '\033[38;5;238m'  # empty cells: same glyph, dark gray
+CELL = '\U0001FB86'
+# Empty cells reuse the filled glyph so both have the same height; only the colour tells them apart.
+EMPTY_COLOUR = '\033[38;5;238m'
 
 
 def bar_cell():
@@ -117,7 +123,8 @@ def _usage_block(s, bars, reset):
             continue
         txt = ''
         if reset and rst:
-            # Reset icon and time first, then label, bar and percentage, so the percentage ends the block
+            # The reset time goes before the label so that the percentages, the values read most often,
+            # stay at fixed positions at the right edge whether or not a reset time is shown.
             txt += f'\033[2m↻ {rst}{R} '
         txt += f'{label} '
         if bars:
@@ -139,8 +146,8 @@ def plain_model(name):
 def _left(s, step):
     proj = s['project'] if step < 6 else initials(s['project'])
     if s['project'] == fleet_name():
-        # Bold white on amber. The background is fixed, so the terminal's light/dark mode does not
-        # change the contrast (about 1.9:1; true black would give ~11:1).
+        # A fixed background keeps the badge readable in both light and dark terminal themes. The text
+        # is white because bold ANSI black renders as gray in some terminals (e.g. Windows Terminal).
         badge = f'\033[1;38;2;255;255;255;48;5;{s["project_colour"]}m {proj} {R}'
     else:
         badge = f'\033[1;38;5;{s["project_colour"]}m{proj}{R}'
