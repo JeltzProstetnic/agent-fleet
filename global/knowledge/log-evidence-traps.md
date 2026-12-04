@@ -239,3 +239,9 @@ alone.
 test that echoed the redirect target as evidence put a demo site's password into the session transcript
 (chemsafe WSL 2026-12-02). In authenticated curl checks print status codes only (`-w '%{http_code}'`), or
 strip the userinfo (`sed -E 's#//[^/@]*@#//#'`) before anything reaches stdout or a log.
+
+## Waiting for `EXIT_CODE:` in a tmux job's log fires on a test that prints that string
+A Monitor `until grep -q "EXIT_CODE:" job.log` returned "done" 30 min early (cfg WSL 2026-12-04): one suite in
+`setup/tests/run.sh` prints `… EXIT_CODE: 0` in its own output, so the grep matched mid-run and the suite was still
+going. Wait for the job's **tmux session to end** (`while tmux has-session -t =<name>; do sleep 10; done`), then read
+the log's LAST `^EXIT_CODE:` line — never the first match of the bare string.
