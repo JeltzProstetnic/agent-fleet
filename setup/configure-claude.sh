@@ -554,6 +554,15 @@ deploy_helper_scripts() {
         log_success "Deployed: statusline-command.sh -> ~/.claude/statusline-command.sh"
         ((deployed_count++)) || true
     fi
+    # The opt-in compact layout module goes beside the script, which loads it from its own directory
+    local src_compact="${SCRIPT_DIR}/config/statusline_compact.py"
+    local dest_compact="${HOME}/.claude/statusline_compact.py"
+    if [[ -f "${src_compact}" ]] && ! files_identical "${src_compact}" "${dest_compact}"; then
+        backup_file "${dest_compact}"
+        run_cmd cp "${src_compact}" "${dest_compact}"
+        log_success "Deployed: statusline_compact.py -> ~/.claude/statusline_compact.py"
+        ((deployed_count++)) || true
+    fi
     # Clean up legacy statusline.sh if it exists
     [ -f "${HOME}/.claude/statusline.sh" ] && rm -f "${HOME}/.claude/statusline.sh" && log_info "Removed legacy statusline.sh"
 

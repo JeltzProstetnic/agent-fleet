@@ -5,6 +5,11 @@
 # Color: green <50%, cyan 50-59%, orange 60-69%, yellow 70-79%, red 80%+
 # Persona indicator reads from ~/.claude/.active-persona (written by Claude)
 input=$(cat)
+# The opt-in compact layout module (statusline_compact.py) is loaded from beside this script.
+# Only when $0 is the script file itself (not 'bash -c' text), so the module is never looked up elsewhere.
+STATUSLINE_DIR=''
+[ -f "$0" ] && STATUSLINE_DIR="$(dirname "$(readlink -f "$0")")"
+export STATUSLINE_DIR
 python3 -c "
 import json, sys, os
 
@@ -155,6 +160,7 @@ try:
     # left the bar empty below 10%).
     five_str = ''
     five_pct = None
+    five_reset_hm = ''
     rl = d.get('rate_limits')
     fh = (rl.get('five_hour') if isinstance(rl, dict) else None) or {}
     if not isinstance(fh, dict): fh = {}
@@ -174,7 +180,8 @@ try:
             elif isinstance(ra, str) and ra:
                 ts = _dt.datetime.fromisoformat(ra.replace('Z', '+00:00')).astimezone()
             if ts:
-                reset_str = ' ' + dim + '\u21bb ' + ts.strftime('%H:%M') + r
+                five_reset_hm = ts.strftime('%H:%M')
+                reset_str = ' ' + dim + '\u21bb ' + five_reset_hm + r
         except Exception:
             pass
         five_str = (' 5h ' + band_colour(five_pct) + '\u2593' * f_filled + '\u2591' * (bar_w - f_filled)
@@ -218,6 +225,7 @@ try:
 
     # Read active persona
     persona_str = ''
+    persona_name, persona_col = '', ''
     persona_file = os.path.expanduser('~/.claude/.active-persona')
     try:
         with open(persona_file) as f:
@@ -225,6 +233,7 @@ try:
         if name:
             pc = PERSONA_COLORS.get(name, '\033[36m')  # default cyan
             persona_str = f' {pc}{name}{r}'
+            persona_name, persona_col = name, pc
     except FileNotFoundError:
         pass
 
@@ -520,6 +529,45 @@ try:
             left = core + (_vis_cut(tail, room) + r + '…' if room >= 4 else '')
         pad = cols - right_margin - vis(left) - vis(right) if cols > 0 else 0
         line = left + (' ' * pad if pad >= 2 else ' ') + right  # too narrow or no width: one space
+    # Opt-in compact layout (statusline_compact.py): switched on by the file
+    # ~/.claude/.statusline-layout reading compact; env STATUSLINE_LAYOUT wins over the file.
+    # Any failure keeps the classic line built above.
+    try:
+        _lay = os.environ.get('STATUSLINE_LAYOUT', '').strip()
+        if not _lay:
+            try:
+                with open(os.path.expanduser('~/.claude/.statusline-layout')) as _lf:
+                    _lay = _lf.read().strip()
+            except OSError:
+                _lay = ''
+        # The module is loaded only from the script's own directory, never from a relative path
+        # (that would resolve against the working directory, i.e. the project).
+        _sdir = os.environ.get('STATUSLINE_DIR', '')
+        if _lay == 'compact' and os.path.isabs(_sdir):
+            import importlib.util as _iu
+            _sd = (rl.get('seven_day') if isinstance(rl, dict) else None) or {}
+            _wp = None
+            if isinstance(_sd, dict) and _sd.get('used_percentage') is not None:
+                try:  # a bad seven_day value drops only the 7d segment
+                    _wp = max(0, min(100, int(float(_sd['used_percentage']) + 0.5)))
+                except (TypeError, ValueError):
+                    pass
+            # This process lives for one render, so a bytecode cache saves nothing; writing one would
+            # leave a __pycache__ directory in the user's config directory.
+            sys.dont_write_bytecode = True
+            _spec = _iu.spec_from_file_location('statusline_compact', os.path.join(_sdir, 'statusline_compact.py'))
+            _mod = _iu.module_from_spec(_spec)
+            _spec.loader.exec_module(_mod)
+            line = _mod.render({
+                'project': project, 'model': model, 'pct': pct_int, 'used_k': used_k, 'total_k': total_k,
+                'ctx_colour': c, 'persona': persona_name, 'persona_colour': persona_col, 'afk': afk_str,
+                'extras': cost_str + cswap_str + gpi_str,
+                'five_pct': five_pct, 'five_colour': band_colour(five_pct) if five_pct is not None else '',
+                'five_reset': five_reset_hm,
+                'week_pct': _wp, 'week_colour': band_colour(_wp) if _wp is not None else '',
+            }, cols, right_margin)
+    except Exception:
+        pass
     sys.stdout.write(line + '\n')
 except Exception:
     sys.stdout.write('[?] ...\n')
