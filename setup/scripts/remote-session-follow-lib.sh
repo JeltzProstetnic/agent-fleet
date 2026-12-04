@@ -19,13 +19,17 @@
 # rs_follow_dir — the state dir the hook reads (resolved per call: tests set it after sourcing)
 rs_follow_dir() { printf '%s' "${SHUTDOWN_FOLLOW_DIR:-$HOME/.local/state/shutdown-follow}"; }
 
-# rs_stamp_typed <pid> <text> — leave the stamp for <pid>; never fails the typing (0 whatever happens)
+# rs_stamp_typed <pid> <text> — leave the stamp for <pid>; never fails the typing (0 whatever happens).
+# CFG-1257: beside it, a record the hook never consumes, "<line>\n<epoch>" at typed.<pid> (overwritten by the
+# next typed line) — lib-dnd.sh reads it so a line a driver typed (a caretaker's brief, `startup`) does not
+# count as the user's message that ends DND.
 rs_stamp_typed() {
     local d now tmp; d=$(rs_follow_dir); tmp="$d/stamp.$1.tmp.$$"
     mkdir -p "$d" 2>/dev/null || return 0
     printf -v now '%(%s)T' -1
     { printf '%s\n%s\n%s\n' "$2" "$now" "${SHUTDOWN_FOLLOW_TOKEN:-}" > "$tmp" && mv -f "$tmp" "$d/stamp.$1"; } 2>/dev/null \
         || rm -f "$tmp" 2>/dev/null
+    { printf '%s\n%s\n' "$2" "$now" > "$tmp" && mv -f "$tmp" "$d/typed.$1"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null
     return 0
 }
 

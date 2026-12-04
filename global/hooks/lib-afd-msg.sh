@@ -26,6 +26,11 @@
 #     this file `care off` is queued like any other message.
 #   - a message that is only `dnd` / `dnd on` / `dnd off` (optionally after an @tag) switches
 #     DND through `afd dnd on|off` (CFG-1035; off sends the digest) instead of being queued
+#   - a message that is only `loop off` (optionally after an @tag naming the project) ends the self-restarting
+#     loops of that project — every loop on this machine without a tag — (lib-loop.sh, CFG-1257) instead of
+#     being queued; a Telegram `loop …` never arms one: it is an ordinary message
+#   - under DND (CFG-1257), any OTHER message of the user's — one that is queued — ends DND: `afd dnd off`
+#     (the digest) and lib-dnd.sh's end (AFK restored, DND_END for sessions holding parked decisions)
 #   - a message that is only `re-ask` (optionally after an @tag) re-sends every timed-out AFK
 #     question still open and one summary of the defaults taken (lib-afd-asked.sh, CFG-1034)
 #     instead of being queued; a Telegram Reply to such a question or its re-send is labelled
@@ -184,6 +189,26 @@ _afd_care_off() {
     return 0
 }
 
+# _afd_loop_off <tag> — a Telegram-only `loop off` (CFG-1257): end the loops of the project <tag> names (a
+# unique prefix works), every loop on this machine without one. _AFD_LOOP_TOKEN = loop:off:<n ended>. 1 when
+# lib-loop.sh cannot load (or bash < 4.2): the caller queues the text.
+_afd_loop_off() {
+    local scope=all
+    (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2) )) || return 1
+    declare -F loop_disarm >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-loop.sh" 2>/dev/null || return 1
+    declare -F loop_disarm >/dev/null || return 1
+    [[ -z "${1-}" ]] || scope=$(_afd_resolve_target "${1,,}"); scope="${scope:-$1}"
+    loop_disarm telegram "$scope" >/dev/null 2>&1 || true
+    _AFD_LOOP_TOKEN="loop:off:${LOOP_OFF_N:-0}"
+}
+
+# _afd_dnd_end — DND ended by the user's Telegram message (CFG-1257): lib-dnd.sh's end after the CLI's `dnd off`
+_afd_dnd_end() {
+    declare -F dnd_end_extras >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-dnd.sh" 2>/dev/null || return 0
+    declare -F dnd_end_extras >/dev/null && { dnd_paths; dnd_end_extras telegram; }
+    return 0
+}
+
 # _afd_asked_lib — load lib-afd-asked.sh (CFG-1034) on first need; 1 when it cannot load.
 _afd_asked_lib() {
     declare -F afd_reask >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-asked.sh" 2>/dev/null
@@ -240,6 +265,7 @@ _afd_run_later() {
     _AFD_LATER_DND="" _AFD_LATER_REASK=""
     for c in "$@"; do
         case "$c" in
+            dnd:end) _afd_dnd_switch "$cli" off; _afd_dnd_end; _AFD_LATER_DND="dnd:end${_AFD_DND_TOKEN#dnd:off}" ;;
             dnd:*) _afd_dnd_switch "$cli" "${c#dnd:}"; _AFD_LATER_DND="$_AFD_DND_TOKEN" ;;
             reask) _afd_reask "$cli" && _AFD_LATER_REASK="$_AFD_REASK_TOKEN" ;;
         esac
@@ -271,7 +297,7 @@ _afd_late_number() {
 # `re-ask` (CFG-1034), then every OTHER project it queued messages for, once each (the pool is
 # not a project and is not printed).
 afd_route_messages() {
-    local me="$1" cli="$HOME/.local/bin/afd" dir line text target waiters raw foreign="" cmd status="" care="" bare later="" tag numtag _AFD_RR_NOTICES=""
+    local me="$1" cli="$HOME/.local/bin/afd" dir line text target waiters raw foreign="" cmd status="" care="" loopoff="" bare later="" tag numtag _AFD_RR_NOTICES=""
     [[ -x "$cli" && -n "$me" ]] || return 0
     dir=$(_afd_msg_dir)
     raw=$(timeout -k 2 3 "$cli" messages 2>/dev/null) || true
@@ -289,7 +315,11 @@ afd_route_messages() {
             "dnd off")    later="$later dnd:off"; continue ;;
         esac
         if [[ "$cmd" =~ ^care[[:space:]]+off$ ]] && _afd_care_off; then care="$_AFD_CARE_TOKEN"; continue; fi
+        tag=""; [[ "$text" =~ ^@([A-Za-z0-9_.-]+) ]] && tag="${BASH_REMATCH[1]}"
+        if [[ "$cmd" =~ ^loop[[:space:]]+off$ ]] && _afd_loop_off "$tag"; then loopoff="$_AFD_LOOP_TOKEN"; continue; fi
         if [[ "$cmd" == re-ask ]] && _afd_asked_lib; then later="$later reask"; continue; fi
+        # CFG-1257: any other message of the user's ends DND (once per batch; a `dnd` command in it wins)
+        [[ -f "$HOME/.afd-dnd" && "$later" != *dnd:* ]] && later="$later dnd:end"
         # A bare "@project" (nothing, or only a "#number", after the tag) while a relay waits is a
         # redirect verdict for that relay's ask-back: pooled too. Otherwise a line naming a waiting
         # relay's open question goes to it (CFG-1039); an explicit @tag wins over a Reply's project.
@@ -331,6 +361,7 @@ afd_route_messages() {
     [[ -n "$status" ]] && echo "$status"
     [[ -n "$_AFD_LATER_DND" ]] && echo "$_AFD_LATER_DND"
     [[ -n "$care" ]] && echo "$care"
+    [[ -n "$loopoff" ]] && echo "$loopoff"
     [[ -n "$_AFD_LATER_REASK" ]] && echo "$_AFD_LATER_REASK"
     for target in $foreign; do echo "$target"; done
     return 0

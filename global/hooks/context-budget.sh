@@ -57,9 +57,18 @@ _under_care() {   # pure bash: the care state file is "<state> <epoch> <owner> <
     label="${CLAUDE_PROJECT_DIR:-$PWD}"; label="${label%/}"; label="${label##*/}"
     [[ " $scope " == *" $label "* ]]
 }
+# CFG-1257: a LOOPING session (lib-loop.sh, state ~/.afd-loop.d/<claude pid>) gets LOOP_CLS_DUE once per round at
+# its own threshold instead of CLS_DUE — or LOOP_END when its restart count or the account's tokens are used up;
+# under an active care shift the caretaker gives the limit (no LOOP_CLS_DUE). No loop state: pure bash, nothing said.
+_LOOPING=0
+if [[ -n "$PCT" ]] && source "$(dirname "${BASH_SOURCE[0]}")/lib-loop.sh" 2>/dev/null && declare -F loop_ctx_check >/dev/null; then
+    _uc=0; _under_care && _uc=1
+    loop_ctx_check "$_session_id" "$PCT" "$_uc"; _LOOPING="${LOOP_LOOPING:-0}"
+    [[ -n "${LOOP_CTX_LINE:-}" ]] && OUTPUT="${OUTPUT:+$OUTPUT | }$LOOP_CTX_LINE"
+fi
 if [[ -n "$PCT" ]]; then
     if [[ "$PCT" -ge 50 ]]; then
-        if [[ ! -f "$ONESHOT_BASE.cls50" ]] && ! _under_care; then
+        if [[ ! -f "$ONESHOT_BASE.cls50" ]] && ! _under_care && (( ! _LOOPING )); then
             OUTPUT="${OUTPUT:+$OUTPUT | }CLS_DUE: context at ${PCT}%, tell the user once, at your next natural stop, that cls is due"
             touch "$ONESHOT_BASE.cls50"
             # once per session: sweep other sessions' markers older than 7 days

@@ -332,6 +332,25 @@ test_watcher_clear_with_care_submits_startup() {
 }
 run_test "watcher: while caretaking is active, startup follows /clear and is confirmed in the new transcript" test_watcher_clear_with_care_submits_startup
 
+# CFG-1257: a session looping by itself (lib-loop.sh's state ~/.afd-loop.d/<pid>, state=active) gets `startup` after
+# /clear too — that is how the next round starts without a caretaker; an ended loop, or another pid's loop, does not.
+f_loop_state() { mkdir -p "$HOME/.afd-loop.d"; printf 'state=%s\narmed=1\npid=%s\nproject=x\n' "$1" "${2:-$F_PID}" > "$HOME/.afd-loop.d/${2:-$F_PID}"; }
+test_watcher_clear_with_loop_submits_startup() {
+    f_setup; f_arm cls; f_shutdown /clear; f_loop_state active
+    local rc; rc=$(f_run)
+    assert_eq 0 "$rc" "exit 0 (log: $(cat "$SHUTDOWN_FOLLOW_LOG"))"
+    assert_eq "clear|text:/clear|enter|clear|text:startup|enter" "$(f_keys)" "/clear, then startup into the fresh session while this pid's loop is active (no care)"
+    assert_file_contains "$SHUTDOWN_FOLLOW_LOG" "this session's loop is active" "logged as the loop's startup"
+    f_teardown; f_setup; f_arm cls; f_shutdown /clear; f_loop_state ended
+    rc=$(f_run)
+    assert_eq 0 "$rc"; assert_eq "clear|text:/clear|enter" "$(f_keys)" "an ended loop: no startup"
+    f_teardown; f_setup; f_arm cls; f_shutdown /clear; f_loop_state active 99999
+    rc=$(f_run)
+    assert_eq 0 "$rc"; assert_eq "clear|text:/clear|enter" "$(f_keys)" "another pid's loop: no startup for this session"
+    f_teardown
+}
+run_test "watcher (CFG-1257): while THIS session's loop is active, startup follows /clear — not for an ended or another pid's loop" test_watcher_clear_with_loop_submits_startup
+
 test_watcher_startup_confirmed_by_late_transcript() {
     f_setup; f_arm cls; f_shutdown /clear; f_care_active; export F_LATE=1
     local rc; rc=$(f_run); unset F_LATE

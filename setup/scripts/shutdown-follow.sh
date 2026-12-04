@@ -9,7 +9,8 @@
 # command line: the input line cleared, the text, a gap, Enter alone, the dialog guard read before each —
 #   "Next: /exit"  → /exit, and waits for the pid to go (CC's background-work selector answered, rs_wait_gone)
 #   "Next: /clear" → /clear, waits for the fresh session (rs_wait_cleared), then submits `startup` ONLY
-#                    while caretaking is active (~/.afd-care, lib-care.sh's reader: first word `active`)
+#                    while caretaking is active (~/.afd-care, lib-care.sh's reader: first word `active`) or
+#                    while THIS session's own loop is active (CFG-1257: ~/.afd-loop.d/<pid> holds state=active)
 #   no hint        → the arming keyword decides (cls → /clear, end → /exit); both armed → nothing, logged.
 # Cancellation is the state file $DIR/<pid> (the hook deletes or rewrites it on every later real prompt):
 # its token is re-read every poll and, together with the record's status and session id (sf_may_type), right
@@ -125,6 +126,15 @@ sf_care_active() {
     { read -r w _ < "$f"; } 2>/dev/null && [[ "$w" == active ]]
 }
 
+# sf_loop_active — this pid's own self-restarting loop (lib-loop.sh's state file, CFG-1257): state=active. Pure
+# bash, no lib needed: a fleet without loops has no file.
+sf_loop_active() {
+    local f="${LOOP_STATE_DIR:-$HOME/.afd-loop.d}/$PID" k v
+    [[ -f "$f" ]] || return 1
+    while IFS='=' read -r k v || [[ -n "$k" ]]; do [[ "$k" == state ]] && { [[ "$v" == active ]]; return; }; done < "$f" 2>/dev/null
+    return 1
+}
+
 # sf_wait_shutdown — poll until a turn after OFFSET completed the shutdown (rs_shutdown_turn: HINT = its Next:
 # hint) and the record is neither busy nor waiting. 0 ready; 1 no shutdown within WAIT; 2 cancelled; 3 the
 # session is gone; 4 the shutdown was seen but the record stayed busy/waiting until WAIT (RS_LAST_STATUS).
@@ -189,7 +199,9 @@ sf_do_clear() {
     (( rc )) && { sf_report "$REASON"; return 4; }
     rs_wait_cleared "$PID" "$sid" "$CLEAR_WAIT" || { sf_report "/clear typed, but pid $PID has not come back with a fresh session within ${CLEAR_WAIT}s"; return 4; }
     sf_log "fresh session $(sf_sid) after /clear"
-    if ! sf_care_active; then sf_log "done: caretaking not active, nothing submitted"; return 0; fi
+    if sf_care_active; then sf_log "startup follows: caretaking is active"
+    elif sf_loop_active; then sf_log "startup follows: this session's loop is active (CFG-1257)"
+    else sf_log "done: caretaking not active and no loop of this session, nothing submitted"; return 0; fi
     sf_pending || { sf_log "cancelled before startup"; return 0; }
     export SHUTDOWN_FOLLOW_TOKEN="$TOKEN"
     if rs_submit_line "$PID" startup 2>>"$LOG"; then sf_log "done: startup submitted (${RS_SUBMIT_STATE:-confirmed})"; return 0; fi

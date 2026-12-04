@@ -41,6 +41,8 @@ AFD_CLI="${HOME}/.local/bin/afd"
 source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-msg.sh" 2>/dev/null || exit 0
 # CFG-1036: a wake also carries any AFK/DND switch made since the session's last turn.
 source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-mode.sh" 2>/dev/null || true
+# CFG-1257: a DND that ended while this session idled wakes it when its project holds parked decisions (lib-dnd.sh).
+source "$(dirname "${BASH_SOURCE[0]}")/lib-dnd.sh" 2>/dev/null || true
 mode_note() {
     declare -F afd_mode_check >/dev/null || return 0
     afd_mode_check "$SID"
@@ -138,6 +140,13 @@ while (( $(date +%s) < DEADLINE )); do
         INBOX_BASE=$(printf '%s\n%s' "$INBOX_BASE" "$NEW_ITEMS")
     fi
     afd_route_messages "$ME" >/dev/null 2>&1
+    # CFG-1257: DND ended (by the user's message anywhere) and this project holds parked decisions → wake to ask them.
+    if declare -F dnd_end_check >/dev/null && { dnd_end_check "$SID" "$CWD"; [[ -n "$DND_END_LINE" ]]; }; then
+        session_ending && stop_quietly
+        release_pidfile; mode_note
+        echo "$DND_END_LINE" >&2
+        exit 2
+    fi
     # A waiting AskUserQuestion relay owns this project's queue (2026-10-20, #406/#408).
     if afd_question_waiting "$ME"; then nap; continue; fi
     session_ending && stop_quietly

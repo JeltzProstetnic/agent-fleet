@@ -27,13 +27,18 @@ type _python3 >/dev/null 2>&1 || _python3() { python3 "$@"; }
 INPUT=$(cat)
 CONSENT="${CLAUDE_PROJECT_DIR:-$PWD}/.claude/.cloud-routine-consent"
 
-VERDICT=$(printf '%s' "$INPUT" | CONSENT="$CONSENT" _python3 -c '
-import json, os, sys
+VERDICT=$(printf '%s' "$INPUT" | CONSENT="$CONSENT" LOOP_KW_DIR="${LOOP_STATE_DIR:-$HOME/.afd-loop.d}" _python3 -c '
+import json, os, re, sys
 d = json.load(sys.stdin)
 tool, inp = d.get("tool_name"), d.get("tool_input") or {}
 if tool == "Skill":
-    s = str(inp.get("skill", "")).strip().lstrip("/")
-    risky = s.split(":")[-1] in ("schedule", "routines")
+    s = str(inp.get("skill", "")).strip().lstrip("/").split(":")[-1]
+    risky = s in ("schedule", "routines")
+    # CFG-1257: in a turn whose prompt was the fleet keyword `loop` (marker left by the prompt hook, lib-loop.sh),
+    # the built-in /loop skill is not what was asked: the session already loops. A typed /loop never passes here.
+    sid = re.sub(r"[^A-Za-z0-9_-]", "_", str(d.get("session_id") or ""))
+    if s == "loop" and sid and os.path.exists(os.path.join(os.environ["LOOP_KW_DIR"], "kw." + sid)):
+        print("block-loop"); sys.exit()
 elif tool == "RemoteTrigger":
     a = inp.get("action")
     risky = not (a in ("list", "get", "list_runs", "get_run_log")
@@ -53,6 +58,11 @@ print("allow" if sid and mark == sid else "block")
 ' 2>/dev/null)
 
 [ "$VERDICT" = "allow" ] && exit 0
+
+if [ "$VERDICT" = "block-loop" ]; then
+  echo "BLOCKED: cloud-routine-guard — \`loop\` was the fleet quick command (CFG-1257): this session now loops by itself (restarts at care's threshold, from its handover) — the prompt hook already armed it and printed LOOP_ARMED. Follow that line and knowledge/session-care.md §Loop; Claude Code's built-in /loop skill (a recurring prompt) is not what was asked and only a typed /loop starts it." >&2
+  exit 2
+fi
 
 if [ "$VERDICT" != "block" ]; then
   echo "BLOCKED: cloud-routine-guard could not evaluate this call (python3 missing or failed). Fix python3; the guard fails closed." >&2

@@ -27,17 +27,16 @@ INPUT=$(cat)
 
 # AskUserQuestion: route to Telegram when AFK (CFG-323)
 if [[ "$INPUT" == *'"tool_name":"AskUserQuestion"'* || "$INPUT" == *'"tool_name": "AskUserQuestion"'* ]]; then
+    # CFG-1035 / CFG-1257: under DND — AFK or not — the question is neither asked nor defaulted: it is PARKED
+    # (lib-dnd.sh's text; a short fallback without the lib). Only when you cannot work at all: afd notify --critical.
+    DND_MARKER="$HOME/.afd-dnd"
+    DND_ASK="DND is on: do not ask now and take no default. Write this question into your handover under '## Parked decisions' with a stable ID (Q-<PROJECT>-<n>), park the work that depends on it and go on with your next item; the user's first message that is not a quick command ends DND."
+    source "$(dirname "${BASH_SOURCE[0]}")/lib-dnd.sh" 2>/dev/null && declare -F dnd_park_text >/dev/null && { dnd_park_text; DND_ASK="$DND_PARK_TEXT"; }
+    if [[ -f "$DND_MARKER" ]]; then echo "$DND_ASK" >&2; exit 2; fi
     AFK_MARKER="$HOME/.afd-afk"
     [[ ! -f "$AFK_MARKER" ]] && exit 0
-    # CFG-1035: under DND nothing reaches the user, so the question is not relayed (Q-DND-ASK).
-    DND_MARKER="$HOME/.afd-dnd"
-    DND_ASK="DND is on (the user asked not to be disturbed): do not ask now, nothing reaches them until dnd off. Write this question into your handover with a stable ID (e.g. Q-<PROJECT>-<n>) and keep working. Only if you were meant to work unattended and can no longer work at all, tell them with: afd notify all \"[<project>] ...\" --channel telegram --critical"
-    if [[ -f "$DND_MARKER" ]]; then echo "$DND_ASK" >&2; exit 2; fi
     AFD_CLI="${HOME}/.local/bin/afd"
-    if [[ ! -x "$AFD_CLI" ]]; then
-        echo "AFK mode active but afd CLI not found — cannot route question" >&2
-        exit 2
-    fi
+    [[ -x "$AFD_CLI" ]] || { echo "AFK mode active but afd CLI not found — cannot route question" >&2; exit 2; }
     # lib-afd-ask.sh (answer handshake, CFG-779) pulls in lib-afd-msg.sh and lib-afd-scan.sh.
     # Without it a free-text Telegram answer could never be read, so fail fast to the console
     # instead of sending a question and waiting an hour for nothing.
@@ -54,11 +53,8 @@ if [[ "$INPUT" == *'"tool_name":"AskUserQuestion"'* || "$INPUT" == *'"tool_name"
     ASK_SID=""
     [[ "$INPUT" =~ \"session_id\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] && ASK_SID="${BASH_REMATCH[1]}"
     # The settings.json hook timeout (3720) must never fire first: a killed hook fails OPEN.
-    if declare -F afd_asked_wait >/dev/null; then
-        afd_asked_wait; WAIT=$ASK_WAIT; SPAN=$(afd_asked_span "$WAIT")
-    else
-        WAIT=2700; SPAN="45 min"
-    fi
+    WAIT=2700; SPAN="45 min"
+    declare -F afd_asked_wait >/dev/null && { afd_asked_wait; WAIT=$ASK_WAIT; SPAN=$(afd_asked_span "$WAIT"); }
     _asked_end() { declare -F afd_asked_end >/dev/null && afd_asked_end "$NOTIF_ID" "$1" "$ASK_SID" "${2:-}"; return 0; }
     # Current CC schema is tool_input.questions[]; the old single 'question' field is kept as a fallback.
     QUESTION=$(echo "$INPUT" | _python3 -c "
@@ -156,6 +152,9 @@ print('\n'.join(out))" 2>/dev/null)
     done
     if [[ -z "$ANSWER" ]]; then
         TOLD="No answer via Telegram within $SPAN (question #$NOTIF_ID). Do not ask it again now: take your own default decision and keep working. State that decision in one line of your reply, exactly in this form: AFK_DEFAULT #$NOTIF_ID: <your decision>. The user can bring the question back with re-ask on Telegram; a late answer then reaches you as a Telegram message."
+        # CFG-1257: a LOOPING session parks the decision instead of defaulting (lib-loop.sh, lib-dnd.sh's text).
+        source "$(dirname "${BASH_SOURCE[0]}")/lib-loop.sh" 2>/dev/null && declare -F loop_active_here >/dev/null && loop_active_here \
+            && declare -F dnd_timeout_park_text >/dev/null && { dnd_timeout_park_text "$NOTIF_ID" "$ME"; TOLD="$DND_TIMEOUT_TEXT"; }
         _asked_end timeout "$TOLD"
         echo "$TOLD" >&2
         exit 2

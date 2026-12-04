@@ -21,6 +21,11 @@
 # CFG-1035: a typed `dnd` / `dnd on` / `dnd off` that is the WHOLE message switches DND through
 # `afd dnd on|off` (§1c), which holds every afd notify until the digest at dnd off; a Telegram
 # message that is only one of those does the same (lib-afd-msg.sh).
+#
+# CFG-1257: `dnd` also switches AFK on, DND ends on the user's first message that is not only a quick
+# command (restoring AFK), and a session holding parked decisions then gets DND_END (lib-dnd.sh, §1c);
+# a typed `loop [limits]` / `loop off` that is the WHOLE message arms or ends a self-restarting session
+# (lib-loop.sh, §1d, its own state ~/.afd-loop.d/<claude pid>); Telegram `loop off` ends loops (lib-afd-msg.sh).
 
 # _python3 (lib-portable.sh, CFG-1087): on native Windows a bare python3 can be the Microsoft Store
 # stub; everywhere else it is python3, unchanged. Fallback for a hooks dir without the lib.
@@ -101,25 +106,24 @@ if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2) )
   care_on_prompt "$PROMPT" "$ME" "$SID" _afk_turn_synthetic
 fi
 
-# --- 1c. CFG-1035: a typed `dnd` / `dnd off` (the whole message) switches DND ---
-# The CLI holds the flag and sends the digest at off (bounded: the digest is one network call per
-# persona). A harness-delivered turn never switches (the strict test of §1).
-_dnd=""
-if [[ "$PROMPT" =~ ^[[:space:]]*[Dd][Nn][Dd]([[:space:]]+([Oo][Nn]|[Oo][Ff][Ff]))?[[:space:]!.]*$ ]]; then
-  case "${BASH_REMATCH[2]}" in [Oo][Ff][Ff]) _dnd=off ;; *) _dnd=on ;; esac   # before the test below reuses BASH_REMATCH
+# --- 1c. CFG-1035 / CFG-1257: a typed `dnd` / `dnd off` (the whole message) switches DND; DND's AFK, its end
+# on the user's first other message, and DND_END for parked decisions live in lib-dnd.sh. The CLI holds the
+# flag and sends the digest at off (bounded, 45 s). A harness-delivered turn never switches (the test of §1).
+if source "$(dirname "${BASH_SOURCE[0]}")/lib-dnd.sh" 2>/dev/null && declare -F dnd_on_prompt >/dev/null; then
+  dnd_on_prompt "$PROMPT" "$ME" "$SID" "$CWD" "$AFD_CLI" _afk_turn_synthetic _mode_seen
+elif [[ "$PROMPT" =~ ^[[:space:]]*[Dd][Nn][Dd]([[:space:]]|[!.]*$) ]]; then
+  echo "DND: FAILED — lib-dnd.sh is missing beside afk-deactivate.sh (partial deploy), so DND is unchanged; run bash ~/cfg-agent-fleet/sync.sh deploy."
 fi
-if [[ -n "$_dnd" ]] && ! _afk_turn_synthetic; then
-  _DND=ON; [[ "$_dnd" == off ]] && _DND=OFF
-  if [[ -x "$AFD_CLI" ]]; then
-    # 45 s: within Claude Code's prompt-hook limit. A digest cut off by it loses nothing: the CLI
-    # recovers the claim at the next `afd dnd off` (review #2).
-    _out=$(timeout -k 2 45 "$AFD_CLI" dnd "$_dnd" 2>&1) \
-      || _out="${_out:-no output} (the afd CLI did not finish; held messages stay held: run afd dnd $_dnd again)"
-    _mode_seen dnd
-    echo "DND_$_DND: $_out"
-  else
-    echo "DND_$_DND: FAILED — the afd CLI is missing, so DND is unchanged."
-  fi
+
+# --- 1d. CFG-1257: a typed `loop [limits]` / `loop off` (the whole message) arms or ends a self-restarting
+# session (lib-loop.sh; state keyed by the claude pid, so it survives cls → /clear: a new session id is the
+# next round, LOOP_ACTIVE). Every turn of a looping session checks its time and items (LOOP_END). A partial
+# deploy without the lib, or a bash older than 4.2, skips this step and changes nothing else.
+_TRANSCRIPT=""
+[[ "$INPUT" =~ \"transcript_path\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] && _TRANSCRIPT="${BASH_REMATCH[1]}"
+if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2) )) \
+   && source "$(dirname "${BASH_SOURCE[0]}")/lib-loop.sh" 2>/dev/null && declare -F loop_on_prompt >/dev/null; then
+  loop_on_prompt "$PROMPT" "$ME" "$SID" "$CWD" "$_TRANSCRIPT" _afk_turn_synthetic
 fi
 
 # --- 2. Inject this project's Telegram messages (others are queued for theirs) ---
@@ -138,6 +142,8 @@ if [[ -x "$AFD_CLI" ]]; then
         dnd:on:noack) _mode_seen dnd; echo "DND switched ON from Telegram (CFG-1035) on this machine, but the acknowledgement could not be sent: the user does not know it took effect here. Do not message the user now; afd notify holds every message for one digest at dnd off. Do not ask: write each question into your handover with a stable ID and keep working." ;;
         dnd:off:noack) _mode_seen dnd; echo "DND switched OFF from Telegram (CFG-1035); nothing was held, and the acknowledgement could not be sent. Tell the user: afd notify all \"[$ME] DND is off\" --channel telegram" ;;
         dnd:*:failed) echo "DND switch from Telegram FAILED (${t%:failed}): afd dnd did not succeed; run afd dnd status, then tell the user: afd notify all \"[$ME] dnd switch failed - send it again\" --channel telegram" ;;
+        dnd:end*) _mode_seen dnd; _mode_seen afk; echo "DND_OFF: DND ended — the user's Telegram message (the first that was not a quick command) ended it (CFG-1257); the digest of held messages went out and AFK was restored to what it was before dnd. Sessions holding parked decisions get DND_END on their next turn and ask them one by one." ;;
+        loop:off:*) echo "LOOP_OFF from Telegram (CFG-1257): ${t##*:} loop(s) ended on this machine; each looping session learns it on its next turn (LOOP_END). Confirm it there: afd notify all \"[$ME] loop off: ${t##*:} loop(s) ended\" --channel telegram" ;;
         care:off) echo "CARE_OFF: caretaking switched OFF from Telegram; AFK is unchanged. The caretaker is told by its watch or on its next turn, and runs §Stop of ~/.claude/knowledge/session-care.md. Confirm it there: afd notify all \"[$ME] care is off\" --channel telegram" ;;
         care:off:owner) echo "CARE_OFF: caretaking switched OFF from Telegram; AFK is unchanged. You were the caretaker: run §Stop of ~/.claude/knowledge/session-care.md now (TaskStop the watch first). Confirm it there: afd notify all \"[$ME] care is off\" --channel telegram" ;;
         care:off:none) echo "CARE_OFF from Telegram: caretaking was not on; nothing changed. Tell it there: afd notify all \"[$ME] care was not on\" --channel telegram" ;;
