@@ -205,6 +205,7 @@ rs_safety_check() {
     local pid="$1" caller="$2" allow_self="$3" ordered="${4:-}" marker="${5:-}"
     local tty exe cwd comm alive desc qt qcomm isclaude=0 x
     RS_REASON=""; rs_gate_arm ""   # no key into anyone until this check passes (CFG-1083 F1)
+    RS_GATE_ORDERED=""             # and no words from an earlier pass (CFG-1274: the gate sets them again below)
     IFS='|' read -r tty exe cwd comm alive < <(rs_inspect "$pid")
     [[ "$alive" == 1 ]] || { RS_REASON="pid $pid is not alive"; return 3; }
     for x in "${RS_CLAUDE_EXES[@]}"; do [[ "$exe" == "$x" ]] && isclaude=1; done
@@ -592,7 +593,7 @@ rs_wait_cleared() {
 # shellcheck source=remote-session-gate-lib.sh
 source "$RS_LIB_DIR/remote-session-gate-lib.sh"
 # ── the typing stamp + the shutdown turn's Next: hint (CFG-1043/1044) ────────
-# rs_stamp_typed, rs_unstamp, rs_shutdown_next:
+# rs_stamp_typed, rs_typed_on_users_words, rs_unstamp, rs_shutdown_next:
 # shellcheck source=remote-session-follow-lib.sh
 source "$RS_LIB_DIR/remote-session-follow-lib.sh"
 # ── submission: typed is not sent (CFG-1006) ─────────────────────────────────

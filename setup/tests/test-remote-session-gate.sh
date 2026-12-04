@@ -148,6 +148,28 @@ test_safety_check_self_exempt() {   # Q-TYPE-SELF: shutdown-follow.sh and --self
 }
 run_test "safety check: caller == target is exempt (Q-TYPE-SELF); another target is gated; --ordered passes it" test_safety_check_self_exempt
 
+# CFG-1274: the words a pass was granted on are kept (RS_GATE_ORDERED) for the typing stamp, which marks a line equal
+# to them as the user's own (the AFOS chat, lib-dnd.sh); every other verdict — the caretaker's pass, a refusal, a
+# session typing into itself — leaves none, and a new check never carries the previous pass's words over.
+test_gate_keeps_the_users_words_for_the_typing_stamp() {
+    a_setup; local p ct
+    p=$(a_spawn claude /dev/pts/40 /home/user/x claude); ct=$(g_sleeper)
+    RS_GATE_WHAT=send rs_typing_allowed "pid $p" 0 "plan the week" ""
+    assert_eq "plan the week" "${RS_GATE_ORDERED-}" "a pass on the user's words keeps them (RS_GATE_ORDERED)"
+    g_care active "$ct"
+    rs_typing_allowed "pid $p" "$ct" "" ""
+    assert_eq "" "${RS_GATE_ORDERED-}" "the caretaker's pass keeps no words (${RS_REASON:-ok})"
+    rm -f "$HOME/.afd-care"
+    rs_typing_allowed "pid $p" 0 "plan the week" ""; rs_typing_allowed "pid $p" 0 "" ""
+    assert_eq "" "${RS_GATE_ORDERED-}" "a refusal keeps none, and drops the previous pass's"
+    rs_safety_check "$p" 0 0 "plan the week" "" || echo "  gate: $RS_REASON"
+    assert_eq "plan the week" "${RS_GATE_ORDERED-}" "through rs_safety_check the words are kept"
+    rs_safety_check "$p" "$p" 1 || echo "  self: $RS_REASON"
+    assert_eq "" "${RS_GATE_ORDERED-}" "a session typing into itself: none — the previous pass's words are not carried over"
+    a_teardown
+}
+run_test "gate (CFG-1274): the words of a pass are kept for the typing stamp; care, a refusal or self leave none" test_gate_keeps_the_users_words_for_the_typing_stamp
+
 # ── the script: every typing action ───────────────────────────────────────────
 test_actions_refused_outside_care() {
     r_setup; local old out rc a n; old=$(r_old)

@@ -264,6 +264,36 @@ test_stamp_written_by_typing_primitive() {
 }
 run_test "stamp: the typing primitives leave '<line>\\n<epoch>\\n<token>' for the hook; a give-up removes it" test_stamp_written_by_typing_primitive
 
+# CFG-1274: the typed record (typed.<pid>, lib-dnd.sh's) gets a third line `user` when the gate was passed on the
+# user's words AND those words are the line typed (whitespace-normalised) — the AFOS chat; two lines as before (an
+# old reader sees a driver line) for a line typed on other words (a click), on the care path, by a self-typing
+# session, or for another line typed on the same pass. The stamp (stamp.<pid>) is untouched.
+typed3() { sed -n 3p "$SHUTDOWN_FOLLOW_DIR/typed.$1" 2>/dev/null; }
+test_typed_record_marks_the_users_own_words() {
+    a_setup; export SHUTDOWN_FOLLOW_DIR="$TEST_TMPDIR/sf-state" RS_WSL=1 RS_INJECT="$TEST_TMPDIR/rootstub"
+    a_root_stub "$RS_INJECT"; local p; p=$(a_spawn claude /dev/pts/40 /home/user/x claude)
+    rs_safety_check "$p" 0 0 " please  check the build logs " "" || echo "  gate: $RS_REASON"
+    rs_type_text "$p" "please check the build logs" "wsl /dev/pts/40" >/dev/null 2>&1
+    assert_eq "please check the build logs" "$(sed -n 1p "$SHUTDOWN_FOLLOW_DIR/typed.$p")" "the record keeps the exact line"
+    assert_eq 1 "$(( $(date +%s) - $(sed -n 2p "$SHUTDOWN_FOLLOW_DIR/typed.$p") < 5 ))" "and the time"
+    assert_eq user "$(typed3 "$p")" "the user's words (whitespace-normalised) are the line → third line 'user' (rs_type_text)"
+    rs_type_line "$p" "please check the build logs" >/dev/null 2>&1
+    assert_eq user "$(typed3 "$p")" "rs_type_line marks it too"
+    rs_type_line "$p" "startup" >/dev/null 2>&1
+    assert_eq "" "$(typed3 "$p")" "another line typed on the same pass: no mark"
+    assert_eq 2 "$(wc -l < "$SHUTDOWN_FOLLOW_DIR/typed.$p")" "two lines, as before: an old reader sees a driver line"
+    rs_safety_check "$p" 0 0 "switch Sanjay to the agent fleet (picked in aos-shell)" "" || echo "  gate: $RS_REASON"
+    rs_type_text "$p" "Sanjay's chat so far: User: hi" "wsl /dev/pts/40" >/dev/null 2>&1
+    assert_eq "" "$(typed3 "$p")" "a click's words differ from the line → no mark"
+    rs_safety_check "$p" "$p" 1 || echo "  self: $RS_REASON"   # a session typing into itself: no gate, no words
+    rs_type_text "$p" "please check the build logs" "wsl /dev/pts/40" >/dev/null 2>&1
+    assert_eq "" "$(typed3 "$p")" "a self-typed line: no mark (the earlier pass's words are not carried over)"
+    assert_eq "please check the build logs" "$(sed -n 1p "$SHUTDOWN_FOLLOW_DIR/stamp.$p")" "the hook's stamp is unchanged"
+    assert_eq "" "$(sed -n 3p "$SHUTDOWN_FOLLOW_DIR/stamp.$p")" "its third line is still the watcher's token (none here)"
+    unset SHUTDOWN_FOLLOW_DIR RS_WSL RS_INJECT; a_teardown
+}
+run_test "typed record (CFG-1274): 'user' as line 3 only when the gate's words are the line typed; a click, care, self or another line → two lines" test_typed_record_marks_the_users_own_words
+
 # ── A: the watcher on a fixture session ───────────────────────────────────────
 # f_setup: fixture claude F_PID (record idle) with transcript F_TR; afd stub records calls in F_AFD.
 f_setup() {

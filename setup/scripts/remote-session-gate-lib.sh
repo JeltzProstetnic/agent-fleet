@@ -31,9 +31,14 @@
 # (rs_gate_arm), and every key primitive — rs_type_text, rs_press_enter, rs_clear_input, rs_type_line,
 # rs_inject_wsl, remote-poweroff's type_line / press_enter — refuses (rc 3, RS_REASON, a "refused key" log line)
 # a pid that is not RS_GATE_OK (rs_gate_armed). Sourcing the lib gets nobody past the gate.
+# The words of a pass by (b) are kept in RS_GATE_ORDERED (CFG-1274): the typing stamp (remote-session-follow-lib.sh,
+# rs_stamp_typed) marks a line equal to them as typed on the user's OWN words — the AFOS chat passes his line as
+# --ordered — and lib-dnd.sh then counts that line as the user's message (it ends DND); every other verdict — the
+# caretaker's pass, a refusal, a session typing into itself — leaves none.
 
 RS_CARE_STATE="" RS_CARE_OWNER=""   # rs_care_read
 RS_GATE_OK=""                       # the one pid the gate was last passed for (rs_safety_check → rs_gate_arm)
+RS_GATE_ORDERED=""                  # the user's words the last pass was granted on (rs_typing_allowed), else empty
 
 # rs_gate_log <text> — one line in the gate log (control characters in <text> become spaces); never fails the caller
 rs_gate_log() {
@@ -96,12 +101,14 @@ rs_care_caretaker() {
 # caller is the caretaker of an active shift, logged as "gate passed" (passed, not typed); else 3 with RS_REASON —
 # one line naming --ordered "<the user's words>" as the way for an order the user gave — and a log line.
 # RS_GATE_WHAT names the action in the log (default: typing). The pass is recorded for the keys by the CALLER
-# (rs_safety_check → rs_gate_arm).
+# (rs_safety_check → rs_gate_arm); a pass on the user's words keeps them in RS_GATE_ORDERED (CFG-1274).
 rs_typing_allowed() {
     local tgt="${1:-?}" caller="${2:-}" ordered="${3:-}" marker="${4:-}" what="${RS_GATE_WHAT:-typing}"
     [[ "$caller" == 0 ]] && caller=""
+    RS_GATE_ORDERED=""
     if [[ -n "${ordered//[[:space:]]/}" ]]; then
         rs_gate_log "passed $what → $tgt caller=${caller:-none}${marker:+ marker=$marker} by=ordered words=\"$ordered\""
+        RS_GATE_ORDERED="$ordered"
         return 0
     fi
     if rs_care_caretaker "$caller" "$marker"; then

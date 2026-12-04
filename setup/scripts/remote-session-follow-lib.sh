@@ -22,15 +22,28 @@ rs_follow_dir() { printf '%s' "${SHUTDOWN_FOLLOW_DIR:-$HOME/.local/state/shutdow
 # rs_stamp_typed <pid> <text> — leave the stamp for <pid>; never fails the typing (0 whatever happens).
 # CFG-1257: beside it, a record the hook never consumes, "<line>\n<epoch>" at typed.<pid> (overwritten by the
 # next typed line) — lib-dnd.sh reads it so a line a driver typed (a caretaker's brief, `startup`) does not
-# count as the user's message that ends DND.
+# count as the user's message that ends DND. CFG-1274: a third line `user` when the typing gate was passed on
+# the user's words and those words ARE this line (rs_typed_on_users_words) — the AFOS chat passes his line as
+# --ordered — so lib-dnd.sh counts that line as the user's; a two-line record stays a driver's, as before.
 rs_stamp_typed() {
-    local d now tmp; d=$(rs_follow_dir); tmp="$d/stamp.$1.tmp.$$"
+    local d now tmp by=""; d=$(rs_follow_dir); tmp="$d/stamp.$1.tmp.$$"
     mkdir -p "$d" 2>/dev/null || return 0
     printf -v now '%(%s)T' -1
     { printf '%s\n%s\n%s\n' "$2" "$now" "${SHUTDOWN_FOLLOW_TOKEN:-}" > "$tmp" && mv -f "$tmp" "$d/stamp.$1"; } 2>/dev/null \
         || rm -f "$tmp" 2>/dev/null
-    { printf '%s\n%s\n' "$2" "$now" > "$tmp" && mv -f "$tmp" "$d/typed.$1"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null
+    rs_typed_on_users_words "$2" && by=$'user\n'
+    { printf '%s\n%s\n%s' "$2" "$now" "$by" > "$tmp" && mv -f "$tmp" "$d/typed.$1"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null
     return 0
+}
+
+# rs_typed_on_users_words <line> — 0 when the words the typing gate passed on (RS_GATE_ORDERED, the user's
+# --ordered words; remote-session-gate-lib.sh) are this very line, whitespace-normalised; 1 for other words
+# (a click's description), for no words (the care path, a self-typing session) and for an empty line.
+rs_typed_on_users_words() {
+    local -a a b; local l="${1-}" w="${RS_GATE_ORDERED-}"
+    l="${l//[[:space:]]/ }"; w="${w//[[:space:]]/ }"   # every whitespace (a newline too) is one separator
+    read -r -a a <<< "$l"; read -r -a b <<< "$w"
+    [[ -n "${a[*]-}" && "${a[*]-}" == "${b[*]-}" ]]
 }
 
 # rs_unstamp <pid> — the line never reached the session (a refused write) or left the input box unsent (a
