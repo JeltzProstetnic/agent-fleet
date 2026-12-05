@@ -30,7 +30,12 @@ in this layer exists to keep that true.
 ```
 afx cswap-setup        # pipx install claude-swap==1.1.0 when absent; verifies `cswap --version`
 afx cswap-timer install  # optional: the poll timer as systemd user units (needs `systemctl --user`)
+afx cswap-timer install --status-only  # a SECOND machine on the same accounts (the Z8): status.json only, no proposals
 ```
+
+One machine proposes switches (Telegram); every further machine on the same accounts installs the timer with
+`--status-only`, so the same threshold crossing is not proposed twice (CFG-1301, MG Q-Z8-PROPOSE: WSL proposes, the
+Z8 reports status only).
 
 The pin is **1.1.0**: the shim depends on cswap internals (profile dir layout, the same-account fast path, the switch
 flag spellings). `cswap-setup` keeps another version but warns; stay on the pin until a configurable profile dir

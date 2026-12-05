@@ -3,6 +3,8 @@
 #   afx cswap-timer install   writes ~/.config/systemd/user/cswap-auto.{service,timer} from setup/config/systemd/ with
 #                             ExecStart pointing at THIS repo's cswap-poll.sh (replacing any hand-made symlink there),
 #                             then `systemctl --user daemon-reload` and `enable --now cswap-auto.timer`
+#   afx cswap-timer install --status-only   the same, but the poller only keeps status.json fresh: no switch
+#                             proposal, no Telegram (CFG-1301 — a second machine on the same accounts, e.g. the Z8)
 #   afx cswap-timer remove    `disable --now`, removes both files, daemon-reload — idempotent
 # Needs a systemd user manager: exit 2 without one (no systemctl, or `systemctl --user` does not answer), nothing written.
 # Without the timer nothing breaks: the statusline shows Claude Code's own 7-day figure and `swap confirm` says
@@ -14,11 +16,18 @@ REPO="$(readlink -f "$HERE/../..")"
 SRC="$REPO/setup/config/systemd"
 UDIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 SYSTEMCTL="${CSWAP_SYSTEMCTL:-systemctl}"   # tests inject a stub, as cswap-fleet.sh does
-usage() { sed -n '2,9p' "$(readlink -f "$0")" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,11p' "$(readlink -f "$0")" | sed 's/^# \{0,1\}//'; }
 
 case "${1:-}" in -h | --help | help) usage; exit 0 ;; esac
 source "$HERE/../../global/hooks/lib-portable.sh" 2>/dev/null && _is_native_windows && { echo "cswap-timer: Linux/WSL only for now (native Windows is CFG-1178)" >&2; exit 2; }
 case "${1:-}" in install | remove) ;; *) usage >&2; exit 2 ;; esac
+POLL_ARGS=""
+case "$1 ${2:-}" in
+    "install ") ;;
+    "install --status-only") POLL_ARGS=" --status-only" ;;
+    "remove ") ;;
+    *) usage >&2; exit 2 ;;
+esac
 
 have_systemctl() { command -v "$SYSTEMCTL" >/dev/null 2>&1; }
 need_user_manager() {  # a read-only probe before anything is written
@@ -33,12 +42,13 @@ do_install() {
     mkdir -p "$UDIR" || return 1
     # A hand-made symlink into a repo checkout would be written THROUGH — remove first, then write real files.
     rm -f "$UDIR/cswap-auto.service" "$UDIR/cswap-auto.timer"
-    sed "s|^ExecStart=.*|ExecStart=/bin/bash $REPO/setup/scripts/cswap-poll.sh|" "$SRC/cswap-auto.service" > "$UDIR/cswap-auto.service.tmp" \
+    sed "s|^ExecStart=.*|ExecStart=/bin/bash $REPO/setup/scripts/cswap-poll.sh$POLL_ARGS|" "$SRC/cswap-auto.service" > "$UDIR/cswap-auto.service.tmp" \
         && mv "$UDIR/cswap-auto.service.tmp" "$UDIR/cswap-auto.service" || { rm -f "$UDIR/cswap-auto.service.tmp"; return 1; }
     cp "$SRC/cswap-auto.timer" "$UDIR/cswap-auto.timer" || return 1
     "$SYSTEMCTL" --user daemon-reload || { echo "cswap-timer: systemctl --user daemon-reload failed" >&2; return 1; }
     "$SYSTEMCTL" --user enable --now cswap-auto.timer || { echo "cswap-timer: systemctl --user enable --now cswap-auto.timer failed" >&2; return 1; }
-    echo "cswap-timer: installed $UDIR/cswap-auto.{service,timer} (ExecStart → $REPO/setup/scripts/cswap-poll.sh); timer enabled and started"
+    local mode="status + switch proposals"; [ -n "$POLL_ARGS" ] && mode="status only, no switch proposals"
+    echo "cswap-timer: installed $UDIR/cswap-auto.{service,timer} (ExecStart → $REPO/setup/scripts/cswap-poll.sh$POLL_ARGS — $mode); timer enabled and started"
 }
 
 do_remove() {

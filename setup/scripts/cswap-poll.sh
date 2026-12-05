@@ -6,9 +6,18 @@
 #      $STATE/pending.json and is sent once through `afd notify` where that CLI exists (not again
 #      while it stands) — without it the line reaches only stdout, i.e. the timer's journal;
 #   3. drops pending.json when cswap stops proposing.
+# --status-only (CFG-1301: a second machine on the same accounts, e.g. the Z8): step 1 only — no `auto` call, no
+# proposal, no notification, and a pending.json left from an earlier proposing run is dropped.
 # The user decides: `swap confirm` (or the `cswap` shell function, setup/config/aliases.sh) switches, or they keep
 # going on the active account, which past its limit may draw on paid extra usage. Tests: setup/tests/test-cswap-poll.sh
 set -uo pipefail
+
+STATUS_ONLY=0
+case "${1:-}" in
+    "") ;;
+    --status-only) STATUS_ONLY=1 ;;
+    *) echo "cswap-poll: unknown argument '$1' (only --status-only)" >&2; exit 2 ;;
+esac
 
 CSWAP=(bash "$(dirname "$0")/cswap-fleet.sh")  # mirror-aware cswap (shim HOME); honours CSWAP_BIN
 AFD="${AFD_BIN:-$HOME/.local/bin/afd}"
@@ -19,6 +28,11 @@ if "${CSWAP[@]}" list --json > "$STATE/status.json.tmp" 2>/dev/null; then
     mv "$STATE/status.json.tmp" "$STATE/status.json"
 else
     rm -f "$STATE/status.json.tmp"
+fi
+
+if [ "$STATUS_ONLY" = 1 ]; then
+    rm -f "$STATE/pending.json"
+    exit 0
 fi
 
 proposal=$("${CSWAP[@]}" auto --once --dry-run --json 2>/dev/null | python3 -c '

@@ -83,4 +83,34 @@ test_proposal_wording() {
 }
 run_test "the proposal sentence is generic and names the paid extra-usage consequence (D16)" test_proposal_wording
 
+# CFG-1301 (MG Q-Z8-PROPOSE "Z8: status only"): a second machine on the same accounts keeps its status.json fresh but
+# never proposes — the proposal and its Telegram message come from one machine only.
+test_status_only() {
+    local h="$TEST_TMPDIR/p8"; _setup "$h"
+    local out rc; out=$(HOME="$h" CSWAP_BIN="$h/bin/cswap" AFD_BIN="$h/bin/afd" XDG_STATE_HOME="$h/state" STUB_AUTO="$PROPOSAL" bash "$SCRIPT" --status-only); rc=$?
+    assert_eq "0" "$rc" "$out"
+    assert_file_contains "$h/state/cswap-fleet/status.json" '"alias":"ultra"' "status.json still written"
+    assert_file_not_exists "$h/state/cswap-fleet/pending.json" "no proposal recorded"
+    assert_file_not_exists "$h/afd.calls" "no notification"
+    assert_not_contains "$(cat "$h/cswap.calls")" "auto" "cswap auto is not even asked"
+    assert_eq "" "$out" "nothing printed"
+}
+run_test "--status-only: status.json written; no auto call, no pending.json, no notify (CFG-1301)" test_status_only
+
+test_status_only_drops_stale_pending() {
+    local h="$TEST_TMPDIR/p9"; _setup "$h"
+    STUB_AUTO="$PROPOSAL" _poll "$h"
+    HOME="$h" CSWAP_BIN="$h/bin/cswap" AFD_BIN="$h/bin/afd" XDG_STATE_HOME="$h/state" STUB_AUTO="$PROPOSAL" bash "$SCRIPT" --status-only >/dev/null
+    assert_file_not_exists "$h/state/cswap-fleet/pending.json" "a proposal left from before the switch to status-only must not linger for 'swap confirm'"
+}
+run_test "--status-only removes a pending.json left from an earlier proposing run" test_status_only_drops_stale_pending
+
+test_unknown_arg() {
+    local h="$TEST_TMPDIR/p10"; _setup "$h"
+    local rc; HOME="$h" CSWAP_BIN="$h/bin/cswap" AFD_BIN="$h/bin/afd" XDG_STATE_HOME="$h/state" bash "$SCRIPT" --frob >/dev/null 2>&1; rc=$?
+    assert_eq "2" "$rc" "unknown argument → exit 2"
+    assert_file_not_exists "$h/cswap.calls" "nothing run"
+}
+run_test "an unknown argument exits 2 before calling cswap" test_unknown_arg
+
 suite_summary

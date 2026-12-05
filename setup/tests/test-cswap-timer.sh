@@ -85,4 +85,18 @@ test_usage_and_windows() {
 }
 run_test "unknown/missing verb → exit 2; native Windows → exit 2 'Linux/WSL only' (D17); --help exits 0" test_usage_and_windows
 
+# CFG-1301: `install --status-only` (the Z8) writes the same units, with the poller told never to propose.
+test_install_status_only() {
+    local h="$TEST_TMPDIR/t7"; _setup "$h"
+    local out rc; out=$(_run "$h" install --status-only); rc=$?
+    assert_eq "0" "$rc" "$out"
+    assert_file_contains "$h/$UD/cswap-auto.service" "ExecStart=/bin/bash $REPO_ROOT/setup/scripts/cswap-poll.sh --status-only"
+    assert_contains "$out" "status only"
+    _run "$h" install >/dev/null
+    assert_file_not_contains "$h/$UD/cswap-auto.service" "--status-only" "a plain install afterwards proposes again"
+    out=$(_run "$h" install --frob); rc=$?
+    assert_eq "2" "$rc" "unknown install option → exit 2"
+}
+run_test "install --status-only: ExecStart carries --status-only; plain install drops it; unknown option exit 2" test_install_status_only
+
 suite_summary
