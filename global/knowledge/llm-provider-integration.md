@@ -156,6 +156,13 @@ Source: a fleet voice-assistant project's measurement log.
 10. **Effort, not prompt size, drives answer time:** a thinking question takes 5 s at low, 9 s at high, 30 s at xhigh,
     while a cached 100k–300k prompt adds ~0.3 s. MCP servers add ~3 s per process start and must stay deferred
     behind ToolSearch, or all their tools load up front (364 tools = 216k–300k tokens).
+11. **Against a local model** that answers the Anthropic `/v1/messages` API (e.g. vLLM; measured 2026-12-05 with a
+    voice assistant's real tools): `ANTHROPIC_BASE_URL=<server>`, `ANTHROPIC_AUTH_TOKEN` read from a key file by a child
+    shell (never in argv), `--model <served name>` and `ANTHROPIC_DEFAULT_HAIKU_MODEL` set to the same name (WebFetch's
+    summary call uses it), `CLAUDE_SECURESTORAGE_CONFIG_DIR` an EMPTY dir so no Claude login sits near it,
+    `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. Bash tool calls and WebFetch work (answers 4–10 s); **WebSearch returns
+    nothing** (it is an Anthropic server-side tool); stderr warns `unrecognized_model`, harmless. Expect more mislabelling
+    than from Claude.
 
 ---
 
