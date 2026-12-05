@@ -163,3 +163,13 @@ ask what the green outcome would look like if the mechanism were absent, and if 
 "identical", the gate is measuring nothing.
 
 Source: measured in a fleet project, 2026-07.
+
+## A production default that names a remote host reaches it from tests
+
+A config default that points at another machine is a live service in every test that builds a plain `Config()`. Measured
+2026-12-05 (localva): a new `speech_host='z8'` default made every test that called the voice loader spawn real IndexTTS-2
+and Whisper workers on the Z8 over `wsl.exe -e ssh z8` (9 GB on its GPU 0) and write rendered audio into a stray folder
+in the repo; the suite ran 179 s instead of 60. `wsl.exe` is on WSL's PATH through interop, so "it is a Windows command"
+keeps nothing away from a test. Fix: the remote path refuses while `PYTEST_CURRENT_TEST` is set unless the test opts in
+(an explicit env flag, set only by tests that fake everything or are meant to reach the host) — the same shape as a
+live-AFD guard. Tell-tale: a suite suddenly several times slower right after a config default changed.

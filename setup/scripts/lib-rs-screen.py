@@ -226,6 +226,9 @@ def questions(rows):
     return len(re.findall("[☐☒]", line)) if TABROW.match(line) else 1
 
 
+BOX_EDGE = re.compile(r"^\s*[│┃║]\s?|\s?[│┃║]\s*$")   # one vertical border on either edge of a line
+
+
 def norm(text):
     """Text for comparison: format characters (zero-width, BOM, soft hyphen) dropped, all Unicode whitespace
     collapsed to one space — the same for the screen's question and a pin (Fable pin review finding 4: NBSP)."""
@@ -242,7 +245,7 @@ def question(rows):
     for line in rows[_anchor(rows) + 1:]:
         if ASK_ITEM.match(line):
             break
-        text.append(line)
+        text.append(BOX_EDGE.sub("", line))   # a long question wraps inside a box: '│ … │' is frame, not text (MG live, Q-N-DAY)
     return norm(" ".join(text)) or None
 
 
