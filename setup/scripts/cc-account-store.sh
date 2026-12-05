@@ -42,7 +42,7 @@ WHO="this session"   # the subject of pin_link's messages; pin-pid names the oth
 ticks() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $20}'; }   # field 22 = start ticks, as CC/cswap stamp it
 alive() { [ -n "${1:-}" ] && [ -d "/proc/$1" ] || return 1; [ -z "${2:-}" ] && return 0; [ "$(ticks "$1")" = "$2" ]; }
 profile_of() { echo "$DATA/sessions/$1"; }
-is_profile() { case "$(readlink -f "$1")" in "$DATA_REAL/sessions/"*) return 0;; esac; return 1; }
+is_profile() { case "$(readlink -m "$1")" in "$DATA_REAL/sessions/"*) return 0;; esac; return 1; }   # -m: fresh machine, no sessions/ (CFG-1301)
 stale_marked() { [ -e "$DATA/sessions/.$(basename "$1").cswap-stale-credentials" ] || [ -e "$1/.cswap-stale-credentials" ]; }
 envof() { tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null | sed -n "s/^$2=//p" | head -1; }   # pid NAME (same user: readable)
 

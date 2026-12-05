@@ -304,6 +304,36 @@ test_pin_refuses_when_bootstrap_fails() {
 }
 run_test "pin refuses (exit 6) when the profile cannot be bootstrapped; link unchanged" test_pin_refuses_when_bootstrap_fails
 
+# CFG-1301 live bug (Z8, 2026-12-05): a FRESH machine has no claude-swap sessions/ dir at all. `readlink -f` cannot
+# resolve a path whose parent is missing, so is_profile() said "not a profile", the bootstrap was skipped and the link
+# was pinned to a directory that did not exist — Claude Code then said "Not logged in" (localva's brain.sh … max).
+_fresh_machine() {  # $1 home: ultra is the default (mirror), and claude-swap has never made a session profile
+    echo '{"oauthAccount":{"emailAddress":"ultra@example.com","organizationUuid":"org-ultra"}}' > "$1/$MIR/.claude.json"
+    python3 - "$1/.local/share/claude-swap/sequence.json" <<'EOF'
+import json,sys; f=sys.argv[1]; d=json.load(open(f)); d["activeAccountNumber"]=1; json.dump(d,open(f,"w"))
+EOF
+    rm -rf "$1/.local/share/claude-swap/sessions"
+}
+test_init_account_bootstraps_on_a_fresh_machine() {
+    local h="$TEST_TMPDIR/h"; _fx "$h"; _fresh_machine "$h"; local o; o=$(_owner)
+    local out rc; out=$(CSWAP_STUB_BOOTSTRAP=1 _st "$h" bash "$SCRIPT" init s20 --owner "$o" --account max 2>/dev/null); rc=$?
+    assert_eq "0" "$rc" "init --account max succeeds once the profile is bootstrapped"
+    assert_file_contains "$h/cswap.calls" "ARGS=run 2 --require-session -- --version" "the missing profile is bootstrapped, not skipped"
+    assert_eq "$h/.local/share/claude-swap/sessions/2-max_example.com" "$(readlink "$h/$STORES/sess-s20")"
+    assert_file_exists "$h/.local/share/claude-swap/sessions/2-max_example.com/.credentials.json" "the link names a profile that holds a login"
+    kill "$o" 2>/dev/null
+}
+run_test "init --account <non-default> on a fresh machine (no sessions/ dir) bootstraps the profile" test_init_account_bootstraps_on_a_fresh_machine
+
+test_init_account_refuses_missing_profile_on_a_fresh_machine() {
+    local h="$TEST_TMPDIR/h"; _fx "$h"; _fresh_machine "$h"; local o; o=$(_owner)
+    local rc; _st "$h" bash "$SCRIPT" init s21 --owner "$o" --account max >/dev/null 2>&1; rc=$?   # stub makes no profile
+    assert_eq "6" "$rc" "no profile could be made → exit 6, never a pin to a missing directory"
+    assert_eq "$h/$MIR" "$(readlink "$h/$STORES/sess-s21")" "the link stays on the default lineage"
+    kill "$o" 2>/dev/null
+}
+run_test "init --account on a fresh machine refuses (exit 6) when the bootstrap makes no profile" test_init_account_refuses_missing_profile_on_a_fresh_machine
+
 test_pin_refuses_registry_disagreement() {
     local h="$TEST_TMPDIR/h"; _fx "$h"; local o; o=$(_owner)
     _st "$h" bash "$SCRIPT" init s10 --owner "$o" >/dev/null
