@@ -194,6 +194,28 @@ t_options_ask_one_question_never_approval() {
 }
 run_test "a one-question AskUserQuestion (no tab row) reads as ask-single, never as an approval dialog" t_options_ask_one_question_never_approval
 
+t_question_box_borders_dropped() {
+    # Seen live 2026-12-05 (a shell question card, Q-N-DAY): a long question wrapped inside a box reads '│ … │' per line, so the
+    # screen's question never equalled the pinned one ("pid … screen asks '│ Q-N-DAY …', not the pinned 'Q-N-DAY …'") and
+    # answer-all refused. The border on a line's edges is frame, not text.
+    local plain boxed
+    plain=$(python3 "$LIB" question < "$FX/08-ask-single.txt")
+    boxed=$(python3 - "$FX/08-ask-single.txt" <<'PY' | python3 "$LIB" question
+import re, sys
+rows = open(sys.argv[1], encoding="utf-8").read().split("\n")
+start = next(i for i, r in enumerate(rows) if "Submit" in r) + 1
+end = next(i for i, r in enumerate(rows) if i > start and re.match(r"^\s*(❯\s*)?1\.", r))
+for i in range(start, end):
+    if rows[i].strip():
+        rows[i] = "│ " + rows[i].strip() + " │"
+print("\n".join(rows))
+PY
+)
+    assert_eq "$plain" "$boxed" "a boxed question reads as the same text as the plain one (plain: '$plain')" || return 1
+    assert_not_contains "$boxed" "│" "no border character in the question"
+}
+run_test "a question wrapped inside a box: the │ borders are dropped (MG live, Q-N-DAY)" t_question_box_borders_dropped
+
 t_options_ask_one_real() {
     local got
     got=$(python3 "$LIB" options < "$FX/16-ask-one-single.raw")

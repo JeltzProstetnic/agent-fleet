@@ -49,6 +49,17 @@ afx azure-ai --prompt-file prompt.md \
 
 ---
 
+## A provider under the company's own DPA
+
+- A company DPA can make a cloud AI provider not a third party for that company's content; the global `CLAUDE.md`
+  egress rule names which providers and the vault key that bounds each to the covered account — any other key for
+  the same provider is an ordinary third-party processor.
+- The DPA does not lift the company's data-class limit: read it in the company's domain file
+  (`domains/<company>/company-profile.md`) before a call carries personal, special-category or health data, and
+  keep that data out of the request in code, not by hoping the prompt is clean.
+
+---
+
 ## Claude on Amazon Bedrock (Opus 4.7+) is the "Mantle" Messages endpoint
 
 Source: a fleet project, WSL 2026-09-28, verified on platform.claude.com "Claude in Amazon Bedrock (Opus 4.7 and later)".
