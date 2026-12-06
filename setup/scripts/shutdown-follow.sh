@@ -10,6 +10,8 @@
 #   "Next: /exit"  → /exit, and waits for the pid to go (CC's background-work selector answered, rs_wait_gone)
 #   "Next: /clear" → /clear, waits for the fresh session (rs_wait_cleared), then submits `startup` ONLY
 #                    while caretaking is active (~/.afd-care, lib-care.sh's reader: first word `active`), or
+#                    while care is only armed and THIS pid is the caretaker (CFG-1330: field 3 — the coordinator
+#                    mode, care armed with AFK off, restarts its caretaker), or
 #                    while THIS session's own loop is active (CFG-1257: ~/.afd-loop.d/<pid> holds state=active), or
 #                    when AFOS's automatic cls restarted this session (CFG-1242: ~/.afd-autocls.d/<pid>, state
 #                    due | woken | running for the armed session id; the flag goes once startup is in)
@@ -28,8 +30,9 @@
 # fallback. A timeout with no shutdown ever seen — the normal fate of a false arm — is log-only, and so is a
 # machine where this watcher has no way to type at all (no tmux pane, no Konsole tab, not WSL, or a tty it
 # cannot read — a plain terminal, macOS): that is probed once at the start, before anything is waited for.
-# `startup` after /clear needs an active care shift; without the care machinery (lib-care.sh) the care
-# line's first word is read directly, and a fleet without the file never submits it.
+# `startup` after /clear needs an active care shift, or armed care and this pid as its caretaker; without the care
+# machinery (lib-care.sh) the care line's first and third words are read directly, and a fleet without the file
+# never submits it.
 # A shutdown a remote-session DRIVER drives (end-exit, cls-restart, relaunch — it types the follow-up itself) is
 # marked by driver.<pid> in the state dir (CFG-1277, rs_driver_live in remote-session-follow-lib.sh): while that
 # driver lives this watcher stands down — checked every poll and, like the token, right before every key — exit 0,
@@ -123,15 +126,25 @@ sf_report() {
         || sf_log "the Telegram report could not be sent (afd notify failed)"
 }
 
-# sf_care_active — the care lib's reader (the deployed copy when the repo's is not beside this script);
-# without the lib — a fleet without session caretaking — the file's first word, and no file means off
-sf_care_active() {
-    local f="${CARE_FILE:-$HOME/.afd-care}" w
+# sf_care_read — the care line's state and caretaker pid into SF_CARE_STATE / SF_CARE_OWNER: the care lib's reader
+# (the deployed copy when the repo's is not beside this script); without the lib — a fleet without session
+# caretaking — the file's first and third words. 1 when there is no line (off).
+sf_care_read() {
+    local f="${CARE_FILE:-$HOME/.afd-care}" s o
+    SF_CARE_STATE="" SF_CARE_OWNER=""
     if source "$SCRIPT_DIR/../../global/hooks/lib-care.sh" 2>/dev/null || source "$HOME/.claude/hooks/lib-care.sh" 2>/dev/null; then
-        care_paths; care_read && [[ "$CARE_STATE" == active ]]; return
+        care_paths; care_read || return 1
+        SF_CARE_STATE=$CARE_STATE SF_CARE_OWNER=$CARE_OWNER; return 0
     fi
-    { read -r w _ < "$f"; } 2>/dev/null && [[ "$w" == active ]]
+    { read -r s _ o _ < "$f"; } 2>/dev/null || return 1
+    SF_CARE_STATE=$s SF_CARE_OWNER=$o
 }
+
+# sf_care_active — a care shift is running (state `active`)
+sf_care_active() { sf_care_read && [[ "$SF_CARE_STATE" == active ]]; }
+
+# sf_care_caretaker — CFG-1330: care is only armed (the coordinator mode: AFK off) and THIS pid is its caretaker
+sf_care_caretaker() { sf_care_read && [[ "$SF_CARE_STATE" == armed && "$SF_CARE_OWNER" == "$PID" ]]; }
 
 # sf_loop_active — this pid's own self-restarting loop (lib-loop.sh's state file, CFG-1257): state=active. Pure
 # bash, no lib needed: a fleet without loops has no file.
@@ -221,6 +234,7 @@ sf_do_clear() {
     sf_log "fresh session $(sf_sid) after /clear"
     local ac=0
     if sf_care_active; then sf_log "startup follows: caretaking is active"
+    elif sf_care_caretaker; then sf_log "startup follows: this session is the caretaker (care armed)"
     elif sf_loop_active; then sf_log "startup follows: this session's loop is active (CFG-1257)"
     elif sf_autocls_active; then sf_log "startup follows: AFOS's automatic cls restarted this session (CFG-1242)"; ac=1
     else sf_log "done: caretaking not active, no loop and no automatic cls of this session, nothing submitted"; return 0; fi

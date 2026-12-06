@@ -384,6 +384,24 @@ test_watcher_clear_with_care_submits_startup() {
 }
 run_test "watcher: while caretaking is active, startup follows /clear and is confirmed in the new transcript" test_watcher_clear_with_care_submits_startup
 
+# CFG-1330: the coordinator mode is care ARMED with AFK off — the caretaker's own cls must come back with its
+# startup too (2026-12-06 12:06: /clear typed into the caretaker, "caretaking not active … nothing submitted").
+# Armed care restarts only the caretaker pid itself; another session under armed care gets nothing.
+test_watcher_clear_armed_care_caretaker_submits_startup() {
+    f_setup; f_arm cls; f_shutdown /clear; printf 'armed %s %s proj-c sid-c 80\n' "$(date +%s)" "$F_PID" > "$HOME/.afd-care"
+    local rc; rc=$(f_run)
+    assert_eq 0 "$rc" "done: $(cat "$SHUTDOWN_FOLLOW_LOG")"
+    assert_eq "clear|text:/clear|enter|clear|text:startup|enter" "$(f_keys)" "armed care, this pid is the caretaker: startup follows /clear"
+    assert_file_contains "$SHUTDOWN_FOLLOW_LOG" "startup follows: this session is the caretaker (care armed)" "logged as the caretaker case"
+    f_teardown; f_setup
+    f_arm cls; f_shutdown /clear; printf 'armed %s 999 proj-c sid-c 80\n' "$(date +%s)" > "$HOME/.afd-care"
+    rc=$(f_run)
+    assert_eq 0 "$rc"; assert_eq "clear|text:/clear|enter" "$(f_keys)" "armed care, another pid is the caretaker: no startup"
+    assert_file_contains "$SHUTDOWN_FOLLOW_LOG" "caretaking not active" "logged as such"
+    f_teardown
+}
+run_test "watcher (CFG-1330): with care armed, the caretaker's own /clear gets startup — no other session's" test_watcher_clear_armed_care_caretaker_submits_startup
+
 # CFG-1257: a session looping by itself (lib-loop.sh's state ~/.afd-loop.d/<pid>, state=active) gets `startup` after
 # /clear too — that is how the next round starts without a caretaker; an ended loop, or another pid's loop, does not.
 f_loop_state() { mkdir -p "$HOME/.afd-loop.d"; printf 'state=%s\narmed=1\npid=%s\nproject=x\n' "$1" "${2:-$F_PID}" > "$HOME/.afd-loop.d/${2:-$F_PID}"; }
@@ -452,6 +470,11 @@ test_watcher_care_fallback_without_lib() {
     f_arm cls; f_shutdown /clear; printf 'armed %s 999 proj-c sid-c 80\n' "$(date +%s)" > "$HOME/.afd-care"
     rc=$(f_run)
     assert_eq 0 "$rc"; assert_eq "clear|text:/clear|enter" "$(f_keys)" "'armed' is not active: no startup"
+    f_teardown; f_setup; export F_WATCHER="$N_WATCHER"
+    f_arm cls; f_shutdown /clear; printf 'armed %s %s proj-c sid-c 80\n' "$(date +%s)" "$F_PID" > "$HOME/.afd-care"
+    rc=$(f_run)
+    assert_eq 0 "$rc"; assert_eq "clear|text:/clear|enter|clear|text:startup|enter" "$(f_keys)" \
+        "CFG-1330: 'armed' with this pid as the caretaker (field 3) → startup, read by the watcher itself"
     f_teardown; f_setup; export F_WATCHER="$N_WATCHER"
     f_arm cls; f_shutdown /clear
     rc=$(f_run)
