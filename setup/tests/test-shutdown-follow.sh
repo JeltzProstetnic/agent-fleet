@@ -304,8 +304,8 @@ test_typed_record_marks_the_users_own_words() {
     rs_type_line "$p" "startup" >/dev/null 2>&1
     assert_eq "" "$(typed3 "$p")" "another line typed on the same pass: no mark"
     assert_eq 2 "$(wc -l < "$SHUTDOWN_FOLLOW_DIR/typed.$p")" "two lines, as before: an old reader sees a driver line"
-    rs_safety_check "$p" 0 0 "switch Sanjay to the agent fleet (picked in aos-shell)" "" || echo "  gate: $RS_REASON"
-    rs_type_text "$p" "Sanjay's chat so far: User: hi" "wsl /dev/pts/40" >/dev/null 2>&1
+    rs_safety_check "$p" 0 0 "switch the coder to the agent fleet (picked in aos-shell)" "" || echo "  gate: $RS_REASON"
+    rs_type_text "$p" "The coder's chat so far: User: hi" "wsl /dev/pts/40" >/dev/null 2>&1
     assert_eq "" "$(typed3 "$p")" "a click's words differ from the line → no mark"
     rs_safety_check "$p" "$p" 1 || echo "  self: $RS_REASON"   # a session typing into itself: no gate, no words
     rs_type_text "$p" "please check the build logs" "wsl /dev/pts/40" >/dev/null 2>&1
