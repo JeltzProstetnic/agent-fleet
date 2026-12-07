@@ -6,6 +6,8 @@
   lib-rs-screen.py questions < log   how many questions the AskUserQuestion on screen has; exit 1 when none is up
   lib-rs-screen.py question  < log   the text of the question that is up (Q-1023-PIN); exit 1 when none or unreadable
   lib-rs-screen.py norm      < text  <text> as `question` prints it: the one normaliser for a pin and the screen
+  lib-rs-screen.py dialog [size] < log  the Claude Code dialog that is UP, by name (folder-trust | external-imports |
+                                     mcp-server | selector | ask), with the input's length after `size`; exit 1 when none
 
 Input is a script(1) log (what remote-session reads on WSL, often only its tail) or already-rendered text (tmux
 capture-pane, Konsole getAllDisplayedText), which passes through unchanged. Claude Code 2.1.280 draws with relative
@@ -122,6 +124,20 @@ ASK_ITEM = re.compile(r"^(❯ |  )(\d+)\.\s(.*)$")   # an option line; its descr
 ASK_BOX = re.compile(r"^\[(✔| )\]\s(.*)$")
 ASK_SUBMIT = re.compile(r"^\s*(❯\s+)?Submit$")
 ASK_READY = "Ready to submit your answers?"
+RULE = re.compile(r"^\s*[─]{8,}\s*$")
+# A queued message Claude Code draws UNDER an open dialog's guide (`› Message from @<session>: …`, wrapped over further rows,
+# "(ctrl+o to expand)" at the end) — measured 2026-12-06 under an open AskUserQuestion (CFG-1292): the dialog is still up.
+NOTICE = re.compile(r"^\s*› ?Message from @\S+")
+BANNERISH = re.compile(r"^\s*(?:[─]{8,}|❯|⏵⏵|▐▛|▝▜|Claude Code v)")   # the prompt box, the mode line, the banner: another screen
+
+
+def _trailing_ok(rows):
+    """True when the non-empty rows under a dialog's guide leave it up: none, or queued-message notices (NOTICE) and
+    their wrapped continuation rows, never a prompt banner or any other text (BANNERISH, a row before the first notice)."""
+    rows = [r for r in rows if r.strip()]
+    if not rows:
+        return True
+    return bool(NOTICE.match(rows[0])) and not any(BANNERISH.match(r) for r in rows)
 
 
 def options(rows):
@@ -174,8 +190,11 @@ def _ask(rows):
     """An AskUserQuestion dialog that is up — kind ask-single | ask-multi | ask-review — else None.
 
     Read below the LAST tab row only (an answered question above stays history). Up = its `Enter to select` guide is
-    the screen's last line, or — the review page, which has no guide — the numbered lines after `Ready to submit your
-    answers?` end the screen. Options must be numbered 1..n in order; anything else is refused, never guessed."""
+    the screen's last line — or only queued-message notices follow it (_trailing_ok, CFG-1292) — or, the review page,
+    which has no guide, the numbered lines after `Ready to submit your answers?` end the screen. Options must be
+    numbered 1..n in order; anything else is refused, never guessed. The rows under an option are its description;
+    the rows under the Other item (the one before `Submit` / the rule, `Type something` until a text is typed) are its
+    text wrapped — Claude Code's text input is at most 60 columns wide — and are joined into it (CFG-1322)."""
     a = _anchor(rows)
     if a is None:
         return None
@@ -183,7 +202,7 @@ def _ask(rows):
     gi = max((k for k, line in enumerate(body) if "Enter to select" in line), default=None)
     review = False
     if gi is not None:
-        if gi != len(body) - 1:
+        if not _trailing_ok(body[gi + 1:]):
             return None
         lines = body[:gi]
     else:
@@ -191,7 +210,7 @@ def _ask(rows):
         if ri is None or ri == len(body) - 1 or not all(ASK_ITEM.match(line) for line in body[ri + 1:]):
             return None
         lines, review = body[ri + 1:], True
-    items, cursor, boxed = [], None, False
+    items, cursor, boxed, trail = [], None, False, {}
     for line in lines:
         m = ASK_ITEM.match(line)
         if m:
@@ -200,14 +219,19 @@ def _ask(rows):
             if b:
                 box, text, boxed = ("1" if b.group(1) == "✔" else "0"), b.group(2).strip(), True
             on = 1 if m.group(1) == "❯ " else 0
-            items.append((int(m.group(2)), on, box, text))
+            items.append([int(m.group(2)), on, box, text])
             if on:
                 cursor = int(m.group(2))
-        elif boxed and ASK_SUBMIT.match(line) and "❯" in line:
-            cursor = "action"
+        elif boxed and ASK_SUBMIT.match(line):
+            if "❯" in line:
+                cursor = "action"
+        elif items and not RULE.match(line):
+            trail.setdefault(len(items) - 1, []).append(line.strip())
     if not items or cursor is None or [e[0] for e in items] != list(range(1, len(items) + 1)):
         return None
-    return ("ask-review" if review else "ask-multi" if boxed else "ask-single"), items, cursor
+    if not review and len(items) >= 2 and items[-1][3] == "Chat about this" and trail.get(len(items) - 2):
+        items[-2][3] = " ".join([items[-2][3], *trail[len(items) - 2]])   # the Other item's wrapped text
+    return ("ask-review" if review else "ask-multi" if boxed else "ask-single"), [tuple(e) for e in items], cursor
 
 
 def _anchor(rows):
@@ -249,6 +273,32 @@ def question(rows):
     return norm(" ".join(text)) or None
 
 
+GUIDE_RE = re.compile(r"Enter to confirm|Esc to cancel|Space to select|Esc to reject all|Enter to select")
+NAMED = (("folder-trust", re.compile(r"Is this a project you created or one you trust|Yes, I trust this folder")),
+         ("external-imports", re.compile(r"Allow external CLAUDE\.md file imports")),
+         ("mcp-server", re.compile(r"MCP servers? found in this project")))
+DIALOG_SPAN = 40   # rows: a named header this far above its guide (or above the screen's end) belongs to the dialog
+
+
+def dialog(rows):
+    """The name of the Claude Code dialog that is UP on the rendered screen, else None (remote-session-lib.sh
+    rs_screen_dialog, CFG-1022/1023): the row with the LAST guide, with nothing under it but queued-message notices
+    (_trailing_ok — CFG-1292: notices drawn under an open question read as 'no question', and a guide row that lost a
+    letter in a partial redraw ('Esc  o cancel') counted its own words as foreign). `ask` when that guide is
+    AskUserQuestion's (`Enter to select`), else the named header drawn within DIALOG_SPAN rows above it (folder-trust,
+    external-imports, mcp-server), else `selector`. A named header drawn AFTER the last guide — or with no guide drawn
+    yet, a partial frame — names the dialog while it stands within DIALOG_SPAN rows of the screen's end."""
+    gi = max((k for k, r in enumerate(rows) if GUIDE_RE.search(r)), default=None)
+    ni = max(((k, name) for name, pat in NAMED for k, r in enumerate(rows) if pat.search(r)), default=None)
+    if ni is not None and (gi is None or ni[0] > gi):
+        return ni[1] if len(rows) - ni[0] <= DIALOG_SPAN else None
+    if gi is None or not _trailing_ok(rows[gi + 1:]):
+        return None
+    if "Enter to select" in rows[gi]:
+        return "ask"
+    return ni[1] if ni is not None and gi - ni[0] <= DIALOG_SPAN else "selector"
+
+
 def _checklist(block):
     items, cursor = [], None
     for line in block:
@@ -265,7 +315,8 @@ def _checklist(block):
 
 
 def main(argv):
-    if len(argv) != 2 or argv[1] not in ("render", "options", "questions", "question", "norm"):
+    size = argv[1:] == ["dialog", "size"]
+    if not size and (len(argv) != 2 or argv[1] not in ("render", "options", "questions", "question", "norm", "dialog")):
         sys.stderr.write(__doc__.split("\n\n")[0] + "\n")
         return 2
     if argv[1] == "norm":
@@ -275,6 +326,12 @@ def main(argv):
     rows = render(raw, cols)
     if argv[1] == "render":
         sys.stdout.write("\n".join(rows) + ("\n" if rows else ""))
+        return 0
+    if argv[1] == "dialog":
+        name = dialog(rows)
+        if name is None:
+            return 1
+        print(f"{name} {len(raw)}" if size else name)   # the length: rs_stuck_claude's "did the screen change" (CFG-1022)
         return 0
     if argv[1] in ("questions", "question"):
         q = questions(rows) if argv[1] == "questions" else question(rows)

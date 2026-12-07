@@ -409,4 +409,30 @@ t_dialog_none() {
 }
 run_test "dialog: no dialog on screen → exit 1" t_dialog_none
 
+# ── CFG-1322: tty-inject.py --chunk and the esc key (the WSL path's half of a dialog text and a declined round) ───────
+t_inject_chunks() {
+    local out
+    out=$(TTY_INJECT_PROC=/nonexistent python3 - "$REPO_ROOT/setup/scripts/tty-inject.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("ti", sys.argv[1]); ti = importlib.util.module_from_spec(spec); spec.loader.exec_module(ti)
+text = "the other two once a and b are done and we know how many tokens we have left."
+w = ti.writes(text, False, 0, (), 32)
+print(len(w), max(len(d) for _, d in w), b"".join(d for _, d in w).decode() == text, [p for p, _ in w][:3])
+w1 = ti.writes(text, False, 0)
+print(len(w1), len(w1[0][1]))
+print(ti.chunks("ä" * 20, 5))   # 2-byte characters never straddle a write: 4 characters (8 bytes) would be 5+ bytes
+print(ti.writes("", False, 0, ("esc",)), ti.writes("", False, 0, ("tab",)))
+print(ti.parse(["--chunk", "32", "--no-cr", "/dev/pts/9", "hi"])[6], ti.parse(["--no-cr", "/dev/pts/9", "hi"])[6])
+PY
+)
+    assert_eq "3 32 True [0, 0.1, 0.1]" "$(sed -n 1p <<<"$out")" "77 bytes → 3 writes of at most 32 bytes, KEY_GAP apart, nothing lost" || return 1
+    assert_eq "1 77" "$(sed -n 2p <<<"$out")" "without --chunk the text is still ONE write (send's prompt line)" || return 1
+    assert_contains "$(sed -n 3p <<<"$out")" "b'\\xc3\\xa4\\xc3\\xa4'" "chunks hold whole characters" || return 1
+    assert_eq "[(0, b'\\x1b')] [(0, b'\\t')]" "$(sed -n 4p <<<"$out")" "esc is a lone ESC byte, tab a TAB" || return 1
+    assert_eq "32 0" "$(sed -n 5p <<<"$out")" "--chunk parsed; absent = 0"
+    local rc=0; python3 "$REPO_ROOT/setup/scripts/tty-inject.py" --chunk 64 --no-cr /dev/pts/9 hi 2>/dev/null || rc=$?
+    assert_eq 2 "$rc" "--chunk 64 is refused: that is the one-token read"
+}
+run_test "tty-inject.py --chunk: a dialog text in writes under 64 bytes, whole characters; esc / tab keys" t_inject_chunks
+
 suite_summary

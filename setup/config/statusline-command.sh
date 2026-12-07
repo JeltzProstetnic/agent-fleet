@@ -166,9 +166,22 @@ try:
     # left the bar empty below 10%).
     five_str = ''
     five_pct = None
+    five_reset = None      # the reset as the line shows it (local HH:MM) and as an epoch \u2014 for the sidecar (CFG-1271)
+    five_reset_ts = None
     rl = d.get('rate_limits')
     fh = (rl.get('five_hour') if isinstance(rl, dict) else None) or {}
     if not isinstance(fh, dict): fh = {}
+    def _reset_dt(ra):
+        # CC's resets_at: an epoch or an ISO string; a local datetime, or None when absent or malformed
+        try:
+            import datetime as _dt
+            if isinstance(ra, (int, float)) and not isinstance(ra, bool):
+                return _dt.datetime.fromtimestamp(ra)
+            if isinstance(ra, str) and ra:
+                return _dt.datetime.fromisoformat(ra.replace('Z', '+00:00')).astimezone()
+        except Exception:
+            pass
+        return None
     try:
         five_pct = max(0, min(100, int(float(fh['used_percentage']) + 0.5)))
     except Exception:
@@ -176,20 +189,27 @@ try:
     if five_pct is not None:
         f_filled = (five_pct * bar_w + 50) // 100
         reset_str = ''
-        ra = fh.get('resets_at')
-        try:
-            import datetime as _dt
-            ts = None
-            if isinstance(ra, (int, float)):
-                ts = _dt.datetime.fromtimestamp(ra)
-            elif isinstance(ra, str) and ra:
-                ts = _dt.datetime.fromisoformat(ra.replace('Z', '+00:00')).astimezone()
-            if ts:
-                reset_str = ' ' + dim + '\u21bb ' + ts.strftime('%H:%M') + r
-        except Exception:
-            pass
+        ts = _reset_dt(fh.get('resets_at'))
+        if ts:
+            five_reset = ts.strftime('%H:%M')
+            five_reset_ts = int(ts.timestamp())
+            reset_str = ' ' + dim + '\u21bb ' + five_reset + r
         five_str = (' 5h ' + band_colour(five_pct) + '\u2593' * f_filled + '\u2591' * (bar_w - f_filled)
                     + ' ' + str(five_pct) + '%' + r + reset_str)
+
+    # 7-day window from CC's own data (rate_limits.seven_day, plan sessions only): the number for the ' 7d NN%' segment
+    # below and, with its reset, for the sidecar (CFG-1271: AFOS shows the account's exact weekly use under each console).
+    seven_pct = None
+    seven_reset_ts = None
+    sd = rl.get('seven_day') if isinstance(rl, dict) else None
+    if isinstance(sd, dict):
+        try:
+            seven_pct = max(0, min(100, int(float(sd['used_percentage']) + 0.5)))
+        except Exception:
+            seven_pct = None
+        _sts = _reset_dt(sd.get('resets_at'))
+        if _sts:
+            seven_reset_ts = int(_sts.timestamp())
 
     # Terminal width for right-aligning the 5h segment. The JSON payload has no width, but
     # CC sets COLUMNS for the statusline command (measured live on 2.1.303: 209). Order:
@@ -248,6 +268,7 @@ try:
     # claude-swap account segment. setup/scripts/cswap-poll.sh writes the state every minute:
     # active account alias + its 7-day %, and a pending switch proposal as ' → <alias>?'.
     cswap_str = ''
+    account_alias = None   # the account the segment names — recorded in the sidecar so AFOS can match it (CFG-1271)
     try:
         _cs = os.path.join(os.environ.get('XDG_STATE_HOME') or os.path.expanduser('~/.local/state'), 'cswap-fleet')
         with open(os.path.join(_cs, 'status.json')) as f:
@@ -263,6 +284,7 @@ try:
         if _sn.isdigit():
             _act = _acc.get(int(_sn)) or _act
         if _act:
+            account_alias = _label(_act)
             _w = ((_act.get('usage') or {}).get('sevenDay') or {}).get('pct')
             _p = int(float(_w) + 0.5) if _w is not None else None
             cswap_str = (' ⇄ ' + (band_colour(_p) if _p is not None else '') + _label(_act)
@@ -283,14 +305,8 @@ try:
     # resets_at} for plan sessions; shown as ' 7d NN%' only when no claude-swap segment is, so a
     # machine without claude-swap still sees the weekly figure (2026-11-24).
     week_str = ''
-    if not cswap_str:
-        try:
-            sd = rl.get('seven_day') if isinstance(rl, dict) else None
-            if isinstance(sd, dict):
-                wp = max(0, min(100, int(float(sd['used_percentage']) + 0.5)))
-                week_str = ' ' + band_colour(wp) + '7d ' + str(wp) + '%' + r
-        except Exception:
-            week_str = ''
+    if not cswap_str and seven_pct is not None:
+        week_str = ' ' + band_colour(seven_pct) + '7d ' + str(seven_pct) + '%' + r
 
     # GPI (Grind Progress Indicator) — reads state file from gpi.sh
     gpi_str = ''
@@ -498,6 +514,22 @@ try:
                 budget['five_hour_pct'] = five_pct
             budget['cols'] = cols
             budget['cols_src'] = cols_src
+            # CFG-1271 (UN-129): what AFOS's console status line shows beside the context — the model, the exact token
+            # count, the 5h reset, the weekly window and the account the line names. Additive: every older key stays, a
+            # number CC did not pass is absent (never 0), so the hooks reading pct/used_k/size are untouched.
+            budget['model'] = model
+            if input_tokens > 0:
+                budget['used_tokens'] = input_tokens
+            if five_reset is not None:
+                budget['five_hour_reset'] = five_reset
+            if five_reset_ts is not None:
+                budget['five_hour_resets_at'] = five_reset_ts
+            if seven_pct is not None:
+                budget['seven_day_pct'] = seven_pct
+            if seven_reset_ts is not None:
+                budget['seven_day_resets_at'] = seven_reset_ts
+            if account_alias:
+                budget['account'] = account_alias
             j2.dump(budget, open(sidecar_path, 'w'))
         except Exception:
             pass

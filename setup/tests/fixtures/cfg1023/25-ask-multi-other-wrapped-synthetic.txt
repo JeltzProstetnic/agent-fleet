@@ -1,0 +1,17 @@
+←  ☒ Single  ☒ Multi  ✔ Submit  →
+
+Capture multi?
+
+  1. [✔] Red
+         Red option
+  2. [✔] Green
+         Green option
+  3. [ ] Blue
+         Blue option
+❯ 4. [✔] the other two once a and b are done and we know how many
+         tokens we have left.
+     Submit
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · Tab/Arrow keys to navigate · ctrl+g to edit in VS Code · Esc to cancel

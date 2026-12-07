@@ -42,7 +42,7 @@ N, qs = len(s["qs"]), s["qs"]
 if flag("skipto2") and not flag("skipto2.done"):   # the console moved on: question 1 answered there, tab 2 shown
     s["tab"], qs[0]["ans"] = 2, 1; open(D + "/skipto2.done", "w").close(); json.dump(s, open(F, "w"))
 if flag("qchange2"): qs[1]["q"] = "Something else?"
-cur = qs[s["tab"] - 1]; k = len(cur["opts"]); multi = cur["kind"] == "multi"
+cur = qs[s["tab"] - 1] if s["tab"] <= N else qs[-1]; k = len(cur["opts"]); multi = cur["kind"] == "multi"
 other, chat = k + 1, k + 2
 order = list(range(1, other + 1)) + (["submit"] if multi else []) + [chat]
 def record():
@@ -59,19 +59,30 @@ if sys.argv[1] == "key" and s["done"] is None and not flag("stuck"):
         if key == "Down": s["rcur"] = 2
         elif key == "Up": s["rcur"] = 1
         elif key == "Enter" and not flag("reviewstick"): s["done"] = [q["ans"] for q in qs] if s["rcur"] == 1 else "CANCEL"
+    elif key == "Escape": s["done"] = "DECLINED"          # Esc to cancel: the whole round, 'User declined to answer questions'
+    elif key == "Tab": advance()                          # the tab row: the next question without an answer, the review page after the last
     elif key in ("Down", "Up"):
         i = order.index(c) + (1 if key == "Down" else -1)
         cur["cursor"] = order[max(0, min(len(order) - 1, i))]
     elif key == "Space" and multi and c != "submit" and c <= other: cur["ticked"][c - 1] ^= 1
     elif key.startswith("TEXT:") and c == other:
-        cur["other"] = key[5:]
-        if multi: cur["ticked"][other - 1] = 1
+        # Claude Code 2.1.280 takes a read of 64+ bytes as ONE text token (tty-inject.py's measured rule), which the
+        # question's text input does not take as typed characters: such a chunk changes nothing (the 2026-12-06 11:38 case)
+        if len(key[5:].encode()) < 64:
+            cur["other"] += key[5:]
+            if multi: cur["ticked"][other - 1] = 1
     elif key == "Enter":
         if c == chat: s["done"] = "CHAT"
         elif multi and c == "submit": record(); advance()
         elif multi: cur["ticked"][c - 1] ^= 1          # Enter on a box toggles it in Claude Code
         else: record(); advance()
     json.dump(s, open(F, "w")); sys.exit(0)
+def wrap(text, width=60):   # Claude Code's text input is at most 60 columns wide: a longer text wraps onto further rows
+    words, rows, line = text.split(" "), [], ""
+    for w in words:
+        if line and len(line) + 1 + len(w) > width: rows.append(line); line = w
+        else: line = (line + " " + w) if line else w
+    return rows + [line]
 BANNER = " ▐▛███▜▌   Claude Code v2.1.280\n  /tmp/proj\n" + "─" * 40 + "\n❯ \n" + "─" * 40 + "\n  ⏵⏵ auto mode on"
 if s["done"] is not None:
     print(BANNER); sys.exit(0)
@@ -85,8 +96,9 @@ def shown(q):
     if isinstance(a, list) and a and a[0] == "text": return a[1]
     if isinstance(a, list): return ", ".join(q["opts"][i - 1] if isinstance(i, int) else i for i in a if not (isinstance(i, int) and i > len(q["opts"])))
     return q["opts"][a - 1] if isinstance(a, int) else ""
-if s["page"] == "review":
-    out = [tabrow(), "Review your answers"] + sum([[" ● " + q["q"], "   → " + shown(q)] for q in qs], [])
+if s["page"] == "review":   # only the answered questions are listed; a warning when some are not (bin/claude.exe, CC 2.1.280)
+    out = [tabrow(), "Review your answers"] + ([" You have not answered all questions"] if any(q["ans"] is None for q in qs) else [])
+    out += sum([[" ● " + q["q"], "   → " + shown(q)] for q in qs if q["ans"] is not None], [])
     out += ["Ready to submit your answers?", "❯ 1. Submit answers\n  2. Cancel" if s["rcur"] == 1 else "  1. Submit answers\n❯ 2. Cancel"]
     print("\n".join(out)); sys.exit(0)
 c = cur["cursor"]
@@ -95,12 +107,16 @@ out = [tabrow() if (N > 1 or multi) else " ☐ " + cur["h"], cur["q"]]
 if multi:
     for i, o in enumerate(cur["opts"], 1):
         out += [mark(i) + "%d. [%s] %s" % (i, "✔" if cur["ticked"][i - 1] else " ", o), "         about " + o]
-    out.append(mark(other) + "%d. [%s] %s" % (other, "✔" if cur["ticked"][other - 1] else " ", cur["other"] or "Type something"))
+    rows = wrap(cur["other"]) if cur["other"] else ["Type something"]
+    out.append(mark(other) + "%d. [%s] %s" % (other, "✔" if cur["ticked"][other - 1] else " ", rows[0]))
+    out += ["         " + r for r in rows[1:]]
     out.append(("   ❯ " if c == "submit" else "     ") + "Submit")
 else:
     for i, o in enumerate(cur["opts"], 1):
         out += [mark(i) + "%d. %s" % (i, o), "     about " + o]
-    out.append(mark(other) + "%d. %s" % (other, cur["other"] or "Type something."))
+    rows = wrap(cur["other"]) if cur["other"] else ["Type something."]
+    out.append(mark(other) + "%d. %s" % (other, rows[0]))
+    out += ["     " + r for r in rows[1:]]
 out += ["─" * 40, mark(chat) + "%d. Chat about this" % chat,
         "Enter to select · " + ("Tab/Arrow keys" if N > 1 else "↑/↓") + " to navigate · " + ("ctrl+g to edit in VS Code · " if c == other else "") + "Esc to cancel"]
 print("\n".join(out))
@@ -172,6 +188,54 @@ t_one_question_each_kind() {
     q_teardown
 }
 run_test "answer-all with ONE question behaves like answer: single submits at once, multi via the review page" t_one_question_each_kind
+
+# ── CFG-1322: the first hard case, measured 2026-12-06 11:38 (pid 1929096, script log + transcript) ────────────────────
+# A 2-question round, Q2 a multiSelect with two boxes and an 80-character free text. The driver ticked the boxes, moved onto
+# `Type something` and injected the text as ONE write; Claude Code 2.1.280 takes a read of 64+ bytes as one text token (the
+# rule tty-inject.py documents for control bytes), which the question's text input did not take as typed characters: the
+# Other line stayed empty, the driver's check timed out (exit 4 at question 2, "question failed in afos at second question"),
+# the user finished the round at the console by hand and the text never reached the AskUserQuestion result. A dialog text
+# now goes in as writes under 64 bytes, and a text longer than the input's 60 columns is read back whole from its wrapped rows.
+LONG="the other two once a and b are done and we know how many tokens we have left."
+t_long_text_on_a_multiselect() {
+    q_setup "${TWO[@]}"
+    local out rc; out=$(q_run answer-all q "Capture single?" 2 q "Capture multi?" "1 2" text "$LONG" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "answered with the long text: $out" || { q_teardown; return 1; }
+    assert_eq "[2, [1, 2, 4, '$LONG']]" "$(q_done)" "the round was submitted WITH the text (box 4 = the ticked Other)" || { q_teardown; return 1; }
+    local chunks; chunks=$(grep -c '^TEXT:' "$ASK/keys")
+    (( chunks >= 2 )) || { echo "the text went in as $chunks write(s) — one burst of 64+ bytes is what Claude Code drops" >&2; q_teardown; return 1; }
+    assert_eq "$LONG" "$(grep '^TEXT:' "$ASK/keys" | sed 's/^TEXT://' | tr -d '\n')" "the chunks join back to the text, nothing lost" || { q_teardown; return 1; }
+    assert_contains "$out" "text '$LONG'" "the report names the text"
+    q_teardown
+}
+run_test "CFG-1322 hard case: an 80-character text on a multiSelect goes in as short writes, is read back wrapped, and reaches the result" t_long_text_on_a_multiselect
+
+# ── Q-1322-SKIP: a question left blank goes as Claude Code's own no answer — the tab row's next tab, nothing picked ────
+t_skip_first_question() {
+    q_setup "${TWO[@]}"
+    local out rc; out=$(q_run answer-all q "Capture single?" skip q "Capture multi?" 2 "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "question 1 skipped, question 2 answered: $out" || { q_teardown; return 1; }
+    assert_eq "Tab Down Space Down Down Down Enter Enter" "$(q_keys)" "Tab past question 1; question 2's box, Submit; the review page's Enter" || { q_teardown; return 1; }
+    assert_eq "[None, [2]]" "$(q_done)" "submitted: no answer for 1, Green for 2" || { q_teardown; return 1; }
+    assert_contains "$out" "no answer" "the report says question 1 got no answer"
+    q_teardown
+}
+run_test "skip: the first question left blank → Tab onto the next, the round submitted with no answer for it" t_skip_first_question
+
+t_skip_last_question() {
+    q_setup "${TWO[@]}"
+    local out rc; out=$(q_run answer-all q "Capture single?" 2 q "Capture multi?" skip "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "the last question skipped: $out" || { q_teardown; return 1; }
+    assert_eq "Down Enter Tab Enter" "$(q_keys)" "question 1 answered; Tab from the last question opens the review page; its Enter" || { q_teardown; return 1; }
+    assert_eq "[2, None]" "$(q_done)" "submitted with Beta and no answer"
+    q_teardown
+    q_setup "${TWO[@]}"
+    out=$(q_run answer-all q "Capture single?" skip q "Capture multi?" skip "${ORD[@]}"); rc=$?
+    assert_eq 2 "$rc" "every question skipped is no round to send (decline is the verb for that): $out" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed"
+    q_teardown
+}
+run_test "skip: the last question left blank → Tab opens the review page (warning and all), submitted; all skipped is a usage error" t_skip_last_question
 
 # ── refused before any key (exit 3) ───────────────────────────────────────────
 t_count_mismatch() {

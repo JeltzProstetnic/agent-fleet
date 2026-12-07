@@ -1,0 +1,14 @@
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+←  ☐ PC restart  ☐ Deck 1  ☐ Live checks  ✔ Submit  →
+│ Q-RESTART-8: the presence service is live on the Z8. I checked it myself: it answers, the key works through the app's own client, and
+│ Windows can read the key. Her PC app only uses it after a restart (she checks with the service before answering, speaks unasked only
+│ where you are, and adds about 0.5 s to each answer for the hold). She's gone for about a minute. Restart her PC app now?
+❯ 1. Now (Recommended)
+     Ctrl+C her, start again hidden with --mode auto --load, as at 14:57. Her log then shows 'heard at X dBFS: she answers here' on each
+     wake.
+  2. Later
+     Leave her as she is; presence goes live at her next start.
+  3. Type something.
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+Enter to select · Tab/Arrow keys to navigate · Esc  o cancel

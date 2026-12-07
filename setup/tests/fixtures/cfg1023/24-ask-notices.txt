@@ -1,0 +1,17 @@
+  ⎿  Allowed by auto mode classifier
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Priorities
+│ Priorities for the new items (the Z8 as the 24/7 fleet host). Proposed: CFG-1320 (every project as a real git checkout on the Z8) P1;
+│ CFG-1321 (AFOS shows and drives sessions on WSL and the Z8 at the same time) P1; CFG-1322 (AFOS answers every question kind) P1. OK?
+❯ 1. All P1 as proposed (Recommended)
+     Four items, one priority.
+  2. Keep CFG-1271 at P2
+     The console can wait.
+  3. Type something.
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+Enter to select · ↑/↓ to navigate · Esc to cancel
+› Message from @other-85: other: the hush is LIVE. The app was restarted at 11:06 (the user's yes), and the shell API on 127.0.0.1:8440 has
+a new token, so … (ctrl+o to expand)
+› Message from @third-a2: third: no GPU lease today, and nothing on the Z8 until your split arrives. Written into the handover for
+th… (ctrl+o to expand)

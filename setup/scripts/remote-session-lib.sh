@@ -506,29 +506,11 @@ rs_wait_new_claude() {
 # dialog's own words (a checklist box flipped — `[ ]` / `[✔]` — and the cursor `❯` are always its own). More than
 # RS_DIALOG_SLACK characters of words not in the dialog after its guide: not up.
 rs_screen_dialog() {
-    rs_screen_text "$1" 2>/dev/null | RS_DIALOG_SPAN="${RS_DIALOG_SPAN:-3000}" RS_DIALOG_SLACK="${RS_DIALOG_SLACK:-16}" \
-        RS_DIALOG_SIZE="${2:-}" python3 -c 'import os,re,sys
-t = sys.stdin.buffer.read().decode("utf-8", "replace")
-t = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[()*+].|\x1b.|[\x00-\x1f\x7f]|[\N{BOX DRAWINGS LIGHT HORIZONTAL}-\N{QUADRANT UPPER RIGHT AND LOWER LEFT AND LOWER RIGHT}]", " ", t)
-t = re.sub(r"\s+", " ", t)
-span, slack = int(os.environ["RS_DIALOG_SPAN"]), int(os.environ["RS_DIALOG_SLACK"])
-named = [("folder-trust", r"Is this a project you created or one you trust|Yes, I trust this folder"),
-         ("external-imports", r"Allow external CLAUDE\.md file imports"),
-         ("mcp-server", r"MCP servers? found in this project")]
-n = max(((m.start(), m.end(), k) for k, p in named for m in re.finditer(p, t)), default=None)
-g = max(((m.start(), m.end()) for m in re.finditer(r"Enter to confirm|Esc to cancel|Space to select|Esc to reject all|Enter to select", t)), default=None)
-last = lambda p: max((m.start() for m in re.finditer(p, t)), default=-1)
-ask = last(r"Enter to select") > last(r"Enter to confirm|Space to select|Esc to reject all")
-if g and (n is None or n[0] <= g[1]):
-    own = set(t[max(0, g[0] - span):g[1]].split()) | {"[", "]", "[✔]", "✔", "❯"}   # a box flip is a redraw
-    foreign, name = sum(len(w) for w in t[g[1]:].split() if w not in own), (n[2] if n and g[0] - n[1] <= span else "selector")
-    name = "ask" if ask else name
-elif n:
-    foreign, name = (0 if len(t) - n[1] <= span else slack + 1), n[2]
-else:
-    sys.exit(1)
-if foreign > slack: sys.exit(1)
-print(name, len(t)) if os.environ["RS_DIALOG_SIZE"] else print(name)'
+    # The judge is lib-rs-screen.py `dialog` (CFG-1322): the screen REPLAYED on a virtual terminal, then the row with the
+    # last guide and what stands under it. The word heuristic on the raw byte stream that stood here before read an open
+    # question as "no question" (CFG-1292, measured 2026-12-06) when Claude Code drew queued-message notices under its
+    # guide, redrew distant screen rows after it, or lost a letter of the guide line in a partial redraw.
+    rs_screen_text "$1" 2>/dev/null | python3 "${RS_SCREEN_PY:-$RS_LIB_DIR/lib-rs-screen.py}" dialog ${2:+size}
 }
 
 # rs_stuck_claude <dir> "<known pids>" — a claude in <dir>, not in <known pids>, that keeps NO session record (Claude

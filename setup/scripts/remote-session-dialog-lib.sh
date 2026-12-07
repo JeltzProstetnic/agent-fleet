@@ -50,16 +50,18 @@ rs_read_dialog() {
     RS_DLG_SIG="$RS_DLG_KIND|$RS_DLG_N|${RS_DLG_TEXT[*]}"
 }
 
-# rs_send_key <pid> <up|down|space|enter> [target] — ONE named key, sent alone (tmux key name / Konsole bytes / WSL
-# tty-inject.py --key, byte by byte — see its docstring on split arrows); [target] as for rs_type_text. 2 / 3 only
+# rs_send_key <pid> <up|down|space|enter|tab|esc> [target] — ONE named key, sent alone (tmux key name / Konsole bytes /
+# WSL tty-inject.py --key, byte by byte — see its docstring on split arrows); [target] as for rs_type_text. 2 / 3 only
 # when nothing went in (its own refusals, tty-inject.py 2 / 3); a tmux or Konsole failure is 1 — qdbus exits 2 on any
 # D-Bus error, NoReply after its timeout included, with the key still queued (re-review MINOR 2). 3 no input target or the gate was not passed for <pid>.
+# tab: an AskUserQuestion's next tab ("Tab/Arrow keys to navigate"); esc: "Esc to cancel" — the round declined (CFG-1322).
 rs_send_key() {
     rs_gate_armed "$1" || return 3   # CFG-1083 F1: no key into a pid the gate was not passed for
     local t name bytes; t="${3:-$(rs_input_target "$1")}"; set -- "$1" "$2" $t
     case "$2" in
         up) name=Up bytes=$'\e[A' ;; down) name=Down bytes=$'\e[B' ;;
-        space) name=Space bytes=' ' ;; enter) name=Enter bytes=$'\r' ;; *) return 2 ;;
+        space) name=Space bytes=' ' ;; enter) name=Enter bytes=$'\r' ;;
+        tab) name=Tab bytes=$'\t' ;; esc) name=Escape bytes=$'\e' ;; *) return 2 ;;
     esac
     [[ "$3" == wsl ]] || rs_alive "$1" || return 3
     case "$3" in
@@ -306,28 +308,39 @@ rs_answer_dry() {
     _rs_ask_pin "$1" || echo "  ($RS_REASON — a real run refuses, exit 3)"
 }
 
-# rs_send_dialog_text <pid> <text> [target] — <text> typed alone into a dialog's field: no clearing key, no Enter. Codes
-# as rs_send_key.
+# rs_send_dialog_text <pid> <text> [target] — <text> typed alone into a dialog's field: no clearing key, no Enter, and in
+# SHORT writes: Claude Code 2.1.280 takes a read of 64+ bytes as one text token (tty-inject.py's measured rule), which a
+# question's `Type something` input does not take as typed characters — an 80-character answer sent as one write never
+# showed there (CFG-1322, 2026-12-06 11:38). tmux / Konsole: RS_TEXT_CHUNK_CHARS characters (default 15, under 64 bytes
+# for any UTF-8) per write, RS_TEXT_CHUNK_GAP s apart (default 0.1); WSL: tty-inject.py --chunk RS_TEXT_CHUNK_BYTES
+# (default 32). Codes as rs_send_key.
 rs_send_dialog_text() {
     rs_gate_armed "$1" || return 3
-    local t; t="${3:-$(rs_input_target "$1")}"; set -- "$1" "$2" $t
+    local t i n="${RS_TEXT_CHUNK_CHARS:-15}" part; t="${3:-$(rs_input_target "$1")}"; set -- "$1" "$2" $t
     [[ "$3" == wsl ]] || rs_alive "$1" || return 3
     case "$3" in
-        tmux)    "$RS_TMUX" send-keys -t "$4" -l "$2" || return 1 ;;
-        konsole) "$RS_QDBUS" "$4" "$5" org.kde.konsole.Session.sendText "$2" >/dev/null || return 1 ;;
-        wsl)     $RS_INJECT "$RS_INJECTOR" --expect-pid "$1" --no-cr "$4" "$2" >/dev/null ;;
+        tmux|konsole)
+            for (( i = 0; i < ${#2}; i += n )); do
+                part="${2:i:n}"
+                (( i )) && sleep "${RS_TEXT_CHUNK_GAP:-0.1}"
+                if [[ "$3" == tmux ]]; then "$RS_TMUX" send-keys -t "$4" -l "$part" || return 1
+                else "$RS_QDBUS" "$4" "$5" org.kde.konsole.Session.sendText "$part" >/dev/null || return 1; fi
+            done ;;
+        wsl)     $RS_INJECT "$RS_INJECTOR" --expect-pid "$1" --no-cr --chunk "${RS_TEXT_CHUNK_BYTES:-32}" "$4" "$2" >/dev/null ;;
         *)       return 3 ;;
     esac
 }
 
 # _rs_ask_type <pid> <target> <position> <text> <multi> — type <text> on the Other line (the cursor is on it), then
-# require the screen to show it there (ticked in a multiSelect)
+# require the screen to show it there (ticked in a multiSelect). Compared without spaces: a text longer than the input's
+# 60 columns wraps onto further rows, which lib-rs-screen.py joins back with a space whether Claude Code broke the text at
+# a space or inside a word (CFG-1322).
 _rs_ask_type() {
     local end; rs_send_dialog_text "$1" "$4" "$2" || { _rs_dlg_sent $?; local rc=$?
         RS_REASON="the text could not be delivered to pid $1"; return $rc; }
     RS_ANSWER_TYPED=1; end=$(( SECONDS + ${RS_ANSWER_STEP_WAIT:-3} ))
     while :; do
-        rs_read_dialog "$1" && [[ "$RS_DLG_CURSOR" == "$3" && "${RS_DLG_TEXT[$3]}" == "$4" ]] \
+        rs_read_dialog "$1" && [[ "$RS_DLG_CURSOR" == "$3" && "${RS_DLG_TEXT[$3]// /}" == "${4// /}" ]] \
             && { (( ! $5 )) || [[ "${RS_DLG_BOX[$3]}" == 1 ]]; } && return 0
         (( SECONDS >= end )) && break
         sleep "${RS_ANSWER_POLL:-0.2}"
@@ -437,6 +450,62 @@ _rs_ask_submit() {
     _rs_ask_enter "$1" "$2" "'Submit answers'" || return
     _rs_ask_wait "$1" 0 && return 0
     RS_REASON="Enter pressed on 'Submit answers', but the review page on pid $1 is not confirmed gone after ${RS_ANSWER_GONE_WAIT:-15} s — Enter NOT repeated"
+    return 4
+}
+
+# ── decline / chat-about: the two ways out of a round Claude Code's own dialog offers (CFG-1322, Q-1322-DECLINE) ──────
+# "Esc to cancel" (every guide, fixtures 08–23) ends the whole round: the transcript then reads `User declined to answer
+# questions` (fixture 03, bin/claude.exe). `N. Chat about this`, the last numbered line of every question (below the rule),
+# closes the round and hands the prompt to the user; the tool result is Claude Code's denial "The user wants to clarify
+# these questions … Questions asked: - "…" (No answer provided)" (bin/claude.exe rQe/OYt; real rows 2026-12-03). Both are
+# refused before any key unless the screen shows an open AskUserQuestion — and the pinned question, when one is given.
+
+# rs_pin_args [question "<text>"] — ANS_QUESTION for decline / chat-about (the pin only; nothing else is taken)
+rs_pin_args() {
+    ANS_OPTS=() ANS_TEXT="" ANS_QUESTION="" RS_REASON="usage: remote-session.sh <pid|project> $RS_GATE_WHAT [question \"<text>\"]"
+    (( $# == 0 )) && return 0
+    [[ "$1" == question && $# == 2 ]] || return 1
+    rs_answer_args 1 question "$2" || return 1   # the pin's own checks (length, visible text), the 1 is never typed
+    ANS_OPTS=()
+}
+
+# _rs_ask_open <pid> — 0 when <pid>'s screen shows an open AskUserQuestion (not the review page) that matches the pin;
+# 3 with RS_REASON ("nothing typed") otherwise. Sets RS_DLG_* from the read.
+_rs_ask_open() {
+    local shown; shown=$(rs_screen_dialog "$1") || { RS_REASON="pid $1 shows no question — nothing typed"; return 3; }
+    [[ "$shown" == ask ]] || { RS_REASON="pid $1 shows $(dialog_label "$shown"), not an AskUserQuestion — nothing typed"; return 3; }
+    rs_read_dialog "$1" || { RS_REASON="the question on pid $1's screen cannot be read — nothing typed"; return 3; }
+    [[ "$RS_DLG_KIND" == ask-single || "$RS_DLG_KIND" == ask-multi ]] || { RS_REASON="pid $1 shows the $RS_DLG_KIND page, not an open question — nothing typed"; return 3; }
+    _rs_ask_pin "$1" || { RS_REASON="$RS_REASON — nothing typed"; return 3; }
+}
+
+# rs_decline_ask <pid> — Esc on the open round: 0 the question is gone (RS_ANSWER_PICKED "declined"); 3 nothing typed; 4 Esc
+# went in and the question still stands (never repeated — a second Esc at the prompt would interrupt the session's turn).
+rs_decline_ask() {
+    local pid="$1" tgt; RS_REASON="" RS_ANSWER_TYPED=0 RS_ANSWER_PICKED=""
+    _rs_ask_open "$pid" || return
+    tgt=$(rs_input_target "$pid") || { RS_REASON="no input target for pid $pid — nothing typed"; return 3; }
+    RS_ANSWER_PICKED="declined (Esc)"
+    rs_send_key "$pid" esc "$tgt" || { _rs_dlg_sent $?; local rc=$?; RS_REASON="Esc could not be delivered to pid $pid"; return $rc; }
+    RS_ANSWER_TYPED=1
+    _rs_ask_wait "$pid" 0 && return 0
+    RS_REASON="Esc pressed, but pid $pid still shows the question after ${RS_ANSWER_GONE_WAIT:-15} s — Esc NOT repeated"
+    return 4
+}
+
+# rs_chat_ask <pid> — Enter on `Chat about this` of the open question: 0 the question is gone (the prompt is the user's);
+# 3 nothing typed; 4 keys went in and it did not complete (RS_REASON).
+rs_chat_ask() {
+    local pid="$1" tgt; RS_REASON="" RS_ANSWER_TYPED=0 RS_ANSWER_PICKED=""
+    _rs_ask_open "$pid" || return
+    [[ "${RS_DLG_TEXT[RS_DLG_N]}" == "Chat about this" ]] || { RS_REASON="pid $pid's question does not end with 'Chat about this' — nothing typed"; return 3; }
+    tgt=$(rs_input_target "$pid") || { RS_REASON="no input target for pid $pid — nothing typed"; return 3; }
+    RS_ANSWER_PICKED="option $RS_DLG_N 'Chat about this'"
+    _rs_dlg_move "$pid" "$tgt" "$RS_DLG_N" || return
+    _rs_ask_repin "$pid" || return
+    _rs_ask_enter "$pid" "$tgt" "'Chat about this'" || return
+    _rs_ask_wait "$pid" 0 && return 0
+    RS_REASON="Enter pressed on 'Chat about this', but pid $pid still shows the question after ${RS_ANSWER_GONE_WAIT:-15} s — Enter NOT repeated"
     return 4
 }
 

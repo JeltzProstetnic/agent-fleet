@@ -679,6 +679,57 @@ test_5h_in_sidecar() {
 }
 run_test "5h window: five_hour_pct written to the context-budget sidecar" test_5h_in_sidecar
 
+# ── The sidecar as AFOS's console status line reads it (CFG-1271, UN-129) ───────
+# MG: the AFOS console's status line must show the model, the exact session tokens, the account's weekly use and the 5-h
+# window's numbers, bar and reset time — the statusline is the only process that sees CC's payload, so it writes them
+# into the per-session sidecar. Additive: every older key (pct, remaining, size, used_k, five_hour_pct, cols) stays.
+sidecar_get() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); v=d.get(sys.argv[2], "ABSENT"); print(json.dumps(v))' "$1" "$2" 2>&1; }
+
+test_sidecar_carries_model_tokens_and_both_windows() {
+    local sc="$TEST_TMPDIR/budget-full.json"
+    rm -f "$sc"
+    make_json "Opus 4.7 (1M context)" 29 1000000 200000 50000 49123 \
+        | add_rl '{"five_hour":{"used_percentage":42.4,"resets_at":1793000000},"seven_day":{"used_percentage":57.4,"resets_at":"2026-10-29T18:59:59Z"}}' \
+        | CONTEXT_BUDGET_PATH="$sc" TZ=UTC bash "$SCRIPT_PATH" >/dev/null
+    assert_eq "$(sidecar_get "$sc" model)" '"Opus 4.7 (1M context)"' "the model's display name" || return 1
+    assert_eq "$(sidecar_get "$sc" used_tokens)" "299123" "the exact token count CC passed (input + cache creation + cache read)" || return 1
+    assert_eq "$(sidecar_get "$sc" used_k)" "299" "used_k still there" || return 1
+    assert_eq "$(sidecar_get "$sc" five_hour_pct)" "42" "five_hour_pct still rounded half-up" || return 1
+    assert_eq "$(sidecar_get "$sc" five_hour_reset)" '"07:33"' "the 5h reset as the line shows it (local HH:MM)" || return 1
+    assert_eq "$(sidecar_get "$sc" five_hour_resets_at)" "1793000000" "the 5h reset as an epoch for machines" || return 1
+    assert_eq "$(sidecar_get "$sc" seven_day_pct)" "57" "the weekly window's percentage, rounded half-up" || return 1
+    assert_eq "$(sidecar_get "$sc" seven_day_resets_at)" "1793300399" "an ISO resets_at becomes an epoch too" || return 1
+    for k in pct remaining size cols cols_src; do
+        [[ "$(sidecar_get "$sc" "$k")" != '"ABSENT"' ]] || { echo "  older key $k must stay for the hooks that read it"; return 1; }
+    done
+}
+run_test "sidecar (CFG-1271): model, exact tokens, 5h reset and the weekly window" test_sidecar_carries_model_tokens_and_both_windows
+
+test_sidecar_without_windows_has_no_window_keys() {
+    local sc="$TEST_TMPDIR/budget-plain.json"
+    rm -f "$sc"
+    make_json "TestModel" 10 200000 0 0 0 | CONTEXT_BUDGET_PATH="$sc" bash "$SCRIPT_PATH" >/dev/null
+    assert_eq "$(sidecar_get "$sc" model)" '"TestModel"' "the model is always there" || return 1
+    for k in five_hour_pct five_hour_reset five_hour_resets_at seven_day_pct seven_day_resets_at used_tokens account; do
+        assert_eq "$(sidecar_get "$sc" "$k")" '"ABSENT"' "no $k when CC passed nothing for it (absent, never 0)" || return 1
+    done
+}
+run_test "sidecar (CFG-1271): no window keys when CC passes no rate limits" test_sidecar_without_windows_has_no_window_keys
+
+test_sidecar_names_the_account_the_line_shows() {
+    # the account alias the cswap segment decided on (the session's own in a cswap session), so AFOS can match it in status.json
+    local h="$TEST_TMPDIR/cswap-sc"; mkdir -p "$h/.local/state/cswap-fleet"
+    echo '{"activeAccountNumber":1,"accounts":[{"number":1,"alias":"ultra","active":true,"usage":{"sevenDay":{"pct":97.0}}},{"number":2,"alias":"max","active":false}]}' > "$h/.local/state/cswap-fleet/status.json"
+    local sc="$TEST_TMPDIR/budget-acct.json"
+    rm -f "$sc"
+    make_json "TestModel" 50 | HOME="$h" XDG_STATE_HOME= CONTEXT_BUDGET_PATH="$sc" bash "$SCRIPT_PATH" >/dev/null
+    assert_eq "$(sidecar_get "$sc" account)" '"ultra"' "the default account" || return 1
+    rm -f "$sc"
+    make_json "TestModel" 50 | HOME="$h" XDG_STATE_HOME= CONTEXT_BUDGET_PATH="$sc" CLAUDE_CONFIG_DIR="$h/.local/share/claude-swap/sessions/2-m_example.com" bash "$SCRIPT_PATH" >/dev/null
+    assert_eq "$(sidecar_get "$sc" account)" '"max"' "a cswap session names its own account"
+}
+run_test "sidecar (CFG-1271): the account alias the line shows" test_sidecar_names_the_account_the_line_shows
+
 # ── Deployment (from the template's suite, CFG-700) ─────────────────────────
 
 test_settings_json_has_statusline_key() {

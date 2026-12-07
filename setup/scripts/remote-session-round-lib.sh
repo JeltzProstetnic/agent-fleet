@@ -8,8 +8,11 @@
 # the review page (`Ready to submit your answers?`) takes `1. Submit answers`. A one-question single-select has no tab row
 # and submits at once (fixture 17); a one-question multiSelect goes through the review page (fixture 21). `answer` handles
 # one question; this verb takes one group per question, in the console's order:
-#   answer-all q "<question text>" [N | "N M …"] [text "<line>"]  q "<question text>" …
-# Every group is PINNED to its question's text (the transcript's `questions[].question`; the screen's is read with
+#   answer-all q "<question text>" [N | "N M …"] [text "<line>"] | skip  q "<question text>" …
+# `skip` leaves that question without an answer (Q-1322-SKIP): the tab row's Tab moves on to the next question — after the
+# last, to the review page, which warns "You have not answered all questions" and lists the answered ones — and the round is
+# submitted so; Claude Code's result then simply lacks that question (the "(No answer provided)" of its own feedback). At
+# least one group must answer. Every group is PINNED to its question's text (the transcript's `questions[].question`; the screen's is read with
 # lib-rs-screen.py `question`, both normalised with its `norm`): the screen must show question k's text before question
 # k's first key and again before its Enter, and must show question k+1's text after it — a round whose questions differ
 # from the pins, already stand on a later question, or do not move on gets no further key, and Enter is never repeated.
@@ -19,16 +22,17 @@
 # The caller passed the typing gate (rs_safety_check, CFG-1028) for the pid; this lib types nothing without it.
 # Overridable as remote-session-dialog-lib.sh: RS_ANSWER_STEP_WAIT, RS_ANSWER_GONE_WAIT, RS_ANSWER_POLL.
 
-RS_ROUND_USAGE='remote-session.sh <pid|project> answer-all q "<question>" [N | "N M …"] [text "<line>"] [q "<question>" …]'
+RS_ROUND_USAGE='remote-session.sh <pid|project> answer-all q "<question>" <N | "N M …" | skip> [text "<line>"] [q "<question>" …]'
 RS_ROUND_N=0          # rs_round_args: how many question groups
-ROUND_Q=() ROUND_OPTS=() ROUND_TEXT=()   # 1-based: the pin, the option numbers (space-joined), the Other text
+ROUND_Q=() ROUND_OPTS=() ROUND_TEXT=() ROUND_SKIP=()   # 1-based: the pin, the option numbers (space-joined), the Other text, 1 = no answer
 
-# rs_round_args q "<question>" [N | "N M …"] [text "<line>"] … — one group per question (ROUND_*[1..RS_ROUND_N]); each
-# group goes through rs_answer_args, so a number, a text and a pin are checked exactly as `answer` checks them (three
-# digits at most, one line, no leading '-' or digit on a text). 1 with RS_REASON on a bad shape.
+# rs_round_args q "<question>" [N | "N M …"] [text "<line>"] | skip … — one group per question (ROUND_*[1..RS_ROUND_N]);
+# each answering group goes through rs_answer_args, so a number, a text and a pin are checked exactly as `answer` checks
+# them (three digits at most, one line, no leading '-' or digit on a text); `skip` alone leaves the question unanswered,
+# and at least one group must answer. 1 with RS_REASON on a bad shape.
 rs_round_args() {
-    local g=() q=""
-    ROUND_Q=() ROUND_OPTS=() ROUND_TEXT=() RS_ROUND_N=0 RS_REASON="usage: $RS_ROUND_USAGE"
+    local g=() q="" k
+    ROUND_Q=() ROUND_OPTS=() ROUND_TEXT=() ROUND_SKIP=() RS_ROUND_N=0 RS_REASON="usage: $RS_ROUND_USAGE"
     [[ "${1:-}" == q ]] || return 1
     while (( $# )); do
         case "$1" in
@@ -39,15 +43,22 @@ rs_round_args() {
             *)    g+=("$1"); shift ;;
         esac
     done
-    _rs_round_group "$q" "${g[@]}"
+    _rs_round_group "$q" "${g[@]}" || return 1
+    for (( k = 1; k <= RS_ROUND_N; k++ )); do (( ${ROUND_SKIP[k]:-0} )) || return 0; done
+    RS_REASON="answer-all: every question skipped is no round to send — decline is the verb for that"; return 1
 }
 
-# _rs_round_group <question> [group words] — rs_answer_args on one group, stored at index RS_ROUND_N
+# _rs_round_group <question> [group words] — rs_answer_args on one group (or `skip`), stored at index RS_ROUND_N
 _rs_round_group() {
     local q="$1"; shift
     [[ -n "${q//[[:space:]]/}" ]] || { RS_REASON="answer-all: every q needs the question's text (group $RS_ROUND_N)"; return 1; }
+    if [[ $# == 1 && "$1" == skip ]]; then
+        rs_answer_args 1 question "$q" || return 1   # the pin's own checks; the 1 is never typed
+        ROUND_Q[RS_ROUND_N]="$ANS_QUESTION" ROUND_OPTS[RS_ROUND_N]="" ROUND_TEXT[RS_ROUND_N]="" ROUND_SKIP[RS_ROUND_N]=1
+        return 0
+    fi
     rs_answer_args "$@" question "$q" || { [[ "$RS_REASON" == usage:* ]] && RS_REASON="usage: $RS_ROUND_USAGE (group $RS_ROUND_N)"; return 1; }
-    ROUND_Q[RS_ROUND_N]="$ANS_QUESTION" ROUND_OPTS[RS_ROUND_N]="${ANS_OPTS[*]}" ROUND_TEXT[RS_ROUND_N]="$ANS_TEXT"
+    ROUND_Q[RS_ROUND_N]="$ANS_QUESTION" ROUND_OPTS[RS_ROUND_N]="${ANS_OPTS[*]}" ROUND_TEXT[RS_ROUND_N]="$ANS_TEXT" ROUND_SKIP[RS_ROUND_N]=0
 }
 
 # _rs_round_load <k> — ANS_OPTS / ANS_TEXT / ANS_QUESTION for question k, as the dialog lib's primitives read them
@@ -79,8 +90,16 @@ _rs_round_question() {
     _rs_round_load "$k"
     _rs_ask_pin "$pid" || { _rs_round_stop "$k"; return; }
     rs_read_dialog "$pid" || { RS_REASON="the question on pid $pid's screen cannot be read"; _rs_round_stop "$k"; return; }
-    _rs_ask_validate "$pid" || { _rs_round_stop "$k"; return; }
-    _rs_ask_keys "$pid" "$tgt" || return
+    if (( ${ROUND_SKIP[k]:-0} )); then   # Q-1322-SKIP: no answer — Tab onto the next tab (the review page after the last)
+        [[ "$RS_DLG_KIND" == ask-single || "$RS_DLG_KIND" == ask-multi ]] \
+            || { RS_REASON="pid $pid shows the $RS_DLG_KIND page, not an open question"; _rs_round_stop "$k"; return; }
+        RS_ANSWER_PICKED="no answer (Tab)"
+        rs_send_key "$pid" tab "$tgt" || { _rs_dlg_sent $?; local rc=$?; RS_REASON="the Tab key could not be delivered to pid $pid"; return $rc; }
+        RS_ANSWER_TYPED=1
+    else
+        _rs_ask_validate "$pid" || { _rs_round_stop "$k"; return; }
+        _rs_ask_keys "$pid" "$tgt" || return
+    fi
     _rs_round_next "$pid" "$tgt" "$k"
 }
 
@@ -134,7 +153,8 @@ rs_round_dry() {
     local k
     rs_dialog_report "$1" || echo "  (no question on its screen now — a real run refuses, exit 3)"
     for (( k = 1; k <= RS_ROUND_N; k++ )); do
-        echo "  question $k '${ROUND_Q[k]}': ${ROUND_OPTS[k]:+option(s) ${ROUND_OPTS[k]}}${ROUND_TEXT[k]:+${ROUND_OPTS[k]:+ and }text '${ROUND_TEXT[k]}'}"
+        if (( ${ROUND_SKIP[k]:-0} )); then echo "  question $k '${ROUND_Q[k]}': no answer (Tab onto the next)"
+        else echo "  question $k '${ROUND_Q[k]}': ${ROUND_OPTS[k]:+option(s) ${ROUND_OPTS[k]}}${ROUND_TEXT[k]:+${ROUND_OPTS[k]:+ and }text '${ROUND_TEXT[k]}'}"; fi
     done
     _rs_round_load 1
     _rs_ask_pin "$1" || echo "  ($RS_REASON — a real run refuses, exit 3)"

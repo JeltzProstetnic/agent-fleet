@@ -424,6 +424,10 @@ d_selector() { d_words Choose the text style that looks best with your terminal;
 d_ask1()     { d_words ☐ Single; d_words Pick "one?"; d_words ❯ 1. Alpha; d_words 2. Beta
                d_words Enter to select · ↑/↓ to navigate · Esc to cancel; }   # one question: ↑/↓, not Tab/Arrow
 d_prompt()   { d_words Claude Code v2.1.280; d_words ❯ startup; d_words "?" for shortcuts; }
+# d_notice: two queued-message notices as Claude Code draws them UNDER an open dialog (real screen 2026-12-06 11:0x, CFG-1292)
+d_notice()   { d_words › Message from @other-85: other: the hush is LIVE. The app was restarted at 11:06, and the API has
+               d_words a new token, so … "(ctrl+o" to "expand)"
+               d_words › Message from @third-a2: third: no GPU lease today, nothing on the Z8 until your split arrives. th… "(ctrl+o" to "expand)"; }
 # d_repl: what 2.1.280 draws once a startup dialog is answered (banner, prompt box, mode line) — real log, 2026-11-14.
 d_repl() {
     d_words ▐▛███▜▌ Claude Code v2.1.280; d_words ▝▜█████▛▘ Opus 5.5 "(1M" "context)" with xhigh effort · Claude Max

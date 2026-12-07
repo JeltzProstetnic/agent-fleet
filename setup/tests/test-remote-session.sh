@@ -765,9 +765,17 @@ test_screen_dialog_names() {
     { d_mcp_many; d_repl; } > "$f"; sd >/dev/null; rc=$?
     assert_eq 1 "$rc" "the same for the synthetic checklist"
     # Re-review MINOR 1 (2026-11-28): each untick redraw draws `[ ]`, whose `[` and `]` were foreign to the all-ticked
-    # dialog's own words — 9 unticks (18 characters) read the checklist that is still up as gone.
-    { cat "$fx/04-mcp-many.raw"; local i; for (( i = 0; i < 9; i++ )); do printf '\e[3A\e[3G❯\e[5G[ ]\e[9Gdummy-b\e[K\r\r\n'; done; } > "$f"
+    # dialog's own words — 9 unticks (18 characters) read the checklist that is still up as gone. Drawn as Claude Code
+    # draws a box flip: the item's row rewritten in place (up to it, back down), the rest of the dialog untouched.
+    { cat "$fx/04-mcp-many.raw"; local i; for (( i = 0; i < 9; i++ )); do printf '\e[4A\e[3G❯\e[5G[ ]\e[9Gdummy-b\e[K\e[4B\r'; done; } > "$f"
     assert_eq mcp-server "$(sd)" "the checklist after 9 untick redraws is still up"
+    # CFG-1292 (measured 2026-12-06 11:0x, pid 1929096): queued-message notices drawn UNDER an open question's guide read
+    # as foreign text → "pid shows no question"; the same day at 20:14 (pid 3332114, af --hotswap) a guide line that lost a
+    # letter in a partial redraw ("Esc  o cancel") read its own remaining words as foreign → "shows no dialog".
+    { d_ask1; d_notice; } > "$f";       assert_eq ask "$(sd)" "notices under the guide: the question is still up"
+    { d_ask1; d_notice; d_repl; } > "$f"; sd >/dev/null; rc=$?; assert_eq 1 "$rc" "the banner under the notices: not up"
+    cat "$fx/27-ask-tabs-guide-glitch.txt" > "$f"; assert_eq ask "$(sd)" "the real 20:14 screen, its guide line glitched: up"
+    cat "$fx/24-ask-notices.txt" > "$f"; assert_eq ask "$(sd)" "the real 11:0x screen with two notices under the guide: up"
     # Review finding 1(c): an AskUserQuestion's guide ends "Esc to cancel" too, so the last NAMED dialog above it — the
     # startup trust dialog, ~3.3k characters back in a real log — was reported as up, and answer-dialog would have
     # pressed keys into the question. The latest guide being "Enter to select" means an AskUserQuestion: `ask`.

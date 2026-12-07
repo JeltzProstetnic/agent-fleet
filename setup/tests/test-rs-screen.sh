@@ -327,4 +327,57 @@ t_options_empty_cursor_line() {
 }
 run_test "an empty ❯ line above a guide reads as no dialog, without a traceback" t_options_empty_cursor_line
 
+# ── CFG-1322 / CFG-1292: what Claude Code draws UNDER or INTO an open question, measured 2026-12-06 ────────────────
+# 24-ask-notices.txt (real, genericized): two queued-message notices (`› Message from @…`, wrapped, "(ctrl+o to expand)")
+# drawn under the guide of an open one-question AskUserQuestion — the screen at 11:0x while Q-PRIO-129 stood open; the
+# driver read it as "no question" (CFG-1292). 27-ask-tabs-guide-glitch.txt (real, genericized): a 3-question round whose
+# guide line lost a letter in a partial redraw ("Esc  o cancel"); the word heuristic counted the rest of the guide line as
+# foreign text and the `dialog` verb said "shows no dialog". 25-…-synthetic: a long Other text wraps onto a second row
+# (Claude Code's text input is at most 60 columns wide — bin/claude.exe: `columns:Math.min(…,60)`). 26-…-synthetic: the
+# review page with "You have not answered all questions" lists only the answered questions (bin/claude.exe: the warning
+# row, then `M.filter((Je)=>Q[Je.key])`).
+t_ask_under_notices() {
+    local got; got=$(python3 "$LIB" options < "$FX/24-ask-notices.txt")
+    assert_eq "kind=ask-single n=4 cursor=1" "$(sed -n 1p <<<"$got")" "the question is still read with notices under its guide" || return 1
+    assert_eq "Priorities for the new items (the Z8 as the 24/7 fleet host). Proposed: CFG-1320 (every project as a real git checkout on the Z8) P1; CFG-1321 (AFOS shows and drives sessions on WSL and the Z8 at the same time) P1; CFG-1322 (AFOS answers every question kind) P1. OK?" \
+        "$(python3 "$LIB" question < "$FX/24-ask-notices.txt")" "and its text (the box edges stripped)" || return 1
+    assert_eq "1" "$(python3 "$LIB" questions < "$FX/24-ask-notices.txt")" "one question" || return 1
+    { cat "$FX/24-ask-notices.txt"; printf '────────────────────────\n❯ \n  ⏵⏵ auto mode on\n'; } | python3 "$LIB" options >/dev/null && return 1
+    return 0
+}
+run_test "CFG-1292: queued-message notices under the guide leave the question readable; a prompt banner under them does not" t_ask_under_notices
+
+t_dialog_verb() {
+    local got rc
+    assert_eq ask "$(python3 "$LIB" dialog < "$FX/24-ask-notices.txt")" "notices under the guide: the question is up" || return 1
+    assert_eq ask "$(python3 "$LIB" dialog < "$FX/27-ask-tabs-guide-glitch.txt")" "a guide line with a letter lost: still up (the hotswap session's 'shows no dialog')" || return 1
+    assert_eq ask "$(python3 "$LIB" dialog < "$FX/08-ask-single.raw")" "the real one-question raw log (trust dialog drawn earlier) is an ask" || return 1
+    assert_eq ask "$(python3 "$LIB" dialog < "$FX/09-ask-multi.raw")" "the real multi-select raw log" || return 1
+    assert_eq folder-trust "$(python3 "$LIB" dialog < "$FX/01-trust.raw")" "the trust dialog by name" || return 1
+    assert_eq mcp-server "$(python3 "$LIB" dialog < "$FX/04-mcp-many.raw")" "the MCP checklist by name" || return 1
+    assert_eq external-imports "$(python3 "$LIB" dialog < "$FX/07-external-imports.raw")" "the external-imports dialog by name" || return 1
+    got=$(python3 "$LIB" dialog < "$FX/15-ask-submitted.txt"); rc=$?
+    assert_eq 1 "$rc" "an answered round (the banner below) is no dialog: $got" || return 1
+    got=$(printf 'kind=ask-single\n' | python3 "$LIB" dialog); rc=$?
+    assert_eq 1 "$rc" "plain text without a guide: exit 1" || return 1
+    got=$(python3 "$LIB" dialog size < "$FX/24-ask-notices.txt")
+    [[ "$got" =~ ^ask\ [0-9]+$ ]] || { echo "dialog size: got '$got'" >&2; return 1; }
+}
+run_test "dialog: names the dialog that is up from the rendered rows — ask / folder-trust / mcp-server / external-imports, exit 1 when none" t_dialog_verb
+
+t_other_text_wrapped() {
+    local got; got=$(python3 "$LIB" options < "$FX/25-ask-multi-other-wrapped-synthetic.txt")
+    assert_eq "kind=ask-multi n=5 cursor=4" "$(sed -n 1p <<<"$got")" "header" || return 1
+    assert_eq $'4\t1\t1\tthe other two once a and b are done and we know how many tokens we have left.' "$(sed -n 5p <<<"$got")" \
+        "the Other item's wrapped rows are joined into its text" || return 1
+    assert_eq $'1\t0\t1\tRed' "$(sed -n 2p <<<"$got")" "a real option keeps its label; its description is not joined"
+}
+run_test "a long Other text wrapped onto a second row reads whole (the rows under the Other item are its text, not a description)" t_other_text_wrapped
+
+t_review_unanswered() {
+    local got; got=$(python3 "$LIB" options < "$FX/26-ask-review-unanswered-synthetic.txt")
+    assert_eq "kind=ask-review n=2 cursor=1" "$(sed -n 1p <<<"$got")" "the review page with the not-all-answered warning still reads as ask-review"
+}
+run_test "the review page that warns 'You have not answered all questions' reads as ask-review" t_review_unanswered
+
 suite_summary

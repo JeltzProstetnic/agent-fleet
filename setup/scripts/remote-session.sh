@@ -82,6 +82,13 @@
 #                  AskUserQuestion round: one group per question in the console's order, each pinned to its question's
 #                  text (the transcript's), walked tab by tab, then `Submit answers` on the review page; a question that
 #                  differs or does not move on stops it, Enter never repeated (round lib: exit 3 before any key, 4 after)
+#                  A group `skip` leaves its question without an answer (Tab onto the next; Claude Code's result lacks it)
+#   decline [question "<text>"]  (CFG-1322, gated) Esc on the open AskUserQuestion round: Claude Code's own "Esc to cancel",
+#                  the session reads `User declined to answer questions`; refused (exit 3) unless an open question — the
+#                  pinned one, when given — stands on the screen; 4 when Esc went in and the question still stands
+#   chat-about [question "<text>"]  (CFG-1322, gated) Enter on the question's own `Chat about this` line: the round
+#                  closes and the prompt is the user's (his line goes in with `send`); the session reads Claude Code's
+#                  "The user wants to clarify these questions"; refused / stopped as decline
 #   answer-dialog <folder-trust|mcp-server|external-imports> <N | "N M …">  (CFG-1023, gated like every key) answer
 #                  that dialog with the option number the user picked — a checklist with the boxes to keep ticked —
 #                  one arrow/Space key at a time, each verified on screen, then Enter once; done when the dialog is
@@ -170,7 +177,8 @@ parse_args() {
     (( ${#pos[@]} >= 2 )) || die "usage: remote-session.sh <project|pid> <action> [options] | start <project> [options]"
     if [[ "${pos[0]}" == start ]]; then ACTION=start; TARGET="${pos[1]}"
     else TARGET="${pos[0]}"; ACTION="${pos[1]}"; fi
-    case "$ACTION" in send|exit|end-exit|cls-restart|relaunch|start|dialog|answer-dialog|answer|answer-all) ;; *) die "unknown action '$ACTION'";; esac
+    case "$ACTION" in send|exit|end-exit|cls-restart|relaunch|start|dialog|answer-dialog|answer|answer-all|decline|chat-about) ;; *) die "unknown action '$ACTION'";; esac
+    RS_GATE_WHAT="$ACTION"
     take_text "${pos[@]:2}"
     [[ -n "$ACCOUNT" && "$ACTION" != relaunch && "$ACTION" != start ]] && die "--account applies to relaunch and start only"
     (( THEN_SET )) && [[ "$ACTION" != start ]] && die "--then applies to start only"
@@ -187,6 +195,7 @@ parse_args() {
 take_text() {
     [[ "$ACTION" == answer ]] && { rs_answer_args "$@" || die "$RS_REASON"; return 0; }
     [[ "$ACTION" == answer-all ]] && { rs_round_args "$@" || die "$RS_REASON"; return 0; }   # CFG-1283
+    [[ "$ACTION" == decline || "$ACTION" == chat-about ]] && { rs_pin_args "$@" || die "$RS_REASON"; return 0; }   # CFG-1322
     if [[ "$ACTION" == answer-dialog ]]; then   # <label> "<N | N M …>" (CFG-1023)
         (( $# == 2 )) || die "usage: remote-session.sh <pid|project> answer-dialog <$(tr ' ' '|' <<<"$RS_ANSWER_LABELS")> <N | \"N M …\">"
         [[ " $RS_ANSWER_LABELS " == *" $1 "* ]] || die "answer-dialog answers $RS_ANSWER_LABELS — not '$1'"
@@ -541,6 +550,10 @@ print_plan() {  # <tty> <project> <dir>
                      rs_answer_dry "$PID" ;;
         answer-all)  plan="answer the $RS_ROUND_N-question round, each question pinned to its text: verified keys, Enter once per page"
                      rs_round_dry "$PID" ;;
+        decline)     plan="decline the open question${ANS_QUESTION:+ '$ANS_QUESTION'}: Esc once, then the question must be gone"
+                     rs_answer_dry "$PID" ;;
+        chat-about)  plan="close the open question${ANS_QUESTION:+ '$ANS_QUESTION'} with its 'Chat about this': verified arrow keys, Enter once, then the question must be gone"
+                     rs_answer_dry "$PID" ;;
     esac
     if [[ "$ACTION" == start ]]; then echo "remote-session DRY-RUN: project=$2 dir=$3 action=start"
     else echo "remote-session DRY-RUN: project=$2 pid=$PID tty=$1 action=$ACTION"; fi
@@ -585,8 +598,10 @@ main() {
         end-exit)    do_end_exit ;;
         cls-restart) do_cls_restart ;;
         relaunch)    do_relaunch "$dir" ;;
-        answer|answer-dialog|answer-all)
-                       case "$ACTION" in answer) rs_answer_ask "$PID" ;; answer-all) rs_answer_round "$PID" ;; *) rs_answer_dialog "$PID" "$ANS_LABEL" "${ANS_OPTS[@]}" ;; esac
+        answer|answer-dialog|answer-all|decline|chat-about)
+                       case "$ACTION" in answer) rs_answer_ask "$PID" ;; answer-all) rs_answer_round "$PID" ;;
+                                         decline) rs_decline_ask "$PID" ;; chat-about) rs_chat_ask "$PID" ;;
+                                         *) rs_answer_dialog "$PID" "$ANS_LABEL" "${ANS_OPTS[@]}" ;; esac
                        case $? in
                          0) note "answered pid $PID's ${ANS_LABEL:-question}${ANS_LABEL:+ dialog}: $RS_ANSWER_PICKED (it closed)" ;;
                          3) die "$RS_REASON" 3 ;;

@@ -6,11 +6,15 @@ in a Windows Terminal tab, so claude reads its own /dev/pts/<n>. The kernel refu
 (legacy_tiocsti=0) unless the caller holds CAP_SYS_ADMIN, so remote-session-lib.sh runs this
 as root through `wsl.exe -u root -e python3 …`. No shell is involved: argv only.
 
-    tty-inject.py [--expect-pid PID] [--clear N] [--no-cr] /dev/pts/N [TEXT]
+    tty-inject.py [--expect-pid PID] [--clear N] [--no-cr] [--chunk N] /dev/pts/N [TEXT]
     tty-inject.py [--expect-pid PID] --key NAME [--key NAME …] /dev/pts/N
 
 TEXT (optional) is typed, then Enter (\\r) unless --no-cr. No TEXT = Enter only.
---key NAME (up, down, space, enter, tab; repeatable) types named keys for a Claude Code dialog (CFG-1023), nothing
+--chunk N types TEXT in writes of at most N bytes (1-63, whole characters), KEY_GAP apart: a dialog's text input takes
+typed characters, not the one text token a read of 64+ bytes becomes (below) — an 80-character answer injected as one
+write never showed on an AskUserQuestion's `Type something` line (CFG-1322, measured 2026-12-06). The prompt box takes
+a long write whole, so `send` keeps typing a line as one write.
+--key NAME (up, down, space, enter, tab, esc; repeatable) types named keys for a Claude Code dialog (CFG-1023), nothing
 else — no TEXT, no --clear, no Enter added. Each key is one entry of the write list, its whole sequence (an arrow is
 ESC [ A/B), never mixed with another key. It is NOT one read on the other side: TIOCSTI injects byte by byte, and
 Claude Code can read an arrow split (review 2026-11-27, own pty, 400 keys: 33 split with a blocking read). A split
@@ -62,11 +66,12 @@ MAX_CLEAR = 64
 CLEAR_BATCH = 8    # clearing keys per write — far below the 64 bytes at which they stop acting
 KEY_GAP = 0.1      # seconds before each further write of the clear
 TEXT_GAP = 0.5     # seconds before the TEXT after a clear, and before the Enter after anything
-KEYS = {"up": b"\x1b[A", "down": b"\x1b[B", "space": b" ", "enter": b"\r", "tab": b"\t"}
+KEYS = {"up": b"\x1b[A", "down": b"\x1b[B", "space": b" ", "enter": b"\r", "tab": b"\t", "esc": b"\x1b"}
+TOKEN_BYTES = 64   # a read of this many bytes is ONE text token to Claude Code 2.1.280 (its input tokenizer, above)
 
 
 def parse(argv):
-    expect_pid, cr, clear, rest, keys = None, True, 0, [], []
+    expect_pid, cr, clear, rest, keys, chunk = None, True, 0, [], [], 0
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -85,6 +90,11 @@ def parse(argv):
             if i >= len(argv) or not argv[i].isdigit() or not 1 <= int(argv[i]) <= MAX_CLEAR:
                 refuse(2, f"--clear needs a count of Ctrl+U presses (1-{MAX_CLEAR})")
             clear = int(argv[i])
+        elif a == "--chunk":
+            i += 1
+            if i >= len(argv) or not argv[i].isdigit() or not 1 <= int(argv[i]) < TOKEN_BYTES:
+                refuse(2, f"--chunk needs a write size in bytes (1-{TOKEN_BYTES - 1})")
+            chunk = int(argv[i])
         elif a == "--no-cr":
             cr = False
         elif a.startswith("--"):
@@ -93,7 +103,7 @@ def parse(argv):
             rest.append(a)
         i += 1
     if not 1 <= len(rest) <= 2:
-        refuse(2, "usage: tty-inject.py [--expect-pid PID] [--clear N] [--no-cr] /dev/pts/N [TEXT]")
+        refuse(2, "usage: tty-inject.py [--expect-pid PID] [--clear N] [--no-cr] [--chunk N] /dev/pts/N [TEXT]")
     tty = rest[0]
     text = rest[1] if len(rest) == 2 else ""
     if not PTS_RE.match(tty):
@@ -101,12 +111,24 @@ def parse(argv):
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in text):
         refuse(2, "TEXT must not contain control characters")
     if keys:
-        if text or clear:
-            refuse(2, "--key types named keys only — no TEXT, no --clear")
-        return tty, "", expect_pid, False, 0, keys
+        if text or clear or chunk:
+            refuse(2, "--key types named keys only — no TEXT, no --clear, no --chunk")
+        return tty, "", expect_pid, False, 0, keys, 0
     if not text and not cr and not clear:
         refuse(2, "nothing to type (no TEXT, no --clear and --no-cr)")
-    return tty, text, expect_pid, cr, clear, keys
+    return tty, text, expect_pid, cr, clear, keys, chunk
+
+
+def chunks(text, size):
+    """TEXT as UTF-8 writes of at most <size> bytes, whole characters only (a character never straddles two writes)."""
+    out, cur = [], b""
+    for ch in text:
+        b = ch.encode("utf-8")
+        if cur and len(cur) + len(b) > size:
+            out.append(cur)
+            cur = b""
+        cur += b
+    return out + ([cur] if cur else [])
 
 
 def exe_basename(pid):
@@ -135,9 +157,10 @@ def pid_problem(pid, tty):
     return None
 
 
-def writes(text, cr, clear, keys=()):
+def writes(text, cr, clear, keys=(), chunk=0):
     """The injection as (pause-before, bytes) writes: no write that holds a control byte comes near
-    the 64 bytes at which Claude Code reads it as text, and the Enter is always a write of its own."""
+    the 64 bytes at which Claude Code reads it as text, and the Enter is always a write of its own.
+    With <chunk>, the text goes in as writes of at most that many bytes, KEY_GAP apart (--chunk)."""
     out = []
     for k in keys:
         out.append(((TEXT_GAP if k == "enter" else KEY_GAP) if out else 0, KEYS[k]))
@@ -146,7 +169,10 @@ def writes(text, cr, clear, keys=()):
     keys = CTRL_K * clear + CTRL_U * clear
     for i in range(0, len(keys), CLEAR_BATCH):
         out.append((KEY_GAP if out else 0, keys[i:i + CLEAR_BATCH]))
-    if text:
+    if text and chunk:
+        for n, part in enumerate(chunks(text, chunk)):
+            out.append(((TEXT_GAP if n == 0 else KEY_GAP) if out else 0, part))
+    elif text:
         out.append((TEXT_GAP if out else 0, text.encode("utf-8")))
     if cr:
         out.append((TEXT_GAP if out else 0, b"\r"))
@@ -154,14 +180,14 @@ def writes(text, cr, clear, keys=()):
 
 
 def main():
-    tty, text, expect_pid, cr, clear, keys = parse(sys.argv[1:])
+    tty, text, expect_pid, cr, clear, keys, chunk = parse(sys.argv[1:])
     try:
         fd = os.open(tty, os.O_WRONLY | os.O_NOCTTY)
     except OSError as e:
         refuse(4, f"cannot open {tty} ({e.strerror})")
     typed = 0
     try:
-        for pause, data in writes(text, cr, clear, keys):
+        for pause, data in writes(text, cr, clear, keys, chunk):
             if pause:
                 time.sleep(pause)
             why = pid_problem(expect_pid, tty) if expect_pid is not None else None

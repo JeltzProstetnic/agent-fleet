@@ -47,13 +47,15 @@ if sys.argv[1] == "key" and s["answered"] is None and not flag("stuck"):
         elif key == "Up": s["cursor"] = 1
         elif key == "Enter" and flag("reviewstick"): open(D + "/partial", "w").write("1")
         elif key == "Enter": s["answered"] = ([i + 1 for i in range(other) if s["ticked"][i]] + ([s["other"]] if s["other"] else [])) if c == 1 else "CANCEL"
+    elif key == "Escape": s["answered"] = "DECLINED"       # Esc to cancel: 'User declined to answer questions'
     elif key in ("Down", "Up"):
         i = order.index(c) + (1 if key == "Down" else -1)
         s["cursor"] = order[max(0, min(len(order) - 1, i))]
     elif key == "Space" and multi and c != "submit" and c <= other: s["ticked"][c - 1] ^= 1
     elif key.startswith("TEXT:") and c == other:
-        s["other"] = key[5:]
-        if multi: s["ticked"][other - 1] = 1
+        if len(key[5:].encode()) < 64:   # a read of 64+ bytes is ONE text token to Claude Code, not typed characters (CFG-1322)
+            s["other"] += key[5:]
+            if multi: s["ticked"][other - 1] = 1
     elif key == "Enter":
         if c == chat: s["answered"] = "CHAT"
         elif multi and c == "submit":
@@ -81,19 +83,29 @@ if flag("partialat") and s["page"] == "question" and open(D + "/partialat").read
     if n == 2:   # a half-drawn frame: the head and part of the question, no option, no guide
         print(("←  ☐ Colors  ✔ Submit  →" if multi else " ☐ Pick") + "\nPick s"); sys.exit(0)
 def mark(p): return "❯ " if c == p else "  "
+def wrap(text, width=60):   # Claude Code's text input is at most 60 columns wide: a longer text wraps onto further rows
+    words, rows, line = text.split(" "), [], ""
+    for w in words:
+        if line and len(line) + 1 + len(w) > width: rows.append(line); line = w
+        else: line = (line + " " + w) if line else w
+    return rows + [line]
 out = []
 if multi:
     out.append("←  ☐ Colors  ☐ Size  ✔ Submit  →" if flag("multiq") else "←  ☐ Colors  ✔ Submit  →")
     out += [] if flag("noq") else [s["q"]]
     for i, o in enumerate(s["opts"], 1):
         out += [mark(i) + "%d. [%s] %s" % (i, "✔" if s["ticked"][i - 1] else " ", o), "         about " + o]
-    out.append(mark(other) + "%d. [%s] %s" % (other, "✔" if s["ticked"][other - 1] else " ", s["other"] or "Type something"))
+    rows = wrap(s["other"]) if s["other"] else ["Type something"]
+    out.append(mark(other) + "%d. [%s] %s" % (other, "✔" if s["ticked"][other - 1] else " ", rows[0]))
+    out += ["         " + r for r in rows[1:]]
     out.append(("   ❯ " if c == "submit" else "     ") + "Submit")
 else:
     out += [" ☐ Pick"] + ([] if flag("noq") else [s["q"]])
     for i, o in enumerate(s["opts"], 1):
         out += [mark(i) + "%d. %s" % (i, o), "     about " + o]
-    out.append(mark(other) + "%d. %s" % (other, s["other"] or "Type something."))
+    rows = wrap(s["other"]) if s["other"] else ["Type something."]
+    out.append(mark(other) + "%d. %s" % (other, rows[0]))
+    out += ["     " + r for r in rows[1:]]
 out += ["─" * 40, mark(chat) + "%d. Chat about this" % chat,
         "Enter to select · ↑/↓ to navigate · " + ("ctrl+g to edit in VS Code · " if c == other else "") + "Esc to cancel"]
 print("\n".join(out))
@@ -604,5 +616,65 @@ t_multi_submit_named() {
     q_teardown
 }
 run_test "L1: a multiSelect's Submit line is named 'Submit' in a stop message, not 'Enable selected'" t_multi_submit_named
+
+# ── CFG-1322: a long Other text, and the two ways out of a round Claude Code's dialog offers (Q-1322-DECLINE) ──────────
+LONG="the other two once a and b are done and we know how many tokens we have left."
+t_long_text_in_short_writes() {
+    q_setup multi 1 Red Green Blue
+    local out rc; out=$(q_run answer 2 text "$LONG" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "answered: $out" || { q_teardown; return 1; }
+    assert_eq "[2, 4, '$LONG']" "$(q_answered)" "Green, the ticked Other box and the whole text" || { q_teardown; return 1; }
+    (( $(grep -c '^TEXT:' "$ASK/keys") >= 2 )) || { echo "one write of 64+ bytes is what Claude Code drops: $(q_keys)" >&2; q_teardown; return 1; }
+    assert_eq "$LONG" "$(grep '^TEXT:' "$ASK/keys" | sed 's/^TEXT://' | tr -d '\n')" "the writes join back to the text"
+    q_teardown
+}
+run_test "CFG-1322: an 80-character Other text goes in as writes under 64 bytes and is read back from its wrapped rows" t_long_text_in_short_writes
+
+t_decline() {
+    q_setup single 1 Alpha Beta
+    local out rc; out=$(q_run decline question "Pick one?" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "declined: $out" || { q_teardown; return 1; }
+    assert_eq "Escape" "$(q_keys)" "Esc alone — Claude Code's 'Esc to cancel'" || { q_teardown; return 1; }
+    assert_eq "DECLINED" "$(q_answered)" "the round is declined" || { q_teardown; return 1; }
+    assert_contains "$out" "declined" "the report says so"
+    q_teardown
+    q_setup single 1 Alpha Beta
+    out=$(q_run decline question "Something else?" "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "another question on screen than the pinned one: refused: $out" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }
+    out=$(q_run decline "${ORD[@]}" bogus); rc=$?
+    assert_eq 2 "$rc" "a stray word is a usage error: $out" || { q_teardown; return 1; }
+    out=$(q_run decline); rc=$?
+    assert_eq 3 "$rc" "no --ordered and no care shift: the typing gate refuses: $out" || { q_teardown; return 1; }
+    touch "$ASK/approval"
+    out=$(q_run decline "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "an approval dialog is not a question to decline: $out" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed"
+    q_teardown
+}
+run_test "decline: Esc on the open question (pinned) → declined; another question, a stray word, no gate, an approval dialog → nothing typed" t_decline
+
+t_chat_about() {
+    q_setup multi 1 Red Green Blue
+    local out rc; out=$(q_run chat-about question "Pick some?" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "chat about this: $out" || { q_teardown; return 1; }
+    assert_eq "Down Down Down Down Down Enter" "$(q_keys)" "down past the boxes, Type something and Submit onto 'Chat about this' (screen order), Enter once" || { q_teardown; return 1; }
+    assert_eq "CHAT" "$(q_answered)" "the round closed for a chat" || { q_teardown; return 1; }
+    assert_contains "$out" "Chat about this" "the report names the line"
+    q_teardown
+    q_setup single 2 Alpha Beta
+    out=$(q_run chat-about "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "unpinned, single: $out" || { q_teardown; return 1; }
+    assert_eq "Down Down Enter" "$(q_keys)" "from option 2 past Type something onto Chat about this" || { q_teardown; return 1; }
+    assert_eq "CHAT" "$(q_answered)" "closed"
+    q_teardown
+    q_setup single 1 Alpha Beta
+    out=$(q_run chat-about --dry-run "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "dry run: $out" || { q_teardown; return 1; }
+    assert_contains "$out" "Chat about this" "the plan names the line" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed"
+    q_teardown
+}
+run_test "chat-about: verified arrows onto 'Chat about this', Enter once → the round closed for the user's line; --dry-run types nothing" t_chat_about
 
 suite_summary
