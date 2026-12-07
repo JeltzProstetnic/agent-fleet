@@ -60,6 +60,16 @@ afx azure-ai --prompt-file prompt.md \
 
 ---
 
+## Perplexity behind Cloudflare: no User-Agent → HTTP 403 (measured WSL 2026-12-07, CFG-1343)
+
+The same key and body to `https://api.perplexity.ai/chat/completions` got **403 Forbidden** from Python `urllib` with
+its default request and **200** once a `User-Agent` header was set. The 403 reads like a refused key (AFOS reported it
+as "Perplexity refused the key"), so set a `User-Agent` (and `Accept: application/json`) on every call before blaming the
+key. AFOS sends `afos/0.1 (+agent-fleet)` via `prototypes/aos-shell/aos/outbound.py`. The key file on WSL is
+`~/.config/perplexity/api-key` (0600, from vault `perplexity_api`; no deploy handler yet — CFG-1343 part 1).
+
+---
+
 ## Claude on Amazon Bedrock (Opus 4.7+) is the "Mantle" Messages endpoint
 
 Source: a fleet project, WSL 2026-09-28, verified on platform.claude.com "Claude in Amazon Bedrock (Opus 4.7 and later)".
