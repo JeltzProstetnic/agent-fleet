@@ -1,0 +1,11 @@
+[Unit]
+Description=fleet-checkout-pull: keep unattended checkouts current (every 15 min)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+RandomizedDelaySec=2min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

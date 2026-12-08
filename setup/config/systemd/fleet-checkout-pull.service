@@ -1,0 +1,9 @@
+# Fleet checkout auto-pull: safe fast-forward-only pull for unattended machines (CFG-1359).
+# Generic unit: `afx fleet-pull-timer install` (setup/scripts/fleet-checkout-pull-timer.sh) writes a copy
+# into ~/.config/systemd/user/ with ExecStart pointing at the installed config repo. Edit here, in the repo.
+[Unit]
+Description=fleet-checkout-pull: fast-forward cfg-agent-fleet to origin/main
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash %h/cfg-agent-fleet/setup/scripts/fleet-checkout-pull.sh --notify
