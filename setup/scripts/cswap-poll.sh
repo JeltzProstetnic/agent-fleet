@@ -2,6 +2,9 @@
 # cswap-poll.sh — the cswap-auto.timer job (claude-swap; `afx cswap-timer install` sets the timer up, CFG-1174).
 # NEVER switches accounts. Each run:
 #   1. writes `cswap list --json` to $STATE/status.json for the statusline segment;
+#   1b. (Q-1335-NOTICE) if the active account's 5-hour usage window is at or above CSWAP_5H_NOTICE_PCT
+#       (default 90) and below 100, sends ONE Telegram line per window naming when work stops and
+#       when it resumes.  The window is identified by its resetsAt; state is in $STATE/5h-notice.json.
 #   2. asks `cswap auto --once --dry-run` whether it WOULD switch; a proposal goes to
 #      $STATE/pending.json and is sent once through `afd notify` where that CLI exists (not again
 #      while it stands) — without it the line reaches only stdout, i.e. the timer's journal;
@@ -28,6 +31,15 @@ if "${CSWAP[@]}" list --json > "$STATE/status.json.tmp" 2>/dev/null; then
     mv "$STATE/status.json.tmp" "$STATE/status.json"
 else
     rm -f "$STATE/status.json.tmp"
+fi
+
+# Step 1b (Q-1335-NOTICE): 5-hour window notice — one Telegram line per window when pct >= threshold and < 100.
+if [ "$STATUS_ONLY" = 0 ] && [ -f "$STATE/status.json" ]; then
+    _5h_notice=$(python3 "$(dirname "$0")/cswap-5h-notice.py" "$STATE" 2>/dev/null) || true
+    if [ -n "$_5h_notice" ]; then
+        echo "$_5h_notice"
+        [ -x "$AFD" ] && "$AFD" notify all "$_5h_notice" --channel telegram >/dev/null 2>&1
+    fi
 fi
 
 if [ "$STATUS_ONLY" = 1 ]; then

@@ -113,4 +113,130 @@ test_unknown_arg() {
 }
 run_test "an unknown argument exits 2 before calling cswap" test_unknown_arg
 
+# ── 5-hour window notice (Q-1335-NOTICE) ───────────────────────────────────
+
+# Stub with fiveHour data in status.json. STUB_5H_PCT, STUB_5H_RESETS_AT, STUB_5H_COUNTDOWN, STUB_5H_CLOCK
+# control the fiveHour object; unset STUB_5H_PCT for no fiveHour.
+_setup_5h() {
+    local h="$1"; mkdir -p "$h/bin"
+    cat > "$h/bin/cswap" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$HOME/cswap.calls"
+case "$1" in
+    list)
+        pct="${STUB_5H_PCT:-}"
+        if [ -n "$pct" ]; then
+            resets="${STUB_5H_RESETS_AT:-2026-12-08T01:29:59+00:00}"
+            countdown="${STUB_5H_COUNTDOWN:-51m}"
+            clock="${STUB_5H_CLOCK:-01:29}"
+            echo '{"schemaVersion":1,"activeAccountNumber":1,"accounts":[{"number":1,"alias":"ultra","active":true,"usage":{"sevenDay":{"pct":50.0},"fiveHour":{"pct":'"$pct"',"resetsAt":"'"$resets"'","countdown":"'"$countdown"'","clock":"'"$clock"'"}}}]}'
+        elif [ "${STUB_5H_NULL:-}" = "1" ]; then
+            echo '{"schemaVersion":1,"activeAccountNumber":1,"accounts":[{"number":1,"alias":"ultra","active":true,"usage":{"sevenDay":{"pct":50.0},"fiveHour":null}}]}'
+        else
+            echo '{"schemaVersion":1,"activeAccountNumber":1,"accounts":[{"number":1,"alias":"ultra","active":true,"usage":{"sevenDay":{"pct":50.0}}}]}'
+        fi ;;
+    auto) printf '%s\n' "${STUB_AUTO:-}" ;;
+esac
+STUB
+    printf '#!/usr/bin/env bash\necho "$*" >> "$HOME/afd.calls"\n' > "$h/bin/afd"
+    chmod +x "$h/bin/cswap" "$h/bin/afd"
+}
+_poll_5h() {
+    local h="$1"; shift
+    HOME="$h" CSWAP_BIN="$h/bin/cswap" AFD_BIN="$h/bin/afd" XDG_STATE_HOME="$h/state" \
+        STUB_5H_PCT="${STUB_5H_PCT:-}" STUB_5H_RESETS_AT="${STUB_5H_RESETS_AT:-}" \
+        STUB_5H_COUNTDOWN="${STUB_5H_COUNTDOWN:-}" STUB_5H_CLOCK="${STUB_5H_CLOCK:-}" \
+        STUB_5H_NULL="${STUB_5H_NULL:-}" STUB_AUTO="${STUB_AUTO:-}" \
+        CSWAP_5H_NOTICE_PCT="${CSWAP_5H_NOTICE_PCT:-}" \
+        CSWAP_5H_NOW="${CSWAP_5H_NOW:-}" \
+        TZ="${TZ:-UTC}" \
+        bash "$SCRIPT" "$@"
+}
+
+test_5h_below_threshold() {
+    local h="$TEST_TMPDIR/5h1"; _setup_5h "$h"
+    local out; out=$(STUB_5H_PCT=80 _poll_5h "$h")
+    assert_not_contains "$out" "5-hour" "below 90 % → no notice"
+    assert_file_not_exists "$h/afd.calls"
+}
+run_test "5h: below threshold (80%) sends no notice" test_5h_below_threshold
+
+test_5h_at_threshold() {
+    local h="$TEST_TMPDIR/5h2"; _setup_5h "$h"
+    local out; out=$(STUB_5H_PCT=91 STUB_5H_RESETS_AT="2026-12-08T01:29:59+00:00" TZ=UTC _poll_5h "$h")
+    assert_contains "$out" "5-hour window at 91" "the pct appears"
+    assert_contains "$out" "resumes at 01:29" "resetsAt in local time"
+    assert_file_contains "$h/afd.calls" "--channel telegram"
+}
+run_test "5h: at threshold (91%) sends one Telegram notice with pct and resume time" test_5h_at_threshold
+
+test_5h_not_resent_same_window() {
+    local h="$TEST_TMPDIR/5h3"; _setup_5h "$h"
+    STUB_5H_PCT=91 STUB_5H_RESETS_AT="2026-12-08T01:29:59+00:00" _poll_5h "$h" >/dev/null
+    STUB_5H_PCT=95 STUB_5H_RESETS_AT="2026-12-08T01:29:59+00:00" _poll_5h "$h" >/dev/null
+    assert_grep_count "$h/afd.calls" "notify" 1 "only one notification per window"
+}
+run_test "5h: second run in the same window does not resend" test_5h_not_resent_same_window
+
+test_5h_new_window_resends() {
+    local h="$TEST_TMPDIR/5h4"; _setup_5h "$h"
+    STUB_5H_PCT=91 STUB_5H_RESETS_AT="2026-12-08T01:29:59+00:00" _poll_5h "$h" >/dev/null
+    STUB_5H_PCT=92 STUB_5H_RESETS_AT="2026-12-08T06:29:59+00:00" _poll_5h "$h" >/dev/null
+    assert_grep_count "$h/afd.calls" "notify" 2 "new resetsAt = new window = second notification"
+}
+run_test "5h: a new resetsAt triggers a new notification" test_5h_new_window_resends
+
+test_5h_status_only_no_notice() {
+    local h="$TEST_TMPDIR/5h5"; _setup_5h "$h"
+    local out; out=$(STUB_5H_PCT=95 STUB_5H_RESETS_AT="2026-12-08T01:29:59+00:00" _poll_5h "$h" --status-only)
+    assert_eq "" "$out" "nothing printed"
+    assert_file_not_exists "$h/afd.calls" "no notification"
+}
+run_test "5h: --status-only sends no notice even above threshold" test_5h_status_only_no_notice
+
+test_5h_missing_fivehour() {
+    local h="$TEST_TMPDIR/5h6"; _setup_5h "$h"
+    local out rc; out=$(_poll_5h "$h" 2>&1); rc=$?
+    assert_eq "0" "$rc" "no error on missing fiveHour"
+    assert_not_contains "$out" "5-hour"
+}
+run_test "5h: missing fiveHour field causes no error and no notice" test_5h_missing_fivehour
+
+test_5h_null_fivehour() {
+    local h="$TEST_TMPDIR/5h7"; _setup_5h "$h"
+    local out rc; out=$(STUB_5H_NULL=1 _poll_5h "$h" 2>&1); rc=$?
+    assert_eq "0" "$rc" "no error on null fiveHour"
+    assert_not_contains "$out" "5-hour"
+}
+run_test "5h: null fiveHour field causes no error and no notice" test_5h_null_fivehour
+
+test_5h_pace_estimate() {
+    local h="$TEST_TMPDIR/5h8"; _setup_5h "$h"
+    # First sighting at t=1000, pct=85 (below threshold, no notice but recorded)
+    # Second sighting at t=1600, pct=91 (above threshold, sends notice)
+    # pace = (91-85)/(1600-1000) = 6/600 = 0.01 pct/s
+    # projected full = 1600 + (100-91)/0.01 = 1600 + 900 = 2500
+    # epoch 2500 in UTC = 1970-01-01 00:41:40
+    STUB_5H_PCT=85 STUB_5H_RESETS_AT="2026-12-08T01:29:59+00:00" CSWAP_5H_NOW=1000 TZ=UTC _poll_5h "$h" >/dev/null
+    local out; out=$(STUB_5H_PCT=91 STUB_5H_RESETS_AT="2026-12-08T01:29:59+00:00" CSWAP_5H_NOW=1600 TZ=UTC _poll_5h "$h")
+    assert_contains "$out" "about 00:41" "projected full time from pace"
+}
+run_test "5h: pace estimate projects the correct full-time" test_5h_pace_estimate
+
+test_5h_pace_unknown_first_sighting() {
+    local h="$TEST_TMPDIR/5h9"; _setup_5h "$h"
+    # First sighting IS above threshold, no prior data → unknown pace
+    local out; out=$(STUB_5H_PCT=92 STUB_5H_RESETS_AT="2026-12-08T01:29:59+00:00" TZ=UTC _poll_5h "$h")
+    assert_contains "$out" "work stops when it is full (soon)" "first sighting, no pace data"
+}
+run_test "5h: first sighting above threshold says 'soon' (no pace)" test_5h_pace_unknown_first_sighting
+
+test_5h_resumes_at_local_tz() {
+    local h="$TEST_TMPDIR/5h10"; _setup_5h "$h"
+    # resetsAt is 01:29 UTC; in CET (UTC+1) that is 02:29
+    local out; out=$(STUB_5H_PCT=91 STUB_5H_RESETS_AT="2026-12-08T01:29:59+00:00" TZ=CET _poll_5h "$h")
+    assert_contains "$out" "resumes at 02:29" "CET = UTC+1 → 02:29"
+}
+run_test "5h: resumes-at respects local TZ (CET)" test_5h_resumes_at_local_tz
+
 suite_summary
