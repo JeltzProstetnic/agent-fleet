@@ -143,4 +143,77 @@ test_hook_not_taking_is_exit_4_and_the_hold_ending_is_exit_3() {
 }
 run_test "5: an answer the hook does not take is exit 4 (left for it); a hold that ends meanwhile drops it (exit 3)" test_hook_not_taking_is_exit_4_and_the_hold_ending_is_exit_3
 
+# ── `dialog` on a held question: the picker's report format, from the slot ─────
+AOS="$REPO_ROOT/prototypes/aos-shell"
+# parsed <report text> <field> — what AFOS's parse_dialog (aos/dialog.py) makes of the report: kind | n | question | shown
+parsed() { PYTHONPATH="$AOS" python3 -c '
+import sys; from aos.dialog import parse_dialog
+d = parse_dialog(sys.argv[1]) or {}
+f = sys.argv[2]
+print(len(d.get("options") or []) if f == "n" else d.get(f, ""))' "$1" "$2" 2>/dev/null; }
+
+test_dialog_reports_a_held_single_question_in_the_pickers_format() {
+    h_setup; h_one
+    local out rc=0
+    out=$( ( source "$RS"; RS_START_PID=1 main "$H_PID" dialog 2>&1 ) ) || rc=$?
+    assert_eq "0" "$rc" "dialog exits 0 on a held question (rc=$rc, out: $out)"
+    assert_contains "$out" "pid $H_PID shows an AskUserQuestion held for AFOS by its hook" "the head names the hold"
+    assert_contains "$out" "— 3 options, the cursor on 1:" "and counts the options as a picker's report does"
+    assert_contains "$out" $'\n  1. Alpha\n  2. Beta\n  3. Gamma\n' "the options numbered, in order"
+    assert_contains "$out" $'\n  the question: Pick one?\n' "the question line a voice assistant reads ('  the question: <text>')"
+    assert_contains "$out" "answer with: remote-session.sh $H_PID answer <one number> | answer text \"<line>\"" "the answer-with line"
+    assert_contains "$out" "and add: question 'Pick one?'" "the pin hint, shell-quoted"
+    assert_eq "ask-single" "$(parsed "$out" kind)" "AFOS's parse_dialog reads it as a single-select question"
+    assert_eq "3" "$(parsed "$out" n)" "with its 3 options"
+    assert_eq "Pick one?" "$(parsed "$out" question)" "and the question"
+    h_teardown
+}
+run_test "6: dialog on a held one-question AskUserQuestion prints the picker's report (options, the question line, answer with, pin hint)" test_dialog_reports_a_held_single_question_in_the_pickers_format
+
+test_dialog_reports_a_held_multiselect_and_a_round_and_a_long_question() {
+    h_setup
+    python3 - "$SLOT" "$$" <<'PY'
+import json, sys
+json.dump({"pid": int(sys.argv[2]), "sid": "sid-x", "project": "proj", "tool_use_id": "toolu_m", "mode": "afos",
+           "tool_input": {"questions": [{"question": "Pick some?", "multiSelect": True, "options": [{"label": "Red"}, {"label": "Blue"}]}]}}, open(sys.argv[1], "w"))
+PY
+    local out
+    out=$( ( source "$RS"; RS_START_PID=1 main "$H_PID" dialog 2>&1 ) ) || true
+    assert_contains "$out" $'\n  1. [ ] Red\n  2. [ ] Blue\n' "a multiSelect shows its boxes"
+    assert_contains "$out" "boxes to tick" "and the answer-with line names them"
+    assert_eq "ask-multi" "$(parsed "$out" kind)" "AFOS reads it as a multi-select"
+    h_setup   # the 3-question round of h_setup
+    out=$( ( source "$RS"; RS_START_PID=1 main "$H_PID" dialog 2>&1 ) ) || true
+    assert_contains "$out" "— 2 options, the cursor on 1:" "the head counts the first question's options"
+    assert_contains "$out" "a 3-question AskUserQuestion: answer handles one question only — answer-all takes the whole round" "a round says so, as the picker's report does"
+    assert_contains "$out" $'\n  q 1: Q-R1 — which layout?\n  q 2 (boxes to tick): Q-R2 — which details?\n  q 3: Q-R3 — how does the session say it waits?' "and lists every question's text, which the screen never could"
+    assert_not_contains "$out" "the question:" "no single-question line for a round"
+    local long; long=$(python3 -c 'print("Q-LONG — " + "a long explanation of the trade-off at hand, written out in full; " * 30 + "which way?")')
+    python3 - "$SLOT" "$$" "$long" <<'PY'
+import json, sys
+json.dump({"pid": int(sys.argv[2]), "sid": "sid-x", "project": "proj", "tool_use_id": "toolu_l", "mode": "afos",
+           "tool_input": {"questions": [{"question": sys.argv[3], "multiSelect": False, "options": [{"label": "Keep"}, {"label": "Hand over"}]}]}}, open(sys.argv[1], "w"))
+PY
+    out=$( ( source "$RS"; RS_START_PID=1 main "$H_PID" dialog 2>&1 ) ) || true
+    assert_contains "$out" "  the question: $long" "the whole ${#long}-char question on its line"
+    local hint; hint=$(sed -n 's/.*and add: question \(.*\)   (the answer.*/\1/p' <<<"$out"); eval "hint=$hint"
+    (( ${#hint} < ${#long} )) && [[ "$hint" == *… ]] && ok=0 || ok=1
+    assert_eq "0" "$ok" "the pin hint is the question's opening ending in … (${#hint} chars), as CFG-1390's report gives it"
+    rc=0; out=$(h_run answer 2 question "$hint" "${ORD[@]}") || rc=$?
+    assert_eq "0" "$rc" "and that hint round-trips into an accepted pin on the held question (rc=$rc, out: $out)"
+    assert_eq '[{"picks": [2], "text": ""}]' "$(taken answers)" "answered"
+    h_teardown
+}
+run_test "7: dialog on a held multiSelect shows boxes; a held round lists every question; a long question's pin hint is its opening and round-trips" test_dialog_reports_a_held_multiselect_and_a_round_and_a_long_question
+
+test_dialog_without_a_hold_reads_the_screen_as_before() {
+    h_setup; rm -f "$SLOT"
+    local out rc=0
+    out=$( ( source "$RS"; RS_START_PID=1 main "$H_PID" dialog 2>&1 ) ) || rc=$?
+    assert_eq "1" "$rc" "no hold, no screen dialog: exit 1 as before (rc=$rc)"
+    assert_contains "$out" "shows no dialog with options on its screen" "with the screen path's message (out: $out)"
+    h_teardown
+}
+run_test "8: without a hold, dialog reads the screen exactly as before" test_dialog_without_a_hold_reads_the_screen_as_before
+
 suite_summary
