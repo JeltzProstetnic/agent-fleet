@@ -222,7 +222,8 @@ rs_dialog_report() {
             else
                 echo "answer with: remote-session.sh $1 answer \"<the numbers of the boxes to tick>\" [text \"<line>\"] | answer text \"<line>\" (the user's pick only — in a care shift or by the user's explicit order)"
             fi
-            [[ -n "$q" ]] && echo "  and add: question $(printf %q "$q")   (the answer is then refused when another question stands there)"
+            # the pin to paste: the whole question, or — long — its opening ending in … (CFG-1390; the whole text would be over the cap)
+            [[ -n "$q" ]] && echo "  and add: question $(printf %q "$(_rs_pin_short "$q")")   (the answer is then refused when another question stands there)"
             return 0 ;;
         *)         echo "this is not an approval dialog: answer-dialog does not answer it"; return 0 ;;
     esac
@@ -238,9 +239,18 @@ rs_dialog_report() {
 # Every key's effect is read back from the screen before the next; a call with more than one question, the review
 # page, `Chat about this` or `Type something` by number are refused before any key. A pinned question (Q-1023-PIN (a),
 # decided 2026-11-29: `question "<text>"`, the text `dialog` printed) must be the screen's before the first key and again
-# before the question page's Enter; without a pin the verb answers by position.
+# before the question page's Enter; without a pin the verb answers by position. The pin is the question's whole text, or
+# — ending in … — its OPENING (CFG-1390): the first RS_PIN_OPENING characters, which the screen's question must START with.
+# Live 2026-12-09 ~08:3x: AFOS's answer to a research session's ~1,500-character question was refused for the pin's length, and a
+# question that long reads garbled deep inside anyway; the pin picks the right question, it does not hold all of it. The
+# cap below stays as a sane bound on what a caller may hand over; `lib-rs-screen.py pin` prints the pin for any text.
 
 RS_ANSWER_USAGE='remote-session.sh <pid|project> answer <N | "N M …"> [text "<line>"] [question "<text>"] | answer text "<line>" [question "<text>"]'
+RS_PIN_OPENING=200   # characters of a long question's opening that make its pin (lib-rs-screen.py OPENING, aos/dialog.py PIN_LEN)
+
+# _rs_pin_short <text> — <text> as a pin: whole when short, else its opening ending in … (lib-rs-screen.py pin) — for messages
+# that name a screen's question, which may run to 1,500 characters
+_rs_pin_short() { printf '%s' "$1" | python3 "$RS_SCREEN_PY" pin 2>/dev/null; }
 
 # rs_answer_args <N | "N M …"> [text "<line>"] [question "<text>"] | text "<line>" [question "<text>"] — sets ANS_OPTS,
 # ANS_TEXT, ANS_QUESTION (Q-1023-PIN (a): optional; normalised by lib-rs-screen.py norm); 1 with RS_REASON on a bad shape
@@ -256,15 +266,18 @@ rs_answer_args() {
         case "$1" in
             text)
                 [[ -z "$ANS_TEXT" ]] || return 1
-                (( ${#2} <= 500 )) || { RS_REASON="answer text is longer than 500 characters"; return 1; }
+                # 2000: a sane bound for one typed answer — the owner's run to several sentences, ~250–400 characters (CFG-1390, live 2026-12-09)
+                (( ${#2} <= 2000 )) || { RS_REASON="answer text is longer than 2000 characters"; return 1; }
                 ANS_TEXT="${2#"${2%%[![:space:]]*}"}"; ANS_TEXT="${ANS_TEXT%"${ANS_TEXT##*[![:space:]]}"}"   # the screen shows it stripped
                 # '-' reads as an option to tmux and tty-inject; a leading digit may act as a number key (uncaptured): refused
                 [[ "$ANS_TEXT" != [-0-9]* ]] || { RS_REASON="answer text may not start with '-' or a digit — rephrase it"; return 1; } ;;
-            question)   # never typed: compared with the screen's question only
+            question)   # never typed: compared with the screen's question only — its whole text, or its opening ending in … (CFG-1390)
                 [[ -z "$ANS_QUESTION" ]] || return 1
-                (( ${#2} <= 1000 )) || { RS_REASON="answer question is longer than 1000 characters"; return 1; }
+                (( ${#2} <= 1000 )) || { RS_REASON="answer question is longer than 1000 characters — pin the question's opening instead: its first $RS_PIN_OPENING characters followed by … (lib-rs-screen.py pin prints it; the screen's question must then start with it)"; return 1; }
                 ANS_QUESTION=$(printf '%s' "$2" | python3 "$RS_SCREEN_PY" norm 2>/dev/null)   # as the screen's is read
-                [[ -n "$ANS_QUESTION" ]] || { RS_REASON="answer question needs visible text"; return 1; } ;;
+                local vis="${ANS_QUESTION%…}"; [[ "$vis" == "$ANS_QUESTION" ]] && vis="${ANS_QUESTION%...}"
+                [[ -n "$(printf '%s' "$vis" | python3 "$RS_SCREEN_PY" norm 2>/dev/null)" ]] \
+                    || { RS_REASON="answer question needs visible text${ANS_QUESTION:+ before its …}"; return 1; } ;;
         esac
         shift 2
     done
@@ -284,8 +297,9 @@ rs_option_hint() {
 # stale cells at a wrapped row's end (live 2026-12-09: "… must use s" / "the run's own layout …") — is the pinned one; a
 # character changed inside the text is another question. A read that is NEAR the pin (the same opening, the rest garbled or
 # half drawn) is the right question mid-redraw: the deadline moves once to RS_ANSWER_PIN_SETTLE (default 10 s) for the
-# screen to settle (the 2026-12-09 garble was gone on the next look). 1 with RS_REASON saying what the last read showed:
-# another question, or none it could read.
+# screen to settle (the 2026-12-09 garble was gone on the next look). A pin ending in … is the question's OPENING (CFG-1390):
+# `pinned` then asks only that the screen's question start with it. 1 with RS_REASON saying what the last read showed:
+# another question (named by its opening when long), or none it could read.
 _rs_ask_pin() {
     [[ -z "$ANS_QUESTION" ]] && return 0
     local on rc end settled=0; end=$(( SECONDS + ${RS_ANSWER_STEP_WAIT:-3} ))
@@ -296,7 +310,7 @@ _rs_ask_pin() {
         (( SECONDS >= end )) && break
         sleep "${RS_ANSWER_POLL:-0.2}"
     done
-    if [[ -n "$on" ]]; then RS_REASON="pid $1's screen asks '$on', not the pinned '$ANS_QUESTION'"
+    if [[ -n "$on" ]]; then RS_REASON="pid $1's screen asks '$(_rs_pin_short "$on")', not the pinned '$ANS_QUESTION'"
     else RS_REASON="the question on pid $1's screen could not be read within ${RS_ANSWER_STEP_WAIT:-3} s to match the pinned '$ANS_QUESTION'"; fi
     return 1
 }
@@ -340,12 +354,14 @@ rs_send_dialog_text() {
 
 # _rs_ask_type <pid> <target> <position> <text> <multi> — type <text> on the Other line (the cursor is on it), then
 # require the screen to show it there (ticked in a multiSelect). Compared without spaces: a text longer than the input's
-# 60 columns wraps onto further rows, which lib-rs-screen.py joins back with a space whether Claude Code broke the text at
-# a space or inside a word (CFG-1322).
+# width wraps onto further rows (the live 2026-12-09 screen showed a ~250-character text over three rows of ~125 cells),
+# which lib-rs-screen.py joins back with a space whether Claude Code broke the text at a space or inside a word (CFG-1322).
+# The console draws a long text row by row as the chunks arrive, so the wait grows with the text: RS_ANSWER_STEP_WAIT plus
+# a second per 100 characters (CFG-1390).
 _rs_ask_type() {
     local end; rs_send_dialog_text "$1" "$4" "$2" || { _rs_dlg_sent $?; local rc=$?
         RS_REASON="the text could not be delivered to pid $1"; return $rc; }
-    RS_ANSWER_TYPED=1; end=$(( SECONDS + ${RS_ANSWER_STEP_WAIT:-3} ))
+    RS_ANSWER_TYPED=1; end=$(( SECONDS + ${RS_ANSWER_STEP_WAIT:-3} + ${#4} / 100 ))
     while :; do
         rs_read_dialog "$1" && [[ "$RS_DLG_CURSOR" == "$3" && "${RS_DLG_TEXT[$3]// /}" == "${4// /}" ]] \
             && { (( ! $5 )) || [[ "${RS_DLG_BOX[$3]}" == 1 ]]; } && return 0

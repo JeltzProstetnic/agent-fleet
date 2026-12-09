@@ -77,7 +77,11 @@
 #                  A claude at a STARTUP dialog has written no session record, so a project name cannot find it:
 #                  pass the pid from the start/relaunch report (review nit 8).
 #   answer [N | "N M …"] [text "<line>"] [question "<text>"]  (CFG-1023, gated) answer ONE one-question
-#                  AskUserQuestion — option, boxes, Other text; a pinned question that differs is refused (dialog lib)
+#                  AskUserQuestion — option, boxes, Other text; a pinned question that differs is refused (dialog lib).
+#                  The pin is the question's whole text (at most 1000 characters, one line) or, ending in …, its
+#                  OPENING — its first 200 characters, which the screen's question must start with (CFG-1390: a
+#                  long question is pinned so; `lib-rs-screen.py pin` prints the pin for any text) — same for
+#                  answer-all's q, decline and chat-about below
 #   answer-all q "<question>" [N | "N M …"] [text "<line>"] [q "<question>" …]  (CFG-1283, gated) answer a WHOLE
 #                  AskUserQuestion round: one group per question in the console's order, each pinned to its question's
 #                  text (the transcript's), walked tab by tab, then `Submit answers` on the review page; a question that

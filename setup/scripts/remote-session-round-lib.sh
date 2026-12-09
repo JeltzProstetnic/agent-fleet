@@ -13,7 +13,8 @@
 # last, to the review page, which warns "You have not answered all questions" and lists the answered ones — and the round is
 # submitted so; Claude Code's result then simply lacks that question (the "(No answer provided)" of its own feedback). At
 # least one group must answer. Every group is PINNED to its question's text (the transcript's `questions[].question`; the screen's is read with
-# lib-rs-screen.py `question`, both normalised with its `norm`): the screen must show question k's text before question
+# lib-rs-screen.py `question`, both normalised with its `norm`; a long question by its OPENING ending in …, CFG-1390 — the
+# screen's must start with it): the screen must show question k's text before question
 # k's first key and again before its Enter, and must show question k+1's text after it — a round whose questions differ
 # from the pins, already stand on a later question, or do not move on gets no further key, and Enter is never repeated.
 # Before any key: an approval dialog, a screen with another number of questions, or a first question that is not the
@@ -125,7 +126,7 @@ _rs_round_next() {
     if rs_screen_text "$pid" 2>/dev/null | python3 "$RS_SCREEN_PY" pinned "${ROUND_Q[k]}" >/dev/null 2>&1; then RS_REASON="$still"
     elif rs_read_dialog "$pid" && [[ "$RS_DLG_KIND" == ask-review ]]; then
         RS_REASON="after question $k pid $pid shows the review page, not question $(( k + 1 )) ('${ROUND_Q[k + 1]}') — its later questions were answered in the console; stopped there$(_rs_round_sofar $(( k + 1 )))"
-    else RS_REASON="after question $k pid $pid shows ${on:+'$on'}${on:-no question it can read}, not question $(( k + 1 )) ('${ROUND_Q[k + 1]}') — stopped there$(_rs_round_sofar $(( k + 1 )))"; fi
+    else RS_REASON="after question $k pid $pid shows ${on:+'$(_rs_pin_short "$on")'}${on:-no question it can read}, not question $(( k + 1 )) ('${ROUND_Q[k + 1]}') — stopped there$(_rs_round_sofar $(( k + 1 )))"; fi
     return 4
 }
 

@@ -488,6 +488,169 @@ t_pinned_refuses_another_question() {
 }
 run_test "CFG-1377: pinned still refuses a genuinely different question (a character inside, swapped items, the next question)" t_pinned_refuses_another_question
 
+# ── CFG-1390: a long question (a research session's, ~1,500 characters over several paragraphs) is pinned by its OPENING ──
+# Live 2026-12-09 ~08:3x: AFOS's answer to a research session was refused — "answer question is longer than 1000 characters" — and the same
+# screen read the question garbled deep inside ("… (M1s3of4). Eve What's known (raw): …", an option cut to "Bo"), so the WHOLE
+# text can never be compared with the screen anyway. The pin's job is to pick the RIGHT question, not to hold all of it: a pin
+# ending in … (or ...) is the question's OPENING — the screen's question must START with it, read with CFG-1377's tolerances —
+# and a pin without that marker is still the whole question, exactly as before. `pin` prints the pin AFOS sends for a text.
+LONGQ_FILE="$FX/28-long-question-synthetic.txt"
+_len() { python3 -c 'import sys; print(len(sys.argv[1]))' "$1"; }
+_wrap_rows() {   # _wrap_rows <width> <text> — the text as a terminal wraps it: rows of <width> cells, one per line
+    python3 -c 'import sys; w, t = int(sys.argv[1]), sys.argv[2]; print("\n".join(t[i:i + w] for i in range(0, len(t), w)))' "$1" "$2"
+}
+
+t_pin_cli_opening() {
+    local full open n
+    full=$(python3 "$LIB" norm < "$LONGQ_FILE"); n=$(_len "$full")
+    (( n >= 1400 && n <= 1600 )) || { echo "the fixture flattens to $n characters, not ~1,500 (the live question's shape)" >&2; return 1; }
+    assert_not_contains "$full" $'\n' "norm flattens the paragraphs onto one line" || return 1
+    open=$(python3 "$LIB" pin < "$LONGQ_FILE")
+    [[ "$open" == *… ]] || { echo "pin does not end a long question's opening with …: '${open: -20}'" >&2; return 1; }
+    (( $(_len "$open") <= 201 )) || { echo "the opening is $(_len "$open") characters, more than 200 + …" >&2; return 1; }
+    (( $(_len "$open") >= 180 )) || { echo "the opening is only $(_len "$open") characters" >&2; return 1; }
+    [[ "$full" == "${open%…}"* ]] || { echo "the opening is not the question's first characters: '${open:0:60}'" >&2; return 1; }
+    assert_not_contains "$open" $'\n' "one line" || return 1
+    assert_eq "Capture one-question single?" "$(printf 'Capture one-question single?' | python3 "$LIB" pin)" "a short question is its own pin, no marker" || return 1
+    assert_eq "Pick one?" "$(printf '  Pick\n one? ✢ ' | python3 "$LIB" pin)" "flattened and glyph-stripped as norm"
+}
+run_test "CFG-1390: pin prints a short question whole and a long one's first 200 characters followed by …" t_pin_cli_opening
+
+t_pinned_opening_matches_long_question() {
+    local full open rows out rc
+    full=$(python3 "$LIB" norm < "$LONGQ_FILE"); open=$(python3 "$LIB" pin < "$LONGQ_FILE")
+    mapfile -t rows < <(_wrap_rows 110 "$full")
+    out=$(_screen_with "${rows[@]}" | python3 "$LIB" pinned "$open"); rc=$?
+    assert_eq 0 "$rc" "the opening pins the long question wrapped over ${#rows[@]} rows (got rc $rc: ${out:0:120})" || return 1
+    out=$(_screen_with "${rows[@]}" | python3 "$LIB" pinned "$full"); rc=$?
+    assert_eq 0 "$rc" "the whole text still pins it when the screen reads clean" || return 1
+    # the tail garbled as the live screen read it (a chunk missing, stale cells, a glyph): the opening stands, so it is the question
+    local garbled=("${rows[@]:0:3}" "${rows[3]:0:40}Eve ${rows[5]:20}" "${rows[6]}s" "${rows[7]:0:50} ✢" "${rows[@]:8}")
+    out=$(_screen_with "${garbled[@]}" | python3 "$LIB" pinned "$open"); rc=$?
+    assert_eq 0 "$rc" "a garble deep in the question, beyond the opening, is no mismatch (got rc $rc)" || return 1
+    out=$(_screen_with "${garbled[@]}" | python3 "$LIB" pinned "$full"); rc=$?
+    assert_eq 3 "$rc" "the whole text as a pin is defeated by that garble (near, read again) — why the opening is the pin" || return 1
+    # CFG-1377's artifacts INSIDE the opening are still tolerated: a stale cell at the first wrap, a glyph after the text
+    local stale=("${rows[0]}s" "${rows[@]:1}")
+    out=$(_screen_with "${stale[@]}" | python3 "$LIB" pinned "$open"); rc=$?
+    assert_eq 0 "$rc" "one stale cell at the first wrap inside the opening: still the pinned question (got rc $rc)" || return 1
+    out=$(_screen_with "${rows[0]}" "${rows[1]} ✻" | python3 "$LIB" pinned "$open"); rc=$?
+    assert_eq 0 "$rc" "only the opening's rows drawn yet, a glyph after them: the pinned question" || return 1
+    # ... marks an opening too, and a hand-typed shorter opening works
+    out=$(_screen_with "${rows[@]}" | python3 "$LIB" pinned "${full:0:60}..."); rc=$?
+    assert_eq 0 "$rc" "a 60-character opening ending in ... pins it (got rc $rc)" || return 1
+    out=$(_screen_with "${rows[@]}" | python3 "$LIB" pinned "  ${full:0:60} …  "); rc=$?
+    assert_eq 0 "$rc" "with spaces around the marker too" || return 1
+    assert_eq "${full:0:40}" "${out:0:40}" "and the screen's question is printed, as every pinned read"
+}
+run_test "CFG-1390: pinned — an opening (…) pins a long question, garbled tail or not, with CFG-1377's tolerances inside the opening" t_pinned_opening_matches_long_question
+
+t_pinned_opening_refuses_another_question() {
+    local full open rows out rc p
+    full=$(python3 "$LIB" norm < "$LONGQ_FILE"); open=$(python3 "$LIB" pin < "$LONGQ_FILE")
+    mapfile -t rows < <(_wrap_rows 110 "$full")
+    out=$(_screen_with "${rows[@]}" | python3 "$LIB" pinned "${open/sight-to-food/sight-to-feed}"); rc=$?
+    assert_eq 3 "$rc" "one character changed inside the opening: never a match — near (the same first words), read again (got rc $rc)" || return 1
+    out=$(_screen_with "${rows[@]}" | python3 "$LIB" pinned "${open/Q-CRU-FOOD/Q-CRU-FEED}"); rc=$?
+    assert_eq 1 "$rc" "changed in the first characters: another question (got rc $rc)" || return 1
+    out=$(_screen_with "${rows[@]}" | python3 "$LIB" pinned "Q-CRU-FOOD — the forager's sight-to-food mapping is settled; which run goes next, and on which body?…"); rc=$?
+    assert_eq 3 "$rc" "a round's sibling with the same first words: near at most, never matched (got rc $rc)" || return 1
+    out=$(_screen_with "Capture one-question single?" | python3 "$LIB" pinned "$open"); rc=$?
+    assert_eq 1 "$rc" "the long question's opening against a short question: another question (got rc $rc)" || return 1
+    out=$(_screen_with "${rows[0]:0:100}" | python3 "$LIB" pinned "$open"); rc=$?
+    assert_eq 3 "$rc" "a screen question shorter than the opening: near (half drawn), never matched" || return 1
+    # without the marker the pin is still the WHOLE question (CFG-1377): a screen question that extends it is another one
+    out=$(_screen_with "Pick one? Or two?" | python3 "$LIB" pinned "Pick one?"); rc=$?
+    assert_eq 1 "$rc" "no marker: 'Pick one?' is not 'Pick one? Or two?' (got rc $rc: $out)" || return 1
+    out=$(_screen_with "Pick one? Or two?" | python3 "$LIB" pinned "Pick one?…"); rc=$?
+    assert_eq 0 "$rc" "with the marker the same words are its opening (got rc $rc)" || return 1
+    out=$(_screen_with "${rows[@]}" | python3 "$LIB" pinned "$full…"); rc=$?
+    assert_eq 0 "$rc" "the whole text with a marker is an opening that happens to be complete" || return 1
+    for p in "…" "..." " … " "✢…" "$(printf '\xc2\xa0…')"; do   # an opening with no visible text matches NOTHING
+        out=$(_screen_with "${rows[@]}" | python3 "$LIB" pinned "$p"); rc=$?
+        assert_eq 1 "$rc" "'$p' is no opening: refused, never a match-all (got rc $rc)" || return 1
+    done
+}
+run_test "CFG-1390: pinned still refuses a different question — changed inside the opening, a sibling, a short one; no marker = whole text; an empty opening matches nothing" t_pinned_opening_refuses_another_question
+
+# ── CFG-1390 (additions, live 2026-12-09 08:54–08:56 local, pid 1929096): a 3-question round with a ~250-character Other text ──
+# Both refusals — "shows a Claude Code selector, not an AskUserQuestion" on decline / chat-about, and "after typing the text the
+# screen does not show it on the Other line" on answer-all — came from the same read: Claude Code 2.1.280 draws this screen as
+# DEC-2026 synchronized frames anchored at ESC[H (absolute rows on a 70-row terminal) that rewrite only the rows that changed;
+# the dialog's rows (tab row, question, options, guide) are written ONCE, in the frame that mounts it. A replay that starts
+# INSIDE a frame places that frame's rows from row 0 (the terminal had them lower), and every later anchored diff frame then
+# lands beside them: two half dialogs, the last guide-like row without `Enter to select` → "selector". The same bytes with a
+# window that begins before the mount frame's anchor read cleanly: ask-single, cursor on 3, the text joined from its rows.
+# _anchored_stream <full|midframe|text|q1> — a synthetic log of that shape: a full anchored redraw (44 rows of scrolled text,
+# then the 3-question dialog with a ~230-character question in its box), then the diff frames of two Down keys and a ~400-
+# character text typed on the Other line (3 wrapped rows; the rule, Chat line and guide move down). `midframe` starts
+# inside the mount frame, as a too-short tail does.
+_anchored_stream() {
+    python3 - "$1" <<'PY'
+import sys
+mode = sys.argv[1]
+E = "\x1b"; H = E + "[H"; K = E + "[K"; NL = "\r" + E + "[1B"
+Q1 = ("CFG-1393: when you Ctrl-drag a chat tab (session, persona, mail …) out of the chat's tab row, what does it become, "
+      "and does the widget it becomes keep the tab's own input box, history and attachments as they were in the row?")
+TEXT = ("every chat tab stays a chat tab, so it gains an input box that is a duplicate of the primary chat input box, and AFOS knows "
+        "in which input box I typed for context. So when I type into the chat tab of a separate Chrome widget, AFOS knows I am "
+        "referring to that Chrome page that is open there. The same holds for a session tab pulled into the fourth column: its box "
+        "talks to that session only, nothing else.")
+if mode == "text": print(TEXT); sys.exit(0)
+if mode == "q1": print(Q1); sys.exit(0)
+W = 123   # text cells per Other row after "❯ 3. " / a 5-space indent
+wrap = [TEXT[i:i + W] for i in range(0, len(TEXT), W)]
+scroll = ["  %2d  - [ ] [P2] `CFG-%d` a backlog line of the handover that scrolled past, nothing to do with the dialog" % (i, 1300 + i) for i in range(44)]
+scroll[30] = "  ⎿  the earlier approval dialog said: Enter to confirm · Esc to cancel"   # a guide quoted in text, as the live screen had
+scroll[40] = "❯ that should include chrome tabs"                                          # the prompt's echo of an earlier message
+dialog = ["─" * 138, "←  ☐ Pulled tab  ☐ Put back  ☐ Chrome tab  ✔ Submit  →", ""] + ["│ " + Q1[i:i + 126] for i in range(0, len(Q1), 126)] + [
+    "", "❯ 1. Own widget where dropped (Recommended)",
+    "     It becomes a normal widget at the drop spot (same drop targets as widget dragging, CFG-1373), with the full chat of that tab inside.",
+    "  2. Pane in the layout", "     It becomes one of the existing session panes (like CFG-1373's panes), not a free widget.",
+    "  3. Type something.", "─" * 138, "  4. Chat about this", "", "Enter to select · Tab/Arrow keys to navigate · Esc to cancel"]
+rows = scroll + dialog + [""] * (70 - len(scroll) - len(dialog))
+mount = E + "[?2026h" + E + "[?25l" + H + "\r" + NL.join(r + K for r in rows) + E + "[70;1H" + E + "[?2026l"
+def at(row, text): return "\r" + E + "[%dB" % row + text + K
+o1 = rows.index("❯ 1. Own widget where dropped (Recommended)")   # the row of option 1; the Other line is o1 + 4
+keys = E + "[?2026h" + H + at(o1, "  1. Own widget where dropped (Recommended)") + H + at(o1 + 4, "❯ 3. Type something.") + E + "[70;1H" + E + "[?2026l"
+after = ["❯ 3. " + wrap[0]] + ["     " + w for w in wrap[1:]] + ["─" * 138, "  4. Chat about this", "",
+         "Enter to select · Tab/Arrow keys to navigate · ctrl+g to edit in VS Code · Esc to cancel"]   # the rows from the Other line down
+typed = E + "[?2026h" + "".join(H + at(o1 + 4 + i, r) for i, r in enumerate(after)) + E + "[70;1H" + E + "[?2026l"
+stream = mount + keys + typed
+if mode == "midframe": stream = stream[stream.index(scroll[20]):]   # a window that begins inside the mount frame
+sys.stdout.write(stream)
+PY
+}
+
+t_anchored_three_question_round_reads() {
+    local out got text q1 pin
+    text=$(_anchored_stream text); q1=$(_anchored_stream q1)
+    (( $(_len "$text") >= 380 && $(_len "$text") <= 450 )) || { echo "the Other text is $(_len "$text") characters, not ~400" >&2; return 1; }
+    out=$(_anchored_stream full | python3 "$LIB" dialog); assert_eq "ask" "$out" "the round reads as an AskUserQuestion, not a selector" || return 1
+    out=$(_anchored_stream full | python3 "$LIB" questions); assert_eq 3 "$out" "three questions in the tab row" || return 1
+    out=$(_anchored_stream full | python3 "$LIB" options)
+    assert_eq "kind=ask-single n=4 cursor=3" "$(sed -n 1p <<<"$out")" "single-select, 4 lines, the cursor on the Other line (got: $(sed -n 1p <<<"$out"))" || return 1
+    got=$(sed -n 4p <<<"$out" | cut -f4)
+    assert_eq "${text// /}" "${got// /}" "the ~400-character text is read back from its three wrapped rows (got: ${got:0:80}…)" || return 1
+    assert_eq $'4\t0\t-\tChat about this' "$(sed -n 5p <<<"$out")" "Chat about this stays the last line" || return 1
+    pin=$(printf '%s' "$q1" | python3 "$LIB" pin)
+    out=$(_anchored_stream full | python3 "$LIB" pinned "$pin"); assert_eq 0 "$?" "the ~230-character question in its box is pinned by its opening (got: ${out:0:60})" || return 1
+    out=$(_anchored_stream full | python3 "$LIB" pinned "$q1"); assert_eq 0 "$?" "and by its whole text"
+}
+run_test "CFG-1390: a 3-question round with a ~400-character Other text over three rows, drawn as anchored diff frames, reads as ask-single with the text" t_anchored_three_question_round_reads
+
+t_anchored_stream_needs_the_mount_frame() {
+    # the mechanism behind the live refusals: a window that starts inside the mount frame cannot be read (the rows of that frame
+    # land at the wrong place) — the screen tail handed to the renderer must reach back to the dialog's mount (remote-session-lib.sh
+    # rs_screen_text, RS_SCREEN_TAIL); it is a refusal either way, never a key into the wrong line
+    local rc=0 out
+    out=$(_anchored_stream midframe | python3 "$LIB" options 2>/dev/null) || rc=$?
+    assert_eq 1 "$rc" "a window from inside the mount frame yields no readable question (got rc $rc: $(sed -n 1p <<<"$out"))" || return 1
+    rc=0; _anchored_stream midframe | python3 "$LIB" pinned "$(_anchored_stream q1)" >/dev/null 2>&1 || rc=$?
+    assert_eq 2 "$rc" "and no question to pin (2)"
+}
+run_test "CFG-1390: a window that begins inside the dialog's mount frame is unreadable — why the screen tail must reach the mount" t_anchored_stream_needs_the_mount_frame
+
 t_render_erase_display() {
     # The renderer knew CSI K (erase in line) and CSI 2J, not CSI J / 0J / 1J (erase in display): a frame that rewrote a
     # row shorter and erased to the end of the screen kept the old row's tail and the rows below — stale cells.

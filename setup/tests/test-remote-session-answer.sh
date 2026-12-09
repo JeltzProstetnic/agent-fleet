@@ -625,6 +625,72 @@ t_pin_garbled_frame_settles() {
 }
 run_test "CFG-1377: a garbled frame of the pinned question gets the settle window; one that stays garbled is refused" t_pin_garbled_frame_settles
 
+# ── CFG-1390: a long question (a research session's ~1,500 characters, several paragraphs) is pinned by its OPENING — a pin ending in … ──
+# Live 2026-12-09 ~08:3x: AFOS's answer was refused, "answer question is longer than 1000 characters"; the cap stays, the pin is
+# the question's first ~200 characters followed by … (lib-rs-screen.py pin), and the screen's question must START with it.
+LONGQ_FILE="$REPO_ROOT/setup/tests/fixtures/cfg1023/28-long-question-synthetic.txt"
+RS_LIB="$REPO_ROOT/setup/scripts/lib-rs-screen.py"
+_len() { python3 -c 'import sys; print(len(sys.argv[1]))' "$1"; }
+
+t_pin_opening_long_question() {
+    local full open out rc
+    full=$(python3 "$RS_LIB" norm < "$LONGQ_FILE"); open=$(python3 "$RS_LIB" pin < "$LONGQ_FILE")
+    q_setup single 1 Alpha Beta; q_set_question "$full"
+    out=$(q_run answer 2 question "$open" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "the $(_len "$full")-character question, pinned by its opening: answered: ${out:0:300}" || { q_teardown; return 1; }
+    assert_eq "Down Enter" "$(q_keys)" "the same keys as for a short question" || { q_teardown; return 1; }
+    assert_eq 2 "$(q_answered)" "option 2" || { q_teardown; return 1; }
+    q_teardown
+    # the whole text is over the cap: a usage error that says what to send instead; nothing typed
+    q_setup single 1 Alpha Beta; q_set_question "$full"
+    out=$(q_run answer 2 question "$full" "${ORD[@]}"); rc=$?
+    assert_eq 2 "$rc" "the whole text ($(_len "$full") characters) is over the 1000-character cap: ${out:0:300}" || { q_teardown; return 1; }
+    assert_contains "$out" "1000 characters" "the cap is named" || { q_teardown; return 1; }
+    assert_contains "$out" "opening" "and the message says to pin the opening instead" || { q_teardown; return 1; }
+    assert_contains "$out" "…" "ending in …" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }
+    # another question's opening (one word differs inside it): refused before any key, and the refusal names the screen's
+    # question by its opening, not all 1,500 characters
+    out=$(q_run answer 2 question "${open/Q-CRU-FOOD/Q-CRU-FEED}" "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "another question's opening: refused: ${out:0:300}" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }
+    assert_contains "$out" "not the pinned" "names the mismatch" || { q_teardown; return 1; }
+    assert_contains "$out" "Q-CRU-FOOD" "names the screen's question" || { q_teardown; return 1; }
+    (( $(_len "$out") < 1000 )) || { echo "the refusal carries the whole screen question: $(_len "$out") characters" >&2; q_teardown; return 1; }
+    # a pin of only the marker is no pin
+    out=$(q_run answer 2 question "…" "${ORD[@]}"); rc=$?
+    assert_eq 2 "$rc" "'…' alone needs visible text: usage error: ${out:0:200}" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }
+    q_teardown
+    # decline and chat-about take the opening too
+    q_setup single 1 Alpha Beta; q_set_question "$full"
+    out=$(q_run decline question "$open" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "declined with the opening pin: ${out:0:300}" || { q_teardown; return 1; }
+    assert_eq "DECLINED" "$(q_answered)" "declined" || { q_teardown; return 1; }
+    q_teardown
+    q_setup single 1 Alpha Beta; q_set_question "$full"
+    out=$(q_run chat-about question "$open" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "chat-about with the opening pin: ${out:0:300}" || { q_teardown; return 1; }
+    assert_eq "CHAT" "$(q_answered)" "closed for a chat"
+    q_teardown
+}
+run_test "CFG-1390: a ~1,500-character question is answered, declined or chatted about with its opening as the pin; the whole text is refused with a hint" t_pin_opening_long_question
+
+t_dialog_hint_cuts_a_long_question() {
+    local full open out hint
+    full=$(python3 "$RS_LIB" norm < "$LONGQ_FILE"); open=$(python3 "$RS_LIB" pin < "$LONGQ_FILE")
+    q_setup single 1 Alpha Beta; q_set_question "$full"
+    out=$(q_run dialog)
+    assert_contains "$out" "the question: ${full:0:120}" "the report prints the question as read" || { q_teardown; return 1; }
+    assert_contains "$out" "and add: question $(printf %q "$open")" "the pin hint is the opening, shell-quoted, ready to paste" || { q_teardown; return 1; }
+    assert_not_contains "$out" "and add: question $(printf %q "$full")" "never the whole text, which the driver would refuse" || { q_teardown; return 1; }
+    hint=$(sed -n 's/.*and add: question \(.*\)   (the answer.*/\1/p' <<<"$out"); eval "hint=$hint"
+    out=$(q_run answer 2 question "$hint" "${ORD[@]}")
+    assert_eq 2 "$(q_answered)" "and the printed hint round-trips into an accepted pin: ${out:0:200}"
+    q_teardown
+}
+run_test "CFG-1390: dialog's pin hint for a long question is its opening (…), and it round-trips" t_dialog_hint_cuts_a_long_question
+
 t_pin_parse_messages() {   # finding 6
     q_setup single 1 Alpha Beta
     local out
@@ -697,6 +763,37 @@ t_long_text_in_short_writes() {
     q_teardown
 }
 run_test "CFG-1322: an 80-character Other text goes in as writes under 64 bytes and is read back from its wrapped rows" t_long_text_in_short_writes
+
+# CFG-1390 (live 2026-12-09 08:54): the owner's answers run to several sentences (~250–400 characters); the driver typed one
+# and the console showed it wrapped over three rows. The read-back must take the wrapped rows as the text (it did — the live
+# refusal came from a too-short screen tail, test-remote-session.sh), and the 500-character cap gives way to 2000: a sane bound
+# for one typed answer, far above what he writes.
+LONG400="every chat tab stays a chat tab, so it gains an input box that is a duplicate of the primary chat input box, and AFOS knows in which input box I typed for context. So when I type into the chat tab of a separate Chrome widget, AFOS knows I am referring to that Chrome page that is open there. The same holds for a session tab pulled into the fourth column: its box talks to that session only, nothing else."
+t_long_text_400() {
+    local out rc n; n=$(_len "$LONG400")
+    (( n >= 380 && n <= 450 )) || { echo "the text is $n characters, not ~400" >&2; return 1; }
+    q_setup single 1 Alpha Beta
+    out=$(q_run answer text "$LONG400" question "Pick one?" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "a $n-character, four-sentence text on a single-select: answered: ${out:0:300}" || { q_teardown; return 1; }
+    assert_eq "['text', '$LONG400']" "$(q_answered)" "the whole text, read back from its wrapped rows before the Enter" || { q_teardown; return 1; }
+    (( $(grep -c '^TEXT:' "$ASK/keys") >= 20 )) || { echo "typed in writes under 64 bytes: $(grep -c '^TEXT:' "$ASK/keys") writes" >&2; q_teardown; return 1; }
+    q_teardown
+    q_setup multi 1 Red Green Blue
+    out=$(q_run answer 2 text "$LONG400" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "the same text on a multiSelect with a box: answered: ${out:0:300}" || { q_teardown; return 1; }
+    assert_eq "[2, 4, '$LONG400']" "$(q_answered)" "Green, the ticked Other box and the whole text" || { q_teardown; return 1; }
+    q_teardown
+    # the cap: 2000 characters is the bound, 500 was MG's own answers' length
+    q_setup single 1 Alpha Beta
+    out=$(q_run answer text "$(printf 'w%.0s' $(seq 2001))" "${ORD[@]}"); rc=$?
+    assert_eq 2 "$rc" "2001 characters: refused as a usage error: ${out:0:200}" || { q_teardown; return 1; }
+    assert_contains "$out" "2000 characters" "names the cap" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }
+    out=$(q_run answer text "$(printf 'w%.0s' $(seq 1999))" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "1999 characters go in: ${out:0:200}"
+    q_teardown
+}
+run_test "CFG-1390: a ~400-character four-sentence Other text is typed, read back from its wrapped rows and answered; the cap is 2000, not 500" t_long_text_400
 
 t_decline() {
     q_setup single 1 Alpha Beta

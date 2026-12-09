@@ -382,6 +382,13 @@ rs_log_offset() { local f; f=$(rs_script_log "$1") && stat -c %s "$f" 2>/dev/nul
 
 # rs_screen_text <pid> [offset] — what the session has shown (tmux pane / Konsole / since
 # offset in its script log). Used to spot CC's background-work selector and shutdown lines.
+# The script-log tail is RS_SCREEN_TAIL bytes (default 1 MB; was 20,000 until CFG-1390). Claude Code 2.1.280 draws its screen
+# as DEC-2026 synchronized frames anchored at ESC[H that rewrite only the rows that changed, and a dialog's rows are written
+# once, in the frame that mounts it; the spinner then adds a ~70-byte frame up to ~10 times a second while a tool or hook runs.
+# A tail that does not reach the mount renders no dialog; one that begins inside a frame places that frame's rows from row 0
+# and the later frames beside them — the live 2026-12-09 08:5x reads ("shows a Claude Code selector", a typed text "not on
+# the Other line") were exactly that, 20,000 bytes being ~30 s of the busy spinner. 1 MB is ~25 min at that rate, hours while
+# the session idles at the question, and lib-rs-screen.py renders it in ~0.15 s (measured on the live log).
 rs_screen_text() {
     local pane tgt f
     pane=$(rs_tmux_pane "$1")
@@ -390,7 +397,7 @@ rs_screen_text() {
         set -- $tgt; "$RS_QDBUS" "$1" "$2" org.kde.konsole.Session.getAllDisplayedText 2>/dev/null; return
     fi
     f=$(rs_script_log "$1") || return 1
-    if [[ -n "${2:-}" ]]; then tail -c +"$(( $2 + 1 ))" "$f" 2>/dev/null; else tail -c 20000 "$f" 2>/dev/null; fi
+    if [[ -n "${2:-}" ]]; then tail -c +"$(( $2 + 1 ))" "$f" 2>/dev/null; else tail -c "${RS_SCREEN_TAIL:-1000000}" "$f" 2>/dev/null; fi
 }
 
 # ── waiters (shared limits with remote-poweroff) ─────────────────────────────

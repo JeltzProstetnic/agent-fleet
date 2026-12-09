@@ -1,0 +1,9 @@
+Q-CRU-FOOD — the forager's sight-to-food mapping for the next twin run (M1 slice 3 of 4): which of the four sight channels should count as "food seen" when the body's reward is scored?
+
+Background: the WAVEGO body reports four sight channels per step (left, right, centre-near, centre-far). In the current run only centre-near is wired to the reward, which is why the twin learns to stand still in front of the bowl and never approaches from the side. The spiking edge (CRU-204b) has no notion of which channel means food; it only sees the reward pulse.
+
+What's known (raw): the 2026-12-08 sweep over 360 nulls showed zero divergences with fp64 accumulation, so the scoring change would be the only variable in the next run. The side channels fire ~40 % of steps during approach and ~5 % while feeding. Centre-far fires on the bowl from the doorway, which is the behaviour we want rewarded early. The 2026-12-09 morning run confirmed the same rates on the second body, so the figures are not one robot's quirk.
+
+What I would do: count centre-near AND centre-far as food, leave the side channels for the obstacle reward, and keep the pulse amplitude unchanged so the two runs stay comparable. Rewiring the side channels too would be a different experiment and needs its own null.
+
+Cost either way: one overnight run on the 4090 (~6 h), no new code beyond the channel mask. (Recommended: option 1; option 3 only if you want the comparison with the old mapping first.)

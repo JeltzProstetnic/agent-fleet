@@ -162,6 +162,66 @@ t_two_questions() {
 }
 run_test "two questions (single + multi with text) → each pinned, advanced on Enter, submitted on the review page" t_two_questions
 
+# ── CFG-1390: a ~1,500-character question in a round is pinned by its OPENING (a pin ending in …), whole text or not ──────
+LONGQ_FILE="$REPO_ROOT/setup/tests/fixtures/cfg1023/28-long-question-synthetic.txt"
+RS_LIB="$REPO_ROOT/setup/scripts/lib-rs-screen.py"
+q_set_q() { python3 -c 'import json,os,sys; p=os.environ["ASK"]+"/state.json"; s=json.load(open(p)); s["qs"][int(sys.argv[1])-1]["q"]=sys.argv[2]; json.dump(s, open(p,"w"))' "$1" "$2"; }
+
+t_long_question_in_a_round() {
+    local full open out rc
+    full=$(python3 "$RS_LIB" norm < "$LONGQ_FILE"); open=$(python3 "$RS_LIB" pin < "$LONGQ_FILE")
+    # the long question FIRST: its pin is read before the first key
+    q_setup "${TWO[@]}"; q_set_q 1 "$full"
+    out=$(q_run answer-all q "$open" 2 q "Capture multi?" "1 3" text "hello world" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "question 1 (~1,500 characters) pinned by its opening, question 2 whole: ${out:0:300}" || { q_teardown; return 1; }
+    assert_eq "[2, [1, 3, 4, 'hello world']]" "$(q_done)" "both answers submitted" || { q_teardown; return 1; }
+    q_teardown
+    # the long question SECOND: its pin is what says the console moved on after question 1's Enter
+    q_setup "${TWO[@]}"; q_set_q 2 "$full"
+    out=$(q_run answer-all q "Capture single?" 2 q "$open" "1 3" text "hello world" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "question 2 (~1,500 characters) pinned by its opening after the advance: ${out:0:300}" || { q_teardown; return 1; }
+    assert_eq "[2, [1, 3, 4, 'hello world']]" "$(q_done)" "both answers submitted" || { q_teardown; return 1; }
+    q_teardown
+    # the whole text is over the cap: a usage error naming the opening; another question's opening: refused before any key
+    q_setup "${TWO[@]}"; q_set_q 1 "$full"
+    out=$(q_run answer-all q "$full" 2 q "Capture multi?" 1 "${ORD[@]}"); rc=$?
+    assert_eq 2 "$rc" "the whole text is over the 1000-character cap: ${out:0:300}" || { q_teardown; return 1; }
+    assert_contains "$out" "opening" "the message says to pin the opening" || { q_teardown; return 1; }
+    out=$(q_run answer-all q "${open/sight-to-food/sight-to-feed}" 2 q "Capture multi?" 1 "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "one word changed inside the opening: refused: ${out:0:300}" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed"
+    q_teardown
+}
+run_test "CFG-1390: a ~1,500-character question in a round, first or second, is pinned by its opening; the whole text or a changed opening is refused" t_long_question_in_a_round
+
+# ── CFG-1390 (live 2026-12-09 08:54–08:56): the cfg session's 3-question round (Pulled tab / Put back / Chrome tab) — answer-all
+# with a ~400-character text on question 1, decline, chat-about; the live refusals came from the screen read (test-rs-screen.sh)
+THREE=("single:Pulled tab:placeholder:Own widget where dropped (Recommended),Pane in the layout"
+       "single:Put back:CFG-1393 can a pulled-out tab be put back into the chat's tab row?:Yes drag it back (Recommended),Yes plus a button,No"
+       "single:Chrome tab:CFG-1393 a Chrome (docked website) tab pulled out needs its own docked Chrome window following that widget's slot — today one docked window holds every website. OK?:Yes one window per pulled site (Recommended),Snapshot only")
+Q3_1="CFG-1393: when you Ctrl-drag a chat tab (session, persona, mail …) out of the chat's tab row, what does it become?"
+LONG400="every chat tab stays a chat tab, so it gains an input box that is a duplicate of the primary chat input box, and AFOS knows in which input box I typed for context. So when I type into the chat tab of a separate Chrome widget, AFOS knows I am referring to that Chrome page that is open there. The same holds for a session tab pulled into the fourth column: its box talks to that session only, nothing else."
+t_three_question_round_live_shape() {
+    local out rc q2="${THREE[1]#*:*:}"; q2="${q2%%:*}"; local q3="${THREE[2]#*:*:}"; q3="${q3%%:*}"
+    q_setup "${THREE[@]}"; q_set_q 1 "$Q3_1"
+    out=$(q_run answer-all q "$Q3_1" text "$LONG400" q "$q2" 1 q "$q3" 1 "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "the ~400-character text on question 1, picks on 2 and 3: ${out:0:300}" || { q_teardown; return 1; }
+    assert_eq "[['text', '$LONG400'], 1, 1]" "$(q_done)" "submitted: the text, then option 1 twice" || { q_teardown; return 1; }
+    q_teardown
+    q_setup "${THREE[@]}"; q_set_q 1 "$Q3_1"
+    out=$(q_run decline question "$Q3_1" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "declined on the 3-question round: ${out:0:300}" || { q_teardown; return 1; }
+    assert_eq "DECLINED" "$(q_done)" "Esc declined the round" || { q_teardown; return 1; }
+    q_teardown
+    q_setup "${THREE[@]}"; q_set_q 1 "$Q3_1"
+    out=$(q_run chat-about question "$Q3_1" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "chat-about on the 3-question round: ${out:0:300}" || { q_teardown; return 1; }
+    assert_eq "CHAT" "$(q_done)" "closed for the user's line" || { q_teardown; return 1; }
+    assert_eq "Down Down Down Enter" "$(q_keys)" "from option 1 past option 2 and Type something onto Chat about this, Enter once"
+    q_teardown
+}
+run_test "CFG-1390: the live 3-question round — answer-all with a ~400-character text, decline, chat-about — all go through" t_three_question_round_live_shape
+
 t_three_singles_and_text() {
     q_setup "single:A:First?:a1,a2" "single:B:Second?:b1,b2,b3" "single:C:Third?:c1,c2"
     local out rc; out=$(q_run answer-all q "First?" 1 q "Second?" text "my own words" q "Third?" 2 "${ORD[@]}"); rc=$?

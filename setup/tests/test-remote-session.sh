@@ -252,6 +252,40 @@ test_script_log_resolution() {
 }
 run_test "script-log: resolved from the script(1) ancestor's cmdline" test_script_log_resolution
 
+test_screen_text_reaches_the_dialog_mount() {
+    # CFG-1390 (live 2026-12-09 08:5x, pid 1929096): Claude Code 2.1.280 draws the screen as ESC[H-anchored diff frames and writes
+    # a dialog's rows only in the frame that mounts it; the spinner then adds a tiny frame several times a second. The 20,000-byte
+    # tail rs_screen_text handed over reached back ~30 s of that, so a question standing longer read as no dialog, and a tail that
+    # began inside a frame read as a garbled one ("shows a Claude Code selector"). The tail must reach the mount: default 1 MB
+    # (RS_SCREEN_TAIL), ~25 min at the busiest spinner rate measured, hours while the session idles at the question.
+    a_setup
+    local sp cp log="$TEST_TMPDIR/screen.log" out rc
+    sp=$(a_spawn script /dev/pts/2 /home/user/x script)
+    cp=$(a_spawn claude /dev/pts/40 /home/user/x claude "$sp")
+    printf 'script\0-q\0-f\0-e\0-c\0mclaude\0%s\0' "$log" > "$PROC/$sp/cmdline"
+    python3 - "$log" "$REPO_ROOT/setup/tests/fixtures/cfg1023/16-ask-one-single.txt" <<'PY'
+import sys
+E = "\x1b"; H = E + "[H"; K = E + "[K"; NL = "\r" + E + "[1B"
+rows = [r for r in open(sys.argv[2], encoding="utf-8").read().split("\n") if r.strip()]   # the real one-question dialog's rows
+rows = ["  scrolled text row %d" % i for i in range(70 - len(rows))] + rows
+mount = E + "[?2026h" + H + "\r" + NL.join(r + K for r in rows) + E + "[70;1H" + E + "[?2026l"
+spin = "".join(E + "[?2026h" + H + "\r" + E + "[68B" + g + " Waiting…" + K + E + "[70;1H" + E + "[?2026l" for g in "✢✳✶✻✽·")
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
+    fh.write("Script started on 2026-12-09 [COLUMNS=\"200\" LINES=\"70\"]\n")
+    fh.write(spin * 1500)      # ~450 KB of spinner frames before the dialog
+    fh.write(mount)
+    fh.write(spin * 2900)      # ~870 KB after it: the question has stood for a while, nothing but the spinner redrawn
+PY
+    (( $(stat -c %s "$log") > 1200000 )) || { echo "the log is only $(stat -c %s "$log") bytes" >&2; a_teardown; return 1; }
+    out=$(rs_screen_dialog "$cp"); rc=$?
+    assert_eq 0 "$rc" "the dialog is found through the ~870 KB of spinner frames after its mount (rc $rc)" || { a_teardown; return 1; }
+    assert_eq "ask" "$out" "and it is the AskUserQuestion" || { a_teardown; return 1; }
+    out=$(RS_SCREEN_TAIL=20000 rs_screen_dialog "$cp"); rc=$?
+    assert_eq 1 "$rc" "with the old 20,000-byte tail the mount is out of reach: no dialog (rc $rc, '$out')" || { a_teardown; return 1; }
+    a_teardown
+}
+run_test "CFG-1390: rs_screen_text's tail reaches a dialog's mount frame through ~870 KB of later spinner frames (RS_SCREEN_TAIL, default 1 MB)" test_screen_text_reaches_the_dialog_mount
+
 test_caller_pid_walk() {
     a_setup
     local cl; cl=$(a_spawn claude /dev/pts/40 /home/user/x claude)

@@ -7,10 +7,15 @@
   lib-rs-screen.py question  < log   the text of the question that is up (Q-1023-PIN); exit 1 when none or unreadable
   lib-rs-screen.py norm      < text  <text> as `question` prints it: the one normaliser for a pin and the screen (trailing
                                      spinner glyphs ✢ ✳ ✶ ✻ ✽ · * and whitespace dropped, CFG-1377)
+  lib-rs-screen.py pin       < text  the pin for a question (CFG-1390): norm, whole when it fits OPENING (200) characters,
+                                     else its first 200 characters followed by … — what AFOS sends (aos/dialog.py pin)
   lib-rs-screen.py pinned <pin> < log  the question that is up against a pinned text (CFG-1377): exit 0 the same question —
                                      exactly, or read with an artifact (a trailing glyph, the wrap's spaces, up to 2 stale
                                      cells at a row's end); 3 near (the same opening, the rest differs: mid-redraw, read
-                                     again); 1 another question; 2 none readable. Prints the screen's question with 0/1/3
+                                     again); 1 another question; 2 none readable. Prints the screen's question with 0/1/3.
+                                     A pin ending in … (or ...) is the question's OPENING (CFG-1390): the screen's question
+                                     must START with it, read with the same tolerances — a question that differs inside the
+                                     opening is refused as before; an opening with no visible text pins nothing
   lib-rs-screen.py dialog [size] < log  the Claude Code dialog that is UP, by name (folder-trust | external-imports |
                                      mcp-server | selector | ask), with the input's length after `size`; exit 1 when none
 
@@ -271,6 +276,15 @@ SPINNER = "✢✳✶✻✽·*"
 _TRAIL = re.compile(r"[\s" + re.escape(SPINNER) + r"]+$")
 STALE_MAX = 2   # stale cells a redraw can leave at a wrapped row's end (live 2026-12-09, pid 3135544: 'must use s' / 'the run's')
 NEAR = 16       # characters (whitespace removed) two texts share before a mismatch counts as "the same question, mid-redraw"
+# CFG-1390 (live 2026-12-09 ~08:3x: AFOS's answer to a research session's ~1,500-character, several-paragraph question was refused — "answer
+# question is longer than 1000 characters" — and the same screen read that question garbled deep inside: "… (M1s3of4). Eve What's
+# known (raw): …"). The pin picks the RIGHT question, it does not hold all of it: a pin ending in a MARK is the question's OPENING,
+# which the screen's question must start with. OPENING characters is what `pin` cuts a long question to — two sentences, enough to
+# tell any two questions of a round apart (their first sentence differs in every round seen), at most two or three wrap points on an
+# 80–120 column screen (so at most that many places for CFG-1377's stale cells), well under the driver's 1000-character cap, and
+# short enough for a refusal message to stay readable. aos/dialog.py PIN_LEN is the same number.
+MARKS = ("…", "...")
+OPENING = 200
 
 
 def _collapse(text):
@@ -311,19 +325,46 @@ def question(rows):
     return norm(" ".join(qrows)) if qrows else None
 
 
+def opening(pin):
+    """(text, True) for a pin that ends in a MARK — the question's OPENING, as `pin` cuts a long question (CFG-1390) — else
+    (pin, False): the whole question."""
+    for m in MARKS:
+        if pin.endswith(m):
+            return pin[:-len(m)], True
+    return pin, False
+
+
+def pin_text(text):
+    """The pin for a question (aos/dialog.py pin is the same rule): norm, whole when it fits OPENING characters, else its first
+    OPENING characters (a cut on a space stripped) followed by … — what the screen's question must then start with."""
+    t = norm(text)
+    return t if len(t) <= OPENING else t[:OPENING].rstrip() + MARKS[0]
+
+
 def pin_match(pin, qrows):
     """The screen's question rows against a pinned text (CFG-1377): "match" when they are the same question — the same
     text with whitespace removed (a glyph after the text and the wrap's spaces aside), or row by row the pin's text in
     order with at most STALE_MAX extra cells at a row's end (a stale cell of an earlier, longer frame: 'must use s' /
     'the run's own layout' read as 'use s the run's'); "near" when the two agree on their first NEAR characters but not
     beyond (the right question mid-redraw, or a half-drawn one — worth another read, never a key); "differs" otherwise.
-    A character changed INSIDE the text ("Which model?" / "Which models?", "CRU-291" / "CRU-292") is never a match."""
-    want, got = squash(pin), squash(" ".join(qrows))
-    if want and want == got:
+    A character changed INSIDE the text ("Which model?" / "Which models?", "CRU-291" / "CRU-292") is never a match.
+    A pin that is an OPENING (CFG-1390, `opening`) must be what the screen's question STARTS with — read with the same
+    tolerances up to where the opening ends; the rows beyond it are not compared (a long question reads garbled deep inside).
+    A pin without the mark is the whole question, as before; an opening with no visible text matches nothing."""
+    text, partial = opening(norm(pin))
+    want, got = squash(text), squash(" ".join(qrows))
+    if not want:
+        return "differs"
+    if want == got or (partial and got.startswith(want)):
         return "match"
     rest = want
     for row in qrows:
         s = "".join(row.split())   # the row's own text, every character (a trailing `**` is text here, not a glyph to drop)
+        if not s:
+            continue
+        if partial and len(s) > len(rest) and s.startswith(rest):   # the opening ends inside this row: the rest is beyond the pin
+            rest = ""
+            break
         for drop in range(0, min(STALE_MAX, len(s) - 1) + 1):
             cand = s[:len(s) - drop]
             if cand and rest.startswith(cand):
@@ -331,6 +372,8 @@ def pin_match(pin, qrows):
                 break
         else:
             rest = None
+            break
+        if partial and not rest:   # the opening ends with this row: the rows below are beyond the pin
             break
     if rest == "":
         return "match"
@@ -380,11 +423,12 @@ def _checklist(block):
 
 def main(argv):
     size, pinned = argv[1:] == ["dialog", "size"], len(argv) == 3 and argv[1] == "pinned"
-    if not size and not pinned and (len(argv) != 2 or argv[1] not in ("render", "options", "questions", "question", "norm", "dialog")):
+    if not size and not pinned and (len(argv) != 2 or argv[1] not in ("render", "options", "questions", "question", "norm", "pin", "dialog")):
         sys.stderr.write(__doc__.split("\n\n")[0] + "\n")
         return 2
-    if argv[1] == "norm":
-        print(norm(sys.stdin.buffer.read().decode("utf-8", "replace")))
+    if argv[1] in ("norm", "pin"):
+        text = sys.stdin.buffer.read().decode("utf-8", "replace")
+        print(norm(text) if argv[1] == "norm" else pin_text(text))
         return 0
     raw, cols = read_input()
     rows = render(raw, cols)
