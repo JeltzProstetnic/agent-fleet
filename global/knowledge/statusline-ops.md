@@ -10,6 +10,15 @@ Loaded when: editing statusline-command.sh, GPI, or deploying statusline changes
 - **CLI**: `gpi` (`~/.local/bin/gpi` → `setup/scripts/gpi.sh`)
 - **Renderer**: Python block inside statusline-command.sh, invoked by Claude Code every turn
 
+## Compact Layout (opt-in)
+
+- **Switch:** `echo compact > ~/.claude/.statusline-layout`; env `STATUSLINE_LAYOUT=compact|classic` wins over the file. Without either, the classic line is rendered byte-identically.
+- **Module:** `setup/config/statusline_compact.py`, deployed beside the script by `deploy_statusline` (`sync-lib/deploy.sh`). Any exception in it, or a missing module, falls back to the classic line.
+- **Layout:** one line, `<project> [<model>] <ctx bar> <used/total k> (<pct>) <persona>` with `↻ HH:MM 5h <bar> <pct>  7d <bar> <pct>` right-aligned. When it does not fit, it drops in order: cost/claude-swap/GPI, bars, reset time, token count, then shortens model (`O5.5`), persona (initial) and project (initials).
+- **Project colours:** the fleet's own project (basename of `$CONFIG_REPO`, else `agent-fleet`) gets a bold white-on-amber badge; others take a 6-colour palette in `registry.md` order (read from `$CONFIG_REPO`, else `~/agent-fleet`), unregistered ones hash into it. Per-project override: `~/.claude/.statusline-colors` with `name=<256-colour index>` lines.
+- **Glyph:** bars use U+1FB86 (upper 7/8 block). For a terminal or font without it, set env `STATUSLINE_BAR_GLYPH` to one character (e.g. `▇`).
+- **Tests:** `setup/tests/test-statusline-compact.sh`.
+
 ## Deployment Gotchas
 
 1. **Source vs deployed divergence.** After editing `setup/config/statusline-command.sh`, you must also deploy it (`cp` or `sync.sh deploy`). Editing the source without redeploying means changes are invisible until next sync. Always check `settings.json` to confirm which file the live config references.
