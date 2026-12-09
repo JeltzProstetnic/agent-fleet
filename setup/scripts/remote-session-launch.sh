@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# remote-session-launch.sh — how remote-session.sh opens a NEW session's terminal (sourced; moved out of
-# remote-session.sh at its 600-line limit, CFG-171). Needs rs_is_wsl (remote-session-lib.sh) and printf %q.
+# remote-session-launch.sh — how remote-session.sh opens a NEW session: which project and dir, window or headless, and
+# the terminal (sourced; moved out of remote-session.sh at its 600-line limit, CFG-171). Needs rs_is_wsl / rs_tmux_pane
+# (remote-session-lib.sh), parse_registry (afleet-lib.sh) and printf %q.
 #
 # Default (WSL): a Windows Terminal tab (afleet-nav's form), started from a Windows cwd, titled <project> with the
 # application's own title suppressed (the user's choice, 2026-11-14). Windows Terminal always comes to the front — no wt flag stops it
@@ -8,8 +9,78 @@
 # exclusive fullscreen when a voice assistant started a session in game.
 # HEADLESS=1 (--headless, CFG-1151): no window at all — `af` runs in a detached tmux session `fleet-<project>` on the
 # default tmux server, attachable with `tmux attach -t=fleet-<project>`; works on any Linux with tmux, not only WSL.
-# RS_LAUNCH (tests) replaces the opener and receives "<dir> <af line>". Elsewhere without --headless: return 1 —
-# the caller prints the af line for a human instead of guessing which terminal to open.
+# Neither --headless nor --window (WINDOW=1): headless BY ITSELF while a game or VR runs on the Windows host (launch_mode,
+# CFG-1398: remote-session-game-lib.sh). RS_LAUNCH (tests) replaces the opener and receives "<dir> <af line>".
+# Elsewhere without --headless: return 1 — the caller prints the af line for a human instead of guessing which terminal to open.
+
+# shellcheck source=remote-session-game-lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/remote-session-game-lib.sh"
+
+# project_name <dir> — the registry's project name for <dir> (af resolves projects by that name, which
+# can differ from the directory's), else the directory's basename.
+project_name() {
+    local reg="${RS_REGISTRY:-$SCRIPT_DIR/../../registry.md}" n=""
+    [[ -f "$reg" ]] && n=$(awk -F'|' -v d="$1" -v h="$HOME" '/^\|/ && match($5, /`[^`]+`/) {
+        p = substr($5, RSTART + 1, RLENGTH - 2); sub(/^~/, h, p); sub(/\/$/, "", p)
+        if (p == d) { n = $2; gsub(/^ +| +$/, "", n); print n; exit } }' "$reg")
+    echo "${n:-${1##*/}}"
+}
+
+# resolve_project <name> — PROJ_NAME / PROJ_DIR of the registry project <name>, resolved as af resolves
+# it (afleet.sh resolve_project over afleet-lib.sh's parse_registry: an exact name ignoring case, else a
+# unique prefix ignoring case). 1 no such project; 2 a prefix shared by several (RS_REASON lists them).
+resolve_project() {
+    local reg="${RS_REGISTRY:-$SCRIPT_DIR/../../registry.md}" rows m
+    PROJ_NAME="" PROJ_DIR=""
+    [[ -n "$1" && -f "$reg" ]] || return 1   # never let parse_registry run on a missing file: it would create one
+    rows=$(REGISTRY="$reg" parse_registry 2>/dev/null)
+    m=$(awk -F'|' -v w="$1" 'tolower($1) == tolower(w) { print; exit }' <<<"$rows")
+    [[ -n "$m" ]] || m=$(awk -F'|' -v w="$1" 'index(tolower($1), tolower(w)) == 1' <<<"$rows")
+    [[ -n "$m" ]] || return 1
+    if [[ "$m" == *$'\n'* ]]; then
+        RS_REASON="project prefix '$1' matches $(wc -l <<<"$m") registry projects ($(cut -d'|' -f1 <<<"$m" | paste -sd, | sed 's/,/, /g')) — name one"
+        return 2
+    fi
+    PROJ_NAME="${m%%|*}"; PROJ_DIR="${m#*|}"; PROJ_DIR="${PROJ_DIR%/}"
+}
+
+# launch_mode <project> [<pid>] — window or headless for a start (no pid) or the relaunch of <pid> (CFG-1398): --headless
+# (HEADLESS=1) and --window (WINDOW=1) are the caller's and nothing is checked; a relaunched session that runs in its
+# project's headless tmux session stays headless (M3, LAUNCH_KEPT=1); else game_check decides, and says what it decided.
+launch_mode() {
+    LAUNCH_KEPT=0 GAME_REASON="" GAME_FAILED=""
+    (( ${HEADLESS:-0} || ${WINDOW:-0} )) && return 0
+    if [[ -n "${2:-}" ]] && rs_in_headless "$2" "$1"; then HEADLESS=1 LAUNCH_KEPT=1; return 0; fi
+    game_check
+    [[ -z "$GAME_REASON" ]] || echo "remote-session: game check: $GAME_REASON — starting headless, no window (--window forces one)" >&2
+    [[ -z "$GAME_FAILED" ]] || echo "remote-session: game check: $GAME_FAILED — opening a window as before (--headless avoids it)" >&2
+    return 0
+}
+
+# rs_in_headless <pid> <project> — rc 0 when the session runs in its project's headless tmux session fleet-<project>
+# (a pane proven to drive it, rs_tmux_pane) — not the user's own tmux, not a window (Fable pass 3, M3)
+rs_in_headless() {
+    local pane; pane=$(rs_tmux_pane "$1") || return 1
+    [[ -n "$pane" && "$("$RS_TMUX" display -p -t "$pane" '#{session_name}' 2>/dev/null)" == "$(headless_name "$2")" ]]
+}
+
+# headless_look — where a stalled headless start is: "it runs headless: tmux attach -t=<name> (last lines: …)" (M5)
+headless_look() {
+    local n last; n=$(headless_name "$PROJ_NAME")
+    last=$("$RS_TMUX" capture-pane -p -t "=$n:" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -3 | tr '\n' ' ' | tr -s ' ')
+    printf 'it runs headless — look at it: tmux attach -t=%s%s' "$n" "${last:+ (its last lines: ${last% })}"
+}
+
+# headless_note — what the start/relaunch line says after "af --hotswap": "; <game reason>: started headless — attach
+# with: tmux attach -t=fleet-<project>" (CFG-1398, game_note_in reads it back), "; <failed check>: opened a window as
+# before", ", headless: tmux attach -t=fleet-<project>" for --headless or a kept headless session (CFG-1151), else nothing
+headless_note() {
+    local n; n=$(headless_name "$PROJ_NAME")
+    if [[ -n "${GAME_REASON:-}" ]]; then printf '; %s: started headless — attach with: tmux attach -t=%s' "$GAME_REASON" "$n"
+    elif [[ -n "${GAME_FAILED:-}" ]]; then printf '; %s: opened a window as before' "$GAME_FAILED"
+    elif (( HEADLESS )); then printf ', headless: tmux attach -t=%s' "$n"; fi
+    return 0
+}
 
 # headless_name <project> — the tmux session name: fleet-<project>, tmux-safe ([A-Za-z0-9_-]; '.' and ':' are
 # forbidden in tmux session names and a session named with them never starts, knowledge/wsl-known-issues.md)

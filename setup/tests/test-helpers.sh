@@ -21,6 +21,10 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # zenity are never selected and cannot draw.
 unset DISPLAY WAYLAND_DISPLAY
 
+# CFG-1398: no test may run the real game check (PowerShell on the Windows host) behind a session start. The
+# harness default is a probe that works and sees no game; a test of the check sets its own fake.
+export RS_GAME_PROBE=true
+
 # CFG-935: inside a Claude Code session CC_MIRROR_DIR / CLAUDE_CONFIG_DIR name the LIVE config,
 # and a sandboxed HOME does not move them — corporate-ca tests wrote five env keys into the live
 # settings.json, which Claude Code hot-applied to every running session. setup_test drops the

@@ -116,7 +116,9 @@
 #   --account A    relaunch/start: the new session runs on claude-swap account A (af --account)
 #   --start-wait S relaunch/start: seconds for the new session to appear, then again to reach its prompt (180)
 #   --headless     start, relaunch: no window — af in a detached tmux session fleet-<project> (tmux attach -t=fleet-<project>);
-#                  a Windows Terminal tab always takes the foreground (CFG-1151: a fullscreen game lost the foreground)
+#                  a Windows Terminal tab always takes the foreground (CFG-1151: a fullscreen game lost the foreground).
+#                  Without it, headless BY ITSELF while a game or VR runs on the Windows host (CFG-1398, the line says why)
+#   --window       start, relaunch: a window even while a game runs (the user's own choice); excludes --headless
 #   --then "<line>"  start only: the first line submitted into the new session (default: startup); one
 #                    line — a multi-line order is refused before anything is launched (flatten it first)
 #   --allow-second   start only: open another session even when one already runs in the project dir
@@ -154,7 +156,7 @@ source "$SCRIPT_DIR/remote-session-launch.sh"   # launch_cmd / launch_opener / l
 
 TARGET="" ACTION="" TEXT="" DRY=0 SELF=0 MAX_WAIT=90 END_WAIT=1200 EXIT_GRACE="${RS_EXIT_GRACE:-120}"
 ACCOUNT="" START_WAIT=180 STEP="" CALLER=0 AFCMD="" LAUNCH=() NEW=""
-THEN="" THEN_SET=0 ALLOW_SECOND=0 HEADLESS=0 ORDERED="" CARETAKER="" START_LINE="" ANS_LABEL="" ANS_OPTS=()
+THEN="" THEN_SET=0 ALLOW_SECOND=0 HEADLESS=0 WINDOW=0 ORDERED="" CARETAKER="" START_LINE="" ANS_LABEL="" ANS_OPTS=()
 
 die()  { echo "remote-session: ${STEP:+$ACTION step '$STEP': }${1:-refused (exit ${2:-2}) and no reason was recorded — a bug in remote-session.sh, report it}" >&2; exit "${2:-2}"; }
 note() { echo "remote-session: $*" >&2; }
@@ -172,6 +174,7 @@ parse_args() {
             --then) THEN="${2:-}"; THEN_SET=1; [[ "$THEN" != --* ]] || die "--then needs a line"; shift ;;
             --allow-second) ALLOW_SECOND=1 ;;
             --headless) HEADLESS=1 ;;
+            --window) WINDOW=1 ;;
             --ordered) ORDERED="${2:-}"; [[ -n "${ORDERED//[[:space:]]/}" && "$ORDERED" != --* ]] || die "--ordered needs the user's words (the order that names this typing)"; shift ;;
             --caretaker) CARETAKER="${2:-}"; [[ "$CARETAKER" =~ ^[0-9]+$ ]] || die "--caretaker needs the caretaker's claude pid (field 3 of ~/.afd-care)"; shift ;;
             -h|--help) sed -n '2,/^$/p' "$0"; exit 0 ;;
@@ -191,7 +194,8 @@ parse_args() {
     (( THEN_SET )) && [[ -z "${THEN//[[:space:]]/}" ]] && die "--then needs a non-empty line"
     (( THEN_SET )) && one_line "$THEN" "--then"
     (( ALLOW_SECOND )) && [[ "$ACTION" != start ]] && die "--allow-second applies to start only"
-    (( HEADLESS )) && [[ "$ACTION" != start && "$ACTION" != relaunch ]] && die "--headless applies to start and relaunch only"
+    (( HEADLESS || WINDOW )) && [[ "$ACTION" != start && "$ACTION" != relaunch ]] && die "--headless and --window apply to start and relaunch only"
+    (( HEADLESS && WINDOW )) && die "--headless and --window exclude each other"
     [[ "$START_WAIT" =~ ^[0-9]+$ ]] || die "--start-wait needs seconds"
 }
 
@@ -227,33 +231,7 @@ one_line() {
     die "$2 must be one line (it holds a newline or another control character, which would act as a keystroke) — nothing typed. Flatten it first, e.g. \"\$(tr '\\n' ' ' < order.txt)\""
 }
 
-# project_name <dir> — the registry's project name for <dir> (af resolves projects by that name, which
-# can differ from the directory's), else the directory's basename.
-project_name() {
-    local reg="${RS_REGISTRY:-$SCRIPT_DIR/../../registry.md}" n=""
-    [[ -f "$reg" ]] && n=$(awk -F'|' -v d="$1" -v h="$HOME" '/^\|/ && match($5, /`[^`]+`/) {
-        p = substr($5, RSTART + 1, RLENGTH - 2); sub(/^~/, h, p); sub(/\/$/, "", p)
-        if (p == d) { n = $2; gsub(/^ +| +$/, "", n); print n; exit } }' "$reg")
-    echo "${n:-${1##*/}}"
-}
-
-# resolve_project <name> — PROJ_NAME / PROJ_DIR of the registry project <name>, resolved as af resolves
-# it (afleet.sh resolve_project over afleet-lib.sh's parse_registry: an exact name ignoring case, else a
-# unique prefix ignoring case). 1 no such project; 2 a prefix shared by several (RS_REASON lists them).
-resolve_project() {
-    local reg="${RS_REGISTRY:-$SCRIPT_DIR/../../registry.md}" rows m
-    PROJ_NAME="" PROJ_DIR=""
-    [[ -n "$1" && -f "$reg" ]] || return 1   # never let parse_registry run on a missing file: it would create one
-    rows=$(REGISTRY="$reg" parse_registry 2>/dev/null)
-    m=$(awk -F'|' -v w="$1" 'tolower($1) == tolower(w) { print; exit }' <<<"$rows")
-    [[ -n "$m" ]] || m=$(awk -F'|' -v w="$1" 'index(tolower($1), tolower(w)) == 1' <<<"$rows")
-    [[ -n "$m" ]] || return 1
-    if [[ "$m" == *$'\n'* ]]; then
-        RS_REASON="project prefix '$1' matches $(wc -l <<<"$m") registry projects ($(cut -d'|' -f1 <<<"$m" | paste -sd, | sed 's/,/, /g')) — name one"
-        return 2
-    fi
-    PROJ_NAME="${m%%|*}"; PROJ_DIR="${m#*|}"; PROJ_DIR="${PROJ_DIR%/}"
-}
+# project_name / resolve_project (which project and dir a new session opens in): remote-session-launch.sh
 
 # check_account — an unknown account is refused BEFORE the session ends (a typo would leave none)
 check_account() {
@@ -485,22 +463,7 @@ start_line() {
         || die "$RS_REASON, nothing launched" 3
 }
 
-# rs_in_headless <pid> <project> — rc 0 when the session runs in its project's headless tmux session fleet-<project>
-# (a pane proven to drive it, rs_tmux_pane) — not the user's own tmux, not a window (Fable pass 3, M3)
-rs_in_headless() {
-    local pane; pane=$(rs_tmux_pane "$1") || return 1
-    [[ -n "$pane" && "$("$RS_TMUX" display -p -t "$pane" '#{session_name}' 2>/dev/null)" == "$(headless_name "$2")" ]]
-}
-
-# headless_look — where a stalled headless start is: "it runs headless: tmux attach -t=<name> (last lines: …)" (M5)
-headless_look() {
-    local n last; n=$(headless_name "$PROJ_NAME")
-    last=$("$RS_TMUX" capture-pane -p -t "=$n:" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -3 | tr '\n' ' ' | tr -s ' ')
-    printf 'it runs headless — look at it: tmux attach -t=%s%s' "$n" "${last:+ (its last lines: ${last% })}"
-}
-
-# headless_note — ", headless: tmux attach -t=fleet-<project>" for a --headless start, else nothing (CFG-1151)
-headless_note() { (( HEADLESS )) && printf ', headless: tmux attach -t=%s' "$(headless_name "$PROJ_NAME")"; return 0; }
+# rs_in_headless, headless_look, headless_note, launch_mode (window or headless, CFG-1398): remote-session-launch.sh
 
 # do_start — CFG-1004: open a NEW session for registry project TARGET and submit its first line
 # (start_line). Everything that can be refused is refused before anything is launched.
@@ -519,6 +482,7 @@ do_start() {
     if (( ! ALLOW_SECOND )) && rs_stuck_claude "$dir" " "; then   # CFG-1022: no second terminal stacked on a stuck one
         die "a Claude Code session already runs in $dir: $(stuck_report "$RS_STUCK_PID" "$RS_STUCK_DIALOG" "$START_LINE") — or pass --allow-second to open another" 3
     fi
+    launch_mode "$PROJ_NAME"   # CFG-1398: headless by itself while a game or VR runs
     if (( HEADLESS )) && headless_taken "$PROJ_NAME"; then   # CFG-1151: one headless session per project name
         die "a tmux session $(headless_name "$PROJ_NAME") already exists — see it with: tmux attach -t=$(headless_name "$PROJ_NAME") — nothing done" 3
     fi
@@ -589,7 +553,8 @@ main() {
         [[ -n "$dir" ]] || dir=$(rs_session_field "$PID" cwd)
         [[ -n "$dir" ]] || die "cannot read the project dir of pid $PID — nothing done" 4
         name=$(project_name "$dir"); check_account; PROJ_NAME="$name"
-        (( HEADLESS )) || { rs_in_headless "$PID" "$name" && HEADLESS=1; }   # a headless session stays headless (M3)
+        launch_mode "$name" "$PID"   # a headless session stays headless (M3); else headless while a game runs (CFG-1398)
+        (( HEADLESS && ! LAUNCH_KEPT )) && headless_taken "$name" && die "a tmux session $(headless_name "$name") already exists, so no headless session can open — see it with: tmux attach -t=$(headless_name "$name") — nothing done, pid $PID left running" 3
         if ! launch_cmd "$dir" "$name" && (( ! DRY )); then
             die "cannot open a terminal on this platform (not WSL) — nothing done. By hand: remote-session.sh $PID end-exit (care shift or the user's explicit order only), then: cd $(printf %q "$dir") && $AFCMD" 4
         fi

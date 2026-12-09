@@ -19,8 +19,9 @@
 #
 # Usage:
 #   fleet-session.sh list                                      live sessions: project, status, pid, context %
-#   fleet-session.sh start <project> [--headless] --ordered "<words>"   remote-session.sh start <project> [--headless] --then startup
-#                                    (--headless, CFG-1151: no window — a detached tmux session fleet-<project>)
+#   fleet-session.sh start <project> [--headless|--window] --ordered "<words>"   remote-session.sh start <project> … --then startup
+#                                    (--headless, CFG-1151: no window — a detached tmux session fleet-<project>; neither: headless by
+#                                    itself while a game runs, its note in the line, CFG-1398; --window: a tab anyway; care on alike)
 #   fleet-session.sh show <project>                            a headless session as a Windows Terminal tab attached to
 #                                    tmux session fleet-<project> (CFG-1152; types nothing, no --ordered; off WSL: names the attach)
 #   fleet-session.sh send <project> "<text>" --ordered "<words>"   one line (newlines become spaces)
@@ -59,11 +60,11 @@ FS_REG="${RS_REGISTRY:-$SCRIPT_DIR/../../registry.md}"
 FS_CONF="${FLEET_SESSION_CONF:-$SCRIPT_DIR/../config/fleet-session-confidential.conf}"   # the confidential family (D6); absent = none
 FS_CARETAKER="${FLEET_SESSION_CARETAKER:-$(basename "$(cd "$SCRIPT_DIR/../.." && pwd)")}"   # the config repo this script lives in (D7)
 FS_CONFIDENTIAL_ROOT="" FS_CONFIDENTIAL_PARENT=""
-VERB="" TARGET="" TEXT="" ORDERED="" WAIT="" END_WAIT="" WORDS=() FS_TMP="" HEADLESS=0
+VERB="" TARGET="" TEXT="" ORDERED="" WAIT="" END_WAIT="" WORDS=() FS_TMP="" HEADLESS=0 WINDOW=0 HOW=()
 FS_PID="" FS_CWD="" FS_HITS=0 FS_REASON="" FS_NAME="" RS_RC=0 RS_OUT="" RS_ERR=""
 
 die()   { echo "fleet-session: ${1:-failed with no reason recorded — a bug in fleet-session.sh}" >&2; exit "${2:-2}"; }
-usage() { die "usage: fleet-session.sh list | start <project> [--headless] --ordered W | show <project> | send <project> \"<text>\" --ordered W | read <project|pid> [--wait S] | stop <project> --ordered W [--end-wait S] | care on [<project>…] [<60-90>] [--headless] --ordered W | care off --ordered W | care status${1:+ — $1}" 2; }
+usage() { die "usage: fleet-session.sh list | start <project> [--headless|--window] --ordered W | show <project> | send <project> \"<text>\" --ordered W | read <project|pid> [--wait S] | stop <project> --ordered W [--end-wait S] | care on [<project>…] [<60-90>] [--headless|--window] --ordered W | care off --ordered W | care status${1:+ — $1}" 2; }
 
 parse_args() {
     local pos=()
@@ -72,7 +73,8 @@ parse_args() {
             --ordered)  (( $# >= 2 )) || usage "--ordered needs the user's words"; ORDERED="$2"; shift ;;
             --wait)     [[ "${2:-}" =~ ^[0-9]+$ ]] || usage "--wait needs seconds"; WAIT="$2"; shift ;;
             --end-wait) [[ "${2:-}" =~ ^[0-9]+$ ]] || usage "--end-wait needs seconds"; END_WAIT="$2"; shift ;;
-            --headless) HEADLESS=1 ;;   # start only (CFG-1151): af in a detached tmux session, no window
+            --headless) HEADLESS=1 HOW+=(--headless) ;;   # start, care on (CFG-1151): af in a detached tmux session, no window
+            --window)   WINDOW=1 HOW+=(--window) ;;       # start, care on (CFG-1398): a tab even while a game runs
             -h|--help)  sed -n '2,/^$/p' "$0"; exit 0 ;;
             --*)        usage "unknown option '$1'" ;;
             *)          pos+=("$1") ;;
@@ -82,17 +84,18 @@ parse_args() {
     (( ${#pos[@]} )) || usage
     VERB="${pos[0]}"; TARGET="${pos[1]:-}"
     case "$VERB" in
-        list)  (( ${#pos[@]} == 1 )) || usage "list takes no argument"; (( ! HEADLESS )) || usage "--headless belongs to start and care on" ;;
+        list)  (( ${#pos[@]} == 1 )) || usage "list takes no argument"; (( ! ${#HOW[@]} )) || usage "--headless / --window belong to start and care on" ;;
         start|stop|read|show) (( ${#pos[@]} == 2 )) && [[ -n "$TARGET" ]] || usage "$VERB takes one project" ;;&
         start) ;;
-        stop|read|show) (( ! HEADLESS )) || usage "--headless belongs to start" ;;
-        send)  (( ${#pos[@]} == 3 )) || usage "send takes a project and ONE quoted text"; (( ! HEADLESS )) || usage "--headless belongs to start"; take_text "${pos[2]}" ;;
+        stop|read|show) (( ! ${#HOW[@]} )) || usage "--headless / --window belong to start and care on" ;;
+        send)  (( ${#pos[@]} == 3 )) || usage "send takes a project and ONE quoted text"; (( ! ${#HOW[@]} )) || usage "--headless / --window belong to start and care on"; take_text "${pos[2]}" ;;
         care)  WORDS=("${pos[@]:2}")
                case "$TARGET" in on) ;; off|status) (( ${#pos[@]} == 2 )) || usage "care $TARGET takes no words"
-                                 (( ! HEADLESS )) || usage "--headless belongs to start and care on" ;;
+                                 (( ! ${#HOW[@]} )) || usage "--headless / --window belong to start and care on" ;;
                                  *) usage "care on | off | status (got '${TARGET:-nothing}')" ;; esac ;;
         *)     usage "unknown verb '$VERB'" ;;
     esac
+    (( HEADLESS && WINDOW )) && usage "--headless and --window exclude each other"
     [[ -n "$WAIT" && "$VERB" != read ]] && usage "--wait applies to read only"
     [[ -n "$END_WAIT" && "$VERB" != stop ]] && usage "--end-wait applies to stop only"
     return 0
@@ -247,16 +250,15 @@ do_list() {
 
 do_start() {
     need_ordered start
-    if (( HEADLESS )); then run_rs start "$TARGET" --headless --then startup --ordered "$ORDERED"
-    else run_rs start "$TARGET" --then startup --ordered "$ORDERED"; fi
+    run_rs start "$TARGET" ${HOW[@]+"${HOW[@]}"} --then startup --ordered "$ORDERED"
     (( RS_RC == 0 )) || pass_through
-    local pid="" how=submitted attach=""
+    local pid="" how=submitted attach="" note; note=$(game_note_in "$RS_OUT")   # CFG-1398: headless by itself, or a failed check
     [[ "$RS_OUT" =~ new\ pid\ ([0-9]+) ]] && pid="${BASH_REMATCH[1]}"
     [[ "$RS_OUT" == *queued* ]] && how=queued
     [[ "$RS_OUT" =~ (tmux\ attach\ -t=[A-Za-z0-9_-]+) ]] && attach="${BASH_REMATCH[1]}"
     [[ -n "$pid" ]] || { echo "$RS_OUT"; return 0; }
     if (( HEADLESS )); then echo "started $TARGET headless (no window): pid $pid, startup $how — see it with: ${attach:-tmux attach}"
-    else echo "started $TARGET: pid $pid, startup $how"; fi
+    else echo "started $TARGET: pid $pid, startup $how${note:+ — $note}"; fi
 }
 
 do_send() {
@@ -334,11 +336,11 @@ do_care_on() {
         else echo "care line sent to $FS_CARETAKER (pid $FS_PID): $CARE_LINE"; fi
     else
         (( FS_HITS == 0 )) || die "$FS_REASON" 2
-        if (( HEADLESS )); then run_rs start "$FS_CARETAKER" --headless --then "$CARE_LINE" --ordered "$ORDERED"   # in game: no window (M2)
-        else run_rs start "$FS_CARETAKER" --then "$CARE_LINE" --ordered "$ORDERED"; fi
+        run_rs start "$FS_CARETAKER" ${HOW[@]+"${HOW[@]}"} --then "$CARE_LINE" --ordered "$ORDERED"   # in game: no window (M2, CFG-1398)
         (( RS_RC == 0 )) || pass_through
         [[ "$RS_OUT" =~ new\ pid\ ([0-9]+) ]] && pid="${BASH_REMATCH[1]}"
-        echo "$FS_CARETAKER started (pid ${pid:-?}) with: $CARE_LINE"
+        local note; note=$(game_note_in "$RS_OUT")
+        echo "$FS_CARETAKER started (pid ${pid:-?}) with: $CARE_LINE${note:+ — $note}"
     fi
     # E58 (2026-11-26): "care on + AFK on" in one command, so the shift starts at once. Only after the care line
     # went: a refused line (above, exit) leaves AFK alone.

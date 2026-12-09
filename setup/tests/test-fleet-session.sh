@@ -195,6 +195,42 @@ test_start_headless() {
 }
 run_test "start --headless: passed to remote-session start; the line says 'no window' and names tmux attach" test_start_headless
 
+# CFG-1398: remote-session start goes headless BY ITSELF while a game or VR runs (its own game check). fleet-session passes
+# no flag for that, carries remote-session's game note into its own line, and passes --window (the user's choice of a tab).
+test_start_game_note() {
+    f_setup
+    f_stub 0 "start done: new pid 780 in $HOME/alpha on the default lineage (af --hotswap; X4.exe is running: started headless — attach with: tmux attach -t=fleet-alpha); submitted (confirmed in its transcript): startup"
+    f_run start alpha --ordered "yes"
+    assert_eq 0 "$RC" "exit 0: $ERR" || { f_teardown; return 1; }
+    assert_eq "start|alpha|--then|startup|--ordered|yes|" "$(f_calls)" "no flag of its own: remote-session checks for the game" || { f_teardown; return 1; }
+    assert_eq "started alpha: pid 780, startup submitted — X4.exe is running: started headless — attach with: tmux attach -t=fleet-alpha" "$OUT" \
+        "the line says why there is no window and how to see the session" || { f_teardown; return 1; }
+    f_stub 0 "start done: new pid 781 in $HOME/alpha on the default lineage (af --hotswap; the game check failed (it timed out after 6 s) and no check in the last 30 min saw a game: opened a window as before); submitted (confirmed in its transcript): startup"
+    f_run start alpha --ordered "yes"
+    assert_eq "started alpha: pid 781, startup submitted — the game check failed (it timed out after 6 s) and no check in the last 30 min saw a game: opened a window as before" "$OUT" \
+        "a failed check is said too"
+    f_teardown
+}
+run_test "start: remote-session's game note (headless by itself, or a failed check) reaches fleet-session's line" test_start_game_note
+
+test_start_window() {
+    f_setup
+    f_stub 0 "start done: new pid 782 in $HOME/alpha on the default lineage (af --hotswap); submitted (confirmed in its transcript): startup"
+    f_run start alpha --window --ordered "yes, with a window"
+    assert_eq 0 "$RC" "exit 0: $ERR" || { f_teardown; return 1; }
+    assert_eq "start|alpha|--window|--then|startup|--ordered|yes, with a window|" "$(f_calls)" "--window reaches remote-session start" || { f_teardown; return 1; }
+    assert_eq "started alpha: pid 782, startup submitted" "$OUT" || { f_teardown; return 1; }
+    : > "$STUB_LOG"
+    f_run start alpha --window --headless --ordered "yes"
+    assert_eq 2 "$RC" "--window and --headless exclude each other" || { f_teardown; return 1; }
+    f_run send alpha "hi" --window --ordered "yes"; assert_eq 2 "$RC" "--window belongs to start and care on" || { f_teardown; return 1; }
+    f_run list --window; assert_eq 2 "$RC" "list takes no --window" || { f_teardown; return 1; }
+    f_run care off --window --ordered "yes"; assert_eq 2 "$RC" "care off takes no --window" || { f_teardown; return 1; }
+    assert_eq "" "$(f_calls)" "the refused calls reached remote-session never"
+    f_teardown
+}
+run_test "start --window: passed to remote-session start; refused with --headless and on other verbs" test_start_window
+
 # ── show (CFG-1152): a headless session becomes visible as a Windows Terminal tab attached to it ─────────────────
 # the voice assistant calls it when the game closes, or on the user's word ("show voice"). It types nothing (no --ordered).
 # tmux on a PRIVATE server (TMUX_TMPDIR); the tab opener is a stub (FLEET_SESSION_SHOW_OPENER) — no window opens.
@@ -264,6 +300,23 @@ test_headless_with_care_and_list() {
     f_teardown
 }
 run_test "care on --headless starts the caretaker's session headless; list refuses --headless" test_headless_with_care_and_list
+
+test_care_on_game_note_and_window() {
+    # CFG-1398: the caretaker's session started while a game runs goes headless by itself (remote-session's check); --window
+    # passes the user's choice of a tab through
+    f_setup
+    f_stub 0 "start done: new pid 803 in $HOME/fleet-x on the default lineage (af --hotswap; vrserver.exe is running: started headless — attach with: tmux attach -t=fleet-fleet-x); submitted (confirmed in its transcript): care alpha"
+    f_run care on alpha --ordered "yes"
+    assert_eq 0 "$RC" "care on: $ERR" || { f_teardown; return 1; }
+    assert_eq "start|fleet-x|--then|care alpha|--ordered|yes|" "$(f_calls)" "no flag of its own" || { f_teardown; return 1; }
+    assert_contains "$OUT" "fleet-x started (pid 803) with: care alpha — vrserver.exe is running: started headless — attach with: tmux attach -t=fleet-fleet-x" \
+        "the line carries the game note" || { f_teardown; return 1; }
+    : > "$STUB_LOG"
+    f_run care on alpha --window --ordered "yes"
+    assert_eq "start|fleet-x|--window|--then|care alpha|--ordered|yes|" "$(f_calls)" "--window reaches remote-session start"
+    f_teardown
+}
+run_test "care on: the game note reaches the line; --window passes through" test_care_on_game_note_and_window
 
 test_start_passthrough_codes() {
     f_setup
