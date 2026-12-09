@@ -7,6 +7,14 @@
 # Code's own wording. AFOS stopping mid-wait (no page polled the server for AFD_AFOS_WINDOW s) releases the question to
 # Claude Code's built-in box (allow, no answer). Nothing here reaches a network or a live session: mock afd, fixture payloads
 # in the shape Claude Code 2.1.280 sends (tool_use_id, session_id, cwd, tool_input.questions[]).
+#
+# CFG-1406 (2026-12-09, after the joint live test ate three of the owner's console MESSAGES as answers): while a question is
+# held, a console line that is an option number or exactly a label answers (Q-1406-CONSOLE "Number=answer, else chat"), a
+# multiSelect takes numbers separated by spaces or commas (Q-1406-MULTISEL), a round of several questions is answered one
+# number line at a time and sent with the last (Q-1406-MULTI), and any other line closes the question like Claude Code's
+# "Chat about this" and reaches the session as his message. A held question draws no picker, so the hook sends an unprinted
+# question back ONCE (Q-1406-PRINT: print the question and its numbered options as plain text, call again unchanged); the
+# retry is held. Tests 17–22; the `ask` helper primes the print memory so the older hold tests read as before (RAW=1 skips it).
 source "$(dirname "$0")/test-helpers.sh"
 
 HOOK="$REPO_ROOT/global/hooks/afd-ask.sh"
@@ -76,16 +84,21 @@ round3 = [{"question": "Q-R1: which layout?", "header": "Layout", "multiSelect":
            "options": [{"label": "A ? badge", "description": "on the tab"}, {"label": "A toast", "description": "once"}]}]
 longq = [{"question": longq, "header": "Long", "multiSelect": False,
           "options": [{"label": "Keep the keys", "description": "fix each failure"}, {"label": "Hand to AFOS", "description": "data, not keys"}]}]
-qs = {"single": single, "round3": round3, "long": longq}[shape]
+multi = [round3[1]]   # one multiSelect question (Descriptions / Previews / Nothing extra)
+qs = {"single": single, "round3": round3, "long": longq, "multi": multi}[shape]
 print(json.dumps({"session_id": sid, "transcript_path": "/tmp/x/" + sid + ".jsonl", "cwd": cwd, "permission_mode": "auto",
                   "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": qs},
                   "tool_use_id": "toolu_" + sid}))
 PY
 }
 
-# ask <shape> <sid> [hook] — the hook on one payload; RC, OUT, ERR
+# prime <shape> <sid> — CFG-1406: the question counts as sent back once already (the session printed it), so the hook holds
+# it at once; this is the lib's own memory (afd_askslot_printed records the questions' hash), not a bypass.
+prime() { ( source "$SLOT_LIB"; afd_askslot_printed "$2" "$(payload "$1" "$2")" ) >/dev/null 2>&1 || true; }
+# ask <shape> <sid> [hook] — the hook on one payload; RC, OUT, ERR. Primed unless RAW=1 (the print-gate tests).
 ask() {
     local j; j=$(payload "$1" "$2")
+    [[ "${RAW:-}" == 1 ]] || prime "$1" "$2"
     RC=0
     OUT=$(printf '%s' "$j" | AFD_AFK_TIMEOUT="${AFK_WAIT:-20}" AFD_RELAY_PARENT_PID="$$" bash "${3:-$HOOK}" 2>"$TEST_TMPDIR/err") || RC=$?
     ERR=$(cat "$TEST_TMPDIR/err")
@@ -93,12 +106,16 @@ ask() {
 # afos_answer <sid> <json> [delay] — the AFOS server writing the card's answer into the slot (only while the slot is live, as
 # the server does; atomically)
 afos_answer() { ( sleep "${3:-1.5}"; [[ -f "$(ASK "$1")" ]] || exit 0; printf '%s\n' "$2" > "$(ANS "$1").tmp"; mv -f "$(ANS "$1").tmp" "$(ANS "$1")" ) & }
-# type_line <sid> <text> [delay] — CC's UserPromptSubmit for a line typed at that session's console; stdout → prompt.out
+# type_line <sid> <text> [delay] — CC's UserPromptSubmit for a line typed at that session's console; stdout appended to
+# prompt.out (a round takes several lines, CFG-1406), each run's output on its own lines
 type_line() {
     local j
     j=$(python3 -c 'import json,sys; print(json.dumps({"hook_event_name":"UserPromptSubmit","session_id":sys.argv[1],"prompt":sys.argv[2],"cwd":sys.argv[3]}))' "$1" "$2" "$HOME/proj-a")
-    ( sleep "${3:-0}"; printf '%s' "$j" | bash "$PROMPT_HOOK" > "$TEST_TMPDIR/prompt.out" 2>&1 || true ) &
+    ( sleep "${3:-0}"; printf '%s' "$j" | bash "$PROMPT_HOOK" >> "$TEST_TMPDIR/prompt.out" 2>&1 || true ) &
 }
+prompt_out() { cat "$TEST_TMPDIR/prompt.out" 2>/dev/null; }
+# chat_reason — the deny reason of a console line that closed the question as chat (OUT), for assertions
+chat_reason() { hso permissionDecisionReason; }
 # snap <sid> [delay] — copy the slot while the hook holds it (for assertions after the hook exits)
 snap() { ( sleep "${2:-0.8}"; cp "$(ASK "$1")" "$TEST_TMPDIR/slot.snap" 2>/dev/null; cp "$(CONSOLE "$1")" "$TEST_TMPDIR/console.snap" 2>/dev/null ) & }
 hso() { printf '%s' "$OUT" | python3 -c 'import json,sys; d=json.load(sys.stdin)["hookSpecificOutput"]; print(d.get(sys.argv[1],""))' "$1" 2>/dev/null; }
@@ -408,5 +425,159 @@ test_hooks_stay_under_300_lines() {
     assert_eq "0" "$ok" "afd-ask.sh has $n lines, afd-relay.sh $m (hard limit 300 each)"
 }
 run_test "16: afd-ask.sh and afd-relay.sh stay under the 300-line hook limit" test_hooks_stay_under_300_lines
+
+# ── CFG-1406: the console must show the question before it is held (Q-1406-PRINT) ──
+
+test_an_unprinted_question_is_sent_back_once_then_held() {
+    setup_env; afos_on; touch "$HOME/.afd-afk"
+    RAW=1 ask single s20
+    assert_eq "0" "$RC" "a decision, not a hook error (rc=$RC, err: $ERR)"
+    assert_eq "deny" "$(hso permissionDecision)" "the first sighting of a question is sent back (out: $OUT)"
+    assert_contains "$(hso permissionDecisionReason)" "plain text" "the reason says: print it as plain text (reason: $(hso permissionDecisionReason))"
+    assert_contains "$(hso permissionDecisionReason)" "numbered" "with its options numbered"
+    assert_contains "$(hso permissionDecisionReason)" "AskUserQuestion again" "then call AskUserQuestion again"
+    assert_contains "$(hso permissionDecisionReason)" "same input" "unchanged"
+    assert_contains "$(hso permissionDecisionReason)" "not an answer" "and that this denial is not the user's answer"
+    assert_file_not_exists "$(ASK s20)" "nothing was published while it was sent back"
+    assert_eq "0" "$(sent_count)" "and nothing went to Telegram (AFK on): the send-back comes before every channel"
+    afos_answer s20 '{"kind":"answers","answers":[{"picks":[3],"text":""}],"via":"afos"}'
+    RAW=1 ask single s20
+    assert_eq "allow" "$(hso permissionDecision)" "the SAME question again is held, not sent back twice (out: $OUT, err: $ERR)"
+    assert_eq "Later" "$(answer_of "Q-ASK-CHANNEL: hand questions to AFOS?")" "and answered from the card"
+    assert_eq "1" "$(sent_count)" "the held retry went to Telegram once"
+    RAW=1 ask round3 s20
+    assert_eq "deny" "$(hso permissionDecision)" "a DIFFERENT question of the same session is sent back once too (out: $OUT)"
+    RAW=1 ask single s21
+    assert_eq "deny" "$(hso permissionDecision)" "the first question again, but in ANOTHER session: sent back once there (out: $OUT)"
+    export AFD_ASK_PRINT_WINDOW=1
+    sleep 2
+    RAW=1 ask single s20
+    afos_off
+    assert_eq "deny" "$(hso permissionDecision)" "after the memory window the question counts as new and is sent back again (out: $OUT)"
+    assert_file_not_exists "$(ASK s20)" "no slot"
+}
+run_test "17: an unprinted question is sent back once (deny: print it, call again unchanged); the retry is held; another question or session gets its own send-back" test_an_unprinted_question_is_sent_back_once_then_held
+
+test_the_send_back_needs_the_hold() {
+    setup_env; unset AFD_ASK_HOLD; afos_on; touch "$HOME/.afd-afk"
+    type_line s22 "do both, the first one first" 1.5
+    RAW=1 ask single s22
+    afos_off
+    assert_eq "0" "$RC" "switch off: no send-back, today's Telegram relay (rc=$RC, err: $ERR)"
+    assert_eq "allow" "$(hso permissionDecision)" "answered (out: $OUT)"
+    assert_eq "do both, the first one first" "$(answer_of "Q-ASK-CHANNEL: hand questions to AFOS?")" "a free-text console line is the answer, as before CFG-1395/1406 (CFG-1363)"
+    assert_eq "1" "$(sent_count)" "the question went to Telegram once"
+    rm -f "$HOME/.afd-afk"
+    RAW=1 ask single s23
+    assert_eq "0 " "$RC $OUT" "switch off, AFK off: the built-in box, no send-back"
+}
+run_test "18: with the hold switch OFF nothing is sent back and a console line is the free-text answer — exactly the old behaviour" test_the_send_back_needs_the_hold
+
+# ── CFG-1406: a console line while held — number or label answers, anything else is chat ──
+
+test_console_number_or_label_answers_anything_else_is_chat() {
+    setup_env; afos_on
+    type_line s24 "later" 1
+    ask single s24
+    assert_eq "allow" "$(hso permissionDecision)" "an option's label (any case) typed at the console answers (out: $OUT, err: $ERR)"
+    assert_eq "Later" "$(answer_of "Q-ASK-CHANNEL: hand questions to AFOS?")" "as that option"
+    assert_contains "$(hso permissionDecisionReason)" "Answered at the console" "named as the console's (reason: $(hso permissionDecisionReason))"
+    assert_not_contains "$(hso permissionDecisionReason)" "(AFK)" "no AFK label with AFK off"
+    assert_contains "$(hso additionalContext)" "mid-turn" "the model is warned the same text may arrive as a mid-turn message too (ctx: $(hso additionalContext))"
+    assert_contains "$(prompt_out)" "CONSOLE_ANSWER" "the prompt hook told the model the line was the answer (out: $(prompt_out))"
+    : > "$TEST_TMPDIR/prompt.out"
+    type_line s25 "can i update the chrome extension already?" 1
+    ask single s25
+    assert_eq "deny" "$(hso permissionDecision)" "a MESSAGE typed at the console closes the question, it is never the answer (out: $OUT, err: $ERR)"
+    assert_contains "$(chat_reason)" "The user wants to clarify these questions." "worded as Claude Code's own 'Chat about this'"
+    assert_contains "$(chat_reason)" "Take their response into account and then reformulate the questions if appropriate." "with its guidance"
+    assert_contains "$(chat_reason)" 'They wrote: "can i update the chrome extension already?"' "carrying his line"
+    assert_contains "$(chat_reason)" "ask the question again" "and telling the session to ask again afterwards"
+    assert_contains "$(chat_reason)" "console" "naming the console as where it came from (reason: $(chat_reason))"
+    assert_contains "$(chat_reason)" '- "Q-ASK-CHANNEL: hand questions to AFOS?"' "listing the question asked"
+    assert_contains "$(prompt_out)" "CONSOLE_CHAT" "the prompt hook told the model the line is his MESSAGE (out: $(prompt_out))"
+    assert_not_contains "$(prompt_out)" "CONSOLE_ANSWER" "not an answer"
+    assert_file_not_exists "$(ASK s25)" "the slot is gone"
+    assert_file_not_exists "$(CONSOLE s25)" "and the console slot"
+    : > "$TEST_TMPDIR/prompt.out"
+    type_line s26 "7" 1
+    ask single s26
+    assert_eq "deny" "$(hso permissionDecision)" "a number that is not one of the 3 options is chat (out: $OUT)"
+    assert_contains "$(chat_reason)" 'They wrote: "7"' "carrying the line"
+    type_line s27 "1 3" 1
+    ask single s27
+    afos_off
+    assert_eq "deny" "$(hso permissionDecision)" "two numbers on a single-select question are chat (out: $OUT)"
+}
+run_test "19: while held, a console option number or exact label answers; a message, an out-of-range number or two numbers on a single-select close it as 'Chat about this' with the line carried" test_console_number_or_label_answers_anything_else_is_chat
+
+test_multiselect_takes_numbers_with_spaces_or_commas() {
+    setup_env; afos_on
+    type_line s28 "1,3" 1
+    ask multi s28
+    assert_eq "Descriptions, Nothing extra" "$(answer_of "Q-R2: which details?")" "'1,3' ticks boxes 1 and 3 (out: $OUT, err: $ERR)"
+    type_line s29 "3 1" 1
+    ask multi s29
+    assert_eq "Descriptions, Nothing extra" "$(answer_of "Q-R2: which details?")" "'3 1' too, in option order"
+    type_line s30 "2, 3" 1
+    ask multi s30
+    assert_eq "Previews, Nothing extra" "$(answer_of "Q-R2: which details?")" "'2, 3' too"
+    type_line s31 "previews" 1
+    ask multi s31
+    assert_eq "Previews" "$(answer_of "Q-R2: which details?")" "a lone label is that one box"
+    type_line s32 "1 and 3" 1
+    ask multi s32
+    assert_eq "deny" "$(hso permissionDecision)" "'1 and 3' is not only numbers: chat (out: $OUT)"
+    type_line s33 "1 4" 1
+    ask multi s33
+    afos_off
+    assert_eq "deny" "$(hso permissionDecision)" "a number past the 3 options makes the whole line chat (out: $OUT)"
+}
+run_test "20: a multiSelect question takes a console line of numbers separated by spaces or commas; anything else is chat" test_multiselect_takes_numbers_with_spaces_or_commas
+
+test_a_round_is_answered_one_console_line_at_a_time() {
+    setup_env; afos_on
+    type_line s34 "2" 1
+    type_line s34 "1 3" 2.5
+    type_line s34 "1" 4
+    ask round3 s34
+    assert_eq "allow" "$(hso permissionDecision)" "three number lines answer the three questions (out: $OUT, err: $ERR)"
+    assert_eq "One card per question" "$(answer_of "Q-R1: which layout?")" "the first line answered question 1"
+    assert_eq "Descriptions, Nothing extra" "$(answer_of "Q-R2: which details?")" "the second (two numbers) question 2, a multiSelect"
+    assert_eq "A ? badge" "$(answer_of "Q-R3: how does the session say it waits?")" "the third question 3"
+    assert_contains "$(prompt_out)" "question 1 of 3" "the model was told the first line answered question 1 of 3 (out: $(prompt_out))"
+    assert_contains "$(prompt_out)" "question 2 of 3" "and the second question 2 of 3"
+    assert_eq "2" "$(grep -c 'of 3' "$TEST_TMPDIR/prompt.out")" "the last line sent the round (no 'of 3' note for it)"
+    assert_file_not_exists "$AFD_MSG_DIR/.ask/s34.partial" "the partial answers are gone with the round"
+    : > "$TEST_TMPDIR/prompt.out"
+    type_line s35 "2" 1
+    type_line s35 "what does layout mean here?" 2.5
+    ask round3 s35
+    afos_off
+    assert_eq "deny" "$(hso permissionDecision)" "a message mid-round closes the whole round as chat (out: $OUT)"
+    assert_contains "$(chat_reason)" 'They wrote: "what does layout mean here?"' "carrying the line"
+    assert_contains "$(chat_reason)" '- "Q-R3: how does the session say it waits?"' "listing every question of the round"
+    assert_file_not_exists "$AFD_MSG_DIR/.ask/s35.partial" "the partial answer was dropped"
+    assert_file_not_exists "$(ASK s35)" "and the slot"
+}
+run_test "21: a round of several questions takes one console number line per question, in order, and is sent with the last; a message mid-round closes the whole round as chat" test_a_round_is_answered_one_console_line_at_a_time
+
+test_console_answer_under_afk_and_a_driver_answer() {
+    setup_env; afos_on; touch "$HOME/.afd-afk"
+    type_line s36 "2" 1.5
+    ask single s36
+    assert_eq "No, keep the key presses" "$(answer_of "Q-ASK-CHANNEL: hand questions to AFOS?")" "AFK on, AFOS running: a console number answers (out: $OUT, err: $ERR)"
+    assert_contains "$(hso permissionDecisionReason)" "Answered at the console (AFK)" "with the AFK label (reason: $(hso permissionDecisionReason))"
+    assert_contains "$(hso additionalContext)" "afk off" "and the afk-off proposal (ctx: $(hso additionalContext))"
+    assert_eq "console" "$(events outcome via)" "recorded via console"
+    assert_eq "1" "$(sent_count)" "the question went to Telegram once, nothing else"
+    rm -f "$HOME/.afd-afk"
+    afos_answer s37 '{"kind":"answers","answers":[{"picks":[1],"text":""}],"via":"driver"}'
+    ask single s37
+    afos_off
+    assert_eq "Yes, hand them to AFOS (Recommended)" "$(answer_of "Q-ASK-CHANNEL: hand questions to AFOS?")" "a driver-written answer (remote-session.sh answer N) is taken as before (out: $OUT)"
+    assert_contains "$(hso permissionDecisionReason)" "Answered in AFOS" "and read as AFOS's, unchanged"
+}
+run_test "22: a console number under AFK answers with the AFK label and the afk-off proposal, recorded via console; a driver-written slot answer is unchanged" test_console_answer_under_afk_and_a_driver_answer
 
 suite_summary

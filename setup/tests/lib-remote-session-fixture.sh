@@ -102,7 +102,7 @@ if [[ "${1##*/}" == tty-probe.py ]]; then
   exit 0
 fi
 shift; echo "inject $*" >> "$S_SEQ"; pos=(); clear=0
-while (( $# )); do case "$1" in --expect-pid) shift ;; --clear) clear=1; shift ;; --no-cr) ;; *) pos+=("$1") ;; esac; shift; done
+while (( $# )); do case "$1" in --expect-pid|--chunk) shift ;; --clear) clear=1; shift ;; --no-cr) ;; *) pos+=("$1") ;; esac; shift; done
 if (( clear )); then : > "$S_BOX"
 elif (( ${#pos[@]} > 1 )); then printf '%s' "${pos[1]}" >> "$S_BOX"
 elif [[ -s "$S_BOX" ]]; then
@@ -336,7 +336,7 @@ if [[ "${1##*/}" == tty-probe.py ]]; then
   exit 0
 fi
 shift; pid=""; pos=(); clear=0
-while (( $# )); do case "$1" in --expect-pid) pid="$2"; shift ;; --clear) clear=1; shift ;; --no-cr) ;; *) pos+=("$1") ;; esac; shift; done
+while (( $# )); do case "$1" in --expect-pid) pid="$2"; shift ;; --chunk) shift ;; --clear) clear=1; shift ;; --no-cr) ;; *) pos+=("$1") ;; esac; shift; done
 json() { python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$1"; }
 sid() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("sessionId",""))' "$X_REC"; }
 if (( clear )); then : > "$X_BOX"; echo clear >> "$X_SEQ"
@@ -484,7 +484,7 @@ BPIDS=()
 #   nothing, and Enter (CR) logs the text typed since the last Enter to <recv> and submits a non-empty
 #   box: a user record in the transcript (CFG-1006). <recv>.swallow: the first prompt's Enter is eaten
 #   (the next Enter submits it); <recv>.stuck: every Enter is eaten while the file exists (the box keeps
-#   its text); <recv>.nosubmit: nothing is ever submitted.
+#   its text); <recv>.nosubmit: nothing is ever submitted. <recv>.reads: the size of every read, one per line.
 b_fake_write() {
     local dir="$1"; mkdir -p "$dir"
     cp /bin/bash "$dir/claude"
@@ -560,6 +560,7 @@ while True:
     try:
         select.select([0], [], []); time.sleep(settle); chunk = os.read(0, 65536)
         if not chunk: break
+        with open(out + ".reads", "a") as f: f.write("%d\n" % len(chunk))   # each read's size (CFG-1387)
         for kind, v in tokens(chunk):
             if kind == "text":
                 t = bytes(b for b in v if b >= 32 and b != 127).decode("utf-8", "replace"); box += t; seen += t

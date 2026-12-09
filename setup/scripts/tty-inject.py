@@ -12,8 +12,9 @@ as root through `wsl.exe -u root -e python3 …`. No shell is involved: argv onl
 TEXT (optional) is typed, then Enter (\\r) unless --no-cr. No TEXT = Enter only.
 --chunk N types TEXT in writes of at most N bytes (1-63, whole characters), KEY_GAP apart: a dialog's text input takes
 typed characters, not the one text token a read of 64+ bytes becomes (below) — an 80-character answer injected as one
-write never showed on an AskUserQuestion's `Type something` line (CFG-1322, measured 2026-12-06). The prompt box takes
-a long write whole, so `send` keeps typing a line as one write.
+write never showed on an AskUserQuestion's `Type something` line (CFG-1322, measured 2026-12-06). `send` types a prompt
+line of 64+ bytes with --chunk too (CFG-1387): MG's 1,923-character line typed as one write arrived as 845 characters,
+his first 141 and then foreign text (2026-12-08); a shorter line is still one write.
 --key NAME (up, down, space, enter, tab, esc; repeatable) types named keys for a Claude Code dialog (CFG-1023), nothing
 else — no TEXT, no --clear, no Enter added. Each key is one entry of the write list, its whole sequence (an arrow is
 ESC [ A/B), never mixed with another key. It is NOT one read on the other side: TIOCSTI injects byte by byte, and

@@ -189,9 +189,10 @@ test_submit_wsl_two_injections() {
 case "$1" in
   probe) d="$RSP/$3"; [[ "$2" == inspect && -d "$d" ]] && printf 'alive=1\ntty=%s\nexe=%s\ncwd=%s\ncomm=%s\n' \
            "$(readlink "$d/fd/0")" "$(basename "$(readlink "$d/exe")")" "$(readlink "$d/cwd")" "$(cat "$d/comm")" ;;
-  inject) shift; echo "$*" >> "$INJLOG"
-    if [[ " $* " == *" --clear "* ]]; then : > "$BOX"
-    elif (( $# >= 4 )); then printf '%s' "$4" >> "$BOX"
+  inject) shift; echo "$*" >> "$INJLOG"; pos=()
+    while (( $# )); do case "$1" in --expect-pid|--chunk) shift ;; --clear|--no-cr) ;; *) pos+=("$1") ;; esac; shift; done
+    if [[ " $(tail -1 "$INJLOG") " == *" --clear "* ]]; then : > "$BOX"
+    elif (( ${#pos[@]} >= 2 )); then printf '%s' "${pos[1]}" >> "$BOX"
     elif [[ -s "$BOX" ]]; then
       python3 -c 'import json,sys;print(json.dumps({"type":"user","message":{"role":"user","content":open(sys.argv[1]).read()}}))' "$BOX" >> "$S_TR"
       : > "$BOX"; fi ;;
@@ -204,15 +205,17 @@ EOF
     rs_gate_arm "$p"   # what the caller's rs_safety_check does before any key (CFG-1083 F1)
     rs_submit_line "$p" "$long"; local rc=$?
     assert_eq 0 "$rc" "a ${#long}-byte line is confirmed submitted (reason: $RS_REASON)"
-    assert_eq "--expect-pid $p --clear 8 --no-cr /dev/pts/40|--expect-pid $p /dev/pts/40 $long --no-cr|--expect-pid $p /dev/pts/40" \
+    # CFG-1387: a line of 64+ bytes is typed in writes under 64 bytes (--chunk 32), 256 characters per injection, the
+    # dialog guard read between them; a 330-byte line is two of them
+    assert_eq "--expect-pid $p --clear 8 --no-cr /dev/pts/40|--expect-pid $p --no-cr --chunk 32 /dev/pts/40 ${long:0:256}|--expect-pid $p --no-cr --chunk 32 /dev/pts/40 ${long:256}|--expect-pid $p /dev/pts/40" \
         "$(paste -sd'|' "$INJLOG")" \
-        "three root injections into the session's own pts: clear the line, the text with --no-cr, then Enter alone"
+        "root injections into the session's own pts: clear the line, the text in --chunk 32 injections with --no-cr, then Enter alone"
     assert_eq "1" "$(grep -c '"content"' "$S_TR")" "one prompt recorded"
     assert_file_not_contains "$S_TR" "a stale draft" "the stale draft in the box did not go out with the order"
     unset S_TR RSP INJLOG BOX RS_PROBE RS_INJECTOR RS_TMUX RS_POLL RS_KEY_GAP RS_SUBMIT_WAIT RS_CLEAR_PRESSES
     a_teardown
 }
-run_test "submit (WSL): the text and the Enter are two separate root injections" test_submit_wsl_two_injections
+run_test "submit (WSL): the text (in short writes) and the Enter are separate root injections" test_submit_wsl_two_injections
 
 # ── remote-session.sh: send and cls-restart submit through rs_submit_line ─────
 # w_main <args> — main in a subshell, keystrokes stubbed into S_KEYS ("line:" = rs_type_line, a text + Enter

@@ -345,19 +345,21 @@ rs_input_target() {
 }
 
 # rs_type_text <pid> <text> [target] — the text WITHOUT Enter, to [target] (rs_input_target; resolved here
-# when absent): tmux send-keys -l / Konsole sendText / WSL tty-inject.py --no-cr. 3 no input target. The
-# line is stamped first (rs_stamp_typed): a prompt we typed never arms the shutdown-follow watcher; a
-# write that fails takes the stamp back (rs_unstamp).
+# when absent): tmux send-keys -l / Konsole sendText / WSL tty-inject.py --no-cr, one write — a text of
+# RS_TEXT_LONG (64) bytes or more in short writes instead, the dialog guard read between (rs_type_long,
+# CFG-1387). 3 no input target. The line is stamped first (rs_stamp_typed): a prompt we typed never arms
+# the shutdown-follow watcher; a write that fails takes the stamp back (rs_unstamp).
 rs_type_text() {
     rs_gate_armed "$1" || return 3   # CFG-1083 F1: the gate's pass (rs_safety_check) is the one way to a key
     local t rc=0; rs_stamp_typed "$1" "$2"; t="${3:-$(rs_input_target "$1")}"; set -- "$1" "$2" $t
     if [[ "$3" == wsl ]] || rs_alive "$1"; then   # a pre-resolved pane/tab outlives its claude
-        case "$3" in
+        if rs_text_long "$2"; then rs_type_long "$@" || rc=$?
+        else case "$3" in
             tmux)    "$RS_TMUX" send-keys -t "$4" -l "$2" || rc=$? ;;
             konsole) "$RS_QDBUS" "$4" "$5" org.kde.konsole.Session.sendText "$2" >/dev/null || rc=$? ;;
             wsl)     $RS_INJECT "$RS_INJECTOR" --expect-pid "$1" "$4" "$2" --no-cr || rc=$? ;;
             *)       rc=3 ;;
-        esac
+        esac; fi
     else rc=3; fi
     (( rc )) && rs_unstamp "$1"
     return "$rc"

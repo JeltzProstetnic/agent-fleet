@@ -25,11 +25,21 @@
 # (Q-1363-LATE: one line back, dropped; lib-afd-msg.sh) — and tells the model, once per AFK stint, to propose
 # afk off (never to switch it off: only the user's own `afk off` does, CFG-770).
 #
+# CFG-1406 (2026-12-09): while the question is HELD for AFOS (a live $AFD_MSG_DIR/.ask/<sid>.json, afd-ask.sh) the typed
+# line is NOT this free-text hand-off — three of the user's console MESSAGES became answers that way in the joint live
+# test, with no picker on screen to tell him a question waited. The line goes to lib-afd-askslot.sh's console rule
+# instead (afd_askslot_console: an option number or exact label answers, numbers with spaces or commas tick a
+# multiSelect, one line per question of a round, ANY other line closes the question as "Chat about this" and stays his
+# message) and the model is told CONSOLE_ANSWER or CONSOLE_CHAT accordingly. Without a hold (the Telegram relay alone
+# waits, or the hold switch is off) everything above is unchanged.
+#
 # Sourced by afd-relay.sh (open / take / context / close via afd_ask_cleanup) and afk-deactivate.sh (offer).
-# Pure bash; every function is a no-op without a session id.
+# Pure bash, except a held question's console line (lib-afd-askslot.sh, python3); every function is a no-op without a
+# session id.
 
 [[ "${_LIB_AFD_CONSOLE_LOADED:-}" == "true" ]] && return 0
 _LIB_AFD_CONSOLE_LOADED="true"
+_AFD_CONSOLE_LIBDIR="$(dirname "${BASH_SOURCE[0]}")"
 
 _afd_console_dir() { echo "${AFD_MSG_DIR:-$HOME/.afd-msgs}/.console"; }
 
@@ -77,15 +87,29 @@ afd_console_is_command() {
 
 # afd_console_offer <sid> <prompt> — afk-deactivate.sh §1e: hand a typed line to this session's waiting relay.
 # Prints the note for the model and returns 0 when it did; 1 when no live relay of this session waits, the
-# line is empty or a command, or an earlier line already waits to be taken (the first one wins).
+# line is empty or a command, or an earlier line already waits to be taken (the first one wins). A question HELD
+# for AFOS (CFG-1406) takes the line through afd_askslot_console instead — see the header.
 afd_console_offer() {
-    local live q a mode
+    local live q a mode r k n
     live=$(afd_console_live "${1:-}") || return 1
     [[ -n "${2//[[:space:]]/}" ]] || return 1
     afd_console_is_command "$2" && return 1
+    read -r _ q _ mode <<< "$live"
+    if [[ -f "${AFD_MSG_DIR:-$HOME/.afd-msgs}/.ask/$1.json" ]] \
+       && { declare -F afd_askslot_console >/dev/null || source "$_AFD_CONSOLE_LIBDIR/lib-afd-askslot.sh" 2>/dev/null; } \
+       && declare -F afd_askslot_console >/dev/null && afd_askslot_live "$1" >/dev/null; then
+        r=$(afd_askslot_console "$1" "$2") || return 1
+        case "$r" in
+            answered) echo "CONSOLE_ANSWER: this line is an option of your waiting AskUserQuestion, which AFOS holds for its question card, and was handed to it as the answer; the tool result carries it — do not act on this line a second time." ;;
+            partial*) read -r _ k n <<< "$r"
+                      echo "CONSOLE_ANSWER: this line answered question $k of $n of your waiting AskUserQuestion, which AFOS holds for its question card; the round is sent once every question has its number — do not act on this line a second time." ;;
+            chat)     echo "CONSOLE_CHAT: this line is not an option number or label of your waiting AskUserQuestion (held for AFOS, no picker on screen), so the question was closed like 'Chat about this' and this line is the user's message: answer it, then ask the question again." ;;
+            *) return 1 ;;
+        esac
+        return 0
+    fi
     a="$(_afd_console_dir)/$1.answer"
     [[ -e "$a" ]] && return 1
-    read -r _ q _ mode <<< "$live"
     _afd_console_write "$a" "$2" || return 1
     if [[ "${mode:-afk}" == afos ]]; then   # CFG-1395: the question is held for AFOS, not on Telegram
         echo "CONSOLE_ANSWER: this line was handed to your waiting AskUserQuestion, which AFOS holds for its question card, as its answer; the tool result carries it — do not act on this line a second time."

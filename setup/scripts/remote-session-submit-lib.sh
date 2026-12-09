@@ -35,14 +35,27 @@
 # for 24 s, and the driver pressed two more Enters and a clear into the live session, then reported "NOT
 # submitted"). So after the first Enter into such a session the file is WAITED for (RS_SUBMIT_FIRST_WAIT,
 # default 300 s) — no further Enter, and no clearing keys at the give-up, since the line may already be in.
+#
+# A LONG line goes in as short writes too (CFG-1387). MG's 1,923-character AFOS line (2026-12-08 23:30), typed as ONE
+# write — one read of 64+ bytes, a paste to Claude Code — arrived as 845 characters, his first 141 and then foreign
+# text, the same again on his 'send again'. So a text of RS_TEXT_LONG bytes or more is typed the way a dialog's text
+# field gets its text (rs_send_dialog_text, CFG-1322): tmux / Konsole RS_TEXT_CHUNK_CHARS characters per write, WSL
+# tty-inject.py --chunk RS_TEXT_CHUNK_BYTES, ~0.1 s apart — every read of it is typed characters (rs_type_long).
+# Typing then takes ~3 s per 1,000 characters, and a dialog that comes up meanwhile would take the characters as keys
+# (a digit picks an option): the dialog guard is read again before every RS_TEXT_GUARD_WRITES writes, and a dialog
+# stops the typing there; what was typed is cleared once it closes (rs_submit_type).
 # Overridable for tests: RS_CLEAR_PRESSES, RS_CLEAR_BATCH, RS_CLEAR_GAP, RS_DIALOG_WAIT (seconds a give-up
-# waits for a dialog to close before it may clear the line), RS_SUBMIT_FIRST_WAIT.
+# waits for a dialog to close before it may clear the line), RS_SUBMIT_FIRST_WAIT, RS_TEXT_LONG, RS_TEXT_GUARD_WRITES,
+# RS_TEXT_CHUNK_CHARS, RS_TEXT_CHUNK_BYTES, RS_TEXT_CHUNK_GAP.
 
 RS_CLEAR_PRESSES="${RS_CLEAR_PRESSES:-64}"
 RS_CLEAR_BATCH="${RS_CLEAR_BATCH:-8}"   # clearing keys per write (tty-inject.py: CLEAR_BATCH)
 RS_CLEAR_GAP="${RS_CLEAR_GAP:-0.1}"     # seconds between two writes of the clear (tty-inject.py: KEY_GAP)
 RS_DIALOG_WAIT="${RS_DIALOG_WAIT:-60}"
 RS_SUBMIT_FIRST_WAIT="${RS_SUBMIT_FIRST_WAIT:-300}"   # seconds a session with no transcript gets to write one
+RS_TEXT_LONG="${RS_TEXT_LONG:-64}"                    # bytes from which a text is typed in short writes (tty-inject.py TOKEN_BYTES)
+RS_TEXT_GUARD_WRITES="${RS_TEXT_GUARD_WRITES:-8}"     # writes of a long text between two dialog-guard reads
+RS_TYPE_STOPPED=""     # set by rs_type_long when a dialog stopped it: "<characters typed> <characters in all>"
 RS_SUBMIT_STATE=""     # set by rs_submit_line / rs_wait_submitted: submitted | queued | merged | none
 RS_SUBMIT_TARGET=none  # set by rs_submit_refusal: rs_input_target of the pid being submitted to
 RS_SUBMIT_NOTRANSCRIPT=0   # set by rs_submit_first_wait: the line could be in, nothing more is pressed or cleared
@@ -242,9 +255,10 @@ rs_submit_refusal() {
 
 # rs_submit_type <pid> <text> [target] — clear the input line, then type the text (no Enter), each followed
 # by RS_KEY_GAP so no write joins the next one in a read. The dialog guard is read again right before the
-# text: one that came up during the clear or the gap gets no character of it. [target]: rs_input_target,
-# resolved by the caller before its first guard read. 1 + RS_REASON when the text is not typed (that
-# dialog, or a key that cannot be delivered; a partly typed text is cleared again).
+# text: one that came up during the clear or the gap gets no character of it — nor, for a long text, one that
+# comes up while it is typed (rs_type_long: the rest is not typed, what was is cleared once the dialog closed).
+# [target]: rs_input_target, resolved by the caller before its first guard read. 1 + RS_REASON when the text is
+# not typed (that dialog, or a key that cannot be delivered; a partly typed text is cleared again).
 rs_submit_type() {
     local rc
     rs_clear_input "$1" "${3:-}"; rc=$?
@@ -257,12 +271,49 @@ rs_submit_type() {
         RS_REASON="refused: pid $1 showed a dialog (${RS_DIALOG_EVIDENCE:-record status waiting}) once its input line was cleared, and its selector acts on single keys — the text was NOT typed"
         return 1
     fi
+    RS_TYPE_STOPPED=""
     rs_type_text "$1" "$2" "${3:-}"; rc=$?
+    if [[ -n "$RS_TYPE_STOPPED" ]]; then
+        RS_REASON="refused: pid $1 showed a dialog (${RS_DIALOG_EVIDENCE:-record status waiting}) while the text was typed (${RS_TYPE_STOPPED% *} of ${RS_TYPE_STOPPED#* } characters in), and its selector acts on single keys — the rest was NOT typed, Enter NOT pressed; $(rs_giveup_clear "$1" "${3:-}")"
+        return 1
+    fi
     if (( rc )); then
         RS_REASON="could not type into pid $1 (rc $rc: no input target, or the injector refused) — nothing submitted; $(rs_submit_clear_note "$1" "${3:-}")"
         return 1
     fi
     sleep "$RS_KEY_GAP"
+}
+
+# rs_text_long <text> — 0 when <text> is RS_TEXT_LONG UTF-8 bytes or more (Claude Code's one-token read: tty-inject.py)
+rs_text_long() { local LC_ALL=C; (( ${#1} >= RS_TEXT_LONG )); }
+
+# rs_type_long <pid> <text> <kind> <a> [b] — a long <text> into the input box (rs_type_text's dispatch; kind tmux / konsole
+# / wsl) in the dialog path's short writes, ~0.1 s apart: tmux / Konsole RS_TEXT_CHUNK_CHARS characters each (default 15,
+# under 64 bytes for any UTF-8), each after a liveness check (a pre-resolved pane / tab outlives its claude); WSL one
+# tty-inject.py --chunk RS_TEXT_CHUNK_BYTES (default 32) call per segment, which re-verifies the pid before every write.
+# The text goes in segments of RS_TEXT_GUARD_WRITES writes; before each segment after the first the dialog guard is read
+# again (the caller read it right before the first). 0 typed; a dialog → RS_TYPE_STOPPED "<characters typed> <in all>"
+# and 1, the rest not typed; 3 no target or the pid gone; else the failing write's rc. Sliced by characters under any
+# locale: a C locale would slice bytes, cutting a character in two (tty-inject.py cannot encode half of one).
+rs_type_long() {
+    local i j n="${RS_TEXT_CHUNK_CHARS:-15}" b="${RS_TEXT_CHUNK_BYTES:-32}" gap="${RS_TEXT_CHUNK_GAP:-0.1}" seg s u=$'\xc3\xa4'
+    (( ${#u} == 1 )) || { local LC_ALL; { LC_ALL=C.UTF-8; } 2>/dev/null; }   # ä is one character only under UTF-8
+    RS_TYPE_STOPPED=""
+    case "$3" in tmux|konsole) seg=$(( RS_TEXT_GUARD_WRITES * n )) ;; wsl) seg=$(( RS_TEXT_GUARD_WRITES * b )) ;; *) return 3 ;; esac
+    for (( i = 0; i < ${#2}; i += seg )); do
+        s="${2:i:seg}"
+        if (( i )); then
+            sleep "$gap"
+            if rs_dialog_up "$1"; then RS_TYPE_STOPPED="$i ${#2}"; return 1; fi
+        fi
+        if [[ "$3" == wsl ]]; then $RS_INJECT "$RS_INJECTOR" --expect-pid "$1" --no-cr --chunk "$b" "$4" "$s" || return; continue; fi
+        for (( j = 0; j < ${#s}; j += n )); do
+            (( j )) && sleep "$gap"
+            rs_alive "$1" || return 3
+            if [[ "$3" == tmux ]]; then "$RS_TMUX" send-keys -t "$4" -l "${s:j:n}" || return
+            else "$RS_QDBUS" "$4" "$5" org.kde.konsole.Session.sendText "${s:j:n}" >/dev/null || return; fi
+        done
+    done
 }
 
 # rs_submit_enter <pid> <text> <base> <boff> [target] — Enter as a separate keystroke, up to three times,

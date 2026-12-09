@@ -218,4 +218,47 @@ test_relay_hook_under_300_lines() {
 }
 run_test "7: afd-relay.sh stays under the 300-line hook limit" test_relay_hook_under_300_lines
 
+# ── CFG-1406: while the question is HELD for AFOS, the prompt hook writes the AFOS slot, never the free-text hand-off ──
+
+ASKDIR() { echo "$AFD_MSG_DIR/.ask"; }
+slot_json() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps(d.get(sys.argv[2])) if len(sys.argv)>2 else json.dumps(d))' "$1" "${@:2}" 2>/dev/null; }
+held_round() {   # a live hold (holder = this shell) of a 2-question round for session s20
+    mkdir -p "$(ASKDIR)" "$AFD_MSG_DIR/.console"
+    python3 - "$(ASKDIR)/s20.json" "$$" <<'PY'
+import json, sys
+qs = [{"question": "Q-R1: which layout?", "multiSelect": False, "options": [{"label": "One card (Recommended)"}, {"label": "One card per question"}]},
+      {"question": "Q-R2: which details?", "multiSelect": True, "options": [{"label": "Descriptions"}, {"label": "Previews"}, {"label": "Nothing extra"}]}]
+json.dump({"pid": int(sys.argv[2]), "sid": "s20", "project": "proj-a", "tool_use_id": "toolu_s20", "mode": "afos", "q": "", "tool_input": {"questions": qs}}, open(sys.argv[1], "w"))
+PY
+    echo "$$ afos proj-a afos" > "$(SLOT s20)"
+}
+
+test_prompt_hook_on_a_held_question_writes_the_slot() {
+    setup_env; rm -f "$HOME/.afd-afk"; held_round
+    type_line s20 "track: the queued messages should appear in the same colour"
+    assert_eq '"chat"' "$(slot_json "$(ASKDIR)/s20.answer" kind)" "a message closes the held question as chat, in the slot (answer: $(cat "$(ASKDIR)/s20.answer" 2>/dev/null))"
+    assert_eq '"track: the queued messages should appear in the same colour"' "$(slot_json "$(ASKDIR)/s20.answer" line)" "carrying the line"
+    assert_eq '"console"' "$(slot_json "$(ASKDIR)/s20.answer" via)" "via console"
+    assert_file_not_exists "$(SLOT s20).answer" "the free-text hand-off of CFG-1363 is NOT written while the question is held"
+    assert_contains "$(cat "$TEST_TMPDIR/prompt.out")" "CONSOLE_CHAT" "the model is told the line is his message (out: $(cat "$TEST_TMPDIR/prompt.out"))"
+    assert_not_contains "$(cat "$TEST_TMPDIR/prompt.out")" "CONSOLE_ANSWER" "not an answer"
+    type_line s20 "1"
+    assert_eq '"chat"' "$(slot_json "$(ASKDIR)/s20.answer" kind)" "while an answer waits to be taken, a further line changes nothing"
+    assert_not_contains "$(cat "$TEST_TMPDIR/prompt.out")" "CONSOLE_ANSWER" "and gets no note"
+    rm -f "$(ASKDIR)/s20.answer"
+    type_line s20 "2"
+    assert_file_not_exists "$(ASKDIR)/s20.answer" "question 1 of 2 answered: the round is not sent yet"
+    assert_eq '[{"picks": [2], "text": ""}]' "$(slot_json "$(ASKDIR)/s20.partial")" "the pick waits in the partial file (partial: $(cat "$(ASKDIR)/s20.partial" 2>/dev/null))"
+    assert_contains "$(cat "$TEST_TMPDIR/prompt.out")" "question 1 of 2" "the model is told which question the line answered (out: $(cat "$TEST_TMPDIR/prompt.out"))"
+    type_line s20 "1, 3"
+    assert_eq '"answers"' "$(slot_json "$(ASKDIR)/s20.answer" kind)" "the last question's numbers send the round (answer: $(cat "$(ASKDIR)/s20.answer" 2>/dev/null))"
+    assert_eq '[{"picks": [2], "text": ""}, {"picks": [1, 3], "text": ""}]' "$(slot_json "$(ASKDIR)/s20.answer" answers)" "both questions' picks, in the hook's shape"
+    assert_file_not_exists "$(ASKDIR)/s20.partial" "the partial file is gone"
+    assert_contains "$(cat "$TEST_TMPDIR/prompt.out")" "CONSOLE_ANSWER" "and the model is told the line answered"
+    rm -f "$(ASKDIR)/s20.answer" "$(ASKDIR)/s20.json"
+    type_line s20 "do both"
+    assert_eq "do both" "$(cat "$(SLOT s20).answer" 2>/dev/null)" "no hold slot (the Telegram relay alone waits): a line is the free-text hand-off, as before"
+}
+run_test "8: on a HELD question the prompt hook writes the AFOS slot — a message as chat, a number as a pick, one question per line — and never the free-text hand-off" test_prompt_hook_on_a_held_question_writes_the_slot
+
 suite_summary

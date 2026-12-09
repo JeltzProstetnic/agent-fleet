@@ -20,6 +20,12 @@
 #   neither                    → exit 0: Claude Code's own question box.
 # An answer goes back as `allow` + updatedInput.answers (CFG-773), mapped as Claude Code's own picker maps it; Decline and
 # "Chat about this" from the AFOS card are a `deny` worded as Claude Code words its own Esc / "Chat about this".
+#   CFG-1406 (2026-12-09, the live test ate three console MESSAGES as answers): while held, a console line answers only as
+#   an option number or exact label (numbers with spaces or commas on a multiSelect; one line per question of a round, sent
+#   with the last) — any other line closes the question as "Chat about this" and reaches the session as his message
+#   (lib-afd-askslot.sh afd_askslot_console via lib-afd-console.sh); and because a held question draws no picker, a question
+#   not yet printed at the console is sent back ONCE (deny: print it and its numbered options as plain text, call again
+#   unchanged), the retry being held (afd_askslot_printed, AFD_ASK_PRINT_WINDOW). With the switch off, nothing of this.
 # Protocol: exit 0 with empty stdout = allow (the built-in box); exit 0 with a JSON decision; exit 2 with stderr = block.
 
 # _python3 (lib-portable.sh, CFG-1087): on native Windows a bare python3 can be the Microsoft Store
@@ -74,6 +80,12 @@ ME=$(afd_project_of "${CWD:-$PWD}" 2>/dev/null || basename "${CWD:-$PWD}")
 ASK_SID=""
 [[ "$INPUT" =~ \"session_id\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] && ASK_SID="${BASH_REMATCH[1]}"
 MODE=afos; (( TG )) && MODE=afk
+# CFG-1406 (Q-1406-PRINT): a held question draws no picker, so the console must show it before the hold — the session prints
+# the question and its numbered options as plain text and calls again; the retry is held. One send-back per question
+# (lib-afd-askslot.sh remembers the questions' hash per session for AFD_ASK_PRINT_WINDOW s), before any channel gets it.
+if (( AFOS )) && declare -F afd_askslot_printed >/dev/null && ! afd_askslot_printed "$ASK_SID" "$INPUT"; then
+    afd_askslot_print_deny; exit 0
+fi
 # The settings.json hook timeout (3720) must never fire first: a killed hook fails OPEN.
 WAIT=2700; SPAN="45 min"
 declare -F afd_asked_wait >/dev/null && { afd_asked_wait; WAIT=$ASK_WAIT; SPAN=$(afd_asked_span "$WAIT"); }
@@ -185,10 +197,12 @@ while (( $(date +%s) < DEADLINE )); do
 done
 
 # ── the outcome ─────────────────────────────────────────────────────────────
-if [[ -n "$SLOT" ]]; then   # the AFOS card: allow + answers, or a deny in Claude Code's words
-    KIND=$(afd_askslot_kind "$SLOT")
-    if [[ "$KIND" == decline ]]; then _asked_end declined "" afos "declined"; else _asked_end answered "" afos "$(afd_askslot_summary "$INPUT" "$SLOT")"; fi
-    afd_askslot_output "$INPUT" "$SLOT" && exit 0
+export ASK_AFK=$TG
+if [[ -n "$SLOT" ]]; then   # the AFOS card, the driver, or a console line (CFG-1406): allow + answers, or a deny in Claude Code's words
+    KIND=$(afd_askslot_kind "$SLOT"); VIA_SLOT=$(afd_askslot_via "$SLOT"); CTX=""
+    [[ "$VIA_SLOT" == console ]] && declare -F afd_console_context >/dev/null && CTX=$(afd_console_context)
+    if [[ "$KIND" == decline ]]; then _asked_end declined "" "$VIA_SLOT" "declined"; else _asked_end answered "" "$VIA_SLOT" "$(afd_askslot_summary "$INPUT" "$SLOT")"; fi
+    CTX="$CTX" afd_askslot_output "$INPUT" "$SLOT" && exit 0
     echo "The user answered in AFOS, but the answer could not be mapped onto the question; ask again." >&2
     exit 2
 fi
@@ -207,7 +221,6 @@ _asked_end answered "" "$ANSWER_HOW" "$ANSWER"
 # CFG-1363: a console answer says so, and under AFK carries the afk-off proposal once per stint (afd_console_context).
 VIA="via Telegram"; CTX=""
 [[ "$ANSWER_HOW" == console ]] && { VIA="at the console"; declare -F afd_console_context >/dev/null && CTX=$(afd_console_context); }
-export ASK_AFK=$TG
 if declare -F afd_ask_map >/dev/null; then
     MAPPED=$(afd_ask_map "$INPUT" "$ANSWER" "${ANSWER_NOTE:-}" "$VIA" "$CTX") && [[ -n "$MAPPED" ]] && { printf '%s\n' "$MAPPED"; exit 0; }
 fi

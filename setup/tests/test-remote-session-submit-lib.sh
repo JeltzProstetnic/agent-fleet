@@ -8,6 +8,7 @@
 #   C. tty-inject.py --clear parse refusals (no device)
 #   D. REAL ptys: a fake claude whose input box Ctrl+U empties, typed into by the root injector.
 #      SKIPPED with the reason where no root path exists.
+#   E. a long line (CFG-1387): typed in short writes, the dialog guard read between, byte for byte
 # No real Claude Code session is ever touched.
 source "$(dirname "$0")/test-helpers.sh"
 source "$(dirname "$0")/lib-remote-session-fixture.sh"
@@ -225,6 +226,7 @@ k_bin() {
 [[ "$1" == display ]] && { cat "$FAKE_LOG/pane-tty"; exit 0; }
 date +%s.%N >> "$FAKE_LOG/tmux.times"
 printf '%q ' "$@" >> "$FAKE_LOG/tmux.log"; echo >> "$FAKE_LOG/tmux.log"
+if [[ "$4" == -l ]]; then printf '%s\n' "$5" >> "$FAKE_LOG/tmux.text"; fi   # a literal text write, raw (CFG-1387)
 EOF
     cat > "$FB/qdbus" << 'EOF'
 #!/usr/bin/env bash
@@ -234,7 +236,8 @@ case $# in
   *) case "$3" in
        org.kde.konsole.Session.processId) cat "$FAKE_LOG/konsole-pid" ;;
        org.kde.konsole.Session.sendText) date +%s.%N >> "$FAKE_LOG/konsole.times"; echo "${#4}" >> "$FAKE_LOG/konsole.len"
-                                         printf '%s %q\n' "$1$2" "$4" >> "$FAKE_LOG/konsole.log" ;;
+                                         printf '%s %q\n' "$1$2" "$4" >> "$FAKE_LOG/konsole.log"
+                                         printf '%s\n' "$4" >> "$FAKE_LOG/konsole.text" ;;
      esac ;;
 esac
 EOF
@@ -456,6 +459,201 @@ test_injector_reverifies_each_write() {
 }
 run_test "injector: --expect-pid is re-checked before every write; a pid gone part-way stops it (exit 5)" test_injector_reverifies_each_write
 
+# ── E. a long line (CFG-1387) ─────────────────────────────────────────────────
+# MG's 1,923-character AFOS line (2026-12-08 23:30), typed into the session as ONE write, arrived as 845 characters — his
+# first 141, then foreign text — and the same again on 'send again'. Claude Code 2.1.280 takes a read of 64+ bytes as one
+# text token, not as typed characters (tty-inject.py); a dialog's text already goes in short writes (rs_send_dialog_text,
+# CFG-1322). A prompt line of 64+ bytes goes in the same way, the dialog guard read again between its segments.
+# l_text — a ~2,000-character multi-line paste (umlauts, €, an emoji, quotes, a backslash, $, digits a selector takes)
+l_text() {
+    python3 -c 'import sys
+rows = ["Line %02d: pytest -k \"long and paste\" -- check that ä/ö/ü/ß, 3 € and 😀 arrive; $HOME stays literal, \\n too; pick 1 or 2? [x] *done*" % i
+        for i in range(1, 16)]
+sys.stdout.write("\n".join(rows) + "\n\t(end of paste)\n")'
+}
+# l_flat <text> — the line AFOS and fleet-session.sh send for it: every run of whitespace one space, trimmed (deliver(), take_text)
+l_flat() { python3 -c 'import sys; sys.stdout.write(" ".join(sys.argv[1].split()))' "$1"; }
+# l_inj_stub <path> — RS_INJECT for RS_WSL=1 that runs the REAL tty-inject.py with its TIOCSTI recorded, not performed (its
+# pauses are real): every write to $L_LOG as "<epoch> <length> <hex>", every call to $L_SEQ as "inject <args>" (a root
+# probe as "probe <verb>"). The
+# session's input box ($L_BOX) takes each write as Claude Code 2.1.280 takes a read: 64+ bytes are text, else Ctrl+U empties
+# the box and a CR submits it — a user prompt in $S_TR. The probe answers from the fixture /proc, and --expect-pid is checked
+# there (TTY_INJECT_PROC).
+l_inj_stub() {
+    cat > "$1.py" << 'PY'
+import fcntl, importlib.util, json, os, sys, time
+spec = importlib.util.spec_from_file_location("tty_inject", sys.argv[1]); m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+real_open, real_sleep, writes, fresh = os.open, time.sleep, [], [True]
+os.open = lambda p, f, *a: real_open(os.devnull, os.O_WRONLY) if str(p).startswith("/dev/pts/") else real_open(p, f, *a)
+def ioctl(fd, req, arg):
+    if fresh[0]: writes.append([time.time(), bytearray()]); fresh[0] = False
+    writes[-1][1] += arg
+def sleep(s): fresh[0] = True; real_sleep(s)
+fcntl.ioctl, time.sleep = ioctl, sleep
+sys.argv = ["tty-inject.py"] + sys.argv[2:]
+rc = 0
+try: m.main()
+except SystemExit as e: rc = e.code or 0
+box = open(os.environ["L_BOX"], "rb").read() if os.path.exists(os.environ["L_BOX"]) else b""
+with open(os.environ["L_LOG"], "a") as log:
+    for t, data in writes:
+        log.write("%.4f %d %s\n" % (t, len(data), data.hex()))
+        if len(data) >= 64: box += bytes(b for b in data if b >= 32); continue
+        for b in data:
+            if b == 0x15: box = b""
+            elif b == 0x0D and box:
+                with open(os.environ["S_TR"], "a") as tr:
+                    tr.write(json.dumps({"type": "user", "message": {"role": "user", "content": box.decode("utf-8")}}) + "\n")
+                box = b""
+            elif b >= 32: box += bytes([b])
+open(os.environ["L_BOX"], "wb").write(box)
+sys.exit(rc)
+PY
+    cat > "$1" << 'EOF'
+#!/usr/bin/env bash
+if [[ "${1##*/}" == tty-probe.py ]]; then
+  echo "probe $2" >> "$L_SEQ"; d="$RS_PROC/$3"
+  case "$2" in
+    inspect) [[ -d "$d" ]] && kill -0 "$3" 2>/dev/null && printf 'alive=1\ntty=%s\nexe=%s\ncwd=%s\ncomm=%s\n' \
+               "$(readlink "$d/fd/0")" "$(basename "$(readlink "$d/exe")")" "$(readlink "$d/cwd")" "$(cat "$d/comm")" ;;
+    sharers) for d in "$RS_PROC"/[0-9]*; do [[ "$(readlink "$d/fd/0")" == "$3" ]] && echo "${d##*/} $(cat "$d/comm")"; done ;;
+  esac
+  exit 0
+fi
+echo "inject ${*:2}" >> "$L_SEQ"
+TTY_INJECT_PROC="$RS_PROC" exec python3 "$0.py" "$@"
+EOF
+    chmod +x "$1"
+}
+# l_setup — a fixture session L_PID on /dev/pts/40 with a transcript, typed into through l_inj_stub; its dialog guard
+# (rs_dialog_up) logs "guard" to $L_SEQ and, while $L_DLG exists and the box holds typed text, says a dialog came up once
+l_setup() {
+    a_setup; L_PID=$(a_spawn claude /dev/pts/40 /home/user/x claude); mkdir -p "$CC/projects/-x"
+    export S_TR="$CC/projects/-x/sid-$L_PID.jsonl" L_LOG="$TEST_TMPDIR/writes" L_SEQ="$TEST_TMPDIR/seq" L_BOX="$TEST_TMPDIR/box"
+    L_DLG="$TEST_TMPDIR/dialog"; : > "$S_TR"; : > "$L_LOG"; : > "$L_SEQ"; l_inj_stub "$TEST_TMPDIR/root"
+    export RS_WSL=1 RS_INJECT="$TEST_TMPDIR/root" RS_TMUX=/bin/false RS_POLL=0.1 RS_KEY_GAP=0 RS_SUBMIT_WAIT=2 RS_CLEAR_PRESSES=8 RS_DIALOG_WAIT=2
+    rs_dialog_up() {
+        echo guard >> "$L_SEQ"
+        if [[ -s "$L_BOX" && -f "$L_DLG" ]]; then rm -f "$L_DLG"; RS_DIALOG_EVIDENCE="record status waiting"; return 0; fi
+        RS_DIALOG_EVIDENCE=""; return 1
+    }
+}
+l_teardown() {
+    unset S_TR L_LOG L_SEQ L_BOX RS_WSL RS_INJECT RS_TMUX RS_POLL RS_KEY_GAP RS_SUBMIT_WAIT RS_CLEAR_PRESSES RS_DIALOG_WAIT
+    unset -f rs_dialog_up; source "$LIB"; a_teardown
+}
+# l_text_writes — the writes that hold no control byte (the text), one "<epoch> <length> <hex>" line each
+l_text_writes() { awk '{ if ($3 !~ /^(..)*(0[0-9a-f]|1[0-9a-f]|7f)/) print }' "$L_LOG"; }
+# l_hex <text> — its UTF-8 bytes as hex
+l_hex() { printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n'; }
+# l_min_gap <lines> — the shortest pause between two consecutive writes of those "<epoch> …" lines, s (9 when < 2)
+l_min_gap() { awk 'NR > 1 { d = $1 - p; if (m == "" || d < m) m = d } { p = $1 } END { printf "%.3f\n", (m == "" ? 9 : m) }' <<<"$1"; }
+# l_prompt_is <text> — "equal" when the transcript's last user prompt is exactly <text>, else where it first differs
+l_prompt_is() {
+    python3 -c 'import json, sys
+ps = [d["message"]["content"] for d in map(json.loads, open(sys.argv[1])) if d.get("type") == "user"]
+if not ps: print("no prompt"); sys.exit()
+p, w = ps[-1], sys.argv[2]
+if p == w: print("equal"); sys.exit()
+i = next((k for k in range(min(len(p), len(w))) if p[k] != w[k]), min(len(p), len(w)))
+print("differs at char %d of %d/%d: %r vs %r" % (i, len(p), len(w), p[i:i+20], w[i:i+20]))' "$S_TR" "$1"
+}
+
+# The incident shape, WSL: a ~2,000-character multi-line paste, folded to the one line AFOS sends.
+test_long_line_wsl_short_writes() {
+    l_setup; local text tw n max joined gap rc calls guarded
+    text=$(l_flat "$(l_text)")
+    rs_gate_arm "$L_PID"; rs_submit_line "$L_PID" "$text" 2>"$TEST_TMPDIR/err"; rc=$?
+    assert_eq "0 submitted" "$rc $RS_SUBMIT_STATE" "a ${#text}-character line is submitted (reason: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq equal "$(l_prompt_is "$text")" "the session's prompt is the text, byte for byte"
+    tw=$(l_text_writes); n=$(grep -c . <<<"$tw"); max=$(awk '{ if ($2 > m) m = $2 } END { print m + 0 }' <<<"$tw")
+    assert_eq 1 "$(( n >= 2 && max <= 32 ))" "the text went in as writes of at most 32 bytes (measured: $n writes, largest $max bytes)"
+    joined=$(awk '{ printf "%s", $3 }' <<<"$tw")
+    assert_eq "$(l_hex "$text")" "$joined" "the text writes join back to the text, nothing lost or added (measured ${#joined} hex digits)"
+    gap=$(l_min_gap "$tw")
+    assert_eq 1 "$(awk -v g="$gap" 'BEGIN { print (g >= 0.09) }')" "the text writes are paused apart (measured shortest pause: $gap s)"
+    assert_eq "0d" "$(tail -1 "$L_LOG" | awk '{ print $3 }')" "the Enter is the last write, a write of its own (measured: $(tail -1 "$L_LOG" | awk '{ print $2, $3 }'))"
+    assert_eq 1 "$(awk '$3 == "0d"' "$L_LOG" | grep -c .)" "one Enter in all"
+    calls=$(grep -c -- '--chunk' "$L_SEQ"); guarded=$(awk '/^inject .*--chunk/ { if (prev == "guard") g++ } { prev = $1 } END { print g + 0 }' "$L_SEQ")
+    assert_eq 1 "$(( calls >= 2 && guarded == calls ))" "the dialog guard is read right before every segment of the text, no root lookup between (measured: $calls segment calls, $guarded right after a guard read)"
+    l_teardown
+}
+run_test "long line (WSL): ~2,000 characters typed in writes of ≤ 32 bytes, paused apart, guard per segment — byte for byte" test_long_line_wsl_short_writes
+
+# Short lines behave as before: under 64 bytes, ONE write, the same injector call as ever. The bound is bytes, not characters.
+test_long_line_threshold() {
+    l_setup; local s63 s64 uml w
+    s63=$(printf 'x%.0s' $(seq 1 63)); s64="${s63}y"; uml=$(printf 'ä%.0s' $(seq 1 32))
+    rs_gate_arm "$L_PID"
+    rs_type_text "$L_PID" "$s63" >/dev/null
+    assert_eq "inject --expect-pid $L_PID /dev/pts/40 $s63 --no-cr" "$(grep '^inject' "$L_SEQ")" "63 bytes: the injector call as before (no --chunk)"
+    assert_eq "1 63" "$(grep -c . "$L_LOG") $(awk '{ print $2 }' "$L_LOG")" "63 bytes: one write of 63 bytes"
+    : > "$L_SEQ"; : > "$L_LOG"; rs_type_text "$L_PID" "$s64" >/dev/null
+    w=$(awk '{ print $2 }' "$L_LOG" | paste -sd,)
+    assert_eq "32,32" "$w" "64 bytes: two writes of 32 (measured: $w)"
+    assert_contains "$(cat "$L_SEQ")" "--chunk 32" "64 bytes: the injector types it with --chunk 32"
+    : > "$L_SEQ"; : > "$L_LOG"; rs_type_text "$L_PID" "$uml" >/dev/null
+    w=$(awk '{ print $2 }' "$L_LOG" | paste -sd,)
+    assert_eq "32,32" "$w" "32 'ä' = 32 characters, 64 bytes: chunked by bytes, whole characters (measured: $w)"
+    assert_eq "$(l_hex "$uml")" "$(awk '{ printf "%s", $3 }' "$L_LOG")" "and they join back to the text"
+    local eur bad; eur=$(printf '€%.0s' $(seq 1 300)); : > "$L_LOG"
+    ( LC_ALL=C; rs_type_text "$L_PID" "$eur" >/dev/null )   # a C locale slices bytes: a segment must never cut a € in two
+    bad=$(awk '{ print $3 }' "$L_LOG" | python3 -c 'import sys
+n = 0
+for h in sys.stdin.read().split():
+    try: bytes.fromhex(h).decode("utf-8")
+    except UnicodeDecodeError: n += 1
+print(n)')
+    assert_eq "0 $(l_hex "$eur")" "$bad $(awk '{ printf "%s", $3 }' "$L_LOG")" "C locale: 300 € (900 bytes) in whole-character writes that join back (measured: $(grep -c . "$L_LOG") writes, $bad cut)"
+    l_teardown
+}
+run_test "long line: under 64 bytes one write as before; from 64 bytes (not characters) short writes" test_long_line_threshold
+
+# Typing a long line takes seconds now; a dialog that comes up meanwhile gets no further character (a digit picks an option).
+test_long_line_dialog_midway() {
+    l_setup; local text rc typed full d
+    text=$(l_flat "$(l_text)"); full=$(l_hex "$text"); touch "$L_DLG"
+    rs_gate_arm "$L_PID"; rs_submit_line "$L_PID" "$text" 2>"$TEST_TMPDIR/err"; rc=$?
+    assert_eq 3 "$rc" "a dialog during the typing → rc 3, not submitted"
+    typed=$(l_text_writes | awk '{ printf "%s", $3 }')
+    assert_eq 1 "$(( ${#typed} > 0 && ${#typed} < ${#full} ))" "typing stopped part-way (measured: $(( ${#typed} / 2 )) of $(( ${#full} / 2 )) bytes typed)"
+    assert_eq "${full:0:${#typed}}" "$typed" "what was typed is the start of the text"
+    assert_eq 0 "$(awk '$3 == "0d"' "$L_LOG" | grep -c .)" "no Enter was pressed"
+    d=$(awk '{ if ($3 !~ /^(..)*(0[0-9a-f]|1[0-9a-f])/) t = NR; if ($3 ~ /^(..)*15/) c = NR } END { print (c > t) }' "$L_LOG")
+    assert_eq 1 "$d" "the input line was cleared after the typing stopped (Ctrl+U after the last text write)"
+    assert_eq "" "$(cat "$L_BOX")" "the input box is empty: nothing of the text is left for the next Enter"
+    assert_eq 0 "$(grep -c '"type": "user"' "$S_TR")" "the transcript holds no prompt"
+    assert_file_contains "$TEST_TMPDIR/err" "showed a dialog" "the reason says a dialog came up (AFOS's 'dialog' class)"
+    assert_file_contains "$TEST_TMPDIR/err" "while the text was typed" "and that it came up while the text was typed"
+    assert_file_contains "$TEST_TMPDIR/err" "Enter NOT pressed" "and that Enter was not pressed"
+    assert_file_not_exists "$(rs_follow_dir)/stamp.$L_PID" "the typing stamp went with the cleared text"
+    l_teardown
+}
+run_test "long line: a dialog during the typing stops it, no Enter, the line cleared once it closed, rc 3" test_long_line_dialog_midway
+
+# tmux and Konsole: the dialog path's chunks (RS_TEXT_CHUNK_CHARS characters per write, RS_TEXT_CHUNK_GAP apart)
+test_long_line_tmux_konsole() {
+    a_setup; k_bin
+    local p text tw n max gap; p=$(a_spawn claude /dev/pts/40 /home/user/x claude)
+    text=$(l_flat "$(l_text)"); text="${text:0:300}"
+    printf 'TMUX_PANE=%%7\0' > "$PROC/$p/environ"; echo /dev/pts/40 > "$FAKE_LOG/pane-tty"
+    ( PATH="$FB:$PATH"; RS_TMUX=tmux; rs_gate_arm "$p"; rs_type_text "$p" "$text" )
+    n=$(grep -c . "$FAKE_LOG/tmux.text"); max=$(awk '{ if (length($0) > m) m = length($0) } END { print m + 0 }' "$FAKE_LOG/tmux.text")
+    assert_eq 1 "$(( n >= 2 && max <= 15 ))" "tmux: a ${#text}-character text in send-keys -l writes of ≤ 15 characters (measured: $n writes, largest $max)"
+    assert_eq "$text" "$(tr -d '\n' < "$FAKE_LOG/tmux.text")" "tmux: the writes join back to the text"
+    gap=$(k_min_gap "$FAKE_LOG/tmux.times")
+    assert_eq 1 "$(awk -v g="$gap" 'BEGIN { print (g >= 0.09) }')" "tmux: paused apart (measured shortest: $gap s)"
+    assert_not_contains "$(cat "$FAKE_LOG/tmux.log")" "Enter" "tmux: no Enter with the text"
+    rm -f "$PROC/$p/environ"; echo "$p" > "$FAKE_LOG/konsole-pid"   # now a Konsole tab
+    ( PATH="$FB:$PATH"; RS_TMUX=tmux RS_QDBUS=qdbus; rs_gate_arm "$p"; rs_type_text "$p" "$text" )
+    tw=$(cat "$FAKE_LOG/konsole.text"); n=$(grep -c . <<<"$tw"); max=$(sort -n "$FAKE_LOG/konsole.len" | tail -1)
+    assert_eq 1 "$(( n >= 2 && max <= 15 ))" "Konsole: sendText writes of ≤ 15 characters (measured: $n writes, largest $max)"
+    assert_eq "$text" "$(tr -d '\n' <<<"$tw")" "Konsole: the writes join back to the text, no CR"
+    unset FAKE_LOG; a_teardown
+}
+run_test "long line (tmux, Konsole): the text in writes of ≤ 15 characters, paused apart, no Enter" test_long_line_tmux_konsole
+
 # ── D. real ptys + root injector ──────────────────────────────────────────────
 if (( HAVE_ROOT )); then
 
@@ -535,11 +733,31 @@ test_real_long_text_enter_separate() {
 }
 run_test "real pty: text + CR in one 64+-byte burst is not submitted; text then a lone CR is (incident guard)" test_real_long_text_enter_separate
 
+# CFG-1387 end to end: a ~2,000-character multi-line paste through fleet-session.sh send (the AFOS chat's path: newlines
+# folded to spaces) → remote-session.sh → the root injector → a fake claude that reads as Claude Code 2.1.280 does. The
+# session must never get a read of 64+ bytes (one paste token) and must record exactly the line sent.
+test_real_long_multiline_send() {
+    local cc="$TEST_TMPDIR/cc" raw text out rc max n; mkdir -p "$cc/sessions"
+    b_spawn one "$cc"; local one=$B_CLA recv1=$B_RECV tr="$cc/projects/-fake/sid-init.jsonl"
+    raw=$(l_text); text=$(l_flat "$raw")
+    printf '#!/usr/bin/env bash\nshift; exec bash %q %q "$@"\n' "$RS" "$one" > "$TEST_TMPDIR/rs-pid"   # the project name → the fake's pid
+    out=$(env "${B_RS_ENV[@]}" RS_CC_DIR="$cc" FLEET_SESSION_RS="$TEST_TMPDIR/rs-pid" \
+          bash "$REPO_ROOT/setup/scripts/fleet-session.sh" send fake "$raw" --ordered "test: the user's paste" 2>&1); rc=$?
+    assert_eq 0 "$rc" "fleet-session send of a $(wc -l <<<"$raw")-line, ${#raw}-character paste is confirmed: $out"
+    assert_eq equal "$(S_TR="$tr" l_prompt_is "$text")" "its transcript records the ${#text}-character line, byte for byte"
+    assert_eq "$text" "$(cat "$recv1")" "the session read that line once — one Enter, no retry"
+    n=$(grep -c . "$recv1.reads"); max=$(sort -n "$recv1.reads" | tail -1)
+    assert_eq 1 "$(( max < 64 ))" "no read of 64+ bytes reached the session (measured: $n reads, largest $max bytes)"
+    b_teardown
+}
+run_test "real pty: a ~2,000-character multi-line paste via fleet-session send arrives byte for byte, no read of 64+ bytes" test_real_long_multiline_send
+
 else
     skip_test "real pty: a draft is cleared, not merged"    "$ROOT_WHY"
     skip_test "real pty: a given-up order is cleared"       "$ROOT_WHY"
     skip_test "real pty: --clear 64 empties the box"        "$ROOT_WHY"
     skip_test "real pty: text + CR burst vs separate CR"    "$ROOT_WHY"
+    skip_test "real pty: a ~2,000-character paste via fleet-session send" "$ROOT_WHY"
 fi
 
 suite_summary
