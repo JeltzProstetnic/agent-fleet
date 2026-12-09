@@ -111,6 +111,45 @@ PY
     return 0
 }
 
+# rs_held_report <pid> — `dialog` on a held question: the report a picker gets (CFG-1023's format, read by a voice assistant
+# — `  the question: <text>` — the caretaker and AFOS's fallback card), built from the slot instead of the screen: a head
+# line `pid N shows an AskUserQuestion … — K options, the cursor on 1:`, the options numbered (`[ ] ` boxes on a
+# multiSelect), `  the question: <the whole text, whitespace collapsed>`, the `answer with:` line and the pin hint (the
+# whole text or, long, its opening ending in …, as `lib-rs-screen.py pin` makes it). A round of several questions gets the
+# `answer-all` line and every question's text (`  q <k>: …`), which the screen could never show. 0 printed; 1 no live hold.
+rs_held_report() {
+    rs_held_slot "$1" || return 1
+    RS_HELD_PID="$1" RS_HELD_SCREEN_PY="${RS_SCREEN_PY:-${RS_LIB_DIR:-$(dirname "${BASH_SOURCE[0]}")}/lib-rs-screen.py}" python3 - "$RS_HELD_SLOT" <<'PY'
+import json, os, shlex, subprocess, sys
+slot = json.load(open(sys.argv[1])); pid = os.environ["RS_HELD_PID"]
+qs = (slot.get("tool_input") or {}).get("questions") or []
+norm = lambda t: " ".join(str(t or "").split())
+def pin(text):
+    try:
+        return subprocess.run(["python3", os.environ["RS_HELD_SCREEN_PY"], "pin"], input=text, capture_output=True, text=True, timeout=10).stdout.strip() or norm(text)
+    except (OSError, subprocess.SubprocessError):
+        return norm(text)
+if not qs:
+    print("pid %s shows an AskUserQuestion held for AFOS by its hook; its questions cannot be read here — answer it in that terminal" % pid); sys.exit(0)
+q = qs[0]; opts = [norm(o.get("label")) for o in (q.get("options") or []) if isinstance(o, dict)]; multi = bool(q.get("multiSelect"))
+print("pid %s shows an AskUserQuestion held for AFOS by its hook (no picker on its screen; an answer goes into its slot) — %d options, the cursor on 1:" % (pid, len(opts)))
+for i, o in enumerate(opts, 1):
+    print("  %d. %s%s" % (i, "[ ] " if multi else "", o))
+gate = "(the user's pick only — in a care shift or by the user's explicit order)"
+if len(qs) > 1:
+    print("a %d-question AskUserQuestion: answer handles one question only — answer-all takes the whole round (q \"<question text>\" <N | \"N M …\"> [text \"<line>\"] per question, in the console's order; the texts are below) %s" % (len(qs), gate))
+    for k, qq in enumerate(qs, 1):
+        print("  q %d%s: %s" % (k, " (boxes to tick)" if qq.get("multiSelect") else "", norm(qq.get("question"))))
+    sys.exit(0)
+print("  the question: %s" % norm(q.get("question")))
+if multi:
+    print("answer with: remote-session.sh %s answer \"<the numbers of the boxes to tick>\" [text \"<line>\"] | answer text \"<line>\" %s" % (pid, gate))
+else:
+    print("answer with: remote-session.sh %s answer <one number> | answer text \"<line>\" %s" % (pid, gate))
+print("  and add: question %s   (the answer is then refused when another question stands there)" % shlex.quote(pin(norm(q.get("question")))))
+PY
+}
+
 # rs_held_dry <pid> — the dry-run line for an answer verb while the question is held
 rs_held_dry() {
     rs_held_slot "$1" && echo "  (pid $1's question is held for AFOS by its hook: a real run writes the answer into $RS_HELD_SLOT's slot, no key)"

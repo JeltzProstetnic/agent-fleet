@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # lib-afd-askslot.sh — a session's AskUserQuestion HELD for AFOS, as data (CFG-1395). The owner 2026-12-09, Q-ASK-CHANNEL: "while
 # AFOS is running, sessions hand their questions to AFOS directly (your answer goes back as data, like Telegram answers),
-# instead of AFOS pressing keys in the session's window."
+# instead of AFOS pressing keys in the session's window." The hold is behind a switch, OFF by default (afd-ask.sh:
+# ~/.config/afos/ask-hold, or AFD_ASK_HOLD=1 for tests), because a held question shows no picker and the session record
+# most likely stays busy, so every reader of waiting questions (e.g. a voice assistant) must read the slot before it is switched on.
 #
 # Files, all under $AFD_MSG_DIR/.ask/ (default ~/.afd-msgs/.ask/), written atomically (temp file + rename):
 #   .afos           heartbeat: the AFOS server touches it on every page poll and on GET /api/afos-alive (at most once a

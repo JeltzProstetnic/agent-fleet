@@ -20,6 +20,7 @@ suite_header "afd-ask.sh (an AskUserQuestion held for AFOS — CFG-1395)"
 setup_env() {
     export HOME="$TEST_TMPDIR/home"
     export AFD_MSG_DIR="$HOME/.afd-msgs" AFD_AFK_POLL_INTERVAL=1 AFD_ASK_POLL=0.3 AFD_AFOS_WINDOW=3
+    export AFD_ASK_HOLD=1   # the hold switch (default OFF; the file ~/.config/afos/ask-hold on a real host) — test 0 turns it off
     unset AFD_PROJECT_ROOTS AFD_AFK_TIMEOUT CARE_FILE AFD_AFOS_HOLD
     mkdir -p "$HOME/.local/bin" "$HOME/.claude/logs" "$HOME/proj-a" "$AFD_MSG_DIR/.ask"
     git -C "$HOME/proj-a" init -q
@@ -115,6 +116,38 @@ for l in open(sys.argv[1]):
         print(e.get(sys.argv[3], "") if len(sys.argv) > 3 else json.dumps(e))' "$(REC)" "$@" 2>/dev/null; }
 sent_count() { grep -c . "$HOME/notify.jsonl" 2>/dev/null || echo 0; }
 sent() { python3 -c 'import json,sys; print(json.loads(open(sys.argv[1]).read().splitlines()[int(sys.argv[2])-1])["args"][1])' "$HOME/notify.jsonl" "$1" 2>/dev/null; }
+
+# ── the hold switch, default OFF ─────────────────────────────────────────────
+
+test_switch_off_is_the_behaviour_before_cfg_1395() {
+    setup_env; unset AFD_ASK_HOLD; afos_on
+    ask single s00
+    assert_eq "0" "$RC" "switch off, AFK off, AFOS polling: allowed at once (rc=$RC, err: $ERR)"
+    assert_eq "" "$OUT" "no decision — Claude Code's own question box, as before CFG-1395"
+    assert_file_not_exists "$(ASK s00)" "no slot published"
+    assert_file_not_exists "$(CONSOLE s00)" "no console slot either (nothing waits)"
+    touch "$HOME/.afd-afk"
+    snap s01
+    type_line s01 "2" 1.5
+    ask single s01
+    afos_off
+    assert_eq "0" "$RC" "switch off, AFK on: today's Telegram relay, answered by the typed line (rc=$RC, err: $ERR)"
+    assert_eq "1" "$(sent_count)" "the question went to Telegram"
+    assert_file_not_exists "$TEST_TMPDIR/slot.snap" "no AFOS slot was published while it waited"
+    assert_contains "$(cat "$TEST_TMPDIR/console.snap" 2>/dev/null)" " 42 proj-a afk" "the console slot is the AFK relay's (#42, mode afk)"
+    assert_eq "No, keep the key presses" "$(answer_of "Q-ASK-CHANNEL: hand questions to AFOS?")" "the console line is the answer (CFG-1363)"
+    assert_contains "$(hso permissionDecisionReason)" "Answered at the console (AFK)" "worded as before (reason: $(hso permissionDecisionReason))"
+    assert_contains "$(hso additionalContext)" "afk off" "with the afk-off proposal, as before"
+    assert_contains "$(cat "$TEST_TMPDIR/prompt.out")" "AFK question #42 that was waiting for a Telegram answer" "the prompt hook's note is the CFG-1363 one (out: $(cat "$TEST_TMPDIR/prompt.out"))"
+    rm -f "$HOME/.afd-afk"; : > "$HOME/notify.jsonl"
+    mkdir -p "$HOME/.config/afos"; touch "$HOME/.config/afos/ask-hold"   # the real switch: the file, no env
+    afos_on
+    afos_answer s02 '{"kind":"answers","answers":[{"picks":[3],"text":""}],"via":"afos"}'
+    ask single s02
+    afos_off
+    assert_eq "Later" "$(answer_of "Q-ASK-CHANNEL: hand questions to AFOS?")" "with ~/.config/afos/ask-hold present the question is held and AFOS answers it (out: $OUT, err: $ERR)"
+}
+run_test "0: the hold switch is OFF by default — then exactly the pre-CFG-1395 behaviour; ~/.config/afos/ask-hold turns it on" test_switch_off_is_the_behaviour_before_cfg_1395
 
 # ── no AFOS, no AFK: the built-in box ────────────────────────────────────────
 

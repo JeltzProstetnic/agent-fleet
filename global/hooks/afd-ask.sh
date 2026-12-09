@@ -3,7 +3,8 @@
 # moved here from afd-relay.sh, which hands AskUserQuestion payloads over for an older settings.json).
 #
 #   DND on                     → parked, never asked (CFG-1035 / CFG-1257), exit 2 with lib-dnd.sh's text.
-#   AFOS running               → the question is HELD here and published for AFOS as data (lib-afd-askslot.sh: the exact
+#   AFOS running, hold switch  → the question is HELD here and published for AFOS as data (lib-afd-askslot.sh: the exact
+#   on (~/.config/afos/ask-hold)
 #                                tool input in $AFD_MSG_DIR/.ask/<sid>.json), while a line typed at this session's console
 #                                answers it too (lib-afd-console.sh, CFG-1363 — now with AFK off as well). The owner 2026-12-09,
 #                                Q-ASK-CHANNEL: "Yes, hand them to AFOS … No pretend key presses: long questions, several
@@ -39,8 +40,14 @@ if [[ -f "$DND_MARKER" ]]; then echo "$DND_ASK" >&2; exit 2; fi
 
 AFK_MARKER="$HOME/.afd-afk"
 TG=0; [[ -f "$AFK_MARKER" ]] && TG=1
+# The hold switch, DEFAULT OFF: ~/.config/afos/ask-hold (or AFD_ASK_HOLD=1 for tests). Off = exactly the behaviour before
+# CFG-1395 — the built-in box, the AFK Telegram relay, a console line as the AFK answer (CFG-1363) — because a held question
+# shows no picker: a reader that finds questions by the session record's status 'waiting' and `remote-session.sh <pid>
+# dialog` (e.g. a voice assistant's waiting-question reader) must learn the slot first. Switch it on once every such reader reads `.ask/<sid>.json`.
 AFOS=0
-source "$HD/lib-afd-askslot.sh" 2>/dev/null && declare -F afd_afos_alive >/dev/null && afd_afos_alive && AFOS=1
+if [[ -f "$HOME/.config/afos/ask-hold" || "${AFD_ASK_HOLD:-}" == 1 ]]; then
+    source "$HD/lib-afd-askslot.sh" 2>/dev/null && declare -F afd_afos_alive >/dev/null && afd_afos_alive && AFOS=1
+fi
 (( TG || AFOS )) || exit 0
 
 AFD_CLI="${HOME}/.local/bin/afd"
