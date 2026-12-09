@@ -578,6 +578,8 @@ main() {
     PID="$RS_RESOLVED"
     if [[ "$ACTION" == dialog ]]; then   # read-only: no key, so no typing gate (CFG-1023)
         rs_is_claude "$PID" || die "pid $PID is not a live Claude Code session" 2
+        # CFG-1395: a question its hook holds for AFOS shows no picker — the report comes from the hook's slot, same format
+        declare -F rs_held_report >/dev/null && rs_held_report "$PID" && return 0
         rs_dialog_report "$PID" || die "pid $PID shows no dialog with options on its screen" 1
         return 0
     fi

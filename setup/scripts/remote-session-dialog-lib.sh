@@ -373,9 +373,11 @@ _rs_ask_type() {
 }
 
 # _rs_ask_wait <pid> <review-ok> — after an Enter: 0 the question is gone, 5 the review page is up (only when
-# <review-ok> is 1), 1 the same screen still stands after RS_ANSWER_GONE_WAIT. With <review-ok> 0 (after the review
-# page's own Enter) "gone" needs RS_ANSWER_GONE_READS reads in a row that are not the review page: rs_screen_dialog
-# never names that page, so it is no evidence there (Fable 2026-11-29 finding 1).
+# <review-ok> is 1), 1 the same screen still stands after RS_ANSWER_GONE_WAIT. "Gone" needs RS_ANSWER_GONE_READS reads
+# in a row that show neither a picker nor the review page: rs_screen_dialog never names that page, so a read it does not
+# call `ask` is no evidence of anything (Fable 2026-11-29 finding 1) — and the frame between the last question's Enter and
+# the review page is exactly such a read (live 2026-12-09 13:44: one read of it was taken for "gone", AFOS said SENT, and
+# the review page then waited for its Enter at the console). A picker rs_screen_dialog still names (an unparsed redraw) is up.
 _rs_ask_wait() {
     local end sig="$RS_DLG_SIG" odd=0; end=$(( SECONDS + ${RS_ANSWER_GONE_WAIT:-15} ))
     while :; do
@@ -383,11 +385,42 @@ _rs_ask_wait() {
             if [[ "$RS_DLG_KIND" == ask-review ]]; then (( $2 )) && return 5; odd=0
             elif [[ "$RS_DLG_SIG" == "$sig" ]]; then odd=0
             elif (( ++odd >= ${RS_ANSWER_GONE_READS:-3} )); then return 0; fi
-        elif (( $2 )) && [[ "$(rs_screen_dialog "$1")" != ask ]]; then return 0   # never names the review page (finding 1)
+        elif [[ "$(rs_screen_dialog "$1")" == ask ]]; then odd=0                 # a picker still drawn, mid-redraw: not gone
         elif (( ++odd >= ${RS_ANSWER_GONE_READS:-3} )); then return 0; fi
         (( SECONDS >= end )) && { RS_DLG_SIG="$sig"; return 1; }
         sleep "${RS_ANSWER_POLL:-0.2}"
     done
+}
+
+# _rs_ask_closed <pid> <target> — the round is CLOSED, and `answer` / `answer-all` may say so, only once the session's
+# transcript holds the tool_result of its AskUserQuestion (rs_ask_pending false) — or, with no transcript readable for the
+# pid, once its screen shows neither a picker nor the review page (what _rs_ask_wait judged). Live 2026-12-09 13:44 (MG:
+# "just had to submit an answer that was shown as sent in afos by original console, where it was still waiting for the
+# submit enter"): the screen's "gone" is not the round's end. A review page still (or again) up gets Enter on
+# '1. Submit answers' ONCE more, its cursor verified there (_rs_ask_submit); still not closed after RS_ANSWER_GONE_WAIT:
+# 4, "typed, NOT submitted", so the caller (AFOS's card) shows it truthfully.
+_rs_ask_closed() {
+    local pid="$1" tgt="$2" tr="" end again=0 review=0
+    tr=$(rs_transcript_of "$pid" 2>/dev/null) || tr=""
+    [[ -n "$tr" && -r "$tr" ]] || tr=""
+    end=$(( SECONDS + ${RS_ANSWER_GONE_WAIT:-15} ))
+    while :; do
+        review=0
+        rs_read_dialog "$pid" && [[ "$RS_DLG_KIND" == ask-review ]] && review=1
+        if [[ -n "$tr" ]]; then rs_ask_pending "$tr" || return 0            # the tool_result is in: really closed
+        elif (( ! review )); then return 0; fi                                # no transcript to read: the screen's verdict stands
+        if (( review )); then
+            (( again )) && break
+            again=1
+            _rs_ask_submit "$pid" "$tgt" || return                            # held still, cursor on '1. Submit answers', Enter once, gone
+            continue
+        fi
+        (( SECONDS >= end )) && break
+        sleep "${RS_ANSWER_POLL:-0.2}"
+    done
+    if (( review )); then RS_REASON="typed, NOT submitted — the review page still waits on pid $pid for Enter on '1. Submit answers' (its transcript holds no answer to the question); press it there — nothing repeated"
+    else RS_REASON="typed, NOT submitted — pid $pid's transcript holds no answer to the question after ${RS_ANSWER_GONE_WAIT:-15} s (the console may still show the question or its review page); finish it there — nothing repeated"; fi
+    return 4
 }
 
 # _rs_ask_settle <pid> — the review page read twice, RS_ANSWER_SETTLE (default 0.3 s) apart, the same both times
@@ -548,8 +581,8 @@ rs_answer_ask() {
     tgt=$(rs_input_target "$pid") || { RS_REASON="no input target for pid $pid — nothing typed"; return 3; }
     _rs_ask_keys "$pid" "$tgt" || return
     _rs_ask_wait "$pid" 1; case $? in
-        0) return 0 ;;
-        5) _rs_ask_submit "$pid" "$tgt"; return ;;   # the review page: a multiSelect always, a single-select after all
+        0) _rs_ask_closed "$pid" "$tgt"; return ;;                                  # closed for real: its transcript says so
+        5) _rs_ask_submit "$pid" "$tgt" || return; _rs_ask_closed "$pid" "$tgt"; return ;;   # the review page: a multiSelect always, a single-select after all
     esac
     if (( RS_ASK_MULTI )); then RS_REASON="Enter pressed on Submit, but pid $pid shows no review page — Enter NOT repeated"
     else RS_REASON="Enter pressed on $RS_ANSWER_PICKED, but pid $pid still shows the question after ${RS_ANSWER_GONE_WAIT:-15} s — Enter NOT repeated"; fi

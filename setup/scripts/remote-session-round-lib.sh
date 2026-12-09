@@ -146,6 +146,7 @@ rs_answer_round() {
         all+="${all:+; }Q$k $RS_ANSWER_PICKED"
     done
     RS_ANSWER_PICKED="$all"
+    _rs_ask_closed "$pid" "$tgt"   # SENT only once the transcript holds the result; a review page still up gets its Enter once (live 2026-12-09 13:44)
 }
 
 # rs_round_dry <pid> — the dry run's view: the dialog report, every question's planned answer, a first pin that would refuse

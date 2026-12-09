@@ -60,8 +60,13 @@ if sys.argv[1] == "key" and s["answered"] is None and not flag("stuck"):
         if c == chat: s["answered"] = "CHAT"
         elif multi and c == "submit":
             if not flag("noreview"): s["page"], s["cursor"] = "review", 1
+            if flag("latereview"): open(D + "/partial", "w").write("1")   # the frame between Submit's Enter and the review page: neither (live 2026-12-09 13:44)
         elif multi: s["ticked"][c - 1] ^= 1          # Enter on a box toggles it in Claude Code
         else: s["answered"] = ["text", s["other"]] if c == other else c
+    if s["answered"] is not None and s["answered"] not in ("CANCEL",) and not flag("noresult") and os.path.exists(D + "/transcript.jsonl"):
+        # the session's transcript gets the tool_result the moment the round is submitted (or declined / chatted): what _rs_ask_closed reads
+        with open(D + "/transcript.jsonl", "a") as fh:
+            fh.write(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_fixture", "content": str(s["answered"])}]}}) + "\n")
     json.dump(s, open(F, "w")); sys.exit(0)
 BANNER = " ▐▛███▜▌   Claude Code v2.1.280\n  /tmp/proj\n" + "─" * 40 + "\n❯ \n" + "─" * 40 + "\n  ⏵⏵ auto mode on"
 if s["answered"] is not None:
@@ -135,7 +140,13 @@ EOF
     Q_PID=$(a_spawn claude /dev/pts/42 /tmp/proj claude)
     printf '{"pid":%s,"sessionId":"sid-%s","cwd":"/tmp/proj","status":"waiting"}\n' "$Q_PID" "$Q_PID" > "$CC/sessions/$Q_PID.json"
     printf 'TMUX_PANE=%%9\0' > "$PROC/$Q_PID/environ"; echo /dev/pts/42 > "$ASK/pane-tty"
+    # the session's transcript, as every real session has one: the open AskUserQuestion; the simulator appends its tool_result
+    # when the round is submitted (flag noresult: never) — `answer` is SENT only once that result is in (_rs_ask_closed)
+    mkdir -p "$CC/projects/p"
+    printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_fixture","name":"AskUserQuestion","input":{"questions":[{"question":"Pick?","options":[{"label":"a"}]}]}}]}}' > "$ASK/transcript.jsonl"
+    ln -sf "$ASK/transcript.jsonl" "$CC/projects/p/sid-$Q_PID.jsonl"
 }
+q_result_in() { grep -c '"tool_result"' "$ASK/transcript.jsonl" 2>/dev/null || echo 0; }
 q_teardown() { unset ASK; a_teardown; }
 # q_run <driver args after the pid> — the driver's main on Q_PID, its keys going to the fake pane. The waits are 2, not
 # 1: they count bash's whole SECONDS, so 1 left 0–1 s for the 3 reads "gone" needs after the review page (~80 ms
@@ -346,6 +357,50 @@ t_review_enter_not_taken_is_no_answer() {   # finding 1 (BLOCKER)
     q_teardown
 }
 run_test "finding 1: Enter on 'Submit answers' not taken + a partial frame → exit 4, not 'answered'" t_review_enter_not_taken_is_no_answer
+
+# ── live 2026-12-09 13:44 (MG: "just had to submit an answer that was shown as sent in afos by original console, where it
+# was still waiting for the submit enter"): SENT only once the round is really closed ──────────────────────────────────
+t_late_review_page_gets_its_enter() {
+    q_setup multi 1 Red Green
+    touch "$ASK/latereview"   # the read right after Submit's Enter is the transition frame: neither a picker nor the review page
+    local out rc; out=$(q_run answer 1 "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "answered, because the review page got its Enter: $out" || { q_teardown; return 1; }
+    assert_eq "Space Down Down Down Enter Enter" "$(q_keys)" "Submit's Enter, then ONE Enter on the review page once it showed" || { q_teardown; return 1; }
+    assert_eq "[1]" "$(q_answered)" "the round is submitted" || { q_teardown; return 1; }
+    assert_eq 1 "$(q_result_in)" "and its tool_result is in the transcript"
+    q_teardown
+}
+run_test "live 13:44: a transition frame after Submit is not 'gone' — the review page that follows gets its Enter, then SENT" t_late_review_page_gets_its_enter
+
+t_sent_only_with_the_transcripts_result() {
+    q_setup multi 1 Red Green
+    touch "$ASK/noresult"   # the console closed the page but the session never recorded a result (a Claude Code that did not take it)
+    local out rc; out=$(q_run answer 1 "${ORD[@]}"); rc=$?
+    assert_eq 4 "$rc" "no tool_result in the transcript: NOT sent, whatever the screen shows: $out" || { q_teardown; return 1; }
+    assert_contains "$out" "NOT submitted" "worded as not submitted" || { q_teardown; return 1; }
+    assert_contains "$out" "transcript holds no answer" "naming the missing result" || { q_teardown; return 1; }
+    assert_eq "Space Down Down Down Enter Enter" "$(q_keys)" "nothing repeated beyond the review page's one Enter"
+    q_teardown
+    q_setup single 1 Alpha Beta
+    touch "$ASK/noresult"
+    out=$(q_run answer 2 "${ORD[@]}"); rc=$?
+    assert_eq 4 "$rc" "a single-select too: the picker gone is not the round closed: $out" || { q_teardown; return 1; }
+    assert_eq "Down Enter" "$(q_keys)" "Enter never repeated on a single-select"
+    q_teardown
+}
+run_test "live 13:44: answer reports SENT only once the transcript holds the tool_result; else exit 4 'typed, NOT submitted'" t_sent_only_with_the_transcripts_result
+
+t_review_page_still_waiting_after_its_enter_is_not_sent() {
+    q_setup multi 1 Red Green
+    touch "$ASK/latereview" "$ASK/reviewstick"   # the late review page shows, its Enter does not take
+    local out rc; out=$(q_run answer 1 "${ORD[@]}"); rc=$?
+    assert_eq 4 "$rc" "the review page still waits after its one Enter: exit 4, never 'answered': $out" || { q_teardown; return 1; }
+    assert_eq "None" "$(q_answered)" "not submitted" || { q_teardown; return 1; }
+    assert_eq "Space Down Down Down Enter Enter" "$(q_keys)" "exactly one Enter on the review page, never a second" || { q_teardown; return 1; }
+    assert_contains "$out" "review page" "says the review page is where it stopped"
+    q_teardown
+}
+run_test "live 13:44: a review page that keeps waiting after its one Enter is 'typed, NOT submitted' (exit 4), never SENT" t_review_page_still_waiting_after_its_enter_is_not_sent
 
 t_huge_number_is_usage() {   # finding 2
     q_setup multi 1 Red Green
