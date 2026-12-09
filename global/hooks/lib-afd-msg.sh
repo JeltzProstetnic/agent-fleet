@@ -38,6 +38,9 @@
 #     and so is a line whose text starts with such a question's number and an answer
 #     (`1910 2`, `@loc 1910 2`, `@1910 2`; CFG-1149, _afd_late_number). An @tag of digits only
 #     names a question, never a project.
+#   - a Reply to, or a line leading with the number of, a question already answered at the session's
+#     console or from AFOS (lib-afd-console.sh, CFG-1363; Q-1363-LATE) is DROPPED, with one line back:
+#     "[<project>] already answered at the console: <his answer>" (_afd_console_late)
 #
 # Queue: $AFD_MSG_DIR/<project>.jsonl (default ~/.afd-msgs), one `afd messages`
 # JSON line per message. Project = lowercased name of the main git repo of a dir.
@@ -290,6 +293,19 @@ _afd_late_number() {
     return 0
 }
 
+# _afd_console_late <line> <text> — CFG-1363 (Q-1363-LATE): 0 when the line is a Telegram Reply to, or leads with
+# the number of, a question already answered at the session's console or from AFOS; sets _AFD_CL_NOTICE, the one
+# line sent back ("[<project>] already answered at the console: <his answer>"). Fast path: no python unless a
+# record exists and the line is a Reply or its text starts with a number (after an optional @tag).
+_afd_console_late() {
+    local re='^(@[A-Za-z0-9_.-]+[[:space:]:,]*)?[#@]?[0-9]+[:,.)]?[[:space:]]+[^[:space:]]' t out
+    t="${2#"${2%%[![:space:]]*}"}"
+    [[ "$1" == *'"reply_to"'* || "$t" =~ $re ]] || return 1
+    [[ -f "$(_afd_msg_dir)/.asked.jsonl" ]] && _afd_asked_lib && declare -F afd_asked_console_late >/dev/null || return 1
+    out=$(afd_asked_console_late "$1"); [[ -n "$out" ]] || return 1
+    _AFD_CL_NOTICE="[${out%%$'\x1f'*}] already answered at the console: ${out#*$'\x1f'}"
+}
+
 # afd_route_messages <me> — consume pending messages, file each into its queue.
 # Prints "afk:on"/"afk:off" for a Telegram AFK switch, "dnd:on|dnd:off[:failed]" for a Telegram
 # DND switch (CFG-1035), "care:off[:owner|:none|:failed]"
@@ -318,6 +334,9 @@ afd_route_messages() {
         tag=""; [[ "$text" =~ ^@([A-Za-z0-9_.-]+) ]] && tag="${BASH_REMATCH[1]}"
         if [[ "$cmd" =~ ^loop[[:space:]]+off$ ]] && _afd_loop_off "$tag"; then loopoff="$_AFD_LOOP_TOKEN"; continue; fi
         if [[ "$cmd" == re-ask ]] && _afd_asked_lib; then later="$later reask"; continue; fi
+        # CFG-1363 (Q-1363-LATE): a late Reply to a question already answered at the console or from AFOS gets one
+        # line back (sent after the loop, _afd_run_later) and is dropped — never delivered as a new message.
+        if _afd_console_late "$line" "$text"; then _AFD_RR_NOTICES+="$_AFD_CL_NOTICE"$'\n'; continue; fi
         # CFG-1257: any other message of the user's ends DND (once per batch; a `dnd` command in it wins)
         [[ -f "$HOME/.afd-dnd" && "$later" != *dnd:* ]] && later="$later dnd:end"
         # A bare "@project" (nothing, or only a "#number", after the tag) while a relay waits is a

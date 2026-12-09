@@ -380,4 +380,127 @@ t_review_unanswered() {
 }
 run_test "the review page that warns 'You have not answered all questions' reads as ask-review" t_review_unanswered
 
+# ── CFG-1377: the pin against a screen read that carries artifacts ─────────────────────────────────────────────────────
+# Live 2026-12-08 (pid 1929096): the screen's question ended in Claude Code's spinner glyph — "… (Recommended: all four of
+# the first options.) ✢" — and the answer was refused against the pinned text without it. Live 2026-12-09 ~07:1x (pid
+# 3135544): a stale cell at a wrapped row's end — "… must use s" / "the run's own layout) …" — read as 'use s the run's';
+# a minute later the same screen read clean. Both are the right question, read with an artifact: never a refusal.
+SPIN=(✢ ✳ ✶ ✻ ✽ · '*')   # Claude Code 2.1.280's spinner frames, and the ASCII fallback
+PIN_CRU="Priority for the two rules-review items: CRU-291 (two notes for the monthly or rules review) and CRU-292 (the end-to-end test must use the run's own layout). Both wait for the next review anyway."
+ROW1_CRU="Priority for the two rules-review items: CRU-291 (two notes for the monthly or rules review) and CRU-292 (the end-to-end test must use s"
+ROW2_CRU="the run's own layout). Both wait for the next review anyway."
+
+# _screen_with <row>... — fixture 16 with its question line replaced by the given rows (a synthetic screen)
+_screen_with() {
+    python3 - "$FX/16-ask-one-single.txt" "$@" <<'PY'
+import sys
+rows = open(sys.argv[1], encoding="utf-8").read().split("\n")
+i = rows.index("Capture one-question single?")
+print("\n".join(rows[:i] + list(sys.argv[2:]) + rows[i + 1:]))
+PY
+}
+
+t_norm_strips_trailing_spinner() {
+    local g got
+    for g in "${SPIN[@]}"; do
+        got=$(printf 'Which builds should I start now? (Recommended: all four of the first options.) %s' "$g" | python3 "$LIB" norm)
+        assert_eq "Which builds should I start now? (Recommended: all four of the first options.)" "$got" "a trailing '$g' is no part of the question" || return 1
+        got=$(printf 'Pick one? %s %s  ' "$g" "$g" | python3 "$LIB" norm)
+        assert_eq "Pick one?" "$got" "a run of '$g' and whitespace at the end goes too" || return 1
+    done
+    got=$(printf 'a · b * c ✻ d?' | python3 "$LIB" norm)
+    assert_eq "a · b * c ✻ d?" "$got" "a glyph inside the text stays: it is the text" || return 1
+    got=$(printf '✢ ✳' | python3 "$LIB" norm)
+    assert_eq "" "$got" "glyphs alone are no question"
+}
+run_test "CFG-1377: norm strips Claude Code's trailing spinner glyphs (✢ ✳ ✶ ✻ ✽ · *) and whitespace, on both sides" t_norm_strips_trailing_spinner
+
+t_question_trailing_spinner() {
+    local got
+    got=$(_screen_with "Capture one-question single? ✢" | python3 "$LIB" question)
+    assert_eq "Capture one-question single?" "$got" "the glyph after the question text is dropped" || return 1
+    got=$(_screen_with "Capture one-question single?" "✻" | python3 "$LIB" question)
+    assert_eq "Capture one-question single?" "$got" "a glyph on a row of its own under the question is dropped"
+}
+run_test "CFG-1377: question drops a trailing spinner glyph, on the question's row or on its own" t_question_trailing_spinner
+
+# pinned <pin> < screen — the screen's question against the pin: exit 0 it is the pinned question (exactly, or with a read
+# artifact: a trailing glyph, whitespace at the wrap, up to 2 stale cells at a row's end), 3 near (the same first characters,
+# but more than that differs — mid-redraw, worth another read), 1 another question, 2 no readable question. Prints the
+# screen's question (as `question`) with 0, 1 and 3.
+t_pinned_exact_and_glyph() {
+    local out rc
+    out=$(python3 "$LIB" pinned "Capture one-question single?" < "$FX/16-ask-one-single.raw"); rc=$?
+    assert_eq 0 "$rc" "the real one-question screen matches its own text" || return 1
+    assert_eq "Capture one-question single?" "$out" "and prints the screen's question" || return 1
+    out=$(_screen_with "Capture one-question single? ✢" | python3 "$LIB" pinned "Capture one-question single?"); rc=$?
+    assert_eq 0 "$rc" "the spinner glyph after the text does not count (pid 1929096, 2026-12-08)" || return 1
+    out=$(_screen_with "Capture one-question single?" | python3 "$LIB" pinned "  Capture   one-question single? ✳ "); rc=$?
+    assert_eq 0 "$rc" "a pin with a glyph and spaces of its own matches the clean screen" || return 1
+    out=$(_screen_with "Capture one-question" "single?" | python3 "$LIB" pinned "Capture one-question single?"); rc=$?
+    assert_eq 0 "$rc" "a question wrapped over two rows" || return 1
+    out=$(_screen_with "Capture one-ques" "tion single?" | python3 "$LIB" pinned "Capture one-question single?"); rc=$?
+    assert_eq 0 "$rc" "a wrap inside a word (no space at the join) is whitespace, not text" || return 1
+    # a glyph of the spinner set INSIDE the question — markdown's ** or a · bullet — at a wrapped row's end is text: only the
+    # glyph after the whole question is dropped
+    out=$(_screen_with "Is this **" "important** · or not?" | python3 "$LIB" pinned "Is this **important** · or not?"); rc=$?
+    assert_eq 0 "$rc" "'**' at a row's end is the question's own text (got rc $rc: $out)" || return 1
+    assert_eq "Is this ** important** · or not?" "$out" "and is printed as read" || return 1
+    out=$(_screen_with "Is this **" "important** · or not? ✽" | python3 "$LIB" pinned "Is this **important** · or not?"); rc=$?
+    assert_eq 0 "$rc" "with the spinner glyph after it: only that one goes"
+}
+run_test "CFG-1377: pinned — exact, a trailing glyph on either side, a wrap with or without a space" t_pinned_exact_and_glyph
+
+t_pinned_stale_cell_at_wrap() {
+    local out rc
+    out=$(_screen_with "$ROW1_CRU" "$ROW2_CRU" | python3 "$LIB" pinned "$PIN_CRU"); rc=$?
+    assert_eq 0 "$rc" "the live garbled pair (pid 3135544, 2026-12-09): 'use s' + 'the run's' is the pinned question (got: $out)" || return 1
+    assert_contains "$out" "must use s the run's" "the screen's text is printed as read" || return 1
+    out=$(_screen_with "${ROW1_CRU}t" "$ROW2_CRU" | python3 "$LIB" pinned "$PIN_CRU"); rc=$?
+    assert_eq 0 "$rc" "two stale cells at the row's end still match" || return 1
+    out=$(_screen_with "Capture one-question single?s" | python3 "$LIB" pinned "Capture one-question single?"); rc=$?
+    assert_eq 0 "$rc" "a stale cell after the last row's text" || return 1
+    out=$(_screen_with "${ROW1_CRU}xyz" "$ROW2_CRU" | python3 "$LIB" pinned "$PIN_CRU"); rc=$?
+    assert_eq 3 "$rc" "three stray characters are more than a stale cell: near (the same opening), not matched — read again" || return 1
+    out=$(_screen_with "$ROW1_CRU" | python3 "$LIB" pinned "$PIN_CRU"); rc=$?
+    assert_eq 3 "$rc" "only the first row drawn yet: near, not matched"
+}
+run_test "CFG-1377: pinned — up to two stale cells at a row's end are a read artifact; more, or a half-drawn question, is near (3)" t_pinned_stale_cell_at_wrap
+
+t_pinned_refuses_another_question() {
+    local out rc other
+    out=$(_screen_with "Which models?" | python3 "$LIB" pinned "Which model?"); rc=$?
+    assert_eq 1 "$rc" "one character inside the text makes another question (got rc $rc: $out)" || return 1
+    assert_eq "Which models?" "$out" "the screen's question is printed for the refusal" || return 1
+    out=$(_screen_with "Which model?" | python3 "$LIB" pinned "Which models?"); rc=$?
+    assert_eq 1 "$rc" "a pin longer than the screen's question: another question" || return 1
+    other="Priority for the two rules-review items: CRU-292 (the end-to-end test must use the run's own layout) and CRU-291 (two notes for the monthly or rules review). Both wait for the next review anyway."
+    out=$(_screen_with "$ROW1_CRU" "$ROW2_CRU" | python3 "$LIB" pinned "$other"); rc=$?
+    assert_eq 3 "$rc" "the same opening, the items swapped: near at most, never matched" || return 1
+    out=$(_screen_with "Start build 2?" | python3 "$LIB" pinned "Start build 1?"); rc=$?
+    assert_eq 1 "$rc" "the next question of a round, one character apart: refused" || return 1
+    out=$(_screen_with "Something else entirely?" | python3 "$LIB" pinned "Capture one-question single?"); rc=$?
+    assert_eq 1 "$rc" "a different question: 1" || return 1
+    rc=0; python3 "$LIB" pinned "Anything?" < "$FX/14-ask-review.txt" >/dev/null || rc=$?
+    assert_eq 2 "$rc" "the review page: no open question, 2" || return 1
+    rc=0; python3 "$LIB" pinned "Anything?" < "$FX/01-trust.raw" >/dev/null || rc=$?
+    assert_eq 2 "$rc" "an approval dialog: no question, 2"
+}
+run_test "CFG-1377: pinned still refuses a genuinely different question (a character inside, swapped items, the next question)" t_pinned_refuses_another_question
+
+t_render_erase_display() {
+    # The renderer knew CSI K (erase in line) and CSI 2J, not CSI J / 0J / 1J (erase in display): a frame that rewrote a
+    # row shorter and erased to the end of the screen kept the old row's tail and the rows below — stale cells.
+    local got
+    got=$(printf 'hello world\r\nsecond row\r\nthird\r\n\x1b[3A\rhello\x1b[J' | python3 "$LIB" render | _lines)
+    assert_eq "hello" "$got" "CSI J erases from the cursor to the end of the screen (got: $got)" || return 1
+    got=$(printf 'hello world\r\nsecond row\r\n\x1b[2A\rhello\x1b[0J' | python3 "$LIB" render | _lines)
+    assert_eq "hello" "$got" "CSI 0J is the same" || return 1
+    got=$(printf 'abcdef\x1b[3D\x1b[1J' | python3 "$LIB" render)
+    assert_eq "    ef" "$got" "CSI 1J erases from the start of the screen through the cursor (got: '$got')" || return 1
+    got=$(printf 'one\r\ntwo\r\nthree\x1b[1A\x1b[1J' | python3 "$LIB" render | _lines)
+    assert_eq "three" "$got" "CSI 1J also drops the rows above the cursor"
+}
+run_test "CFG-1377: render knows CSI J / 0J / 1J (erase in display), so a shorter redraw leaves no stale cells" t_render_erase_display
+
 suite_summary

@@ -117,13 +117,12 @@ _rs_round_next() {
         esac
     fi
     end=$(( SECONDS + ${RS_ANSWER_GONE_WAIT:-15} ))
-    while :; do
-        on=$(rs_screen_text "$pid" 2>/dev/null | python3 "$RS_SCREEN_PY" question 2>/dev/null)
-        [[ "$on" == "${ROUND_Q[k + 1]}" ]] && return 0
+    while :; do   # the next question's pin, read as _rs_ask_pin reads one (lib-rs-screen.py pinned: a read artifact is no mismatch, CFG-1377)
+        on=$(rs_screen_text "$pid" 2>/dev/null | python3 "$RS_SCREEN_PY" pinned "${ROUND_Q[k + 1]}" 2>/dev/null) && return 0
         (( SECONDS >= end )) && break
         sleep "${RS_ANSWER_POLL:-0.2}"
     done
-    if [[ "$on" == "${ROUND_Q[k]}" ]]; then RS_REASON="$still"
+    if rs_screen_text "$pid" 2>/dev/null | python3 "$RS_SCREEN_PY" pinned "${ROUND_Q[k]}" >/dev/null 2>&1; then RS_REASON="$still"
     elif rs_read_dialog "$pid" && [[ "$RS_DLG_KIND" == ask-review ]]; then
         RS_REASON="after question $k pid $pid shows the review page, not question $(( k + 1 )) ('${ROUND_Q[k + 1]}') — its later questions were answered in the console; stopped there$(_rs_round_sofar $(( k + 1 )))"
     else RS_REASON="after question $k pid $pid shows ${on:+'$on'}${on:-no question it can read}, not question $(( k + 1 )) ('${ROUND_Q[k + 1]}') — stopped there$(_rs_round_sofar $(( k + 1 )))"; fi

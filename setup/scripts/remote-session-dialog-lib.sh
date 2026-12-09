@@ -279,13 +279,20 @@ rs_option_hint() {
 
 # _rs_ask_pin <pid> — 0 when no question is pinned, or the screen shows the pinned question within RS_ANSWER_STEP_WAIT:
 # read until it does, as every other check here — a half-drawn frame reads as no question (Fable pin review finding 1).
-# 1 with RS_REASON saying what the last read showed: another question, or none it could read.
+# The comparison is lib-rs-screen.py `pinned` (CFG-1377): the same question read with an artifact — Claude Code's spinner
+# glyph after the text (live 2026-12-08: "… (Recommended: all four of the first options.) ✢"), the wrap's spaces, up to 2
+# stale cells at a wrapped row's end (live 2026-12-09: "… must use s" / "the run's own layout …") — is the pinned one; a
+# character changed inside the text is another question. A read that is NEAR the pin (the same opening, the rest garbled or
+# half drawn) is the right question mid-redraw: the deadline moves once to RS_ANSWER_PIN_SETTLE (default 10 s) for the
+# screen to settle (the 2026-12-09 garble was gone on the next look). 1 with RS_REASON saying what the last read showed:
+# another question, or none it could read.
 _rs_ask_pin() {
     [[ -z "$ANS_QUESTION" ]] && return 0
-    local on end; end=$(( SECONDS + ${RS_ANSWER_STEP_WAIT:-3} ))
+    local on rc end settled=0; end=$(( SECONDS + ${RS_ANSWER_STEP_WAIT:-3} ))
     while :; do
-        on=$(rs_screen_text "$1" 2>/dev/null | python3 "$RS_SCREEN_PY" question 2>/dev/null)
-        [[ "$on" == "$ANS_QUESTION" ]] && return 0
+        on=$(rs_screen_text "$1" 2>/dev/null | python3 "$RS_SCREEN_PY" pinned "$ANS_QUESTION" 2>/dev/null); rc=$?
+        (( rc == 0 )) && return 0
+        if (( rc == 3 && ! settled )); then settled=1; end=$(( SECONDS + ${RS_ANSWER_PIN_SETTLE:-10} )); fi
         (( SECONDS >= end )) && break
         sleep "${RS_ANSWER_POLL:-0.2}"
     done

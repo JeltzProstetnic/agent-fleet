@@ -83,6 +83,18 @@ if flag("partialat") and s["page"] == "question" and open(D + "/partialat").read
     if n == 2:   # a half-drawn frame: the head and part of the question, no option, no guide
         print(("←  ☐ Colors  ✔ Submit  →" if multi else " ☐ Pick") + "\nPick s"); sys.exit(0)
 def mark(p): return "❯ " if c == p else "  "
+def qrows():   # CFG-1377: the question as a screen read may show it — flags spinner (a trailing glyph), stale (a stale cell at a
+    q = s["q"]  # wrapped row's end: 'use s' / 'the run's', live 2026-12-09), garbled (three stray cells there for N seconds, then clean)
+    cut = q.find(" the run's own layout")
+    two = lambda tail="": [q[:cut] + tail, q[cut + 1:]] if cut > 0 else [q + tail]
+    if flag("spinner"): return [q + " ✢"]
+    if flag("stale"): return two(" s")
+    if flag("garbled"):
+        import time
+        t0 = float(open(D + "/garbled-t0").read()) if os.path.exists(D + "/garbled-t0") else time.time()
+        if not os.path.exists(D + "/garbled-t0"): open(D + "/garbled-t0", "w").write(str(t0))
+        return two(" sxyz") if time.time() - t0 < float(open(D + "/garbled").read()) else two()
+    return [q]
 def wrap(text, width=60):   # Claude Code's text input is at most 60 columns wide: a longer text wraps onto further rows
     words, rows, line = text.split(" "), [], ""
     for w in words:
@@ -92,7 +104,7 @@ def wrap(text, width=60):   # Claude Code's text input is at most 60 columns wid
 out = []
 if multi:
     out.append("←  ☐ Colors  ☐ Size  ✔ Submit  →" if flag("multiq") else "←  ☐ Colors  ✔ Submit  →")
-    out += [] if flag("noq") else [s["q"]]
+    out += [] if flag("noq") else qrows()
     for i, o in enumerate(s["opts"], 1):
         out += [mark(i) + "%d. [%s] %s" % (i, "✔" if s["ticked"][i - 1] else " ", o), "         about " + o]
     rows = wrap(s["other"]) if s["other"] else ["Type something"]
@@ -100,7 +112,7 @@ if multi:
     out += ["         " + r for r in rows[1:]]
     out.append(("   ❯ " if c == "submit" else "     ") + "Submit")
 else:
-    out += [" ☐ Pick"] + ([] if flag("noq") else [s["q"]])
+    out += [" ☐ Pick"] + ([] if flag("noq") else qrows())
     for i, o in enumerate(s["opts"], 1):
         out += [mark(i) + "%d. %s" % (i, o), "     about " + o]
     rows = wrap(s["other"]) if s["other"] else ["Type something."]
@@ -130,7 +142,7 @@ q_teardown() { unset ASK; a_teardown; }
 # each), and back-to-back tests phase-lock near a second's end — t_multi_subset failed 13/20 in a loop (2026-11-29);
 # a second poll read inside STEP_WAIT=1 died the same way (Fable pin review finding 5).
 q_run() {
-    ( source "$RS"; RS_TMUX="$TEST_TMPDIR/fb/tmux" RS_ANSWER_STEP_WAIT=2 RS_ANSWER_GONE_WAIT=2 RS_ANSWER_POLL=0.05
+    ( source "$RS"; RS_TMUX="$TEST_TMPDIR/fb/tmux" RS_ANSWER_STEP_WAIT=2 RS_ANSWER_GONE_WAIT=2 RS_ANSWER_POLL=0.05 RS_ANSWER_PIN_SETTLE=6
       RS_START_PID=1 main "$Q_PID" "$@" 2>&1 )
 }
 q_keys()     { paste -sd' ' "$ASK/keys"; }
@@ -556,6 +568,62 @@ t_pin_unicode_space() {   # finding 4
     q_teardown
 }
 run_test "pin finding 4: Unicode spaces and zero-width characters normalise on both sides; an invisible-only pin is refused" t_pin_unicode_space
+
+# ── CFG-1377: the pin against a screen read with artifacts — never a refusal of the right question ─────────────────
+# Live 2026-12-08 (pid 1929096): "screen asks '… (Recommended: all four of the first options.) ✢', not the pinned '…'" — the
+# spinner glyph. Live 2026-12-09 (pid 3135544): "'… must use s the run's own layout) …', not the pinned '… must use the
+# run's …'" — a stale cell at a wrapped row's end, gone a minute later. The pin stays exact otherwise (t_pin_mismatch).
+PIN_CRU="Priority for the two rules-review items: CRU-291 (two notes for the monthly or rules review) and CRU-292 (the end-to-end test must use the run's own layout). Both wait for the next review anyway."
+q_set_question() { python3 -c 'import json,os,sys; p=os.environ["ASK"]+"/state.json"; s=json.load(open(p)); s["q"]=sys.argv[1]; json.dump(s, open(p,"w"))' "$1"; }
+
+t_pin_spinner_glyph() {
+    q_setup single 1 Alpha Beta
+    touch "$ASK/spinner"
+    local out rc; out=$(q_run answer 2 question "Pick one?" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "the screen's 'Pick one? ✢' is the pinned 'Pick one?': answered: $out" || { q_teardown; return 1; }
+    assert_eq "Down Enter" "$(q_keys)" "the same keys as without the glyph" || { q_teardown; return 1; }
+    assert_eq 2 "$(q_answered)" "option 2"
+    q_teardown
+}
+run_test "CFG-1377: a spinner glyph after the screen's question does not refuse the pinned question" t_pin_spinner_glyph
+
+t_pin_stale_cell_at_wrap() {
+    q_setup single 1 Alpha Beta
+    q_set_question "$PIN_CRU"; touch "$ASK/stale"
+    local out rc; out=$(q_run answer 1 question "$PIN_CRU" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "'… must use s' / 'the run's …' on screen is the pinned clean text: answered: $out" || { q_teardown; return 1; }
+    assert_eq 1 "$(q_answered)" "option 1" || { q_teardown; return 1; }
+    q_teardown
+    # the items swapped is another question, stale cell or not: refused before any key
+    q_setup single 1 Alpha Beta
+    q_set_question "$PIN_CRU"; touch "$ASK/stale"
+    out=$(q_run answer 1 question "Priority for the two rules-review items: CRU-292 (the end-to-end test must use the run's own layout) and CRU-291 (two notes for the monthly or rules review). Both wait for the next review anyway." "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "the swapped question: refused: $out" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }
+    assert_contains "$out" "not the pinned" "names the mismatch"
+    q_teardown
+}
+run_test "CFG-1377: a stale cell at a wrapped row's end ('use s the run's') is the pinned question; a swapped one is still refused" t_pin_stale_cell_at_wrap
+
+t_pin_garbled_frame_settles() {
+    # the garbled frame (three stray cells) lasts 3 s — longer than RS_ANSWER_STEP_WAIT=2 — then the screen reads clean: the
+    # pin is near, so the screen gets RS_ANSWER_PIN_SETTLE to settle instead of a refusal
+    q_setup single 1 Alpha Beta
+    q_set_question "$PIN_CRU"; echo 3 > "$ASK/garbled"
+    local out rc; out=$(q_run answer 2 question "$PIN_CRU" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "a garble that clears within the settle window: answered: $out" || { q_teardown; return 1; }
+    assert_eq 2 "$(q_answered)" "option 2" || { q_teardown; return 1; }
+    q_teardown
+    # one that never clears is refused after the settle window, nothing typed
+    q_setup single 1 Alpha Beta
+    q_set_question "$PIN_CRU"; echo 60 > "$ASK/garbled"
+    out=$(q_run answer 2 question "$PIN_CRU" "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "a garble that stays: refused: $out" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }
+    assert_contains "$out" "sxyz" "names what the screen showed"
+    q_teardown
+}
+run_test "CFG-1377: a garbled frame of the pinned question gets the settle window; one that stays garbled is refused" t_pin_garbled_frame_settles
 
 t_pin_parse_messages() {   # finding 6
     q_setup single 1 Alpha Beta

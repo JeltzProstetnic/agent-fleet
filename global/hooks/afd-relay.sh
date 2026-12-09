@@ -48,6 +48,9 @@ if [[ "$INPUT" == *'"tool_name":"AskUserQuestion"'* || "$INPUT" == *'"tool_name"
     # CFG-1034: the wait (15 min in a care shift, else 45) and the record of every relayed
     # question and its outcome, which a Telegram `re-ask` reads (lib-afd-asked.sh).
     source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-asked.sh" 2>/dev/null || true
+    # CFG-1363: a line typed at this session's console, or sent by AFOS, while the question waits is its
+    # answer — afk-deactivate.sh §1e hands it over through lib-afd-console.sh (the relay works without it).
+    source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-console.sh" 2>/dev/null || true
     CWD=$(echo "$INPUT" | _python3 -c "import sys,json; print(json.load(sys.stdin).get('cwd',''))" 2>/dev/null)
     ME=$(afd_project_of "${CWD:-$PWD}" 2>/dev/null || basename "${CWD:-$PWD}")
     ASK_SID=""
@@ -55,19 +58,9 @@ if [[ "$INPUT" == *'"tool_name":"AskUserQuestion"'* || "$INPUT" == *'"tool_name"
     # The settings.json hook timeout (3720) must never fire first: a killed hook fails OPEN.
     WAIT=2700; SPAN="45 min"
     declare -F afd_asked_wait >/dev/null && { afd_asked_wait; WAIT=$ASK_WAIT; SPAN=$(afd_asked_span "$WAIT"); }
-    _asked_end() { declare -F afd_asked_end >/dev/null && afd_asked_end "$NOTIF_ID" "$1" "$ASK_SID" "${2:-}"; return 0; }
-    # Current CC schema is tool_input.questions[]; the old single 'question' field is kept as a fallback.
-    QUESTION=$(echo "$INPUT" | _python3 -c "
-import sys, json
-t = json.load(sys.stdin).get('tool_input', {})
-out = []
-for q in t.get('questions') or []:
-    out.append(q.get('question', ''))
-    for i, o in enumerate(q.get('options') or [], 1):
-        out.append(f'  {i}) {o.get(\"label\", \"\")}')
-if not out and t.get('question'):
-    out.append(t['question'])
-print('\n'.join(out))" 2>/dev/null)
+    # _asked_end <outcome> [told] [via] [answer] — the record; via + answer for an answered question (CFG-1363)
+    _asked_end() { declare -F afd_asked_end >/dev/null && afd_asked_end "$NOTIF_ID" "$1" "$ASK_SID" "${2:-}" "${3:-}" "${4:-}"; return 0; }
+    QUESTION=$(afd_ask_question_text "$INPUT")   # questions[] with numbered options (lib-afd-ask.sh)
     echo "AFK mode: routing question to Telegram..." >&2
     NL=$'\n'
     TAG="$ME"; declare -F afd_short_name >/dev/null && TAG=$(afd_short_name "$ME")
@@ -98,16 +91,9 @@ print('\n'.join(out))" 2>/dev/null)
     # of this project may have taken it over) and drops any claim this relay holds.
     MARKER="$MSG_DIR/.waiting/$ME"
     mkdir -p "$MSG_DIR/.waiting" 2>/dev/null
-    if declare -F afd_marker_write >/dev/null; then
-        afd_marker_write "$MARKER" "$$ $NOTIF_ID"     # atomic: never seen empty
-    else
-        echo "$$ $NOTIF_ID" > "$MARKER"
-    fi
-    if declare -F afd_ask_cleanup >/dev/null; then
-        trap 'afd_ask_cleanup' EXIT
-    else
-        trap '[[ "$(cut -d" " -f1 "$MARKER" 2>/dev/null)" == "$$" ]] && rm -f "$MARKER"' EXIT
-    fi
+    afd_marker_write "$MARKER" "$$ $NOTIF_ID"     # atomic: never seen empty (lib-afd-msg.sh, loaded with lib-afd-ask.sh)
+    trap 'afd_ask_cleanup' EXIT                    # drops the marker, our claims and the console slot (CFG-1363)
+    declare -F afd_console_open >/dev/null && afd_console_open "$ASK_SID" "$NOTIF_ID" "$ME"
     # The Claude Code process this question belongs to: when it is gone (Esc, /exit,
     # crash) nobody can receive the answer, so stop instead of eating the next reply.
     CC_PID="${AFD_RELAY_PARENT_PID:-}"
@@ -141,6 +127,8 @@ print('\n'.join(out))" 2>/dev/null)
         elif [[ -n "$R" ]]; then
             ANSWER="$R"; break
         fi
+        # CFG-1363: a line typed at this session's console, or sent by AFOS, is the answer (afk-deactivate.sh §1e).
+        if declare -F afd_console_take >/dev/null && afd_console_take "$ASK_SID"; then break; fi
         # The queue is peeked in place and the answer deleted by id (CFG-781): a kill
         # between two steps leaves every line inside some file, and older lines stay
         # queued for the next prompt hook instead of being requeued every cycle.
@@ -151,26 +139,26 @@ print('\n'.join(out))" 2>/dev/null)
         sleep "${AFD_AFK_POLL_INTERVAL:-5}"
     done
     if [[ -z "$ANSWER" ]]; then
-        TOLD="No answer via Telegram within $SPAN (question #$NOTIF_ID). Do not ask it again now: take your own default decision and keep working. State that decision in one line of your reply, exactly in this form: AFK_DEFAULT #$NOTIF_ID: <your decision>. The user can bring the question back with re-ask on Telegram; a late answer then reaches you as a Telegram message."
-        # CFG-1257: a LOOPING session parks the decision instead of defaulting (lib-loop.sh, lib-dnd.sh's text).
-        source "$(dirname "${BASH_SOURCE[0]}")/lib-loop.sh" 2>/dev/null && declare -F loop_active_here >/dev/null && loop_active_here \
-            && declare -F dnd_timeout_park_text >/dev/null && { dnd_timeout_park_text "$NOTIF_ID" "$ME"; TOLD="$DND_TIMEOUT_TEXT"; }
+        afd_ask_timeout_text "$NOTIF_ID" "$ME" "$SPAN"   # TOLD: take a default, or park it when looping (CFG-1257)
         _asked_end timeout "$TOLD"
         echo "$TOLD" >&2
         exit 2
     fi
-    _asked_end answered
+    _asked_end answered "" "$ANSWER_HOW" "$ANSWER"
     # CFG-779, design point 2: after a confirmed or redirected answer the session tells
     # Telegram "[proj] working on #M", so the user knows it is running again.
     declare -F afd_ask_confirm >/dev/null && afd_ask_confirm
     # CFG-773: answer the tool itself — updatedInput.answers + allow — so CC shows the
     # user's answer instead of "PreToolUse hook error" (afd_ask_map). Unmappable → the
-    # block-reason delivery below, which works on every CC version.
+    # block-reason delivery below, which works on every CC version. CFG-1363: a console answer
+    # says so, and carries the afk-off proposal once per AFK stint (afd_console_context).
+    VIA="via Telegram"; CTX=""
+    [[ "$ANSWER_HOW" == console ]] && { VIA="at the console"; declare -F afd_console_context >/dev/null && CTX=$(afd_console_context); }
     if declare -F afd_ask_map >/dev/null; then
-        MAPPED=$(afd_ask_map "$INPUT" "$ANSWER" "${ANSWER_NOTE:-}") && [[ -n "$MAPPED" ]] && { printf '%s\n' "$MAPPED"; exit 0; }
+        MAPPED=$(afd_ask_map "$INPUT" "$ANSWER" "${ANSWER_NOTE:-}" "$VIA" "$CTX") && [[ -n "$MAPPED" ]] && { printf '%s\n' "$MAPPED"; exit 0; }
     fi
     # Fallback: hand the answer to the model as the block reason (CFG-1039: with where it came from).
-    echo "The user answered via Telegram (AFK)${ANSWER_NOTE:+, $ANSWER_NOTE}: \"$ANSWER\" — treat this as the user's answer to your question and continue; do not ask it again." >&2
+    echo "The user answered $VIA (AFK)${ANSWER_NOTE:+, $ANSWER_NOTE}: \"$ANSWER\" — treat this as the user's answer to your question and continue; do not ask it again.${CTX:+ $CTX}" >&2
     exit 2
 fi
 

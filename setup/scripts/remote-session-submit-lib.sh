@@ -60,9 +60,23 @@ rs_dialog_up() {
         RS_DIALOG_EVIDENCE="record status waiting"; return 0
     fi
     if tr=$(rs_transcript_of "$1" 2>/dev/null) && rs_ask_pending "$tr"; then
+        # CFG-1363: the AFK relay (afd-relay.sh) holds that question in PreToolUse — no picker is up, and a typed
+        # line reaches the relay through the prompt hook (lib-afd-console.sh) — while its slot for this session is live.
+        if rs_afk_relay_holds "$tr"; then RS_DIALOG_EVIDENCE=""; return 1; fi
         RS_DIALOG_EVIDENCE="an unanswered AskUserQuestion in its transcript"; return 0
     fi
     RS_DIALOG_EVIDENCE=""; return 1
+}
+
+# rs_afk_relay_holds <transcript> — 0 while $AFD_MSG_DIR/.console/<sid> (sid = the transcript's name) names a live
+# relay pid: the transcript's dangling AskUserQuestion is the AFK relay's Telegram wait, not a picker (CFG-1363).
+# The record's own status "waiting" is never overridden by this (a real picker may be up beside it).
+rs_afk_relay_holds() {
+    local sid s pid
+    sid=$(basename "$1" .jsonl); s="${AFD_MSG_DIR:-$HOME/.afd-msgs}/.console/$sid"
+    [[ -n "$sid" && -f "$s" ]] || return 1
+    read -r pid _ < "$s" 2>/dev/null || return 1
+    [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null
 }
 
 # rs_ask_pending <transcript> — 0 when the transcript's tail (RS_ASK_TAIL bytes) holds an AskUserQuestion tool_use

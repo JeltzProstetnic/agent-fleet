@@ -8,7 +8,9 @@
 # the session's last message or transcript. Every relayed question is recorded, one event per line,
 # in $AFD_MSG_DIR/.asked.jsonl:
 #   asked q project sid pid pstart question wait   afd-relay.sh, once the question is on Telegram
-#   outcome q outcome told                         answered | declined | timeout | afk-off | gone | dnd
+#   outcome q outcome told [via answer]            answered | declined | timeout | afk-off | gone | dnd; an answered
+#                                                  question carries how (via: console = typed at the session's console or
+#                                                  sent by AFOS, CFG-1363; else lib-afd-ask.sh's ANSWER_HOW) and the text
 #   default q text [missing]                       the AFK_DEFAULT line (missing: not stated in 3 turns)
 #   reasked q as      late q via      summarized q
 # A Telegram message that is only `re-ask` (lib-afd-msg.sh) re-sends every timed-out question still
@@ -56,13 +58,14 @@ afd_asked_span() { if (( $1 >= 120 )); then echo "$(( $1 / 60 )) min"; else echo
 # afd_asked_begin <q> <project> <sid> <claude pid> <wait> <question text> — record a sent question.
 afd_asked_begin() { _afd_asked_py ask "$@" >/dev/null || true; }
 
-# afd_asked_end <q> <outcome> <sid> [told] — record how the wait ended. A timeout also leaves the
-# Stop hook a marker (.asked-default/<sid>, "<q> <tries>") to read the session's AFK_DEFAULT line.
-# Every writer of those markers holds .asked-default/.lock (at most 3 s, then unlocked, like the
-# queue lock), so the Stop hook's or the sweep's rewrite cannot drop this append (re-review 6).
+# afd_asked_end <q> <outcome> <sid> [told] [via] [answer] — record how the wait ended; via + answer (as the user
+# gave it) for an answered question (CFG-1363: a late Telegram reply to a console-answered question reads them).
+# A timeout also leaves the Stop hook a marker (.asked-default/<sid>, "<q> <tries>") to read the session's
+# AFK_DEFAULT line. Every writer of those markers holds .asked-default/.lock (at most 3 s, then unlocked, like
+# the queue lock), so the Stop hook's or the sweep's rewrite cannot drop this append (re-review 6).
 afd_asked_end() {
     local d
-    _afd_asked_py end "$1" "$2" "${4:-}" >/dev/null || true
+    _afd_asked_py end "$1" "$2" "${4:-}" "${5:-}" "${6:-}" >/dev/null || true
     if [[ "$2" == timeout && -n "${3:-}" ]]; then
         d="$(_afd_asked_dir)/.asked-default"
         mkdir -p "$d" 2>/dev/null || return 0
@@ -112,6 +115,15 @@ afd_asked_late_route() {
 # afd_reask <afd cli> — the Telegram `re-ask`: prints "<re-sent> <defaults summarised>".
 afd_reask() { _afd_asked_py reask "$1" || echo "0 0"; }
 
+# afd_asked_console_late <json line> — CFG-1363 (Q-1363-LATE): "<project>\x1f<answer as typed>" when the line is a
+# Telegram Reply to (reply_to, or for_question), or leads with the number of (as LEAD reads it), a question that
+# was answered at the session's console or from AFOS; else nothing. The caller drops the line and sends one
+# "already answered at the console: <answer>" back (lib-afd-msg.sh).
+afd_asked_console_late() {
+    [[ -f "$(_afd_asked_dir)/.asked.jsonl" ]] || return 0
+    AFD_ASKED_LINE="$1" _afd_asked_py console_late
+}
+
 _AFD_ASKED_PY='
 import fcntl, json, os, re, socket, subprocess, sys, time
 F = os.environ["AFD_ASKED_FILE"]
@@ -160,7 +172,7 @@ def fold(evs):
             qs[q] = dict(e, q=q, reasked=[], late=False, summarized=False); continue
         r = qs.get(q)
         if r is None: continue
-        if ev == "outcome": r["outcome"] = e.get("outcome")
+        if ev == "outcome": r["outcome"] = e.get("outcome"); r["via"] = e.get("via", ""); r["answer"] = e.get("answer", "")
         elif ev == "default": r["default"] = e.get("text", ""); r["missing"] = bool(e.get("missing"))
         elif ev == "reasked": r["reasked"].append(str(e.get("as")))
         elif ev == "late": r["late"] = True
@@ -216,8 +228,24 @@ def cmd_ask(q, project, sid, pid, wait, question):
     append({"ev": "asked", "q": int(q), "project": project, "sid": sid, "pid": pid,
             "pstart": pstart(pid) if pid.isdigit() else "", "question": question, "wait": int(wait)})
 
-def cmd_end(q, outcome, told):
-    append({"ev": "outcome", "q": int(q), "outcome": outcome, "told": told})
+def cmd_end(q, outcome, told, via="", answer=""):
+    e = {"ev": "outcome", "q": int(q), "outcome": outcome, "told": told}
+    if via: e["via"] = via
+    if answer: e["answer"] = answer[:500]
+    append(e)
+
+def cmd_console_late():
+    """Q-1363-LATE: the project and console answer of the question this line replies to (or leads with), when
+    that question was answered at the console or from AFOS; nothing otherwise."""
+    d = json.loads(os.environ["AFD_ASKED_LINE"])
+    q = str(d.get("for_question") or d.get("reply_to") or "")
+    if not q:
+        m = LEAD.match(str(d.get("message", "")).strip())
+        if not m: return
+        q = str(int(m.group(1)))
+    r = fold(load()).get(q)
+    if r and r.get("outcome") == "answered" and r.get("via") == "console":
+        print("%s\x1f%s" % (r.get("project", ""), r.get("answer") or ""))
 
 def texts_of(p):
     yield str(p.get("last_assistant_message") or "")
@@ -341,5 +369,5 @@ def cmd_reask(cli):
 
 cmd, args = sys.argv[1], sys.argv[2:]
 {"ask": cmd_ask, "end": cmd_end, "capture": cmd_capture, "annotate": cmd_annotate, "reask": cmd_reask,
- "lead": cmd_lead}[cmd](*args)
+ "lead": cmd_lead, "console_late": cmd_console_late}[cmd](*args)
 '

@@ -26,6 +26,10 @@
 # command (restoring AFK), and a session holding parked decisions then gets DND_END (lib-dnd.sh, §1c);
 # a typed `loop [limits]` / `loop off` that is the WHOLE message arms or ends a self-restarting session
 # (lib-loop.sh, §1d, its own state ~/.afd-loop.d/<claude pid>); Telegram `loop off` ends loops (lib-afd-msg.sh).
+#
+# CFG-1363: a line typed while THIS session's AskUserQuestion relay (afd-relay.sh) waits for a Telegram answer is
+# that answer (§1e, lib-afd-console.sh): the relay blocks in PreToolUse, no picker is up, and this hook fires at
+# once for a line typed meanwhile (measured 2026-12-08). AFOS's lines arrive the same way (remote-session.sh).
 
 # _python3 (lib-portable.sh, CFG-1087): on native Windows a bare python3 can be the Microsoft Store
 # stub; everywhere else it is python3, unchanged. Fallback for a hooks dir without the lib.
@@ -54,6 +58,7 @@ CWD=$(_field cwd)
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-msg.sh" 2>/dev/null || true
 source "$(dirname "${BASH_SOURCE[0]}")/lib-hook-stdin.sh" 2>/dev/null || true  # hook_prompt_is_synthetic
+source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-console.sh" 2>/dev/null || true  # §1e (CFG-1363); without it nothing changes
 ME=$(afd_project_of "$CWD" 2>/dev/null || basename "$CWD")
 SID=""
 [[ "$INPUT" =~ \"session_id\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] && SID="${BASH_REMATCH[1]}"
@@ -124,6 +129,16 @@ _TRANSCRIPT=""
 if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2) )) \
    && source "$(dirname "${BASH_SOURCE[0]}")/lib-loop.sh" 2>/dev/null && declare -F loop_on_prompt >/dev/null; then
   loop_on_prompt "$PROMPT" "$ME" "$SID" "$CWD" "$_TRANSCRIPT" _afk_turn_synthetic
+fi
+
+# --- 1e. CFG-1363: a line typed while this session's AFK relay waits on Telegram is the answer ---
+# afd-relay.sh holds the question in PreToolUse (no picker is up) and this hook fires at once for a line typed
+# meanwhile; lib-afd-console.sh hands the text to the relay's wait loop, which maps it like a Telegram reply and
+# tells the model to propose afk off. A harness-delivered turn (the test of §1) and a whole-message quick command
+# (`afk off` above, dnd, care, loop, re-ask, cls, end …) are never the answer. No live slot for this session:
+# one file test, nothing spawned.
+if declare -F afd_console_live >/dev/null && afd_console_live "$SID" >/dev/null && ! _afk_turn_synthetic; then
+  afd_console_offer "$SID" "$PROMPT"
 fi
 
 # --- 2. Inject this project's Telegram messages (others are queued for theirs) ---

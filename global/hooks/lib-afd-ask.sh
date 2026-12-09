@@ -19,9 +19,10 @@
 # queue flagged redirected (taken there without another ask-back). Lines another live relay
 # claimed, or reads as its verdict, are left alone. 2026-10-24: one project took #472/#484.
 #
-# Sourced by afd-relay.sh, whose globals it reads: ME, NOTIF_ID (Q), INPUT, MARKER, AFD_CLI.
+# Sourced by afd-relay.sh, whose globals it reads: ME, NOTIF_ID (Q), INPUT, MARKER, AFD_CLI, ASK_SID.
 # Keeps ASK_M / ASK_C (the pending claim and ask-back) and sets ANSWER, ANSWER_ID,
-# ANSWER_HOW (tagged | redirected | forwarded | rerouted | reply_to | single | confirmed) and, for a
+# ANSWER_HOW (tagged | redirected | forwarded | rerouted | reply_to | single | confirmed; console when the
+# line was typed at the session's console or sent by AFOS, lib-afd-console.sh, CFG-1363) and, for a
 # forwarded or rerouted answer (CFG-1039), ANSWER_NOTE (where it came from) and ANSWER_FROM.
 
 # _python3 (lib-portable.sh, CFG-1087): on native Windows a bare python3 can be the Microsoft Store
@@ -35,17 +36,20 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-scan.sh" || return 1   # the pool
 source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-forward.sh" || return 1   # afd_answer_meta (CFG-1039)
 _LIB_AFD_ASK_LOADED="true"
 
-# afd_ask_map <hook input json> <answer> [note] — CFG-773: the allow decision with updatedInput.answers,
-# so CC shows the user's answer instead of "PreToolUse hook error". A digit picks that option,
-# a reply matching a label (any case) is that label, anything else is free text; with several
+# afd_ask_map <hook input json> <answer> [note] [via] [context] — CFG-773: the allow decision with
+# updatedInput.answers, so CC shows the user's answer instead of "PreToolUse hook error". A digit picks
+# that option, a reply matching a label (any case) is that label, anything else is free text; with several
 # questions the reply must be one token per question. Prints nothing and fails when unmappable.
 # [note] (CFG-1039: who forwarded the answer, or why it was routed here) goes into the decision
-# reason and, as additionalContext, to the model.
+# reason and, as additionalContext, to the model. [via] names where the answer came from in the reason
+# ("via Telegram", the default, or "at the console", CFG-1363); [context], when given, is the
+# additionalContext instead of the note's sentence.
 afd_ask_map() {
-    printf '%s' "$1" | ANSWER="$2" NOTE="${3:-}" _python3 -c '
+    printf '%s' "$1" | ANSWER="$2" NOTE="${3:-}" VIA="${4:-}" CTX="${5:-}" _python3 -c '
 import json, os, sys
 t = json.load(sys.stdin).get("tool_input", {})
 qs, a = t.get("questions") or [], os.environ["ANSWER"].strip()
+via, ctx = os.environ.get("VIA") or "via Telegram", os.environ.get("CTX", "")
 def pick(q, tok):
     opts = [o.get("label", "") for o in q.get("options") or []]
     if tok.isdigit() and 1 <= int(tok) <= len(opts):
@@ -65,10 +69,37 @@ else:
     answers = {q["question"]: pick(q, tok) for q, tok in zip(qs, toks)}
 out, note = dict(t, answers=answers), os.environ.get("NOTE", "")
 hso = {"hookEventName": "PreToolUse", "permissionDecision": "allow",
-       "permissionDecisionReason": "Answered via Telegram (AFK)" + (", " + note if note else ""),
+       "permissionDecisionReason": "Answered %s (AFK)" % via + (", " + note if note else ""),
        "updatedInput": out}
-if note: hso["additionalContext"] = "The Telegram answer to this question was " + note + "."
+if ctx: hso["additionalContext"] = ctx
+elif note: hso["additionalContext"] = "The Telegram answer to this question was " + note + "."
 print(json.dumps({"hookSpecificOutput": hso}))' 2>/dev/null
+}
+
+# afd_ask_question_text <hook input json> — the question(s) with numbered options, as the Telegram message
+# shows them. Current CC schema is tool_input.questions[]; the old single 'question' field is the fallback.
+afd_ask_question_text() {
+    printf '%s' "$1" | _python3 -c '
+import json, sys
+t = json.load(sys.stdin).get("tool_input", {})
+out = []
+for q in t.get("questions") or []:
+    out.append(q.get("question", ""))
+    for i, o in enumerate(q.get("options") or [], 1):
+        out.append("  %d) %s" % (i, o.get("label", "")))
+if not out and t.get("question"):
+    out.append(t["question"])
+print("\n".join(out))' 2>/dev/null
+}
+
+# afd_ask_timeout_text <question id> <project> <span> — TOLD, what the model hears after an unanswered wait:
+# take a default and state it in one AFK_DEFAULT line (CFG-1034), or, in a LOOPING session, park the decision
+# instead (CFG-1257: lib-loop.sh, lib-dnd.sh's text — the relay has sourced lib-dnd.sh).
+afd_ask_timeout_text() {
+    TOLD="No answer via Telegram within $3 (question #$1). Do not ask it again now: take your own default decision and keep working. State that decision in one line of your reply, exactly in this form: AFK_DEFAULT #$1: <your decision>. The user can bring the question back with re-ask on Telegram; a late answer then reaches you as a Telegram message."
+    source "$(dirname "${BASH_SOURCE[0]}")/lib-loop.sh" 2>/dev/null && declare -F loop_active_here >/dev/null && loop_active_here \
+        && declare -F dnd_timeout_park_text >/dev/null && { dnd_timeout_park_text "$1" "$2"; TOLD="$DND_TIMEOUT_TEXT"; }
+    return 0
 }
 
 # _afd_ask_send <text> — "[ME] <text>" to Telegram as an info notification; prints its id.
@@ -195,8 +226,11 @@ afd_ask_confirm() {
     return 0
 }
 
-# afd_ask_cleanup — EXIT trap: drop the marker while it is still ours, and every claim we hold.
+# afd_ask_cleanup — EXIT trap: drop the marker while it is still ours, every claim we hold, and the console
+# slot of this session's question (lib-afd-console.sh, CFG-1363).
 afd_ask_cleanup() {
     [[ "$(cut -d' ' -f1 "$MARKER" 2>/dev/null)" == "$$" ]] && rm -f "$MARKER"
     afd_release_claims_of "$$"
+    declare -F afd_console_close >/dev/null && afd_console_close "${ASK_SID:-}"
+    return 0
 }

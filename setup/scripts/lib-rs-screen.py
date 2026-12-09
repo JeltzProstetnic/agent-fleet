@@ -5,7 +5,12 @@
   lib-rs-screen.py options  < log    the dialog's options; exit 1 when no dialog with a cursor is on screen
   lib-rs-screen.py questions < log   how many questions the AskUserQuestion on screen has; exit 1 when none is up
   lib-rs-screen.py question  < log   the text of the question that is up (Q-1023-PIN); exit 1 when none or unreadable
-  lib-rs-screen.py norm      < text  <text> as `question` prints it: the one normaliser for a pin and the screen
+  lib-rs-screen.py norm      < text  <text> as `question` prints it: the one normaliser for a pin and the screen (trailing
+                                     spinner glyphs ✢ ✳ ✶ ✻ ✽ · * and whitespace dropped, CFG-1377)
+  lib-rs-screen.py pinned <pin> < log  the question that is up against a pinned text (CFG-1377): exit 0 the same question —
+                                     exactly, or read with an artifact (a trailing glyph, the wrap's spaces, up to 2 stale
+                                     cells at a row's end); 3 near (the same opening, the rest differs: mid-redraw, read
+                                     again); 1 another question; 2 none readable. Prints the screen's question with 0/1/3
   lib-rs-screen.py dialog [size] < log  the Claude Code dialog that is UP, by name (folder-trust | external-imports |
                                      mcp-server | selector | ask), with the input's length after `size`; exit 1 when none
 
@@ -81,8 +86,16 @@ def render(text, cols=200):
                     row, mode = screen.setdefault(r, {}), _num(params, 0) if params else 0
                     for k in [k for k in row if (mode == 0 and k >= c) or (mode == 1 and k <= c) or mode == 2]:
                         del row[k]
-                elif final == "J" and params in ("2", "3"):
-                    screen.clear()
+                elif final == "J":   # erase in display: 0 (none) cursor → end, 1 start → cursor, 2/3 all (CFG-1377: a shorter
+                    mode = _num(params, 0) if params else 0   # redraw that erased below left stale cells before this knew 0/1)
+                    if mode in (2, 3):
+                        screen.clear()
+                    elif mode in (0, 1):
+                        row = screen.setdefault(r, {})
+                        for k in [k for k in row if (mode == 0 and k >= c) or (mode == 1 and k <= c)]:
+                            del row[k]
+                        for rr in [rr for rr in screen if (mode == 0 and rr > r) or (mode == 1 and rr < r)]:
+                            del screen[rr]
                 i = m.end(); continue
             nxt = text[i + 1:i + 2]
             if nxt == "7": saved = (r, c)
@@ -251,17 +264,36 @@ def questions(rows):
 
 
 BOX_EDGE = re.compile(r"^\s*[│┃║]\s?|\s?[│┃║]\s*$")   # one vertical border on either edge of a line
+# CFG-1377 (live 2026-12-08, pid 1929096: "screen asks '… (Recommended: all four of the first options.) ✢', not the pinned
+# '…'"): Claude Code 2.1.280's spinner frames, and the ASCII fallback — a run of them at the END of a text is the status
+# glyph drawn after it (or a stale cell of one), never the question. Inside the text they are text.
+SPINNER = "✢✳✶✻✽·*"
+_TRAIL = re.compile(r"[\s" + re.escape(SPINNER) + r"]+$")
+STALE_MAX = 2   # stale cells a redraw can leave at a wrapped row's end (live 2026-12-09, pid 3135544: 'must use s' / 'the run's')
+NEAR = 16       # characters (whitespace removed) two texts share before a mismatch counts as "the same question, mid-redraw"
 
 
-def norm(text):
-    """Text for comparison: format characters (zero-width, BOM, soft hyphen) dropped, all Unicode whitespace
-    collapsed to one space — the same for the screen's question and a pin (Fable pin review finding 4: NBSP)."""
+def _collapse(text):
+    """Format characters (zero-width, BOM, soft hyphen) dropped, all Unicode whitespace collapsed to one space."""
     return " ".join("".join(ch for ch in text if unicodedata.category(ch) != "Cf").split())
 
 
-def question(rows):
-    """The text of the open question (ask-single / ask-multi): the lines between its tab row or header and option 1,
-    joined, whitespace collapsed. None when none is up, on the review page, or no text line stands there."""
+def norm(text):
+    """Text for comparison: _collapse, then trailing spinner glyphs and whitespace dropped (SPINNER, CFG-1377) — the same
+    for the screen's question and a pin (Fable pin review finding 4: NBSP). Only the END of the whole text: a `**` or `·`
+    where a wrapped row ends is the question's own text, so a row is never stripped on its own."""
+    return _TRAIL.sub("", _collapse(text))
+
+
+def squash(text):
+    """norm, then every space removed: the screen wraps a question where it likes (a space at the join, or none)."""
+    return "".join(norm(text).split())
+
+
+def question_rows(rows):
+    """The open question's rows (ask-single / ask-multi): the lines between its tab row or header and option 1, each
+    whitespace-collapsed (not glyph-stripped), rows with nothing but a spinner glyph dropped. None when none is up, on the
+    review page, or no text stands there."""
     ask = _ask(rows)
     if not ask or ask[0] == "ask-review":
         return None
@@ -269,8 +301,40 @@ def question(rows):
     for line in rows[_anchor(rows) + 1:]:
         if ASK_ITEM.match(line):
             break
-        text.append(BOX_EDGE.sub("", line))   # a long question wraps inside a box: '│ … │' is frame, not text (MG live, Q-N-DAY)
-    return norm(" ".join(text)) or None
+        text.append(_collapse(BOX_EDGE.sub("", line)))   # a long question wraps inside a box: '│ … │' is frame, not text (MG live, Q-N-DAY)
+    return [t for t in text if norm(t)] or None
+
+
+def question(rows):
+    """The text of the open question: its rows joined, whitespace collapsed (norm). None as question_rows."""
+    qrows = question_rows(rows)
+    return norm(" ".join(qrows)) if qrows else None
+
+
+def pin_match(pin, qrows):
+    """The screen's question rows against a pinned text (CFG-1377): "match" when they are the same question — the same
+    text with whitespace removed (a glyph after the text and the wrap's spaces aside), or row by row the pin's text in
+    order with at most STALE_MAX extra cells at a row's end (a stale cell of an earlier, longer frame: 'must use s' /
+    'the run's own layout' read as 'use s the run's'); "near" when the two agree on their first NEAR characters but not
+    beyond (the right question mid-redraw, or a half-drawn one — worth another read, never a key); "differs" otherwise.
+    A character changed INSIDE the text ("Which model?" / "Which models?", "CRU-291" / "CRU-292") is never a match."""
+    want, got = squash(pin), squash(" ".join(qrows))
+    if want and want == got:
+        return "match"
+    rest = want
+    for row in qrows:
+        s = "".join(row.split())   # the row's own text, every character (a trailing `**` is text here, not a glyph to drop)
+        for drop in range(0, min(STALE_MAX, len(s) - 1) + 1):
+            cand = s[:len(s) - drop]
+            if cand and rest.startswith(cand):
+                rest = rest[len(cand):]
+                break
+        else:
+            rest = None
+            break
+    if rest == "":
+        return "match"
+    return "near" if want[:NEAR] and want[:NEAR] == got[:NEAR] else "differs"
 
 
 GUIDE_RE = re.compile(r"Enter to confirm|Esc to cancel|Space to select|Esc to reject all|Enter to select")
@@ -315,8 +379,8 @@ def _checklist(block):
 
 
 def main(argv):
-    size = argv[1:] == ["dialog", "size"]
-    if not size and (len(argv) != 2 or argv[1] not in ("render", "options", "questions", "question", "norm", "dialog")):
+    size, pinned = argv[1:] == ["dialog", "size"], len(argv) == 3 and argv[1] == "pinned"
+    if not size and not pinned and (len(argv) != 2 or argv[1] not in ("render", "options", "questions", "question", "norm", "dialog")):
         sys.stderr.write(__doc__.split("\n\n")[0] + "\n")
         return 2
     if argv[1] == "norm":
@@ -327,6 +391,12 @@ def main(argv):
     if argv[1] == "render":
         sys.stdout.write("\n".join(rows) + ("\n" if rows else ""))
         return 0
+    if pinned:   # CFG-1377: the screen's question against the pin — 0 match, 3 near (read again), 1 another question, 2 none
+        qrows = question_rows(rows)
+        if not qrows:
+            return 2
+        print(norm(" ".join(qrows)))
+        return {"match": 0, "near": 3, "differs": 1}[pin_match(argv[2], qrows)]
     if argv[1] == "dialog":
         name = dialog(rows)
         if name is None:
