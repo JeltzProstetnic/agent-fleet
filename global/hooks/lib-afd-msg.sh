@@ -294,16 +294,19 @@ _afd_late_number() {
 }
 
 # _afd_console_late <line> <text> — CFG-1363 (Q-1363-LATE): 0 when the line is a Telegram Reply to, or leads with
-# the number of, a question already answered at the session's console or from AFOS; sets _AFD_CL_NOTICE, the one
-# line sent back ("[<project>] already answered at the console: <his answer>"). Fast path: no python unless a
-# record exists and the line is a Reply or its text starts with a number (after an optional @tag).
+# the number of, a question already answered at the session's console or from AFOS's card (CFG-1395); sets
+# _AFD_CL_NOTICE, the one line sent back ("[<project>] already answered at the console: <his answer>" / "… in AFOS: …").
+# Fast path: no python unless a record exists and the line is a Reply or its text starts with a number (after an
+# optional @tag).
 _afd_console_late() {
-    local re='^(@[A-Za-z0-9_.-]+[[:space:]:,]*)?[#@]?[0-9]+[:,.)]?[[:space:]]+[^[:space:]]' t out
+    local re='^(@[A-Za-z0-9_.-]+[[:space:]:,]*)?[#@]?[0-9]+[:,.)]?[[:space:]]+[^[:space:]]' t out p via ans where
     t="${2#"${2%%[![:space:]]*}"}"
     [[ "$1" == *'"reply_to"'* || "$t" =~ $re ]] || return 1
     [[ -f "$(_afd_msg_dir)/.asked.jsonl" ]] && _afd_asked_lib && declare -F afd_asked_console_late >/dev/null || return 1
     out=$(afd_asked_console_late "$1"); [[ -n "$out" ]] || return 1
-    _AFD_CL_NOTICE="[${out%%$'\x1f'*}] already answered at the console: ${out#*$'\x1f'}"
+    IFS=$'\x1f' read -r p via ans <<< "$out"
+    where="at the console"; [[ "$via" == afos ]] && where="in AFOS"
+    _AFD_CL_NOTICE="[$p] already answered $where: $ans"
 }
 
 # afd_route_messages <me> — consume pending messages, file each into its queue.

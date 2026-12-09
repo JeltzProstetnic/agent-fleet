@@ -265,6 +265,23 @@ try:
     if os.path.exists(afk_marker):
         afk_str = f' \033[91m[AFK]\033[0m'
 
+    # CFG-1395: this session's AskUserQuestion held for AFOS by afd-ask.sh (AFD_MSG_DIR/.ask/<session id>.json). While a
+    # PreToolUse hook blocks, nothing of the hook reaches the terminal until it exits; the statusline (statusLine.refreshInterval
+    # 10 s) is the one live surface, so it says where the question went and that a typed number or text answers it here. A
+    # slot whose holder pid is gone (a killed hook) is not shown.
+    ask_str = ''
+    try:
+        _sid = d.get('session_id') or ''
+        _slot = os.path.join(os.environ.get('AFD_MSG_DIR') or os.path.expanduser('~/.afd-msgs'), '.ask', _sid + '.json')
+        if _sid and os.path.exists(_slot):
+            with open(_slot) as f:
+                _ask = json.load(f)
+            os.kill(int(_ask.get('pid') or 0), 0)
+            _where = 'Telegram/AFOS' if _ask.get('mode') == 'afk' else 'AFOS'
+            ask_str = f' \033[93m[?→{_where} or type here]\033[0m'
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+
     # claude-swap account segment. setup/scripts/cswap-poll.sh writes the state every minute:
     # active account alias + its 7-day %, and a pending switch proposal as ' → <alias>?'.
     cswap_str = ''
@@ -535,7 +552,7 @@ try:
             pass
 
     core = f'{project_str} [{model}] {c}{bar} {used_k}k/{total_k}k ({pct_int}%){r}'
-    tail = f'{cost_str}{persona_str}{afk_str}{cswap_str}{week_str}{gpi_str}'
+    tail = f'{cost_str}{persona_str}{afk_str}{ask_str}{cswap_str}{week_str}{gpi_str}'
     left = core + tail
     line = left
     if five_str:

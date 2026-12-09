@@ -43,13 +43,15 @@ _LIB_AFD_ASK_LOADED="true"
 # [note] (CFG-1039: who forwarded the answer, or why it was routed here) goes into the decision
 # reason and, as additionalContext, to the model. [via] names where the answer came from in the reason
 # ("via Telegram", the default, or "at the console", CFG-1363); [context], when given, is the
-# additionalContext instead of the note's sentence.
+# additionalContext instead of the note's sentence. ASK_AFK=0 in the environment (afd-ask.sh holding a
+# question for AFOS with AFK off, CFG-1395) drops the "(AFK)" label from the reason.
 afd_ask_map() {
     printf '%s' "$1" | ANSWER="$2" NOTE="${3:-}" VIA="${4:-}" CTX="${5:-}" _python3 -c '
 import json, os, sys
 t = json.load(sys.stdin).get("tool_input", {})
 qs, a = t.get("questions") or [], os.environ["ANSWER"].strip()
 via, ctx = os.environ.get("VIA") or "via Telegram", os.environ.get("CTX", "")
+afk = " (AFK)" if os.environ.get("ASK_AFK", "1") != "0" else ""
 def pick(q, tok):
     opts = [o.get("label", "") for o in q.get("options") or []]
     if tok.isdigit() and 1 <= int(tok) <= len(opts):
@@ -69,7 +71,7 @@ else:
     answers = {q["question"]: pick(q, tok) for q, tok in zip(qs, toks)}
 out, note = dict(t, answers=answers), os.environ.get("NOTE", "")
 hso = {"hookEventName": "PreToolUse", "permissionDecision": "allow",
-       "permissionDecisionReason": "Answered %s (AFK)" % via + (", " + note if note else ""),
+       "permissionDecisionReason": "Answered %s%s" % (via, afk) + (", " + note if note else ""),
        "updatedInput": out}
 if ctx: hso["additionalContext"] = ctx
 elif note: hso["additionalContext"] = "The Telegram answer to this question was " + note + "."

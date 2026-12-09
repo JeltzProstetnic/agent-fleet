@@ -235,8 +235,8 @@ def cmd_end(q, outcome, told, via="", answer=""):
     append(e)
 
 def cmd_console_late():
-    """Q-1363-LATE: the project and console answer of the question this line replies to (or leads with), when
-    that question was answered at the console or from AFOS; nothing otherwise."""
+    """Q-1363-LATE: the project, the way (console | afos, CFG-1395) and the answer of the question this line replies to
+    (or leads with), when that question was answered at the console or from the AFOS card; nothing otherwise."""
     d = json.loads(os.environ["AFD_ASKED_LINE"])
     q = str(d.get("for_question") or d.get("reply_to") or "")
     if not q:
@@ -244,8 +244,8 @@ def cmd_console_late():
         if not m: return
         q = str(int(m.group(1)))
     r = fold(load()).get(q)
-    if r and r.get("outcome") == "answered" and r.get("via") == "console":
-        print("%s\x1f%s" % (r.get("project", ""), r.get("answer") or ""))
+    if r and r.get("outcome") in ("answered", "declined") and r.get("via") in ("console", "afos"):
+        print("%s\x1f%s\x1f%s" % (r.get("project", ""), r.get("via"), r.get("answer") or r.get("outcome")))
 
 def texts_of(p):
     yield str(p.get("last_assistant_message") or "")

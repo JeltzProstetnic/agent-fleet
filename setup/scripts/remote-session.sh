@@ -145,6 +145,8 @@ source "$SCRIPT_DIR/remote-session-lib.sh"
 source "$SCRIPT_DIR/remote-session-dialog-lib.sh"   # dialog / answer / answer-dialog (CFG-1023)
 # shellcheck source=remote-session-round-lib.sh
 source "$SCRIPT_DIR/remote-session-round-lib.sh"    # answer-all: a whole AskUserQuestion round (CFG-1283)
+# shellcheck source=remote-session-held-lib.sh
+source "$SCRIPT_DIR/remote-session-held-lib.sh" 2>/dev/null || true   # the answer verbs while the hook holds the question for AFOS (CFG-1395)
 # shellcheck source=afleet-lib.sh
 source "$SCRIPT_DIR/afleet-lib.sh"   # parse_registry: the registry rows af resolves project names from
 # shellcheck source=remote-session-launch.sh
@@ -559,6 +561,7 @@ print_plan() {  # <tty> <project> <dir>
         chat-about)  plan="close the open question${ANS_QUESTION:+ '$ANS_QUESTION'} with its 'Chat about this': verified arrow keys, Enter once, then the question must be gone"
                      rs_answer_dry "$PID" ;;
     esac
+    case "$ACTION" in answer|answer-all|decline|chat-about) declare -F rs_held_dry >/dev/null && rs_held_dry "$PID" ;; esac
     if [[ "$ACTION" == start ]]; then echo "remote-session DRY-RUN: project=$2 dir=$3 action=start"
     else echo "remote-session DRY-RUN: project=$2 pid=$PID tty=$1 action=$ACTION"; fi
     echo "  would $plan"
@@ -593,6 +596,16 @@ main() {
         fi
     fi
     if (( DRY )); then print_plan "$tty" "$(basename "$dir")" "$dir"; return 0; fi
+    # CFG-1395: while the target's hook holds its question for AFOS no picker is on its screen — the answer verbs write the
+    # hook's slot instead of typing (remote-session-held-lib.sh); every other action, and a question nobody holds, as below.
+    if [[ "$ACTION" =~ ^(answer|answer-all|decline|chat-about)$ ]] && declare -F rs_held_slot >/dev/null && rs_held_slot "$PID"; then
+        rs_held_answer "$PID" "$ACTION"
+        case $? in
+            0) note "answered pid $PID's question held for AFOS (written into its hook's slot, no key): $RS_ANSWER_PICKED"; return 0 ;;
+            3) die "$RS_REASON" 3 ;;
+            *) die "$RS_REASON" 4 ;;
+        esac
+    fi
     case "$ACTION" in
         send)        submit_or_die "$PID" "$TEXT" 3
                      if [[ "$RS_SUBMIT_STATE" == queued ]]; then

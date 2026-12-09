@@ -433,10 +433,12 @@ run_test "A3: a marker temp file in .waiting is not another relay" test_marker_t
 
 # Second pass A5: with lib-afd-ask.sh unusable (here: lib-afd-scan.sh missing) the relay could
 # never read a free-text answer; it must fail fast to the console instead of waiting an hour.
+# CFG-1395: the question hook is afd-ask.sh (afd-relay.sh hands an AskUserQuestion over to it), so it is staged too; a
+# staging WITHOUT afd-ask.sh fails fast the same way under AFK, and leaves the question to the built-in box with AFK off.
 test_relay_fails_fast_without_the_answer_lib() {
     setup_env
     local d="$TEST_TMPDIR/hooks"; mkdir -p "$d"
-    cp "$HOOK" "$REPO_ROOT/global/hooks/lib-afd-msg.sh" "$REPO_ROOT/global/hooks/lib-afd-pool.sh" "$REPO_ROOT/global/hooks/lib-afd-ask.sh" "$d/"
+    cp "$HOOK" "$REPO_ROOT/global/hooks/afd-ask.sh" "$REPO_ROOT/global/hooks/lib-afd-msg.sh" "$REPO_ROOT/global/hooks/lib-afd-pool.sh" "$REPO_ROOT/global/hooks/lib-afd-ask.sh" "$d/"
     local t0=$SECONDS rc=0
     HOME="$MOCK_HOME" AFD_AFK_TIMEOUT=30 AFD_AFK_POLL_INTERVAL=1 bash "$d/afd-relay.sh" < <(ask_json alpha) > "$TEST_TMPDIR/out" 2> "$TEST_TMPDIR/err" || rc=$?
     local took=$(( SECONDS - t0 ))
@@ -445,8 +447,16 @@ test_relay_fails_fast_without_the_answer_lib() {
     assert_eq "0" "$r" "fails fast (took ${took}s)"
     assert_contains "$(cat "$TEST_TMPDIR/err")" "lib-afd-ask.sh" "names the broken library (err: $(cat "$TEST_TMPDIR/err"))"
     assert_eq "0" "$(notifies 'Question from Claude')" "and never sends a question it could not read the answer to"
+    rm -f "$d/afd-ask.sh"; rc=0
+    HOME="$MOCK_HOME" AFD_AFK_TIMEOUT=30 bash "$d/afd-relay.sh" < <(ask_json alpha) > "$TEST_TMPDIR/out" 2> "$TEST_TMPDIR/err" || rc=$?
+    assert_eq "2" "$rc" "without afd-ask.sh under AFK: exit 2 at once (rc=$rc)"
+    assert_contains "$(cat "$TEST_TMPDIR/err")" "afd-ask.sh" "naming the missing hook (err: $(cat "$TEST_TMPDIR/err"))"
+    rm -f "$MOCK_HOME/.afd-afk"; rc=0
+    HOME="$MOCK_HOME" bash "$d/afd-relay.sh" < <(ask_json alpha) > "$TEST_TMPDIR/out" 2> "$TEST_TMPDIR/err" || rc=$?
+    assert_eq "0" "$rc" "without afd-ask.sh and AFK off: the built-in box (rc=$rc, err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "" "$(cat "$TEST_TMPDIR/out")" "no decision"
 }
-run_test "A5: relay exits 2 at once when the answer library cannot load" test_relay_fails_fast_without_the_answer_lib
+run_test "A5: relay exits 2 at once when the answer library (or afd-ask.sh under AFK) cannot load" test_relay_fails_fast_without_the_answer_lib
 
 test_relay_takes_targeted_y_while_another_askback_is_open() {
     setup_env

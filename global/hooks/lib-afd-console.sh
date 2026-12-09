@@ -11,7 +11,9 @@
 # user sent a new message while you were working: …" (queue-operation remove, reason absorbed_mid_turn), never
 # as a turn of its own. So the prompt hook is the one hook that sees the line while the relay waits, and hands
 # it over through files:
-#   $AFD_MSG_DIR/.console/<sid>          slot, the relay's while it waits: "<relay pid> <question id> <project>"
+#   $AFD_MSG_DIR/.console/<sid>          slot, the relay's while it waits: "<relay pid> <question id> <project> [mode]" — mode
+#                                        afk (the Telegram relay) or afos (afd-ask.sh holding the question for AFOS, CFG-1395:
+#                                        the question id is then "afos", and the note names AFOS, not Telegram)
 #   $AFD_MSG_DIR/.console/<sid>.answer   the typed line, written by afk-deactivate.sh §1e, taken by the relay loop
 #   $AFD_MSG_DIR/.console/.proposed      the afk-off proposal was made in this AFK stint (newer than ~/.afd-afk)
 # AFOS types through remote-session.sh, whose dialog gate refuses while the transcript holds an unanswered
@@ -37,12 +39,13 @@ _afd_console_write() {
     printf '%s\n' "$2" > "$tmp" 2>/dev/null && mv -f "$tmp" "$1" 2>/dev/null
 }
 
-# afd_console_open <sid> <question id> <project> — the relay, once its question is on Telegram.
+# afd_console_open <sid> <question id> <project> [afk|afos] — the relay, once its question is on Telegram (afk, the
+# default), or afd-ask.sh holding it for AFOS (afos, CFG-1395).
 afd_console_open() {
     [[ -n "${1:-}" && -n "${2:-}" ]] || return 0
     mkdir -p "$(_afd_console_dir)" 2>/dev/null || return 0
     rm -f "$(_afd_console_dir)/$1.answer"          # a dead relay's leftover is never this question's answer
-    _afd_console_write "$(_afd_console_dir)/$1" "$$ $2 ${3:-}"
+    _afd_console_write "$(_afd_console_dir)/$1" "$$ $2 ${3:-} ${4:-afk}"
     return 0
 }
 
@@ -76,15 +79,19 @@ afd_console_is_command() {
 # Prints the note for the model and returns 0 when it did; 1 when no live relay of this session waits, the
 # line is empty or a command, or an earlier line already waits to be taken (the first one wins).
 afd_console_offer() {
-    local live q a
+    local live q a mode
     live=$(afd_console_live "${1:-}") || return 1
     [[ -n "${2//[[:space:]]/}" ]] || return 1
     afd_console_is_command "$2" && return 1
     a="$(_afd_console_dir)/$1.answer"
     [[ -e "$a" ]] && return 1
-    read -r _ q _ <<< "$live"
+    read -r _ q _ mode <<< "$live"
     _afd_console_write "$a" "$2" || return 1
-    echo "CONSOLE_ANSWER #$q: this line was handed to the AFK question #$q that was waiting for a Telegram answer, as its answer; the tool result carries it — do not act on this line a second time."
+    if [[ "${mode:-afk}" == afos ]]; then   # CFG-1395: the question is held for AFOS, not on Telegram
+        echo "CONSOLE_ANSWER: this line was handed to your waiting AskUserQuestion, which AFOS holds for its question card, as its answer; the tool result carries it — do not act on this line a second time."
+    else
+        echo "CONSOLE_ANSWER #$q: this line was handed to the AFK question #$q that was waiting for a Telegram answer, as its answer; the tool result carries it — do not act on this line a second time."
+    fi
 }
 
 # afd_console_take <sid> — the relay's wait loop: 0 with ANSWER (the line as typed), ANSWER_HOW=console.
@@ -99,12 +106,17 @@ afd_console_take() {
 
 # afd_console_context — what the model is told with a console answer (afd_ask_map's additionalContext): the
 # same text may also reach it as a mid-turn message, and — once per AFK stint (order part 2) — propose afk off.
-# "Once": .proposed is touched here and counts until ~/.afd-afk is newer (AFK switched on again).
+# "Once": .proposed is touched here and counts until ~/.afd-afk is newer (AFK switched on again). With AFK off
+# (afd-ask.sh holding the question for AFOS, CFG-1395) there is nothing to propose.
 afd_console_context() {
     local p ctx
     p="$(_afd_console_dir)/.proposed"
+    if [[ ! -f "$HOME/.afd-afk" ]]; then
+        echo "The user answered this question by typing at this console while AFOS held it for its question card; the same text may also reach you as a mid-turn message — it is this answer, do not act on it twice."
+        return 0
+    fi
     ctx="The user answered this question at the console (keyboard or AFOS) while AFK is on; the same text may also reach you as a mid-turn message — it is this answer, do not act on it twice."
-    if [[ ! -f "$p" || ! -f "$HOME/.afd-afk" || "$HOME/.afd-afk" -nt "$p" ]]; then
+    if [[ ! -f "$p" || "$HOME/.afd-afk" -nt "$p" ]]; then
         mkdir -p "$(_afd_console_dir)" 2>/dev/null; touch "$p" 2>/dev/null
         ctx="$ctx He is evidently back: propose afk off to him in one short line of your reply — do not switch it off yourself; only his own typed afk off does."
     fi

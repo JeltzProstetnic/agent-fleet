@@ -914,4 +914,31 @@ test_7d_segment_malformed_is_ignored() {
 }
 run_test "7d segment: malformed seven_day leaves the line intact" test_7d_segment_malformed_is_ignored
 
+# ── CFG-1395: a question held for AFOS shows in THIS session's line ──────────
+ask_json() {   # <session id> — make_json plus the session id Claude Code sends
+    printf '{"session_id":"%s","model":{"display_name":"Test"},"context_window":{"used_percentage":10,"context_window_size":200000,"current_usage":{"input_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}' "$1"
+}
+test_held_question_mark() {
+    export AFD_MSG_DIR="$TEST_TMPDIR/msgs"; mkdir -p "$AFD_MSG_DIR/.ask"
+    local out
+    out=$(ask_json sid-held | bash "$SCRIPT_PATH")
+    assert_not_contains "$out" "[?" "no slot: no mark (out: $out)"
+    printf '{"pid": %s, "sid": "sid-held", "project": "p", "mode": "afos", "tool_input": {}}\n' "$$" > "$AFD_MSG_DIR/.ask/sid-held.json"
+    out=$(ask_json sid-held | bash "$SCRIPT_PATH")
+    assert_contains "$out" $'[?→AFOS or type here]' "a live hold for AFOS: the mark says where the question is and that typing here answers it (out: $out)"
+    out=$(ask_json sid-other | bash "$SCRIPT_PATH")
+    assert_not_contains "$out" "[?" "another session's line shows nothing (out: $out)"
+    printf '{"pid": %s, "sid": "sid-held", "project": "p", "mode": "afk", "tool_input": {}}\n' "$$" > "$AFD_MSG_DIR/.ask/sid-held.json"
+    out=$(ask_json sid-held | bash "$SCRIPT_PATH")
+    assert_contains "$out" $'[?→Telegram/AFOS or type here]' "under AFK the mark names Telegram too (out: $out)"
+    printf '{"pid": 999999, "sid": "sid-held", "mode": "afos", "tool_input": {}}\n' > "$AFD_MSG_DIR/.ask/sid-held.json"
+    out=$(ask_json sid-held | bash "$SCRIPT_PATH")
+    assert_not_contains "$out" "[?" "a dead hook's slot is not shown (out: $out)"
+    printf 'not json\n' > "$AFD_MSG_DIR/.ask/sid-held.json"
+    out=$(ask_json sid-held | bash "$SCRIPT_PATH")
+    assert_contains "$out" "[Test]" "an unreadable slot leaves the line intact (out: $out)"
+    unset AFD_MSG_DIR
+}
+run_test "held question (CFG-1395): [?→AFOS or type here] in the asking session's line only, while the hook is alive" test_held_question_mark
+
 suite_summary
