@@ -280,6 +280,7 @@ _registry() {    # <dir> <names…> → <dir>/registry.md with those projects, i
       echo; echo '| Short Name | Hostname |'; echo '|---|---|'; echo '| laptop | host-1 |'; } > "$d/registry.md"
 }
 test_project_colours_registry_order() {
+    [[ $HOME == "$TEST_TMPDIR" ]] || return 1   # writes and deletes under $HOME/agent-fleet
     _compact_on
     _registry "$HOME/agent-fleet" agent-fleet web-app docs data-tools
     assert_eq "$(_colour_of web-app)" "33" "first registered (after agent-fleet) → 33 blue" || return 1
@@ -300,6 +301,7 @@ run_test "colours: registry order over a 6-colour palette; wraps; hash fallback;
     test_project_colours_registry_order
 
 test_registry_from_config_repo() {
+    [[ $HOME == "$TEST_TMPDIR" ]] || return 1   # rm -rf "$HOME/agent-fleet" below
     _compact_on
     local fleet="$TEST_TMPDIR/elsewhere/my-fleet"
     _registry "$fleet" my-fleet docs web-app
@@ -328,6 +330,46 @@ test_bar_glyph_fallback() {
 }
 run_test "glyph: STATUSLINE_BAR_GLYPH overrides the bar glyph; invalid or empty keeps U+1FB86" \
     test_bar_glyph_fallback
+
+test_context_bar_capped() {   # 250k of a pinned 100k local window = 250 %
+    _compact_on
+    AFLEET_LOCAL_MODEL=m AFLEET_LOCAL_CTX=100000 _render 200 "$(_json "$AF" "m")"
+    assert_contains "$(_line 1)" "(250%)" "context over 100 % is shown as such" || return 1
+    assert_eq "10" "$(python3 -c 'import sys; print(sys.argv[1].count(sys.argv[2]))' "$(_line 1)" "$FILLED")" \
+        "bar has 10 cells over 100 %"
+}
+run_test "bar: a context over 100 % fills the bar, never wider than 10 cells" test_context_bar_capped
+
+test_hash_colour_without_md5_for_security() {   # FIPS builds refuse md5 unless usedforsecurity=False
+    local out; out=$(python3 -I - "$REPO_ROOT/setup/config" <<'PY'
+import hashlib, sys
+_md5 = hashlib.md5
+def fips_md5(data=b'', **kw):
+    if kw.get('usedforsecurity', True):
+        raise ValueError('[digital envelope routines] unsupported')
+    return _md5(data, **kw)
+hashlib.md5 = fips_md5
+sys.path.insert(0, sys.argv[1])
+import statusline_compact as m
+print(m.project_colour('unregistered-thing', '/nonexistent', '/nonexistent'))
+PY
+)
+    case " $PALETTE " in *" $out "*) : ;; *) assert_eq "one of $PALETTE" "$out" "unregistered project gets a palette colour under FIPS md5"; return 1 ;; esac
+}
+run_test "colours: hash fallback works where md5 is refused for security use (FIPS)" \
+    test_hash_colour_without_md5_for_security
+
+test_colour_tests_refuse_real_home() {   # the colour tests write and rm -rf $HOME/agent-fleet
+    local fake="$TEST_TMPDIR/not-the-test-home"; mkdir -p "$fake/agent-fleet"; touch "$fake/agent-fleet/keep"
+    local rc1=0 rc2=0
+    HOME="$fake" test_project_colours_registry_order >/dev/null 2>&1 || rc1=$?
+    HOME="$fake" test_registry_from_config_repo >/dev/null 2>&1 || rc2=$?
+    assert_file_exists "$fake/agent-fleet/keep" "a HOME that is not TEST_TMPDIR is left untouched" || return 1
+    assert_file_not_exists "$fake/agent-fleet/registry.md" "no registry.md written there" || return 1
+    assert_eq "1 1" "$rc1 $rc2" "both colour tests refuse to run"
+}
+run_test "safety: the colour tests refuse to touch \$HOME/agent-fleet unless HOME is the test dir" \
+    test_colour_tests_refuse_real_home
 
 # ── deploy ships the module beside the script ───────────────────────────────
 test_deploy_copies_script_and_module() {

@@ -93,7 +93,7 @@ def project_colour(name, overrides_path, registry_path=None):
     order = [n for n in registered_projects(registry_path or os.path.join(fleet_dir(), 'registry.md')) if n != fleet]
     if name in order:
         return CALM[order.index(name) % len(CALM)]
-    return CALM[int(hashlib.md5(name.encode()).hexdigest(), 16) % len(CALM)]
+    return CALM[int(hashlib.md5(name.encode(), usedforsecurity=False).hexdigest(), 16) % len(CALM)]
 
 
 CELL = '\U0001FB86'
@@ -109,7 +109,7 @@ def bar_cell():
 
 
 def _bar(pct, colour):
-    f = (pct * BAR_W + 50) // 100
+    f = min(BAR_W, (pct * BAR_W + 50) // 100)
     c = bar_cell()
     return f'{colour}{c * f}{R}{EMPTY_COLOUR}{c * (BAR_W - f)}{R}'
 
