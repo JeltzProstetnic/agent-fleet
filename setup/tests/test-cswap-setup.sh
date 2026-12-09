@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Tests for setup/scripts/cswap-setup.sh — `afx cswap-setup` (CFG-1174 D1): installs claude-swap==1.1.0 with pipx
+# Tests for setup/scripts/cswap-setup.sh — `afx cswap-setup` (CFG-1174 D1): installs claude-swap==1.5.0 with pipx
 # when no cswap is present, verifies `cswap --version`, warns about another version. Stubbed pipx and cswap only.
 source "$(dirname "$0")/test-helpers.sh"
 
 suite_header "cswap-setup.sh"
 
 SCRIPT="$REPO_ROOT/setup/scripts/cswap-setup.sh"
-PIN="1.1.0"
+PIN="1.5.0"
 
 # Fake home $1: a pipx stub that logs its calls and, on `install`, drops a cswap stub into ~/.local/bin printing
 # `cswap <PIPX_STUB_VERSION>` (default the pin); PIPX_STUB_RC makes install fail. _cswap <home> <version> = a present cswap.

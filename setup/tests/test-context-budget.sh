@@ -245,6 +245,22 @@ test_old_session_markers_are_swept() {
 }
 run_test "session markers older than 7 days are swept (CFG-1242)" test_old_session_markers_are_swept
 
+test_budget_line_shows_afk_dnd() {   # CFG-1400: the measured AFK/DND state, so no session parks on a peer's claim
+    local h="$TMPDIR_CB/home-afk" o_off o_afk o_both
+    mkdir -p "$h/.claude"
+    printf '{"pct":20,"remaining":80,"size":1000000,"used_k":200}' > "$SIDECAR"
+    o_off=$(printf '{"session_id":"s-afk"}' | env HOME="$h" CONTEXT_BUDGET_PATH="$SIDECAR" CARE_FILE="$TMPDIR_CB/no-care" bash "$HOOK_PATH" 2>/dev/null)
+    touch "$h/.afd-afk"
+    o_afk=$(printf '{"session_id":"s-afk"}' | env HOME="$h" CONTEXT_BUDGET_PATH="$SIDECAR" CARE_FILE="$TMPDIR_CB/no-care" bash "$HOOK_PATH" 2>/dev/null)
+    touch "$h/.afd-dnd"
+    o_both=$(printf '{"session_id":"s-afk"}' | env HOME="$h" CONTEXT_BUDGET_PATH="$SIDECAR" CARE_FILE="$TMPDIR_CB/no-care" bash "$HOOK_PATH" 2>/dev/null)
+    echo "    off: $(grep -o 'CONTEXT_BUDGET:.*' <<< "$o_off" | head -1) | afk: $(grep -o 'AFK: [a-z]*, DND: [a-z]*' <<< "$o_afk") | both: $(grep -o 'AFK: [a-z]*, DND: [a-z]*' <<< "$o_both")"
+    assert_contains "$o_off" "CONTEXT_BUDGET: 20% used (200k/1000k) | AFK: off, DND: off" "nothing on: both off, on the budget line" &&
+    assert_contains "$o_afk" "AFK: on, DND: off" "~/.afd-afk present: AFK on" &&
+    assert_contains "$o_both" "AFK: on, DND: on" "~/.afd-dnd present: DND on"
+}
+run_test "CFG-1400: the budget line shows the measured AFK and DND state" test_budget_line_shows_afk_dnd
+
 # ── CFG-31b: Mid-session mobile branch check ──────────────────────────────
 
 test_mobile_check_detects_new_branches() {

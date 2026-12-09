@@ -28,7 +28,7 @@ source "$(dirname "$(readlink -f "$0")")/../../global/hooks/lib-portable.sh" 2>/
 _is_native_windows && { echo "cswap: Linux/WSL only for now (native Windows is CFG-1178)" >&2; exit 2; }
 # CFG-1174 D5: without claude-swap, one line naming the install verb instead of bash's exit 127 — reached from swap.sh,
 # cswap-launch.sh (af --account), cswap-poll.sh and cc-account-store.sh's profile bootstrap alike.
-[ -x "$CSWAP" ] || { echo "cswap: claude-swap is not installed ($CSWAP) — run: afx cswap-setup   (pipx install claude-swap==1.1.0; see knowledge/multi-account.md)" >&2; exit 2; }
+[ -x "$CSWAP" ] || { echo "cswap: claude-swap is not installed ($CSWAP) — run: afx cswap-setup   (pipx install claude-swap==1.5.0; see knowledge/multi-account.md)" >&2; exit 2; }
 
 [ -d "$MIRROR" ] || exec "$CSWAP" "$@"
 

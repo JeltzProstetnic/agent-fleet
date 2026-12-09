@@ -28,7 +28,7 @@ in this layer exists to keep that true.
 ## Install
 
 ```
-afx cswap-setup        # pipx install claude-swap==1.1.0 when absent; verifies `cswap --version`
+afx cswap-setup        # pipx install claude-swap==1.5.0 when absent; verifies `cswap --version`
 afx cswap-timer install  # optional: the poll timer as systemd user units (needs `systemctl --user`)
 afx cswap-timer install --status-only  # a SECOND machine on the same accounts (the Z8): status.json only, no proposals
 ```
@@ -37,7 +37,7 @@ One machine proposes switches (Telegram); every further machine on the same acco
 `--status-only`, so the same threshold crossing is not proposed twice (CFG-1301, MG Q-Z8-PROPOSE: WSL proposes, the
 Z8 reports status only).
 
-The pin is **1.1.0**: the shim depends on cswap internals (profile dir layout, the same-account fast path, the switch
+The pin is **1.5.0** (moved from 1.1.0 on 2026-12-09, MG Q-CSWAP-PIN; review `docs/research/cc-2.1.340-cswap-1.5.0-review-2026-12-09.md`): the shim depends on cswap internals (profile dir layout, the same-account fast path, the switch
 flag spellings). `cswap-setup` keeps another version but warns; stay on the pin until a configurable profile dir
 lands upstream (realiti4/claude-swap#574). Python ≥ 3.12 is required by claude-swap itself. Then add accounts with
 `cswap add` (log in as each once); `swap` shows them.

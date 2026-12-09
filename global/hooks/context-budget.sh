@@ -38,7 +38,10 @@ except Exception:
     sys.exit(1)
 " 2>/dev/null)" || true
     if [[ -n "$PCT" ]]; then
-        OUTPUT="CONTEXT_BUDGET: ${PCT}% used (${USED_K}k/${SIZE_K}k)"
+        # CFG-1400: the measured AFK/DND state, so a peer's "the user is away" never stands unchecked
+        _afk=off; [[ -f "$HOME/.afd-afk" ]] && _afk=on
+        _dnd=off; [[ -f "$HOME/.afd-dnd" ]] && _dnd=on
+        OUTPUT="CONTEXT_BUDGET: ${PCT}% used (${USED_K}k/${SIZE_K}k) | AFK: ${_afk}, DND: ${_dnd}"
     fi
 fi
 

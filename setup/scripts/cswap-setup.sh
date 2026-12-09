@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # cswap-setup.sh — install claude-swap (cswap), the multi-account switcher the swap layer runs on (CFG-1174 D1).
-#   afx cswap-setup    no cswap on this machine → `pipx install claude-swap==1.1.0`, then `cswap --version` is checked.
+#   afx cswap-setup    no cswap on this machine → `pipx install claude-swap==1.5.0`, then `cswap --version` is checked.
 #                      A cswap of another version is KEPT and warned about (exit 0): cswap-fleet.sh's shim depends on
-#                      1.1.0 internals (profile dir layout, the same-account fast path, the switch flags), so the pin
+#                      1.5.0 internals (reviewed 2026-12-09, live on WSL since then; profile dir layout, the same-account fast path, the switch flags), so the pin
 #                      stays until a configurable profile dir lands upstream (realiti4/claude-swap#574).
 #                      Exit 2 when neither cswap nor pipx exists (the install line is printed), 1 when the install fails.
 # Linux/WSL only for now (CFG-1178). Doc: knowledge/multi-account.md. Tests: setup/tests/test-cswap-setup.sh
 set -uo pipefail
 
 HERE="$(dirname "$(readlink -f "$0")")"
-PIN="${CSWAP_SETUP_PIN:-1.1.0}"
+PIN="${CSWAP_SETUP_PIN:-1.5.0}"
 CSWAP="${CSWAP_BIN:-$HOME/.local/bin/cswap}"   # where pipx (and uv) put the entry point; the same default as cswap-fleet.sh
 
 case "${1:-}" in -h | --help | help) sed -n '2,8p' "$(readlink -f "$0")" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
