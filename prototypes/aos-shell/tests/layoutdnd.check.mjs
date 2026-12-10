@@ -211,6 +211,11 @@ async function widgets() {
   out.w3 = { lit: d3.shown, error: d3.error || null, ...(d3.error ? { t: d3.t ? { dragging: d3.t.dragging, rows: d3.t.ph.filter((p) => p.kind === "row").map((p) => `${p.col}:${p.before}`) } : null, projCol } : {}) };
   out.people3 = await where("people");
   out.cols3 = mos ? (await state()).layout.mosaic.cols.map((c) => c.id) : (await state()).layout.cols;
+  out.emptied3 = mos ? null : await colInfo(out.people1?.col);   // the user 2026-12-10: the column it left holds an empty widget
+  if (out.emptied3?.picker) {   // its ✕ takes the column away: the desk as the steps below expect it
+    await page.evaluate((c) => document.querySelector(`#desk > .col[data-col='${c}'] .area.empty .wx`)?.click(), out.people1.col);
+    await wait(1500);
+  }
   // 4. the chat: only the gaps between columns (it takes its whole column along), never a row
   // (by its place in the map: hovering the chat's header shows the bookmarks bar there)
   const d4 = await ctrlDrag("chat", (t) => { const cs = t.ph.filter((p) => p.kind === "col"); return cs.length ? mid(cs[0]) : null; }, "#snap .zone.chat");
@@ -253,8 +258,125 @@ async function edges() {
   out.edges3 = (await state()).edges;
   out.topicsOnDesk = await page.evaluate(() => !!document.querySelector("#desk > .col .area[data-w='topics'], #mosaic .area[data-w='topics']"));
 }
+// ---- the user 2026-12-10, verbatim: "creating a new coordinator just moves it, removing last widget from a column doesnt replace
+// it with an empty widget, so the column stays as a ghost and can neither be used nor filled. fix in place now, i want 4
+// colums with two coordinator tabs" ----
+// ghost  a pane in a column of its own, its ✕: the column stays with an empty widget whose picker fills it; the widget
+//        dragged away again: an empty widget again; that empty widget's ✕: the column is gone
+// coord  an empty widget (on the Columns desk a fourth column stored with nothing in it: the read gives it one), its picker's
+//        "Chat (Coordinator)": a second Coordinator there as a pane, the chat stays with its Home tab; its own input box; a
+//        line from it goes to the Coordinator; Home still opens the chat's own view; a reload keeps both
+async function ghost() {
+  const rightmost = (t) => { const cs = t.ph.filter((p) => p.kind === "col"); return cs.length > 1 ? mid(cs[cs.length - 2]) : null; };
+  await drag(".area.chat .tabs > .tab[data-tab='waity2']", rightmost);
+  await page.waitForSelector("#desk .area.pane[data-tab='waity2']", { timeout: 10000 }).catch(() => {});
+  const p = out.pane1 = await paneInfo("waity2");
+  await page.evaluate(() => document.querySelector("#desk .area.pane[data-tab='waity2'] .pback").click());   // its ✕
+  await wait(1500);
+  out.afterX = { col: await colInfo(p.col), cols: (await state()).layout.cols, strip: await strip() };
+  if (shotDir) await page.screenshot({ path: join(shotDir, "cfg1210-ghost-empty.png") });
+  await page.click(`#desk > .col[data-col='${p.col}'] .area.empty .wpick-w[data-w='people']`);   // its picker
+  await wait(1500);
+  out.afterPick = await colInfo(p.col);
+  const projCol = (await where("projects"))?.col;   // People under Ctrl to the bottom of Projects' column
+  const d = await ctrlDrag("people", (t) => { const ph = t.ph.find((x) => x.kind === "row" && x.col === projCol && !x.before); return ph ? mid(ph) : null; },
+    "#snap .zone[data-before='people']");
+  out.afterDrag = { col: await colInfo(p.col), people: await where("people"), error: d.error || null };
+  await page.evaluate((c) => document.querySelector(`#desk > .col[data-col='${c}'] .area.empty .wx`).click(), p.col);   // the empty widget's ✕
+  await wait(1500);
+  out.afterRemove = { col: await colInfo(p.col), cols: (await state()).layout.cols };
+}
+async function coord() {
+  const mos = layout === "mosaic", coordTab = await page.evaluate(() => S.coordinator);
+  if (mos) await post("/api/empty", { op: "add" });
+  else await post("/api/layout", { cols: ["left", "center", "c1", "right"] });   // a column stored with nothing in it
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await ready();
+  const eid = await page.evaluate(() => S.layout.empty[0] || null);
+  out.before = { cols: (await state()).layout.cols, eid, chat: await where("chat"), emptyCol: eid ? await where(eid) : null };
+  await page.click(`#desk .area.empty[data-w='${eid}'] .wpick-w[data-w='chat']`);   // "Chat (Coordinator)"
+  await wait(1800);
+  await page.waitForSelector(`#desk .area.pane[data-tab='${coordTab}'] .pane-log .msg`, { timeout: 10000 }).catch(() => {});
+  const st = await state();
+  out.pane = await paneInfo(coordTab);
+  out.after = { cols: st.layout.cols, panes: st.panes, empty: st.layout.empty, chat: await where("chat"), strip: await strip(),
+    active: await page.evaluate(() => activeTab), inputs: await page.evaluate(() => document.querySelectorAll("#desk .area.chat #chat-in, #desk .area.pane .pane-in").length),
+    shownCols: mos ? null : await page.evaluate(() => [...document.querySelectorAll("#desk > .col:not([hidden])")].map((c) => c.dataset.col)) };
+  if (shotDir) await page.screenshot({ path: join(shotDir, `cfg1210-two-coordinators-${layout}.png`) });
+  const sent = [];
+  page.on("request", (r) => { if (r.method() === "POST" && r.url().endsWith("/api/chat")) sent.push(r.postDataJSON()); });
+  const pin = `#desk .area.pane[data-tab='${coordTab}'] .pane-in`;
+  await page.click(pin);
+  await page.keyboard.type("hello from the second coordinator");
+  out.own = await page.evaluate(() => { render(); return { chat: document.querySelector("#chat-in")?.value ?? null, pane: document.querySelector("#desk .area.pane .pane-in")?.value ?? null }; });
+  await page.focus(pin);
+  await page.keyboard.press("Enter");
+  await wait(1500);
+  out.sent = sent;
+  await page.click(".area.chat .tabs > .tab[data-tab='waity2']");   // another tab, then Home: the chat's own view of the Coordinator
+  await wait(600);
+  await page.click(`.area.chat .tabs > .tab[data-tab='${coordTab}']`);
+  await wait(800);
+  out.home = await page.evaluate(() => ({ active: activeTab, log: document.querySelector("#chat-log")?.dataset.tab || null }));
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await ready();
+  out.reload = { pane: await paneInfo(coordTab), chat: await where("chat"), strip: await strip() };
+}
+// back   the user ~18:1x/~18:2x: "dragging the session tab back INTO the original coordinator chat widget didnt work and left behind
+//        a ghost area again", "it went into an additional new row in the layout" — a pane's header let go on the chat's log (the
+//        chat widget, not only its thin tab row) makes it a tab again and its place holds an empty widget; People (under Ctrl)
+//        onto that empty widget takes its place, no new row; a tab onto an empty widget is a pane in its place; a pane under
+//        Ctrl onto the chat is a tab again
+async function back() {
+  const rightmost = (t) => { const cs = t.ph.filter((p) => p.kind === "col"); return cs.length > 1 ? mid(cs[cs.length - 2]) : null; };
+  const logMid = () => page.evaluate(() => { const r = document.querySelector("#chat-log").getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+  const emptyAt = (c) => page.evaluate((c) => { const a = document.querySelector(`#desk > .col[data-col='${c}'] > .area.empty`); if (!a) return null;
+    const r = a.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height * 0.7 }; }, c);
+  await drag(".area.chat .tabs > .tab[data-tab='waity2']", rightmost);
+  await page.waitForSelector("#desk .area.pane[data-tab='waity2']", { timeout: 10000 }).catch(() => {});
+  const p = out.pane1 = await paneInfo("waity2");
+  const at1 = await logMid();
+  const d1 = await drag("#desk .area.pane[data-tab='waity2'] > h2 .pname", () => at1);
+  out.back1 = { hit: d1.shown?.hit || null, pane: await paneInfo("waity2"), strip: await strip(), col: await colInfo(p.col), stored: (await state()).panes };
+  const e2 = await emptyAt(p.col);
+  const d2 = await ctrlDrag("people", () => e2, "#snap .zone[data-before='people']");
+  out.fill2 = { error: d2.error || null, hit: d2.shown?.hit || null, col: await colInfo(p.col), empty: (await state()).layout.empty };
+  const projCol = (await where("projects"))?.col;
+  await ctrlDrag("people", (t) => { const ph = t.ph.find((x) => x.kind === "row" && x.col === projCol && !x.before); return ph ? mid(ph) : null; },
+    "#snap .zone[data-before='people']");
+  const e3 = await emptyAt(p.col);
+  const d3 = await drag(".area.chat .tabs > .tab[data-tab='alpha']", () => e3);
+  await page.waitForSelector("#desk .area.pane[data-tab='alpha']", { timeout: 10000 }).catch(() => {});
+  out.fill3 = { error: d3.error || null, at: e3, pane: await paneInfo("alpha"), col: await colInfo(p.col), empty: (await state()).layout.empty, strip: await strip() };
+  const pk = out.fill3.pane?.key, at4 = await logMid();
+  const d4 = await ctrlDrag(pk, () => at4, `#snap .zone[data-before='${pk}']`);
+  out.back4 = { error: d4.error || null, pane: await paneInfo("alpha"), strip: await strip(), col: await colInfo(p.col) };
+  if (shotDir) await page.screenshot({ path: join(shotDir, "cfg1210-back.png") });
+}
+// widths  the user ~17:5x: "i still have tons of unclaimable space right of my rightmost usable column" — stored widths that sum
+//         below 1 (0.667 after a column went) still fill the desk: the rightmost column ends at the desk's right edge
+async function widths() {
+  const measure = () => page.evaluate(() => {
+    const d = document.querySelector("#desk"), r = d.getBoundingClientRect(), pr = parseFloat(getComputedStyle(d).paddingRight) || 0;
+    const cs = [...document.querySelectorAll("#desk > .col:not([hidden])")].map((c) => { const b = c.getBoundingClientRect(); return { id: c.dataset.col, x: b.x, w: b.width, right: b.right }; });
+    return { deskRight: Math.round(r.right - pr), colsRight: Math.round(Math.max(...cs.map((c) => c.right))), cols: cs.map((c) => ({ id: c.id, w: Math.round(c.w) })) };
+  });
+  out.before = await measure();
+  out.posted = await post("/api/layout", { widths: { left: 0.1337, center: 0.1746, right: 0.1674 } });   // 0.4757 of the desk
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await ready();
+  out.after = await measure();
+  if (shotDir) await page.screenshot({ path: join(shotDir, "cfg1210-widths.png") });
+}
+// a column on the Columns desk as drawn: shown or not, its widgets, an empty widget with its picker in it
+const colInfo = (id) => page.evaluate((id) => {
+  const c = id && document.querySelector(`#desk > .col[data-col='${id}']`);
+  if (!c) return null;
+  return { hidden: c.hidden, w: Math.round(c.getBoundingClientRect().width), kids: [...c.querySelectorAll(":scope > .area[data-w]")].map((a) => a.dataset.w),
+    picker: !!c.querySelector(":scope > .area.empty .wpick") };
+}, id);
 // a step that throws still prints what was measured up to it
-const PHASES = { panes, widgets, edges };
+const PHASES = { panes, widgets, edges, ghost, coord, widths, back };
 if (PHASES[phase]) {
   try { await PHASES[phase](); } catch (e) {
     out.fatal = String(e.message || e).slice(0, 400);
