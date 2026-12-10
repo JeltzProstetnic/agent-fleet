@@ -189,6 +189,36 @@ test_settings_env_declared_by_template_passes() {
 }
 run_test "SETTINGS: key declared by template is not drift (template is the policy)" test_settings_env_declared_by_template_passes
 
+# ── 10a. SETTINGS: the corporate-CA keys corporate-ca.sh persists are policy (CFG-1414) ──
+# corporate-ca.sh persist-settings writes NODE_EXTRA_CA_CERTS, SSL_CERT_FILE, CURL_CA_BUNDLE,
+# GIT_SSL_CAINFO and REQUESTS_CA_BUNDLE into every Claude Code settings.json env behind a
+# TLS-inspecting proxy; measured 2026-12-10 on a corporate WSL install: cc-update's post-check
+# FAILed SETTINGS on exactly these five, so the first install could not become the baseline.
+test_settings_corporate_ca_keys_are_policy() {
+    fx 2.1.282 '^2.1.282' false
+    local k
+    for k in NODE_EXTRA_CA_CERTS SSL_CERT_FILE CURL_CA_BUNDLE GIT_SSL_CAINFO REQUESTS_CA_BUNDLE; do
+        fixture_settings_env "$MIRROR" "$k" "/home/u/.certs/ca-bundle.pem"
+    done
+    mkdir -p "$TEST_TMPDIR/no-overlays"   # as in the public template: no machine overlay declares them
+    CC_SETTINGS_OVERLAY_DIR="$TEST_TMPDIR/no-overlays" guard
+    assert_eq "0" "$RC" "the five keys corporate-ca.sh writes are fleet policy" || return 1
+    assert_not_contains "$OUT" "FAIL: SETTINGS" "must not report them as drift"
+}
+run_test "SETTINGS: the corporate-CA keys corporate-ca.sh persists are not drift (CFG-1414)" test_settings_corporate_ca_keys_are_policy
+
+test_settings_other_key_still_fails_with_ca_keys() {
+    fx 2.1.282 '^2.1.282' false
+    fixture_settings_env "$MIRROR" NODE_EXTRA_CA_CERTS "/home/u/.certs/corporate-ca.pem"
+    fixture_settings_env "$MIRROR" SOME_ROGUE_KEY 1
+    mkdir -p "$TEST_TMPDIR/no-overlays"
+    CC_SETTINGS_OVERLAY_DIR="$TEST_TMPDIR/no-overlays" guard
+    assert_neq "0" "$RC" "an undeclared key next to the CA keys still FAILs" || return 1
+    assert_contains "$OUT" "SOME_ROGUE_KEY" "names the rogue key" || return 1
+    assert_not_contains "$(printf '%s\n' "$OUT" | grep '^FAIL: SETTINGS')" "NODE_EXTRA_CA_CERTS" "but not the CA key"
+}
+run_test "SETTINGS: an undeclared key next to the CA keys still FAILs (CFG-1414)" test_settings_other_key_still_fails_with_ca_keys
+
 # ── 10b. SETTINGS: vault-injected keys are found in BOTH repo layouts (CFG-869) ──
 # VAULT_MANAGE defaulted to <repo>/secrets/vault-manage.sh — the private config
 # repo's layout. The public template ships setup/secrets/, so in a template clone

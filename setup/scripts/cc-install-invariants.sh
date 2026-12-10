@@ -28,6 +28,7 @@
 #   CC_SETTINGS_TEMPLATE     <repo>/setup/config/settings.json   (the env-key policy)
 #   CC_SETTINGS_OVERLAY_DIR  <repo>/setup/config/machines        (per-machine env-key policy)
 #   CC_VAULT_MANAGE          <repo>/secrets/vault-manage.sh, else <repo>/setup/secrets/… (keys vault deploy injects)
+#   CC_CORPORATE_CA          <repo>/setup/scripts/corporate-ca.sh (the CA keys its persist-settings writes, CFG-1414)
 # Output: one line per check — OK: / FAIL: <TAG> / WARN: / INFO: — every line carries the
 # MEASURED values, never a restated assertion. Tags: DOWNGRADE RANGE VARIANT LAUNCHER
 # UNREQUESTED SETTINGS EXPECT UNKNOWN. Exit 1 on any FAIL, else 0.
@@ -58,6 +59,7 @@ LAUNCHER="${CC_LAUNCHER:-$(_cc_launcher_find 2>/dev/null || _cc_launcher_path)}"
 SNAPSHOT="${CC_INSTALL_SNAPSHOT:-${XDG_CACHE_HOME:-$HOME/.cache}/cfg-agent-fleet/cc-install.snapshot}"
 TEMPLATE="${CC_SETTINGS_TEMPLATE:-$REPO_ROOT/setup/config/settings.json}"
 OVERLAY_DIR="${CC_SETTINGS_OVERLAY_DIR:-$REPO_ROOT/setup/config/machines}"
+CORPORATE_CA="${CC_CORPORATE_CA:-$REPO_ROOT/setup/scripts/corporate-ca.sh}"   # its persisted CA keys are policy (CFG-1414)
 # Both layouts (CFG-869): secrets/ at the repo root (the private config repo) or
 # setup/secrets/ (a template clone). Root wins when both exist; the env override wins.
 _VM_DEFAULT="$REPO_ROOT/secrets/vault-manage.sh"
@@ -249,6 +251,9 @@ if [[ -f "$LIVE_SETTINGS" ]]; then
         for _ov in "$OVERLAY_DIR"/*/settings.json; do [[ -f "$_ov" ]] && POLICY="$POLICY"$'\n'"$(_env_keys "$_ov")"; done
         [[ -f "$VAULT_MANAGE" ]] && POLICY="$POLICY"$'\n'"$(grep -oE "env\['[A-Za-z_]+'\]" "$VAULT_MANAGE" 2>/dev/null | sed "s/env\['\(.*\)'\]/\1/" || true)"
         POLICY="$POLICY"$'\n'"$CC_MIRROR_MANAGED_ENV_KEYS"
+        # the keys corporate-ca.sh persist-settings writes behind a TLS-inspecting proxy (CFG-1414), read from
+        # its own env.update(...) line so the list has one source
+        [[ -f "$CORPORATE_CA" ]] && POLICY="$POLICY"$'\n'"$(grep -oE '"[A-Z_]+": (root|bundle)' "$CORPORATE_CA" 2>/dev/null | cut -d'"' -f2 || true)"
         LEAKED=""
         while IFS= read -r _k; do
             [[ -n "$_k" ]] || continue
