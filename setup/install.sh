@@ -56,13 +56,13 @@ fi
 # ORIGIN REMOTE SAFETY
 # ============================================================================
 # This clone becomes the user's config repo — their profile, personas and session log get committed
-# into it — so it must never push to the public template it came from (CFG-1417). An origin that
-# points at the template becomes 'upstream' (updates still come from it: setup/upgrade.sh), and
-# every remote pointing at the template gets a push URL nothing can be pushed to. A private repo of
-# the user's own can be added as 'origin'. "The template" (the public one always, plus
-# .template-orgs / TEMPLATE_ORGS for forks) is defined once, in lib-template-remote.sh; the inline
-# default this block carried was a placeholder that never matched the real template URL, so a
-# one-line install kept origin = the template for fetch and push.
+# into it — so it must never push to the public template it came from (CFG-1417). Every remote
+# pointing at the template keeps fetching (origin is the update source of setup/scripts/upgrade.sh
+# and the session-start pull) but gets a push URL nothing can be pushed to. "The template" (the
+# public one always, plus .template-orgs / TEMPLATE_ORGS for forks) is defined once, in
+# lib-template-remote.sh. This block used to rename such an origin to 'upstream', but its inline
+# default pattern was a placeholder that never matched the real template URL, so a one-line
+# install kept origin = the template for fetch AND push.
 # shellcheck source=../global/hooks/lib-template-remote.sh
 source "${CONFIG_REPO_ROOT}/global/hooks/lib-template-remote.sh"
 protect_template_remote "${CONFIG_REPO_ROOT}"

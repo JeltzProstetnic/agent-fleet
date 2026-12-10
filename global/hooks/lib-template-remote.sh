@@ -6,11 +6,12 @@
 # template would publish them. A one-line install once left origin = the template for fetch AND
 # push, and only a missing GitHub login stopped the push. Both layers live here, so every caller
 # agrees on what "the template" is:
-#   protect_template_remote <repo>       install time (setup/install.sh): an origin that points at
-#                                        the template becomes 'upstream' (updates still come from it,
-#                                        setup/upgrade.sh), and every remote pointing at the template
-#                                        gets a push URL nothing can be pushed to. Idempotent; prints
-#                                        only what it changed.
+#   protect_template_remote <repo>       install time (setup/install.sh): every remote pointing at
+#                                        the template gets a push URL nothing can be pushed to. Its
+#                                        fetch URL is kept — origin stays the update source that
+#                                        setup/scripts/upgrade.sh and the session-start pull fetch
+#                                        from (renaming it to 'upstream' broke both). Idempotent;
+#                                        prints only what it changed.
 #   config_push_refusal <repo> <remote>  push time (config-auto-sync.sh, git-sync-check.sh,
 #                                        project-conformance.sh, filtered-push.sh): prints ONE line and
 #                                        returns 0 when <remote> must not be pushed — it does not
@@ -52,22 +53,12 @@ _url_redact() { printf '%s' "$1" | sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@]*
 
 protect_template_remote() {
     local repo="$1" url r
-    url=$(git -C "$repo" remote get-url origin 2>/dev/null || true)
-    if [[ -n "$url" ]] && is_template_url "$url" "$repo"; then
-        if git -C "$repo" remote get-url upstream >/dev/null 2>&1; then
-            git -C "$repo" remote remove origin
-        else
-            git -C "$repo" remote rename origin upstream
-        fi
-        echo "Origin pointed at the public template — renamed to 'upstream': updates still come from it."
-        echo "  A private repo of your own, if you want your config backed up, becomes 'origin' (git remote add origin <url>)."
-    fi
     for r in $(git -C "$repo" remote 2>/dev/null || true); do
         url=$(git -C "$repo" remote get-url "$r" 2>/dev/null || true)
         is_template_url "$url" "$repo" || continue
         [[ "$(git -C "$repo" config --get-all "remote.$r.pushurl" 2>/dev/null || true)" == "$TEMPLATE_NO_PUSH_URL" ]] && continue
         git -C "$repo" config --replace-all "remote.$r.pushurl" "$TEMPLATE_NO_PUSH_URL"
-        echo "Pushing to the template is disabled for '$r': nothing in this repo can be published by a push."
+        echo "Pushing to the public template is disabled for '$r' (updates still arrive from it): your config can never be published by a push."
     done
     return 0
 }

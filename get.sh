@@ -55,8 +55,8 @@ fi
 
 # 2b. Never push to the template (CFG-1417). This checkout becomes the user's private config repo: their
 #     profile, personas and session log get committed into it. Every remote pointing at the repo cloned
-#     from keeps fetching updates but gets a push URL nothing can be pushed to; setup.sh then renames such
-#     an origin to 'upstream' (setup/install.sh). Running this line again repairs an older install.
+#     from keeps fetching updates but gets a push URL nothing can be pushed to (setup/install.sh does the
+#     same for manual clones). Running this line again repairs an older install.
 NO_PUSH="no-push://public-agent-fleet-template"
 _norm() { local u="${1%/}"; u="${u%.git}"; printf '%s' "${u%/}"; }
 for r in $(git -C "$DIR" remote); do

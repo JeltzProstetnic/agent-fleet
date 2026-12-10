@@ -76,7 +76,7 @@ test_no_origin_after_the_rename() {
     assert_contains "$(_detail)" "no remote 'origin'" "the line says there is no private remote yet"
     assert_eq "1" "$n" "one line"
 }
-run_test "a fresh install (template renamed to upstream, no origin) gets one clear line" test_no_origin_after_the_rename
+run_test "a config repo with no origin (template kept as upstream) gets one clear line" test_no_origin_after_the_rename
 
 test_missing_library_fails_closed() {
     local priv="$TEST_TMPDIR/someuser/my-fleet.git" patched before_remote after_remote

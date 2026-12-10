@@ -73,25 +73,26 @@ test_template_orgs_file_and_env_add_patterns() {
 }
 run_test ".template-orgs and TEMPLATE_ORGS add patterns; the public template is always one" test_template_orgs_file_and_env_add_patterns
 
-test_protect_renames_origin_and_disables_push() {
+# origin stays the fetch source: setup/scripts/upgrade.sh and the session-start pull fetch from it.
+test_protect_keeps_origin_and_disables_push() {
     local bare clone="$TEST_TMPDIR/clone" out1 out2 remotes pushurl lands=no fetch_rc=0
     bare=$(_template_bare "$TEST_TMPDIR")
     git clone -q "$bare" "$clone"
     out1=$(protect_template_remote "$clone")
     out2=$(protect_template_remote "$clone")
     remotes=$(git -C "$clone" remote | tr '\n' ' ')
-    pushurl=$(git -C "$clone" config --get-all remote.upstream.pushurl)
-    _push_lands "$clone" upstream "$bare" && lands=yes
-    git -C "$clone" fetch -q upstream || fetch_rc=$?
-    echo "    remotes: $remotes| upstream pushurl: $pushurl | push landed: $lands | fetch rc=$fetch_rc | 2nd run said: ${out2:-nothing}"
-    assert_eq "upstream " "$remotes" "origin is renamed to upstream" || return 1
-    assert_eq "$TEMPLATE_NO_PUSH_URL" "$pushurl" "upstream cannot be pushed to"
+    pushurl=$(git -C "$clone" config --get-all remote.origin.pushurl)
+    _push_lands "$clone" origin "$bare" && lands=yes
+    git -C "$clone" fetch -q origin || fetch_rc=$?
+    echo "    remotes: $remotes| origin pushurl: $pushurl | push landed: $lands | fetch rc=$fetch_rc | 2nd run said: ${out2:-nothing}"
+    assert_eq "origin " "$remotes" "origin is kept as the update source" || return 1
+    assert_eq "$TEMPLATE_NO_PUSH_URL" "$pushurl" "origin cannot be pushed to"
     assert_eq "no" "$lands" "a push never reaches the template"
     assert_eq "0" "$fetch_rc" "updates still arrive by fetch"
-    assert_contains "$out1" "upstream" "the first run says what it did"
+    assert_contains "$out1" "disabled for 'origin'" "the first run says what it did"
     assert_eq "" "$out2" "a second run changes and says nothing"
 }
-run_test "install time: a template origin becomes upstream, push disabled, idempotent" test_protect_renames_origin_and_disables_push
+run_test "install time: a template origin keeps fetching, push disabled, idempotent" test_protect_keeps_origin_and_disables_push
 
 # The product, not the function: setup/install.sh (whose `--help` exits right after the origin
 # safety step, before anything needs root) run in a manual clone of the template.
@@ -104,12 +105,12 @@ test_install_sh_protects_a_manual_clone() {
     cp "$LIB" "$REPO_ROOT/global/hooks/lib-portable.sh" "$clone/global/hooks/"
     out=$(bash "$clone/setup/install.sh" --help < /dev/null 2>&1) || rc=$?
     remotes=$(git -C "$clone" remote | tr '\n' ' ')
-    pushurl=$(git -C "$clone" config --get-all remote.upstream.pushurl || true)
-    _push_lands "$clone" upstream "$bare" && lands=yes
-    echo "    rc=$rc | remotes: $remotes| upstream pushurl: ${pushurl:-unset} | push landed: $lands"
+    pushurl=$(git -C "$clone" config --get-all remote.origin.pushurl || true)
+    _push_lands "$clone" origin "$bare" && lands=yes
+    echo "    rc=$rc | remotes: $remotes| origin pushurl: ${pushurl:-unset} | push landed: $lands"
     assert_eq "0" "$rc" "install.sh --help exits 0" || return 1
-    assert_eq "upstream " "$remotes" "install.sh renamed the template origin to upstream"
-    assert_eq "$TEMPLATE_NO_PUSH_URL" "$pushurl" "and disabled pushing to it"
+    assert_eq "origin " "$remotes" "origin stays the update source"
+    assert_eq "$TEMPLATE_NO_PUSH_URL" "$pushurl" "install.sh disabled pushing to it"
     assert_eq "no" "$lands" "a push never reaches the template"
 }
 run_test "setup/install.sh: a manual clone of the template can no longer push to it" test_install_sh_protects_a_manual_clone
@@ -126,18 +127,20 @@ test_protect_leaves_a_private_origin_alone() {
 }
 run_test "install time: the user's own origin is left alone" test_protect_leaves_a_private_origin_alone
 
-test_protect_with_existing_upstream_removes_origin() {
+test_protect_covers_every_template_remote() {
     local bare clone="$TEST_TMPDIR/clone" remotes
     bare=$(_template_bare "$TEST_TMPDIR")
     git clone -q "$bare" "$clone"
     git -C "$clone" remote add upstream "$bare"
+    git -C "$clone" remote set-url --push origin DISABLED-public-template   # the hand-set stopgap
     protect_template_remote "$clone" >/dev/null
     remotes=$(git -C "$clone" remote | tr '\n' ' ')
-    echo "    remotes: $remotes| upstream pushurl: $(git -C "$clone" config --get remote.upstream.pushurl)"
-    assert_eq "upstream " "$remotes" "origin is removed when upstream already exists"
-    assert_eq "$TEMPLATE_NO_PUSH_URL" "$(git -C "$clone" config --get remote.upstream.pushurl)" "upstream cannot be pushed to"
+    echo "    remotes: $remotes| origin push: $(git -C "$clone" config --get-all remote.origin.pushurl) | upstream push: $(git -C "$clone" config --get-all remote.upstream.pushurl)"
+    assert_eq "origin upstream " "$remotes" "no remote is removed"
+    assert_eq "$TEMPLATE_NO_PUSH_URL" "$(git -C "$clone" config --get-all remote.origin.pushurl)" "origin cannot be pushed to (stopgap replaced)"
+    assert_eq "$TEMPLATE_NO_PUSH_URL" "$(git -C "$clone" config --get-all remote.upstream.pushurl)" "upstream cannot be pushed to"
 }
-run_test "install time: with an upstream already there, the template origin is removed" test_protect_with_existing_upstream_removes_origin
+run_test "install time: every remote pointing at the template is covered, none removed" test_protect_covers_every_template_remote
 
 test_refusal_for_template_disabled_and_missing_remote() {
     local bare repo="$TEST_TMPDIR/repo" l_tpl l_dis l_old l_none rc_tpl=1 rc_dis=1 rc_old=1 rc_none=1

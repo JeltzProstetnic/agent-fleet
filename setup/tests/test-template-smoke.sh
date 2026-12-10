@@ -129,20 +129,21 @@ source "$REPO_ROOT/global/hooks/lib-template-remote.sh"
 _protect_origin() {
     git -C "$SMOKE_DIR" remote set-url origin "$1" 2>/dev/null
     protect_template_remote "$SMOKE_DIR" >/dev/null
-    echo "    origin: $(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo none) | upstream: $(git -C "$SMOKE_DIR" remote get-url upstream 2>/dev/null || echo none) | upstream push: $(git -C "$SMOKE_DIR" remote get-url --push upstream 2>/dev/null || echo none)"
+    echo "    origin: $(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo none) | origin push: $(git -C "$SMOKE_DIR" remote get-url --push origin 2>/dev/null || echo none)"
 }
 
-test_origin_safety_renames_template_remote() {
+_push_url() { git -C "$SMOKE_DIR" remote get-url --push origin 2>/dev/null || echo ""; }
+
+test_origin_safety_disables_template_push() {
     setup_smoke_clone
     trap cleanup_smoke_clone RETURN
 
     # The URL the one-line install (get.sh) clones from
     _protect_origin "$TEMPLATE_PUBLIC_URL"
-    assert_eq "" "$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")" "origin should be renamed"
-    assert_eq "$TEMPLATE_PUBLIC_URL" "$(git -C "$SMOKE_DIR" remote get-url upstream 2>/dev/null || echo "")" "upstream still fetches from the template"
-    assert_eq "$TEMPLATE_NO_PUSH_URL" "$(git -C "$SMOKE_DIR" remote get-url --push upstream 2>/dev/null || echo "")" "and can never be pushed to"
+    assert_eq "$TEMPLATE_PUBLIC_URL" "$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")" "origin still fetches from the template (setup/scripts/upgrade.sh pulls from it)"
+    assert_eq "$TEMPLATE_NO_PUSH_URL" "$(_push_url)" "and can never be pushed to"
 }
-run_test "origin remote safety renames the get.sh template origin to upstream, push disabled" test_origin_safety_renames_template_remote
+run_test "origin remote safety: the get.sh template origin keeps fetching, push disabled" test_origin_safety_disables_template_push
 
 test_origin_safety_template_orgs_file() {
     setup_smoke_clone
@@ -150,7 +151,7 @@ test_origin_safety_template_orgs_file() {
 
     printf '%s\n' "# Custom template orgs" "my-company/agent-fleet" > "$SMOKE_DIR/.template-orgs"
     _protect_origin "https://github.com/my-company/agent-fleet.git"
-    assert_eq "" "$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")" "origin should be renamed when .template-orgs matches"
+    assert_eq "$TEMPLATE_NO_PUSH_URL" "$(_push_url)" "push disabled when .template-orgs matches"
 }
 run_test "origin remote safety reads .template-orgs file" test_origin_safety_template_orgs_file
 
@@ -159,7 +160,7 @@ test_origin_safety_env_var() {
     trap cleanup_smoke_clone RETURN
 
     TEMPLATE_ORGS="env-org/agent-fleet" _protect_origin "https://github.com/env-org/agent-fleet.git"
-    assert_eq "" "$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")" "origin should be renamed when TEMPLATE_ORGS matches"
+    assert_eq "$TEMPLATE_NO_PUSH_URL" "$(_push_url)" "push disabled when TEMPLATE_ORGS matches"
 }
 run_test "origin remote safety reads TEMPLATE_ORGS env var" test_origin_safety_env_var
 
@@ -170,7 +171,7 @@ test_origin_safety_file_overrides_env() {
     # .template-orgs names file-org; TEMPLATE_ORGS names env-org, the origin — the file wins, env is ignored
     printf '%s\n' "file-org/agent-fleet" > "$SMOKE_DIR/.template-orgs"
     TEMPLATE_ORGS="env-org/agent-fleet" _protect_origin "https://github.com/env-org/agent-fleet.git"
-    assert_eq "https://github.com/env-org/agent-fleet.git" "$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")" \
+    assert_eq "https://github.com/env-org/agent-fleet.git" "$(_push_url)" \
         ".template-orgs file takes priority: an env-only pattern is ignored"
 }
 run_test "origin remote safety: .template-orgs file overrides TEMPLATE_ORGS env" test_origin_safety_file_overrides_env
