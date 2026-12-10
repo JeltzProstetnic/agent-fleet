@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="afos-build" content="">   <!-- the server stamps its build here (CFG-1342, aos/build.py) -->
+<title>AFOS alpha 0.1</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header id="bar">
+  <!-- CFG-1289: the badge — the one accumulated status dot, or the user's AFOS logo with every persona's session dots (pstate-ui.js);
+       it moves into #tb-badge at the left end of the taskbar when the user puts it there -->
+  <div class="brand"><span id="brand-mark" class="brand-mark" data-state="off"><span class="dot sdot"></span><span class="bwrap"><img class="logo" alt=""></span></span><span title="Agent Fleet Operating System">AFOS</span> <small>alpha 0.1</small></div>
+  <!-- CFG-1342, Q-1342-POS (the DEV: "In the header"): "AFOS was updated — Reload" next to the version until clicked (build-ui.js) -->
+  <span id="buildnote" class="buildnote" role="status" hidden></span>
+  <!-- CFG-1302 S2: while this AFOS is the PC's fallback — "AFOS runs on this PC — the Z8 has not answered since HH:MM", then
+       "The Z8 is back. — Return to the Z8" (one click; here-ui.js) -->
+  <span id="herenote" class="buildnote herenote" role="status" hidden></span>
+  <!-- CFG-1402, the DEV 2026-12-09: "home should be first, then infrastructure, then performance, then jobs and then settings";
+       Jobs (#focus, night-ui.js) is no <button>: app.js makes every button here a panel switch; its dropdown is #jobsmenu -->
+  <nav id="topnav" class="topnav">   <!-- CFG-1310: the labels in a span, so the phone shows the icons alone -->
+    <!-- CFG-1407 (the DEV Q-HOME-TOPBAR "'House'"): the smart-home item is House; "Home" is the Coordinator's chat tab -->
+    <button data-p="home" title="House automation and devices"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span class="nl">House</span></button>
+    <button data-p="infrastructure" title="Servers, NAS, robot and other machines"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/><rect x="3" y="14" width="18" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="7" cy="7" r="1" fill="currentColor"/><circle cx="7" cy="17" r="1" fill="currentColor"/></svg><span class="nl">Infrastructure</span></button>
+    <button data-p="performance" title="CPU, memory, GPU and leases, like a task manager"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M3 17l5-6 4 3 4-7 5 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 21h18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span class="nl">Performance</span></button>
+    <div id="focus" class="focus jobs" role="button" aria-haspopup="true" aria-controls="jobsmenu" aria-expanded="false"><span class="jh">Jobs</span><span class="jbars"></span></div>
+    <button data-p="settings" title="The system's settings and the audit log"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span class="nl">Settings</span></button>
+  </nav>
+  <div class="bar-right">   <!-- UN-092: the desktop chip took "Reset layout"; CFG-1251: moon | minimize | re-pack | × (app.js wires the placeholders);
+       CFG-1259: the account chip (UN-115: name, status symbol, the weekly window — CFG-1269) and the real moon with its ▾ (night-ui.js);
+       CFG-1310: the team button, phone only — the chat's "Your team" column as an overlay (Q-1310-TEAM; phone-ui.js) -->
+    <button id="teambtn" class="tr" aria-label="Your team" title="Your team"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><circle cx="9" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M2.5 19a6.5 6.5 0 0 1 13 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="17" cy="9" r="2.6" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16.5 14.2a5 5 0 0 1 5 4.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+    <button id="acct" class="acct" data-tr="account" aria-label="Your account"><span class="acct-sym"></span><span class="acct-name"></span><span class="acct-week" hidden><i></i><b></b></span><span class="acct-five" hidden><i></i></span></button>
+    <span class="moonsplit"><button class="tr" data-tr="moon" aria-label="Good night"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a6.8 6.8 0 0 0 10.7 10.7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button><button class="tr-more" data-tr="moon-more" aria-label="Do not disturb, AFK, care, parked decisions">▾</button></span>
+    <button class="tr" data-tr="minimize"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M5 18h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+    <button class="tr" data-tr="repack"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M20 3.5v4.8h-4.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <button class="tr" data-tr="power"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+  </div>
+</header>
+<main id="desk">
+  <!-- every column is a parent container with a stable id (CFG-1373): these three, and the ones a drop spawns (app.js syncColEls) -->
+  <section id="col-left" class="col" data-col="left"></section>
+  <section id="col-center" class="col center" data-col="center"></section>
+  <section id="col-right" class="col" data-col="right"></section>
+  <div id="mosaic" hidden></div>
+  <div id="hovers"></div>
+  <div id="edges"></div></main>   <!-- the auto-collapse panels: a strip along a desk edge, its panel (CFG-1346; edges-ui.js) -->
+<footer id="taskbar">
+  <div id="tb-badge" class="tb-badge" hidden></div>
+  <div id="tb-desktops" class="tb-desktops" title="desktops"></div>
+  <div class="tb-center">
+    <button id="tb-start" class="tb-app" title="Start"><svg viewBox="0 0 20 20" width="22" height="22" aria-hidden="true"><rect x="1" y="1" width="8.5" height="8.5" rx="1" fill="#4cc2ff"/><rect x="10.5" y="1" width="8.5" height="8.5" rx="1" fill="#4cc2ff"/><rect x="1" y="10.5" width="8.5" height="8.5" rx="1" fill="#4cc2ff"/><rect x="10.5" y="10.5" width="8.5" height="8.5" rx="1" fill="#4cc2ff"/></svg></button>
+    <div id="tb-apps" class="tb-apps"></div>
+  </div>
+  <div id="tb-tray-icons" class="tb-tray-icons"></div>
+  <div id="tb-tray" class="tb-tray"></div>
+</footer>
+<div id="startmenu" class="startmenu" hidden></div>
+<div id="personamenu" class="personamenu" hidden></div>
+<div id="brainmenu" class="brainmenu" hidden></div>
+<aside id="drawer" class="drawer" hidden></aside>
+<div id="peek" class="peek" hidden></div>
+<div id="infra" class="infra" hidden></div>
+<button id="panel-x" class="panel-x" aria-label="Close" title="Close">✕</button>   <!-- CFG-1310: the phone's close button for a full-screen panel; CSS shows it beside an open #infra -->
+<div id="snap" class="snap" hidden></div>
+<div id="seps"></div>
+<div id="deskmenu" class="dmenu" hidden></div>
+<div id="deskpick" class="dmenu" hidden></div>
+<div id="deskedit" class="deskedit" hidden></div>
+<div id="edgemenu" class="dmenu" hidden></div>
+<div id="powermenu" class="dmenu" hidden></div>
+<div id="tabmenu" class="dmenu" hidden></div>
+<div id="nightmenu" class="dmenu nightmenu" hidden></div>
+<div id="loopmenu" class="dmenu loopmenu" hidden></div>
+<div id="jobsmenu" class="dmenu jobsmenu" hidden></div>   <!-- the top bar's Jobs: every entry's details (CFG-1402, night-ui.js) -->
+<div id="conpop" class="conpop" hidden></div>   <!-- the console's settings under its gear (CFG-1324; conprefs-ui.js) -->
+<div id="overlay" class="overlay" hidden></div>
+<div id="toast" class="toast" hidden></div>
+<div id="clstoast" class="toast clstoast" hidden></div>   <!-- the automatic cls's countdown in the notice spot, topmost (CFG-1242 S2, the DEV ~02:3x) -->
+<script src="/quiet.js"></script>   <!-- first: every poll's timer (hidden: no work) and its redraw (only what changed) — CFG-1392 -->
+<script src="/build.js"></script>
+<script src="/build-ui.js"></script>
+<script src="/autocls.js"></script>
+<script src="/autocls-ui.js"></script>
+<script src="/phone.js"></script>
+<script src="/phone-ui.js"></script>
+<script src="/firstrun.js"></script>
+<script src="/firstrun-ui.js"></script>   <!-- the first run: the chat alone with its card and the DON'T PANIC art (CFG-1327 S2, UN-091) -->
+<script src="/mosaic.js"></script>
+<script src="/grid.js"></script>
+<script src="/mdtable.js"></script>
+<script src="/mosaic-ui.js"></script>
+<script src="/edges.js"></script>
+<script src="/edges-ui.js"></script>
+<script src="/desktops.js"></script>
+<script src="/nyi.js"></script>
+<script src="/web.js"></script>
+<script src="/web-ui.js"></script>
+<script src="/dock.js"></script>
+<script src="/dock-ui.js"></script>
+<script src="/office-ui.js"></script>
+<script src="/chathead.js"></script>
+<script src="/chathead-ui.js"></script>
+<script src="/attach.js"></script>
+<script src="/attach-ui.js"></script>
+<script src="/bg.js"></script>
+<script src="/bg-ui.js"></script>
+<script src="/autotabs.js"></script>
+<script src="/machines.js"></script>
+<script src="/pcoff.js"></script>   <!-- AFOS on the Z8, the PC off: "PC off" where the PC's parts would draw (CFG-1302 S1) -->
+<script src="/here.js"></script>
+<script src="/here-ui.js"></script>   <!-- the fallback switch: reload when another machine answers here, the one click back to the Z8 (CFG-1302 S2) -->
+<script src="/night.js"></script>
+<script src="/night-ui.js"></script>
+<script src="/qpin.js"></script>
+<script src="/qpin-ui.js"></script>
+<script src="/qsum.js"></script>
+<script src="/sendq.js"></script>
+<script src="/pstate.js"></script>
+<script src="/pstate-ui.js"></script>
+<script src="/glance.js"></script>
+<script src="/glance-ui.js"></script>
+<script src="/pchat.js"></script>
+<script src="/voices.js"></script>
+<script src="/voices-ui.js"></script>
+<script src="/pcolours.js"></script>
+<script src="/pcolours-ui.js"></script>   <!-- each persona's chat colours: her replies' text and bubble (CFG-1396) -->
+<!-- owner scripts -->
+<script src="/pplx.js"></script>
+<script src="/conprefs.js"></script>
+<script src="/conprefs-ui.js"></script>
+<script src="/constatus.js"></script>
+<script src="/constatus-ui.js"></script>
+<script src="/conview.js"></script>
+<script src="/msgs.js"></script>
+<script src="/msgs-ui.js"></script>
+<script src="/calnow.js"></script>
+<script src="/calnow-ui.js"></script>   <!-- the calendar's 'now': the line, today's square, the next meeting lit and blinking (CFG-1374) -->
+<script src="/panes-ui.js"></script>   <!-- chat tabs as panes, and every drag on the desk with its placeholders (CFG-1373) -->
+<script src="/dnd-ui.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,122 @@
+"""The shell's intelligence: the agent fleet's Coordinator session, reached through fleet-session.sh.
+
+The same interface the voice assistant uses (CFG-1130). Today that session is Claude Code on Anthropic models; the
+seam is this one client, so a different harness or provider replaces it here (UN-039). The user's chat line is passed
+as --ordered: it is the user's own per-message order for the typing gate (CFG-1028), and the gate logs it.
+"""
+import os
+import re
+import subprocess
+import threading
+
+
+_LIST = re.compile(r"^([^:\s]+): (\w+), pid (\d+), context (\d+) %")
+# How fleet-session.sh says why a line was not typed (it passes remote-session's last message and exit code through,
+# fleet-session.sh pass_through). A dialog: remote-session-submit-lib.sh "refused: pid N shows a dialog (…)" /
+# "showed a dialog (…) once its input line was cleared" (exit 3) and "a dialog came up after the text was typed"
+# (exit 4). Not running: remote-session-lib.sh "no live claude session has project '…'" (exit 2). CFG-1218.
+_AT_DIALOG = re.compile(r"\b(shows|showed) a dialog\b|\ba dialog came up\b")
+_NOT_RUNNING = re.compile(r"\bno live (claude )?session\b")
+# CFG-1379: the driver outlived this client's wait (live 2026-12-08 23:30:52 → 23:31:21: a 1.9 KB paste, in the session as a
+# queued prompt, was reported "refused, why: other" and typed a second time). Not a refusal — the verdict comes late.
+TIMEOUT_MSG = "no confirmation within {s} s — the driver is still at work; its console (or its late verdict) decides"
+_TIMED_OUT = re.compile(r"^no confirmation within ")
+
+
+def refusal(rc, err):
+    """Why fleet-session.sh did not take a line: "dialog" (the session waits at a question or a prompt), "not-running",
+    "timeout" (the driver has not answered yet — unknown, never refused: CFG-1379), or "other"."""
+    if rc is None and _TIMED_OUT.match(err or ""):
+        return "timeout"
+    if rc != 0 and _AT_DIALOG.search(err or ""):
+        return "dialog"
+    if rc == 2 and _NOT_RUNNING.search(err or ""):
+        return "not-running"
+    return "other"
+
+
+def parse_list(text):
+    out = {}
+    for line in (text or "").splitlines():
+        m = _LIST.match(line.strip())
+        if m:
+            out[m.group(1)] = {"status": m.group(2), "pid": int(m.group(3)), "context": int(m.group(4))}
+    return out
+
+
+def is_busy(text, project):
+    if text is None:
+        return True
+    return bool(re.match(rf"^{re.escape(project)}: (still )?busy\b", text.strip()))
+
+
+class FleetClient:
+    def __init__(self, script, project, timeout=30):
+        self.script, self.project, self.timeout = script, project, timeout
+
+    def _call(self, *args, late=None):
+        """(exit code, stdout, stderr); exit None when the script is missing or did not answer in time. A script still
+        running at the timeout is NEVER killed (CFG-1379: subprocess.run's kill took only the fleet-session shell and left
+        the injector typing on, while AFOS called the line refused) — a thread reaps it and hands (rc, stdout, stderr) to
+        `late` once it ends."""
+        if not os.path.isfile(self.script):
+            return None, "", f"{os.path.basename(self.script)} not found at {self.script}"
+        try:
+            proc = subprocess.Popen(["bash", self.script, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        except OSError as e:
+            return None, "", f"{os.path.basename(self.script)} could not run ({e})"
+        try:
+            out, err = proc.communicate(timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            threading.Thread(target=self._reap, args=(proc, late), daemon=True).start()
+            return None, "", TIMEOUT_MSG.format(s=self.timeout)
+        return proc.returncode, out, err
+
+    @staticmethod
+    def _reap(proc, late):
+        out, err = proc.communicate()   # safe after a TimeoutExpired: it goes on reading where it stopped
+        if late:
+            late(proc.returncode, out, err)
+
+    @staticmethod
+    def verdict(rc, err):
+        """deliver()'s answer for an exit code and stderr: ok, why ("dialog" | "not-running" | "timeout" | "other"), rc, detail."""
+        if rc == 0:
+            return {"ok": True, "why": None, "rc": 0, "detail": ""}
+        last = next((l for l in reversed((err or "").splitlines()) if l.strip()), f"fleet-session.sh exited {rc}")
+        detail = re.sub(r"^(fleet-session|remote-session): ", "", last.strip())
+        return {"ok": False, "why": refusal(rc, err), "rc": rc, "detail": detail}
+
+    def _run(self, *args):
+        rc, out, _ = self._call(*args)
+        return out if rc == 0 else None
+
+    def at(self, project):
+        return FleetClient(self.script, project, self.timeout)
+
+    def sessions(self):
+        return parse_list(self._run("list") or "")
+
+    def live(self):
+        return self.project in self.sessions()
+
+    def start(self, words):
+        return self._run("start", self.project, "--ordered", words) is not None
+
+    def deliver(self, text, ordered=None, late=None):
+        """Send one line and say what became of it: ok, and when not, why ("dialog" | "not-running" | "timeout" | "other"),
+        the exit code and the script's last message line (CFG-1218: a session at a question is not "not running"). The
+        order is the user's line itself, or the user's click when the shell types on his behalf (a brain switch's
+        handover, Q-1244-SHOW), as start() passes it. "timeout" (CFG-1379) is unknown, not refused: the driver is still at
+        work — it types, enters, reads the transcript, retries — and `late(verdict)` gets the same answer shape once it ends."""
+        line = " ".join(text.split())
+        done = (lambda rc, out, err: late(self.verdict(rc, err))) if late else None
+        rc, _, err = self._call("send", self.project, line, "--ordered", ordered or line, late=done)
+        return self.verdict(rc, err)
+
+    def send(self, text):
+        return self.deliver(text)["ok"]
+
+    def read(self):
+        out = self._run("read", self.project)
+        return out.strip() if out is not None else None

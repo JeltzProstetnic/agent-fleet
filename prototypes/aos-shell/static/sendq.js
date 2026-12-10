@@ -1,0 +1,71 @@
+"use strict";
+// CFG-1366 (the DEV 2026-12-08: "a visible sent messages queue between the inputbox and the console because the delay between
+// messages disappearing here and turning up in the console which can be quite long feel like a bug otherwise"): the pure half
+// of the queue above a session tab's input box. A line he sends is "sending…" until the server took it, then "queued (session
+// busy)" while the session works (else still "sending…": on its way to the console), and it leaves the queue once the
+// session's transcript shows it — counted, so a line with the same words sent earlier is not taken for it. A refused line keeps
+// its reason ("waits for your answer", …) until it is sent again or dismissed. No DOM; loaded as a classic script (global
+// `SendQ`) and required by node for tests/sendq.test.mjs; the DOM half is app.js (renderSendQ, send).
+// CFG-1379 (the DEV 2026-12-08 23:31 "ok what i tried to send didnt get sent": a 1.9 KB paste the session DID get was shown as
+// refused — its driver outlived the server's 30-s wait): a send the server answers `why: "timeout"` is "unknown, checking…",
+// never refused. It leaves like a sent line once the transcript shows it (confirm), or takes the driver's late verdict from
+// the view's `sends` (settle): delivered → sent, refused → refused with the driver's reason and "send again".
+const SendQ = (() => {
+  let seq = 0;
+  const norm = (t) => String(t ?? "").split(/\s+/).filter(Boolean).join(" ");
+  const count = (seen, t) => (seen || []).reduce((n, s) => n + (norm(s) === t ? 1 : 0), 0);
+  const find = (q, id) => (q || []).find((x) => x.id === id) || null;
+  // seen: the user lines the session's transcript shows right now (the earlier copies, never this one)
+  function add(q, text, seen) {
+    const t = norm(text), it = { id: ++seq, text: t, sent: null, state: "sending", why: null, detail: null, seen0: [...(seen || [])], base: count(seen, t) };
+    q.push(it);
+    return it;
+  }
+  function took(q, id, sent) {   // the server delivered it: `sent` is the line the session got (attachment paths and all)
+    const it = find(q, id);
+    if (!it) return null;   // the transcript showed it before the POST came back
+    it.state = "sent"; it.sent = norm(sent) || it.text; it.base = count(it.seen0, it.sent);
+    return it;
+  }
+  function refuse(q, id, why, detail) {
+    const it = find(q, id);
+    if (!it) return null;
+    it.state = "refused"; it.why = why || "not delivered"; it.detail = detail || null;
+    return it;
+  }
+  function retry(q, id, seen) {   // "send again": on its way once more, matched against the transcript as it is now
+    const it = find(q, id);
+    if (!it) return null;
+    Object.assign(it, { state: "sending", why: null, detail: null, sent: null, send: null, seen0: [...(seen || [])], base: count(seen, it.text) });
+    return it;
+  }
+  function unknown(q, id, send, sent) {   // the server's `timeout` (CFG-1379): the driver is still at work — `send` is its id there
+    const it = find(q, id);
+    if (!it) return null;
+    it.state = "unknown"; it.send = send; it.sent = norm(sent) || it.text; it.base = count(it.seen0, it.sent);
+    return it;
+  }
+  // the driver's late reason, as the immediate refusal would read (app.js deliver)
+  const lateWhy = (s) => (s.why === "dialog" ? "waits for your answer" : s.why === "not-running" ? "not delivered — is the session running?" : "not delivered");
+  // the view's `sends` (the driver's verdicts) applied to the unknown lines: typing keeps them, delivered makes them sent (the
+  // transcript lets them go), refused offers "send again" with the reason; a send the server no longer knows (restarted) is
+  // his call, with the console to check. Call confirm() first: a line the transcript shows is in, whatever the verdict says.
+  function settle(q, sends) {
+    if (!Array.isArray(sends)) return q;   // an older server: no verdicts
+    for (const it of q || []) {
+      if (it.state !== "unknown") continue;
+      const s = sends.find((x) => x.id === it.send);
+      if (!s) refuse(q, it.id, "not confirmed", "AFOS lost track of this line (restarted?) — look at the session's console before you send it again");
+      else if (s.state === "delivered") { it.state = "sent"; it.send = null; }
+      else if (s.state === "refused") refuse(q, it.id, lateWhy(s), s.detail || null);
+    }
+    return q;
+  }
+  // the lines still waiting once the transcript shows `seen`; a refused one waits for him, whatever the transcript says
+  const confirm = (q, seen) => (q || []).filter((it) => it.state === "refused" || count(seen, it.sent || it.text) <= it.base);
+  const dismiss = (q, id) => (q || []).filter((it) => it.id !== id);
+  const label = (it, busy) => (it.state === "refused" ? it.why : it.state === "unknown" ? "unknown, checking…"
+    : it.state === "sent" && busy ? "queued (session busy)" : "sending…");
+  return { add, took, refuse, retry, unknown, settle, confirm, dismiss, label, norm };
+})();
+if (typeof module !== "undefined") module.exports = SendQ;

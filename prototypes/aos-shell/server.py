@@ -1,0 +1,3369 @@
+#!/usr/bin/env python3
+"""aos-shell — first agentic OS UI prototype (CFG-1194). Loopback only; reads the fleet's files at runtime."""
+import argparse
+import atexit
+import getpass
+import json
+import mimetypes
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlparse
+
+from aos import agents, art, attachments, autocls, baskets, board, brains, build, chatcolours, confidential, console, constatus, corrections, deps, desktops, dock, edges, endpoint, facets, firstrun, hands, handspolicy, here, infra, machines, office, insight, layout, learner, lmstudio, logo, messages, msgmail, nightcare, origins, overlay, personachat, places, pstate, sends, sources, transcript, voices, websites, weights, wsock  # noqa: F401
+# Owner modules (CFG-1327 S1, Q-1327-13): imported only where present — the public template has none. The remote-windows
+# seam (AFOS on another machine driving the PC's helpers over a key, CFG-1302 S1); the owner's voice assistant arrives
+# through the overlay (voice_assistant below).
+try:
+    from aos import winremote
+except ImportError:
+    winremote = None
+from aos.agif import Agif
+from aos.personachat import Chats
+from aos.dialog import TEXT_MAX, DialogClient, ask_open, ask_pending, chat_args, round_args
+from aos.fleet import FleetClient, is_busy, parse_list
+from aos.model import ModelClient
+from aos import askslot   # a question HELD for AFOS by the session's hook: the card's source and where its answer goes (CFG-1395)
+from aos.dialog import _question as question_of   # one question of a round, normalised as the card shows it
+from aos import panes   # chat tabs as panes on the desk (CFG-1373)
+from aos.apps import Apps, windows_apps
+from aos.tree import Tree, windows_roots
+from aos.voice import Transcriber, suffix as voice_suffix, trigger as voice_trigger
+from aos.calendar import Agenda
+from aos import kde
+from aos.media import Media
+from aos import services
+from aos.recent import Recent
+from aos.seeds import SeedStore, load_json, save_json
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATIC = os.path.join(HERE, "static")
+DEFAULT_PORT = 8431
+LOOPBACK = ("127.0.0.1", "::1", "localhost")
+# What starts, opens or plays something on the user's PC. A test copy refuses them: the tour's close-click on :8432 really
+# started the pinned "Citrix (Clean)" and Audacity (2026-12-03, Q-CITRIX-FIX). /api/open-url opens an address in Chrome
+# (CFG-1230: a Website widget's ↗, and the site that cannot show inside the widget). /api/assistant/hush reaches the user's
+# real voice assistant (CFG-1318), so a test copy must not hush it either.
+HOST_ACTIONS = ("/api/launch", "/api/open", "/api/fs-open", "/api/media", "/api/open-url", "/api/assistant/hush")
+# A waiting session's question is read (remote-session.sh <pid> dialog: a screen read) at most once per DIALOG_TTL
+# seconds; whether it waits is read fresh on every /api/session answer (CFG-1218). The page polls a tab every 4 s.
+DIALOG_TTL = 3
+# Care, loop, AFK and DND (CFG-1259, UN-111): the moon and its ▾ type the fleet's whole-message quick commands into the
+# Coordinator session, a tab's ↻▾ into its own session — the user's click is the order. A test copy switches none of the
+# user's real night (as it opens nothing on his PC). The Coordinator gets its lines one at a time, each while it is idle: two lines
+# queued behind a busy turn would reach its prompt hook as ONE message, and `dnd` / `care` act only as the whole message.
+NIGHT_SETTLE, NIGHT_POLL, NIGHT_WAIT = 4, 2, 180   # s: the last line's turn starts; how often, how long to wait for idle
+# The automatic cls (CFG-1242 S2, aos/autocls.py): its Settings (the switch, care's default limit — a file the fleet's
+# lib-care.sh reads) and the postpone click write into the real HOME, so a test copy refuses them too; the ticker that
+# writes the sessions' flags runs on the live shell only.
+CONTROL_ACTIONS = ("/api/night", "/api/autocls/settings")   # + POST /api/session/<p>/loop, /api/session/<p>/autocls
+AUTOCLS_TICK = 2                                   # s between two runs of the rules on the live shell
+# The top row at a glance (UN-121), on the 5 s fleet-state poll: nvidia-smi (~0.2 s) at most every VRAM_TTL s (CFG-1284);
+# the machines probed (3 s, longer on a cold mDNS name) and the dependency versions read OFF the request thread, every
+# INFRA_TTL / DEPS_TTL s while a page polls (CFG-1285, CFG-1286) — the poll answers with the last result at once.
+VRAM_TTL, INFRA_TTL, DEPS_TTL = 4, 60, 600
+# A project tile's and a session tab's dot (CFG-1344) take each live session's state from the last fleet state (the 5 s poll);
+# older than this, the desk or the tab reads it again.
+LIVE_STATE_TTL = 10
+# CFG-1392: the animated GIFs are served at most this many px on their longer side — twice the largest tile's 92 px, so a
+# hi-DPI screen still gets them sharp; the user's files are 300–540 px and Chrome decodes every frame at the file's size
+AGIF_PX = 192
+# The personas' cloned voices (CFG-1238, aos/voices.py): the Z8 worker's ticker reads AFD's leases of card 1 every VOICE_TICK s
+# — it steps aside while another job waits for the card and comes back when the card has room (Q-1238-WAIT).
+VOICE_TICK = 30
+
+# The team: five roles (Q-1327-1 renamable role names, Q-1327-2 five roles). The keys are the roles; the names are
+# defaults the user renames (state/persona-names.json) and an installation's owner overlay may set (aos/overlay.py), which
+# may also add members of its own after a given one.
+TEAM = [
+    {"key": "coordinator", "name": "Coordinator", "role": "Coordinator", "importance": 1.0,
+     "line": "I run the projects and the sessions; you say what you want done."},
+    {"key": "companion", "name": "Companion", "role": "Companion", "importance": 0.9,
+     "line": "When the day gets heavy, talk to me."},
+    {"key": "designer", "name": "Designer", "role": "Arts and Design", "importance": 0.5,
+     "line": "Writing, music, UX and design: I make things read, sound and look the way they should.",
+     "invite": "Give me a name when you know me better."},
+    {"key": "coder", "name": "Coder", "role": "Code and automation", "importance": 0.55,
+     "line": "I build and fix the tools.", "invite": "Name me whatever you like."},
+    # UN-107: the legal advisor works under the Legal Advisory Boundary — informs and prepares, never advises or represents.
+    # An overlay may keep it to some desktops ("desks", facets.persona_ok).
+    {"key": "legal", "name": "Legal advisor", "role": "Informs, never represents", "importance": 0.4,
+     "line": "I prepare legal questions and tell you when a lawyer is needed."},
+]
+COORDINATOR = "persona:coordinator"   # the team's first: the Coordinator's seat
+TEAM_FIELDS = ("key", "sub_of", "name", "role", "importance", "call", "line", "invite", "desks", "character", "presentation")
+
+
+def team_of(ov):
+    """The team under an overlay: the core's five with the overlay's patches (default names, lines, desks), then each extra
+    member right after the one it names. Unknown fields and a broken entry are left out; a key is never doubled."""
+    patch = ov.get("team_patch") if isinstance(ov.get("team_patch"), dict) else {}
+    out = [dict(t, **{k: v for k, v in (patch.get(t["key"]) or {}).items() if k in TEAM_FIELDS and k != "key"}) for t in TEAM]
+    for x in ov.get("team_extra") or []:
+        if not (isinstance(x, dict) and isinstance(x.get("key"), str) and x.get("name") and x.get("line")):
+            continue
+        if any(t["key"] == x["key"] for t in out):
+            continue
+        t = {k: v for k, v in x.items() if k in TEAM_FIELDS}
+        t.setdefault("role", "")
+        t.setdefault("importance", 0.4)
+        at = next((i for i, y in enumerate(out) if y["key"] == x.get("after")), len(out) - 1)
+        out.insert(at + 1, t)
+    return out
+
+
+REL_IMPORTANCE = {"direct manager": 1.0, "active": 0.8, "contacted": 0.5, "not yet": 0.3, "hold": 0.2}
+GROUP_IMPORTANCE = {"Personal": 0.95, "Colleagues": 0.7, "Researchers": 0.5}
+DOC_HINT = {"document": "writing", "text": "writing", "pdf": "paper", "sheet": "finance", "slides": "media",
+            "audio": "music", "video": "video", "image": "image", "folder": "setup"}
+LIVE_BOOST = 1.3          # a project with a live session is in use right now
+PHOTO_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
+PHOTO_ID = re.compile(r"^(person|persona):[a-z0-9-]+$")
+PHOTO_MAX = 8 * 1024 * 1024
+VOICE_MAX = 25 * 1024 * 1024   # a few minutes of opus
+COLS = layout.COLS
+# Onboarding: bring in your people (UN-061) — contacts and faces from the networks the user links. LinkedIn (the fleet
+# browser's own login, search cards only, unique names only) and WhatsApp (UN-077, read-only) are built; the rest
+# record the wish.
+# Q-1327-11: the LinkedIn and WhatsApp importers are an installation's own (its overlay's "social"), never offered here.
+SOCIAL = [
+    {"id": "google", "label": "Google Contacts", "built": False, "how": "names, phone numbers and photos from your Google account"},
+    {"id": "phone", "label": "Phone contacts", "built": False, "how": "your phone's address book, through the phone link"},
+    {"id": "facebook", "label": "Facebook", "built": False, "how": "friends and their profile pictures"},
+    {"id": "x", "label": "X (Twitter)", "built": False, "how": "people you follow and talk to"},
+]
+SOCIAL_STATES = ("ask", "linked", "wanted", "declined")
+
+
+def social():
+    """The networks onboarding offers (UN-061): an installation's own list (its overlay), else SOCIAL."""
+    s = overlay.get("social", SOCIAL)
+    return s if isinstance(s, list) else SOCIAL
+AREA_BASE = {"chat": 1.0, "team": 0.95, "next": 0.9, "projects": 0.85, "people": 0.6, "topics": 0.55,
+             "suggestions": 0.5, "entertainment": 0.35}
+# WhatsApp-only people (UN-077, the DEV: "add whatsapp contacts to my people") start low; a chat in the last 30 days raises
+# them, so the people the user actually talks to rise among ~800 saved names.
+WA_IMPORTANCE, WA_RECENT_BOOST, WA_RECENT_DAYS = 0.1, 0.5, 30
+SIZE_POOL = 120   # sizes are ranked among a group's first 120; past them everyone is small (the widget shows 60 faces)
+# A persona's own chat on a model (UN-102): how much of the chat so far a brain is given, in characters. Gemma on the 24 GB
+# card has an 8192-token context and reasons first (LOCAL_MAX_TOKENS for the thought and the answer, as another project's queue);
+# Azure's Opus takes far more. A switch to the fleet types nothing (Q-1244-B2): the chat stays in the persona's history.
+LOCAL_BUDGET, LOCAL_MAX_TOKENS, AZURE_BUDGET = 9000, 4096, 60000
+# a persona on the fleet in her own tab (UN-117, CFG-1267): the fleet's Claude, no tools, as much of her chat as Azure's Opus
+CLAUDE_BUDGET, CLAUDE_FILES_CAP = 60000, 40000
+# the one-click forks (UN-079: "easily fork a private only and a work only desktop from the current mixed one"): the work
+# family's word and label come from the overlay (aos/facets.py work_word), "Work" by default
+DESK_PRESETS = {"work": ("Work", "briefcase"), "private": ("Private", "user")}
+
+
+def desk_presets():
+    """{preset: (name, icon, hint)} — the work preset named after the overlay's work family."""
+    w = overlay.get("work", {})
+    return {"work": (w.get("label") or "Work", "briefcase",
+                     w.get("hint") or "a copy showing only your work: its projects, colleagues and documents"),
+            "private": ("Private", "user", w.get("private_hint") or "a copy showing everything that is not work")}
+
+
+def desk_aliases():
+    """A preset's display aliases (UN-079): {preset: {project: drawn as}} — an installation's own, none by default; an
+    existing desktop of the preset's name gets them once (Desktops.migrate_aliases)."""
+    a = overlay.get("desk_aliases", {})
+    return a if isinstance(a, dict) else {}
+# a Website widget's share of its column, as empty widgets have 0.25 (CFG-1230): a site needs room
+WEB_WEIGHT = 0.5
+DROP_WEIGHT = 0.35   # a Drop area's (CFG-1273): a row or two of chips
+# attachments on a persona's own brain (CFG-1265): how many characters of text files go inline with one message — within
+# the brain's chat budget above, so the question itself is never cut away
+LOCAL_FILES_CAP, AZURE_FILES_CAP = 6000, 40000
+
+
+def whatsapp_importance(last_chat, now):
+    if not last_chat:
+        return WA_IMPORTANCE
+    age = max(0.0, now - last_chat) / 86400
+    return WA_IMPORTANCE + WA_RECENT_BOOST * max(0.0, 1 - age / WA_RECENT_DAYS)
+
+
+def person_importance(x, now):
+    if x["group"] == "WhatsApp":
+        return whatsapp_importance(x.get("last_chat"), now)
+    return REL_IMPORTANCE.get(x["relationship"].lower(), 0.4) * overlay.get("group_importance", GROUP_IMPORTANCE).get(x["group"], 0.5)
+
+
+def beside_parent(team):
+    """A sub-persona right after its parent, the rest in their order (Q-1244-SHOW: its own tile beside its parent)."""
+    out = [t for t in team if not t.get("sub_of")]
+    for t in team:
+        if t.get("sub_of"):
+            at = next((i for i, x in enumerate(out) if x["id"] == t["sub_of"]), len(out) - 1)
+            out.insert(at + 1, t)
+    return out
+
+
+@dataclass
+class Config:
+    fleet_root: str
+    home: str
+    state_dir: str
+    port: int = DEFAULT_PORT
+    host: str = "127.0.0.1"
+    model_url: str = "http://127.0.0.1:1234"
+    model_name: str = "local-model"
+    brain: str = "fleet"            # fleet = the Coordinator session via fleet-session.sh; openai = any compatible endpoint
+    fleet_session: str = ""         # default: <fleet_root>/setup/scripts/fleet-session.sh
+    coordinator: str = "cfg-agent-fleet"
+    remote_session: str = ""        # default: <fleet_root>/setup/scripts/remote-session.sh (dialog read + answer)
+    ask_dir: str = ""               # CFG-1395: the hooks' ask slots + this server's heartbeat; default <home>/.afd-msgs/.ask (main(): $AFD_MSG_DIR/.ask)
+    platform: str = ""              # windows | kde | linux: main() detects it; empty = touch nothing on the host (tests)
+    host_actions: bool = True       # False = a test copy (any port but DEFAULT_PORT): HOST_ACTIONS are refused + logged
+    agif_map: str = ""              # live projects' animated GIFs (UN-099): default assets/active-gifs.json
+    agif_dir: str = ""              # … and the local folder holding the files: default assets/agif (gitignored)
+    local_context: int = lmstudio.CONTEXT   # Gemma's context on the 24 GB card (Q-1234-START): AOS_LOCAL_CONTEXT
+    lms_exe: str = ""               # default lmstudio.LMS_EXE
+    afd_lib: str = ""               # default <fleet_root>/afd/lib/afd-res-lib.sh (the GPU lease)
+    afd_cli: str = ""               # the afd CLI for `afd afk on|off` (CFG-1259); default: on PATH, on a real host only
+    voice_cmd: str = "auto"         # the cloned voices' worker command (CFG-1238): auto = voices.Z8_COMMAND on the live :8431 only,
+    #                                 off/"" = no voices, anything else = that command (tests: the fake worker); AOS_VOICE_CMD
+    voice_resource: str = voices.RESOURCE   # the AFD resource the worker's lease is read from (gpu:z8-1)
+    z8_key_file: str = ""           # the Z8's Bearer key, read at request time (CFG-1297): default <home>/.config/z8-llm/api-key; AOS_Z8_KEY_FILE
+    pplx_key_file: str = ""         # Perplexity's key, read at request time (CFG-1300): default <home>/.config/perplexity/api-key; AOS_PPLX_KEY_FILE
+    assistant_state: str = ""       # the owner's voice assistant's shell-api.json (CFG-1250, owner modules only): its default on
+    #                                 the live shell only; a test copy reaches one only when pointed at one (a fake); AOS_ASSISTANT_STATE
+    owner: bool = False             # CFG-1327 S1: run with the owner overlay (aos/overlay.py) when the checkout has one — main()
+    #                                 sets it unless --public / AOS_PUBLIC=1; tests build the public AFOS unless marked `owner`
+    machines_file: str = ""         # the other machines whose sessions AFOS shows (CFG-1321, aos/machines.py): default
+    #                                 ~/.config/afos/machines.json on the live shell only; absent = single-machine mode; AOS_MACHINES
+    origins: str = ""               # more page origins than the loopback triple (CFG-1302 S1, aos/origins.py): a comma-separated
+    #                                 list of http(s) origins, the Z8's public name later (S4); AOS_ORIGINS / --origins
+    pc: str = ""                    # the machine id of the Windows PC whose helpers the remote-windows platform calls over the key
+    #                                 (CFG-1302 S1, aos/winremote.py): the machines.json entry flagged "pc": true
+    voice_host: str = "z8"          # the machine id where the voice assistant's speech socket lives: AFOS running THERE takes the ssh hop off
+    #                                 its worker line and runs it locally (CFG-1302 S1, voices.localize); AOS_VOICE_HOST / --voice-host
+    here_file: str = ""             # the fallback switch's state (CFG-1302 S2, aos/here.py): default ~/.local/state/afos/here.json on
+    #                                 the live shell only (here_file_for); a test copy reads none unless given one; AOS_HERE_FILE / --here-file
+
+
+class NoAssistant:
+    """No voice assistant on this installation (the public template has none): off, no devices, nothing to hush."""
+    OFF = {"running": False, "listening": False, "wake_word": None}
+
+    def status(self):
+        return dict(self.OFF)
+
+    def wake_word_taken(self):
+        return None
+
+    def devices(self):
+        return {"running": False}
+
+    def set_device(self, kind, name):
+        return {"ok": False, "why": "off"}
+
+    def hush(self, seconds):
+        return {"ok": False, "why": "off"}
+
+
+OWNER_SCRIPTS = b"<!-- owner scripts -->"
+_SCRIPT_SRC = re.compile(r"^/[a-z0-9][a-z0-9-]*\.js$")
+
+
+def owner_page(html, ov):
+    """index.html under an overlay (CFG-1327 S1): the page scripts only it has (its "scripts", each a /name.js under static/)
+    where index.html marks them. Bytes in, bytes out. The version is everyone's (aos/version.py): docking finds the AFOS
+    window by its title."""
+    tags = b"".join(b'<script src="' + s.encode() + b'"></script>\n' for s in (ov or {}).get("scripts") or []
+                    if isinstance(s, str) and _SCRIPT_SRC.match(s) and os.path.isfile(os.path.join(STATIC, s[1:])))
+    return html.replace(OWNER_SCRIPTS, tags.rstrip(b"\n") or OWNER_SCRIPTS, 1)
+
+
+def voice_assistant(cfg):
+    """The owner's voice assistant through its shell API (the overlay's "assistant" factory: home, the given state file,
+    whether this is the live shell — a test copy never reaches the real one), else NoAssistant."""
+    make = overlay.get("assistant")
+    return make(cfg.home, cfg.assistant_state, cfg.host_actions) if callable(make) else NoAssistant()
+
+
+def resolve_voice_cmd(setting, live, local_host=None):
+    """The worker command for this instance: "auto" is the Z8 line on the live shell and nothing on a test or a copy.
+    local_host: this machine's id when it IS the voice host (CFG-1302 S1) — an ssh hop to itself is taken off the line and
+    the remote command runs here (voices.localize: the voice assistant's speech.sock reached locally)."""
+    if setting == "auto":
+        cmd = voices.worker_command() if live else ""
+    else:
+        cmd = "" if setting in ("", "off") else setting
+    return voices.localize(cmd, local_host) if local_host else cmd
+
+
+def voice_local_host(cfg, machines_):
+    """This machine's id when machines.json says it is the voice host (cfg.voice_host), else None (the hop as before)."""
+    this = getattr(machines_, "this", None)
+    return this if this and this == cfg.voice_host else None
+
+
+def here_file_for(cfg):
+    """Where this instance reads the fallback switch's state (CFG-1302 S2): the given file; else the PC's own on the live shell
+    (~/.local/state/afos/here.json, written by tools/afos-here.sh); else none — a test copy has no switch unless pointed at one."""
+    if cfg.here_file:
+        return cfg.here_file
+    return here.default_path(cfg.home) if cfg.host_actions else ""
+
+
+def check_bind(host):
+    if host not in LOOPBACK:
+        raise ValueError(f"refusing to bind {host}: loopback only")
+
+
+def host_ok(host_header, port, table=None):
+    """The Host header names this server: one of the table's hosts (aos/origins.py) — by default the loopback triple on the port."""
+    return (table or origins.Origins(port)).host_ok(host_header)
+
+
+def _read_file(path):
+    try:
+        with open(path or "", encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def _size(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return None
+
+
+def detect_platform(env=os.environ, which=None, remote_pc=False):
+    """windows (WSL on a Windows PC), kde (Plasma: Fedora at the office and at home), linux (any other XDG desktop, served by
+    the KDE adapter's freedesktop parts) — or remote-windows (CFG-1302 S1): a host without a desktop of its own (the Z8)
+    whose machines.json names a PC, so the Windows parts are called there over the key. AOS_PLATFORM overrides (UN-070)."""
+    if env.get("AOS_PLATFORM"):
+        return env["AOS_PLATFORM"]
+    if (which or shutil.which)("powershell.exe"):
+        return "windows"
+    desk = env.get("XDG_CURRENT_DESKTOP", "")
+    if "KDE" in desk.upper():
+        return "kde"
+    return "remote-windows" if remote_pc and not desk else "linux"
+
+
+def platform_parts(name, pc=None):
+    """(recent documents, taskbar + Start menu, folder tree) for this host — the one seam the shell talks through.
+    remote-windows (CFG-1302 S1): the PC's lists over the key (pc: aos/winremote.PcLink); the folder tree is this machine's
+    own (the PC's disks are not browsed over the key in S1) and opens nothing here."""
+    if name == "windows":
+        return Recent(), windows_apps(), Tree(windows_roots())
+    if name == "remote-windows" and winremote:
+        return winremote.RemoteRecent(pc), winremote.RemoteApps(pc), Tree(kde.kde_roots(), opener=lambda path, is_dir: False)
+    return kde.KdeRecent(), kde.KdeApps(), Tree(kde.kde_roots(), opener=kde.open_with_xdg())
+
+
+def remote_parts(pc):
+    """(media keys, Chrome, the voice assistant) on the PC over the key (CFG-1302 S1, owner module) — what Media(platform),
+    websites.Opener(platform) and voice_assistant(cfg) are on the Windows shell itself."""
+    return winremote.RemoteMedia(pc), winremote.RemoteOpener(pc), winremote.RemoteElsa(pc)
+
+
+LOCAL_MODELS_REMOTE_WHY = "LM Studio runs on the PC; AFOS on the Z8 does not start or load it yet (CFG-1302 S1)"
+
+
+def local_models_here(platform, host_actions):
+    """Whether this instance starts and loads LM Studio (Gemma, MedGemma): the live shell on the Windows PC itself only."""
+    return bool(platform) and host_actions and platform != "remote-windows"
+
+
+def window_helpers(win, pc=None):
+    """The Windows helpers of the docked windows (CFG-1328, CFG-1348, CFG-1389) — the live Windows shell only, never a test copy:
+    the owner step (dock-owner.ps1), where the AFOS page sits (afos-content.ps1), and ONE persistent helper (office-dock.ps1)
+    that places LibreOffice and hides and shows the docked browser. Nothing runs until first asked. With a pc (CFG-1302 S1,
+    the remote-windows platform) the same three, called on the PC over the key."""
+    if not win:
+        return {"owner": None, "measurer": None, "driver": None}
+    if pc is not None:
+        return {"owner": winremote.RemoteOwner(pc), "measurer": winremote.RemoteMeasurer(pc), "driver": winremote.RemoteDriver(pc)}
+    tools = os.path.join(HERE, "tools")
+    return {"owner": dock.Owner(os.path.join(tools, "dock-owner.ps1")), "measurer": dock.Measurer(os.path.join(tools, "afos-content.ps1")),
+            "driver": office.Driver(os.path.join(tools, "office-dock.ps1"))}
+
+
+class App:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        # the owner overlay (CFG-1327 S1, aos/overlay.py): this installation's own team members, names, presets, voices and
+        # paths — the live server's when the checkout has one, a test's only when it is marked `owner`; {} = the public AFOS
+        self.owner = overlay.use(overlay.load() if (cfg.owner or overlay.FORCE) else {})
+        # the code this start serves (CFG-1342): stamped into the page and on every fleet-state poll, so a page still running
+        # the code from before a restart shows "AFOS was updated — Reload" (aos/build.py)
+        self.build = build.build_id(HERE)
+        os.makedirs(cfg.state_dir, exist_ok=True)
+        self.desks = desktops.Desktops(cfg.state_dir)   # migrates today's single state into the default desktop, once
+        self.desks.migrate_aliases({desk_presets()[k][0]: v for k, v in desk_aliases().items() if k in desk_presets()})
+        self.agif = Agif(cfg.agif_map or os.path.join(HERE, "assets", "active-gifs.json"),
+                         cfg.agif_dir or os.path.join(HERE, "assets", "agif"),   # live projects' GIFs (UN-099)
+                         cache=self._p("agif-cache"), px=AGIF_PX)   # … shrunk to what the page draws (CFG-1392)
+        self.seeds = SeedStore(self._p("seeds.json"))
+        self.model = ModelClient(cfg.model_url, cfg.model_name)
+        self.fleet_client = FleetClient(
+            cfg.fleet_session or os.path.join(cfg.fleet_root, "setup", "scripts", "fleet-session.sh"), cfg.coordinator)
+        self.sessions_read = True   # did the last `fleet-session.sh list` answer (CFG-1391; sessions() below)
+        self.sends = sends.Sends()   # the sends whose driver outlives the request (CFG-1379): unknown, then the late verdict
+        # sessions from several machines (CFG-1321, aos/machines.py): the config names them, absent = single-machine mode exactly
+        # as before. The live shell reads ~/.config/afos/machines.json; a test copy only a file it was given — never an ssh hop
+        # it was not pointed at (tests replace the runner with a fake)
+        self.machines = machines.Machines(machines.load_config(cfg.machines_file or (machines.DEFAULT_CONFIG if cfg.host_actions else None)),
+                                          runner=machines.ssh_runner())
+        # the Windows PC over the key (CFG-1302 S1, aos/winremote.py): the remote-windows platform only — AFOS on the Z8, the
+        # PC named by machines.json's "pc": true; every PC part answers "PC off" while it does not answer
+        self.pc = winremote.PcLink(self.machines, cfg.pc or machines.pc_of(self.machines.cfg)) \
+            if cfg.platform == "remote-windows" and winremote else None
+        # the fallback switch's state (CFG-1302 S2, aos/here.py): the PC's here.json, read per request — "" = this AFOS has none
+        self.here_file = here_file_for(cfg)
+        if cfg.platform:   # main() sets it; tests never touch the host (UN-070)
+            self.recent, self.apps, self.tree = platform_parts(cfg.platform, self.pc)
+        else:
+            self.recent, self.apps, self.tree = Recent(lister=lambda: []), Apps(lister=lambda: []), Tree([])
+        self.voice = Transcriber()   # the model loads on the first voice message (UN-042)
+        self.assistant = voice_assistant(cfg)   # the owner's voice assistant: its wake word, its tray's devices (CFG-1250)
+        self.live_load, self.home = infra.live_load, infra.home
+        # the top row at a glance (UN-121): the card, the machines and the versions on a real host only — tests and their
+        # pages never read a card, probe a host or ask a registry
+        # the machines are probed only after the user allowed it (Q-1327-16) or where the overlay says so
+        self.infrastructure = (lambda: infra.infrastructure(
+            probe=infra.probes_allowed(load_json(self._p("permissions.json"), {})))) if cfg.platform else (lambda: None)
+        self.gpu_card = infra.gpu_card if cfg.platform else (lambda: None)
+        # the Z8 (CFG-1314, UN-127): one ssh read of its CPU, memory and cards — a real host only, tests never reach it
+        self.remote_load = infra.remote_load if cfg.platform else (lambda host: None)
+        self.deps_read = (lambda: deps.read(cfg.home, cfg.fleet_root, cfg.state_dir)) if cfg.platform else (lambda: None)
+        self._refreshing, self._bg_lock = set(), threading.Lock()
+        self.media = Media(cfg.platform)
+        # Website widgets (UN-094, CFG-1230): a site's title, icon and framing headers (memory only), and Chrome to open it in
+        self.sites, self.opener = websites.Sites(), websites.Opener(cfg.platform)   # no platform (tests): nothing opens
+        if self.pc is not None:   # the PC's media keys, its Chrome and the assistant's tray API over the key (CFG-1302 S1)
+            self.media, self.opener, self.assistant = remote_parts(self.pc)
+        # the hands (CFG-1328): the afos-hands extension's broker — its two 0600 tokens under state/hands/, the policy it
+        # shares with the extension, the log of every take-over; a test copy pairs only with a test browser (its own token)
+        self.hands = hands.Hands(os.path.join(cfg.state_dir, "hands"), handspolicy.default_path(HERE))
+        # docked websites (CFG-1328 Q-1328-9): a website tab in the chat is a Chrome window the hands extension places over
+        # the chat; on the live Windows shell the owner helper makes the AFOS window its owner — a test copy never runs it;
+        # on the Z8 (remote-windows, CFG-1302 S1) the same helpers run on the PC over the key
+        helpers = window_helpers(cfg.platform in ("windows", "remote-windows") and cfg.host_actions, self.pc)
+        self.dock = dock.Dock(cfg.state_dir, self.hands, owner=helpers["owner"], measurer=helpers["measurer"], windows=helpers["driver"])
+        # LibreOffice docked like the browser (CFG-1348): office documents from the Documents widget open in his LibreOffice,
+        # its window placed over the chat by a persistent Windows helper — the live Windows shell only, never a test copy; the
+        # same helper hides and shows the docked browser (CFG-1389): one powershell.exe for every docked window
+        launcher = helpers["driver"].launch if self.pc is not None and helpers["driver"] is not None else office._launch
+        self.office = office.Office(helpers["driver"], launcher=launcher)
+        self.office.log = self.hands.log
+        self.services_view = (lambda: services.fleet_apps(_read_file(services.machine_file()))) if cfg.platform else (lambda: [])   # no platform (tests): every op is refused
+        self.agenda = Agenda() if cfg.platform else Agenda(runner=lambda argv: (0, "", ""))   # tests never read the user's calendar
+        # messaging (CFG-1347): the message store (sqlite, full history) and the Gmail reader (read-only IMAP, background
+        # refresh every 2 min while configured). Tests share the store but never connect to real Gmail.
+        self.msg_store = messages.MessageStore(cfg.state_dir)
+        self._msg_creds_path = os.path.join(cfg.home, ".config", "afos-mail", "gmail.json")
+        if cfg.platform:
+            threading.Thread(target=self._tick_messages, daemon=True).start()
+        self.dialogs = DialogClient(
+            cfg.remote_session or os.path.join(cfg.fleet_root, "setup", "scripts", "remote-session.sh"))
+        # CFG-1395: a session's question HELD for AFOS by its hook (afd-ask.sh) — the slot is the card's source and takes the
+        # answer as data; the keystroke path (self.dialogs) stays for permission dialogs and for a question no hook holds
+        self.asks = askslot.AskSlots(cfg.ask_dir or os.path.join(cfg.home, ".afd-msgs", ".ask"))
+        # a session's own record, read now (its status); no platform (tests): the host's /proc is never read
+        self.session_record = transcript.session_record if cfg.platform else (lambda pid: None)
+        self.lock = threading.Lock()
+        self._cache, self._model_ok, self._brain_ok, self._pending = {}, (0.0, False), (0.0, False), None
+        self._qseen = {}   # (project, question key) → when this shell first listed it: the order of questions without a transcript time (CFG-1329)
+        self.labels = {}
+        self.init_brains()
+        # care / loop / AFK / DND and the usage (CFG-1259, CFG-1269): tmux and AFD are asked on a real host only; the files
+        # follow cfg.home (tests: a temp dir). The Coordinator's lines run one after the other in their own thread.
+        self.sleep, self._night = time.sleep, None
+        self.tmux_live = nightcare.tmux_sessions if cfg.platform else (lambda: None)
+        self.lease_raw = lambda: nightcare.read_leases(self.night_paths()["afd_env"], os.environ if cfg.platform else None)
+        self.remote_lease_raw = lambda res: nightcare.read_leases(self.night_paths()["afd_env"],
+                                                                 os.environ if cfg.platform else None, resource=res)
+        # a session's background work (CFG-1270): its agents from its transcript (read once, then what was appended), its
+        # tmux jobs by the project tmux-launch.sh pinned on their session (asked on a real host only), finished jobs kept 30 min
+        self.notices, self.finished = agents.Notices(), agents.Finished()
+        self.tmux_projects = agents.TmuxProjects() if cfg.platform else (lambda: None)
+        # the automatic cls (CFG-1242 S2, aos/autocls.py): the rules run every AUTOCLS_TICK s on the live shell only and write
+        # each live session's flag; a flag of a pid that is gone goes with it (the host's /proc on a real host only)
+        self.pid_alive = (lambda pid: os.path.exists(f"/proc/{pid}")) if cfg.platform else (lambda pid: True)
+        self.logo = logo.Store(cfg.state_dir)   # the user's AFOS logo and the badge's place (CFG-1289, Q-1289-LOGO)
+        self.console = console.Store(cfg.state_dir)   # the console view's look: text size, colours, background (CFG-1324)
+        self.colours = chatcolours.Store(cfg.state_dir)   # each persona's chat colours: text and reply background (CFG-1396)
+        if cfg.platform and cfg.host_actions:
+            threading.Thread(target=self._tick_autocls, daemon=True).start()
+        self.init_voices()
+
+    def init_voices(self):
+        """The personas' cloned voices (CFG-1238, UN-100): the voice assistant's IndexTTS-2 worker on the Z8 under an AFD
+        lease on card 1, started with the shell and kept loaded — on the live :8431 by default; a test or a copy only with a command of its own
+        (the fake worker). Its yield check reads card 1's leases the way the VRAM bar reads the WSL card's (CFG-1284)."""
+        cfg = self.cfg
+        setting = cfg.voice_cmd
+        if setting == "auto":   # the state may switch the live worker off or to the shared one (voices.worker_override)
+            setting = voices.worker_override(cfg.state_dir) or setting
+        cmd = resolve_voice_cmd(setting, bool(cfg.platform) and cfg.host_actions, voice_local_host(cfg, self.machines))
+        res = voices.resource_override(cfg.state_dir, cfg.voice_resource)   # "" = a shared-worker client: never step aside
+        leases = (lambda: None) if not res else (
+            lambda: nightcare.read_leases(self.night_paths()["afd_env"], os.environ if cfg.platform else None, resource=res))
+        self.voices = voices.Voices(
+            cfg.state_dir, cmd, lambda: [(t["key"], t["name"], t["line"]) for t in self.team()], leases,
+            resource=res or cfg.voice_resource)
+        self.voices.start()
+        if self.voices.enabled:
+            atexit.register(self.voices.stop)   # the quit frees the card (main() turns SIGTERM into a normal exit for this)
+            threading.Thread(target=self._tick_voices, daemon=True).start()
+
+    def _tick_voices(self):
+        while True:
+            time.sleep(VOICE_TICK)
+            try:
+                self.voices.tick()
+            except Exception as e:  # noqa: BLE001 — the ticker must outlive one bad answer from AFD or the worker
+                print(f"voices tick failed: {type(e).__name__}: {e}", flush=True)
+
+    def init_brains(self):
+        """Each persona's brain (UN-102, CFG-1244) and their own chats; LM Studio is started and loaded by the shell only
+        on the live :8431 on a real host (Q-1234-START) — tests and test copies never touch it."""
+        cfg = self.cfg
+        live = bool(cfg.platform) and cfg.host_actions
+        # the one Perplexity gate (CFG-1300; an overlay may keep it to work-only desktops): the Store asks on every look whether
+        # the active desktop is work-only, so the tile, the ▾, the chat view, the line and the dot never disagree
+        self.brains = brains.Store(self._p("persona-brains.json"), work=self._desktop_work)
+        self.chats = Chats(self._p("persona-chats"))   # her mini project: her chats' history (UN-108, UN-117)
+        self.azure = brains.AzureBrain()
+        # Perplexity (CFG-1300): its key read from its file per request and never kept; a test points base_url at a fake
+        self.pplx = brains.PerplexityBrain(base_url=brains.PPLX_BASE_URL, key_file=cfg.pplx_key_file or brains.pplx_key_path(cfg.home))
+        # a persona on the fleet, in her own tab: the fleet's Claude, headless, no tools (UN-117) — like LM Studio, only
+        # from the live :8431 on a real host; a test copy or a test never runs it
+        self.claude = brains.ClaudeBrain(self._p("claude-config"), cfg.home, enabled=live)
+        self.spawn = lambda f: threading.Thread(target=f, daemon=True).start()
+        self.openai = lambda url, name, key=None: ModelClient(url, name, timeout=900, key=key)   # Gemma and Qwen reason before they answer
+        # the Z8 (CFG-1297, aos/endpoint.py): infrastructure's server at the address the user gave, probed off the request thread;
+        # its key is read from its file per request and never kept — on a test copy too, which only ever reaches the address
+        # its own state names (none, so nothing is probed)
+        self.z8 = endpoint.Endpoint(lambda: self.brains.url("z8"), cfg.z8_key_file or endpoint.key_path(cfg.home),
+                                    spawn=lambda f: self.spawn(f))
+        # LM Studio lives on the Windows PC: the live shell THERE starts and loads it; AFOS on the Z8 (remote-windows, CFG-1302
+        # S1) does not drive it yet and its dot says so
+        local_ok = local_models_here(cfg.platform, cfg.host_actions)
+        why = LOCAL_MODELS_REMOTE_WHY if cfg.platform == "remote-windows" else lmstudio.DISABLED_WHY
+        self.local = lmstudio.LocalModel(
+            lms=lmstudio.lms_runner(cfg.lms_exe or None),
+            # the AFD lease in the Coordinator project's name, under the overlay's job name if it has one
+            lease=lmstudio.AfdLease(cfg.afd_lib or os.path.join(cfg.fleet_root, "afd", "lib", "afd-res-lib.sh"),
+                                    job=overlay.get("local_job", lmstudio.JOB), project=cfg.coordinator),
+            probe=lambda: ModelClient(brains.LMSTUDIO_URL, lmstudio.MODEL).available(), context=cfg.local_context, enabled=local_ok, disabled_why=why)
+        # MedGemma (CFG-1299), for a member an overlay gives it: its own model under its own lease on the same card, AFD
+        # queues it behind the other
+        self.medgemma = lmstudio.LocalModel(
+            lms=lmstudio.lms_runner(cfg.lms_exe or None), name="MedGemma", model=lmstudio.MEDGEMMA,
+            lease=lmstudio.AfdLease(cfg.afd_lib or os.path.join(cfg.fleet_root, "afd", "lib", "afd-res-lib.sh"),
+                                    amount=lmstudio.MEDGEMMA_MIB, job=lmstudio.MEDGEMMA_JOB, project=cfg.coordinator),
+            probe=lambda: ModelClient(brains.LMSTUDIO_URL, lmstudio.MEDGEMMA).available(), context=cfg.local_context, enabled=local_ok, disabled_why=why)
+        if local_ok:   # renew the lease while Gemma is loaded; unload it and free the card after 15 min idle
+            threading.Thread(target=self._tick_local, daemon=True).start()
+
+    def _tick_local(self):
+        while True:
+            time.sleep(30)
+            try:
+                self.local.tick()
+                self.medgemma.tick()
+            except Exception as e:  # noqa: BLE001 — the ticker must outlive one bad answer from lms or AFD
+                print(f"local model tick failed: {type(e).__name__}: {e}", flush=True)
+
+    def _tick_autocls(self):
+        while True:
+            time.sleep(AUTOCLS_TICK)
+            try:
+                self.autocls_tick()
+            except Exception as e:  # noqa: BLE001 — the ticker must outlive one unreadable record or list
+                print(f"automatic cls tick failed: {type(e).__name__}: {e}", flush=True)
+
+    def _tick_messages(self):
+        """Background refresh of the message store (CFG-1347): fetch from Gmail every 2 min while configured."""
+        while True:
+            time.sleep(120)
+            try:
+                self._refresh_messages()
+            except Exception as e:  # noqa: BLE001 — the ticker must outlive one bad IMAP read
+                print(f"message refresh failed: {type(e).__name__}: {e}", flush=True)
+
+    def _refresh_messages(self):
+        """Fetch the last 7 days from Gmail and upsert into the store."""
+        creds = msgmail.load_credentials(self._msg_creds_path)
+        if creds is None:
+            return
+        reader = msgmail.GmailReader(self._msg_creds_path)
+        raw = reader.fetch_since(days=7)
+        if raw:
+            # Match persons from the people the shell already knows
+            people = self._cached("msg-people", 300, lambda: self.people_rows(time.time()))
+            addr_map = messages.build_addr_map(people)
+            for m in raw:
+                m["person"] = messages.match_person(m.get("sender_addr", ""), people, addr_map)
+            self.msg_store.upsert(raw)
+
+    def messages_view(self, view="time", before=None, limit=50):
+        """The /api/messages response: configured, messages or groups. The last 7 days at once; with before= the page
+        before that time, however old (Q-1347-3: "as far as the user is willing to scroll")."""
+        configured = msgmail.load_credentials(self._msg_creds_path) is not None
+        days = 7 if before is None else None
+        if view == "person":
+            groups = self.msg_store.query_person(before=before, limit=limit, since_days=days)
+            return {"configured": configured, "view": "person", "groups": groups}
+        else:
+            rows = self.msg_store.query_time(before=before, limit=limit, since_days=days)
+            return {"configured": configured, "view": "time", "messages": rows}
+
+    # ---- the fallback switch (CFG-1302 S2, aos/here.py): which machine answers here, and the PC's switch state ----
+    def here_view(self):
+        """GET /api/here and `here` in /api/fleet-state: {machine, switch, mode, since, reason, lost_since, z8_up, want, error}.
+        The watcher probes this through the forward (it never beats the ask heartbeat); the page reloads when `machine` changes."""
+        has = here.exists(self.here_file)   # afos-here.sh has written it: this PC switches; the Z8's own AFOS never has one
+        return here.view(here.read_state(self.here_file) if has else here.fresh(), here.this_machine(self.machines), has)
+
+    def here_op(self, body):
+        """POST /api/here {"to": "z8"|"local"} → (status, answer): the ONE click back (Q-1302-7) — recorded as `want`, the
+        watcher (afos-here.sh watch) switches within a tick. 409 on an AFOS without a switch (the Z8's own, a test copy, a PC
+        that never ran afos-here.sh): nothing writes a here file but afos-here.sh."""
+        if not here.exists(self.here_file):
+            return 409, {"error": "this AFOS has no fallback switch (no here file)"}
+        to = body.get("to") if isinstance(body, dict) else None
+        if to not in here.MODES:
+            return 400, {"error": "to: z8 or local"}
+        here.request(self.here_file, to)
+        return 200, {"ok": True, "want": to}
+
+    def _p(self, name):
+        return os.path.join(self.cfg.state_dir, name)
+
+    def _dp(self, name):
+        """A file the active desktop owns (UN-079): its weights and grid, its clicks, its pinned documents."""
+        return self.desks.path(self.desks.active(), name)
+
+    def _read(self, rel):
+        try:
+            with open(os.path.join(self.cfg.fleet_root, rel), encoding="utf-8", errors="replace") as fh:
+                return fh.read()
+        except OSError:
+            return ""
+
+    def _cached(self, key, ttl, fn):
+        hit = self._cache.get(key)
+        if hit and time.time() - hit[0] < ttl:
+            return hit[1]
+        val = fn()
+        self._cache[key] = (time.time(), val)
+        return val
+
+    def origins_for(self, port):
+        """The page origins and Host headers this server answers on that port (aos/origins.py, CFG-1302 S1): the loopback
+        triple plus cfg.origins — the one table every origin check reads."""
+        return self._cached(("origins", port), 10 ** 9, lambda: origins.Origins(port, self.cfg.origins))
+
+    def pc_note(self, d):
+        """A PC action's answer with the PC's state while the PC is off (CFG-1302 S1): the page says "PC off" instead of
+        "could not be started". Without a PC (the Windows shell itself, a Deck) the answer is as before."""
+        off = self.pc.off() if self.pc is not None else None
+        return dict(d, pc=off) if off else d
+
+    def _background(self, key, ttl, fn):
+        """A slow value kept fresh OFF the request thread (UN-121): the caller gets the last answer at once — None before
+        the first — and a stale or missing one starts one refresh (never two at a time)."""
+        hit = self._cache.get(key)
+        with self._bg_lock:
+            start = (not hit or time.time() - hit[0] >= ttl) and key not in self._refreshing
+            if start:
+                self._refreshing.add(key)
+        if start:
+            def refresh():
+                try:
+                    self._cache[key] = (time.time(), fn())
+                except Exception as e:  # noqa: BLE001 — one failed probe must not stop the next, nor start one every poll
+                    print(f"{key} refresh failed: {type(e).__name__}: {e}", flush=True)
+                    self._cache[key] = (time.time(), hit[1] if hit else None)
+                finally:
+                    with self._bg_lock:
+                        self._refreshing.discard(key)
+            self.spawn(refresh)
+        hit = self._cache.get(key)
+        return hit[1] if hit else None
+
+    def learned(self):
+        return load_json(self._dp("learned.json"), {})
+
+    def events(self):
+        out = []
+        try:
+            with open(self._dp("events.jsonl"), encoding="utf-8") as fh:
+                for line in fh:
+                    try:
+                        e = json.loads(line)
+                        out.append((float(e["ts"]), e["item"]))
+                    except (ValueError, KeyError):
+                        pass
+        except OSError:
+            pass
+        return out
+
+    def log_event(self, item):
+        with open(self._dp("events.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": time.time(), "item": item}) + "\n")
+
+    def model_available(self):
+        ts, ok = self._model_ok
+        if time.time() - ts > 30:
+            ok = self.model.available()
+            self._model_ok = (time.time(), ok)
+        return ok
+
+    def brain_state(self):
+        if self.cfg.brain == "fleet":
+            ts, ok = self._brain_ok
+            if time.time() - ts > 30:
+                ok = self.fleet_client.live()
+                self._brain_ok = (time.time(), ok)
+            return {"kind": "fleet", "live": ok,
+                    "name": f"Coordinator session {self.cfg.coordinator} (agent fleet on Claude Code)"}
+        return {"kind": "openai", "live": self.model_available(),
+                "name": f"OpenAI-compatible endpoint {self.cfg.model_url}"}
+
+    # ---- data ----
+    def fleet(self):
+        def load():
+            home = self.cfg.home
+            projects = sources.load_projects(self._read("registry.md"), home)
+            # the fleet's confidential family, split by the one switch (aos/confidential.py, CFG-1339): what the screen hides
+            # (nothing: the user sees his work sessions like any other) and what every path off his machines keeps out (the family)
+            conf = confidential.split(sources.confidential_projects(self._read("setup/config/fleet-session-confidential.conf"),
+                                                                    projects, home))
+            activity, pending = {}, {}
+            for p in projects:
+                if p["path"] and os.path.isdir(p["path"]):
+                    activity[p["name"]] = sources.git_activity(p["path"], since_days=60)
+                    pending[p["name"]] = sources.pending_items(p["path"])
+            cat_dir = os.path.join(self.cfg.fleet_root, "dms", "catalogs")
+            cats = {}
+            if os.path.isdir(cat_dir):
+                for f in os.listdir(cat_dir):
+                    if f.endswith(".md"):
+                        with open(os.path.join(cat_dir, f), encoding="utf-8", errors="replace") as fh:
+                            cats[f] = fh.read()
+            return {"projects": projects, "screen_hidden": conf["screen"], "egress_closed": conf["egress"],
+                    "activity": activity, "pending": pending,
+                    "families": facets.family_of(projects),   # top ancestor per project: the desktops' first facet (UN-079)
+                    "people": sources.load_people(self._read("cross-project/contacts.md")),
+                    "whatsapp": sources.load_whatsapp(self._p("whatsapp-contacts.json")),   # tools/whatsapp_contacts.mjs
+                    "topics": sources.load_topics(cats),
+                    "youtube": sources.load_youtube(os.path.join(self.cfg.fleet_root, "cross-project", "youtube-tabs.json"))}
+        return self._cached("fleet", 60, load)
+
+    def insight_defs(self):
+        h, f = self.cfg.home, self.cfg.fleet_root
+        # an installation's own sources under the home (its overlay's "insight"), right after the profile
+        own = [{"id": x["id"], "label": x["label"], "path": os.path.join(h, x["home"]), "why": x.get("why", "")}
+               for x in overlay.get("insight", []) if isinstance(x, dict) and {"id", "label", "home"} <= set(x)]
+        return [
+            {"id": "profile", "label": "Your profile", "path": os.path.join(f, "global/foundation/user-profile.md"),
+             "why": "who you are, how you like to be addressed"},
+            *own,
+            {"id": "contacts", "label": "Contacts", "path": os.path.join(f, "cross-project/contacts.md"),
+             "why": "faces for your people"},
+            {"id": "documents", "label": "Document catalog", "path": os.path.join(f, "dms/catalogs/professional.md"),
+             "why": "your documents by topic"},
+        ]
+
+    # ---- the first run (CFG-1327 S2, UN-091; aos/firstrun.py) ----
+    def firstrun_view(self, live=None, nxt=None):
+        """The first run's step and what the page needs for it; {"active": False} once state/onboarded is there. The
+        Coordinator seen live is recorded, so the step stays behind whatever its session does later; the technical part is
+        pending while the fleet's own marker <fleet>/.setup-pending is there (the Coordinator's first-run refinement deletes
+        it). Every step behind and no marker yet (an interrupted desk step): the marker is written now."""
+        if os.path.exists(self._p("onboarded")):
+            return {"active": False}
+        live = self.sessions() if live is None else live
+        path = self._p("firstrun.json")
+        prog = firstrun.load(path)
+        up = self.cfg.coordinator in (live or {})
+        if up and not prog.get("coordinator"):
+            prog = firstrun.mark(path, "coordinator", "done")
+        pending = os.path.exists(os.path.join(self.cfg.fleet_root, ".setup-pending"))
+        step = firstrun.step_now(False, prog, up, pending)
+        if step is None:
+            open(self._p("onboarded"), "w").close()
+            return {"active": False}
+        perms = load_json(self._p("permissions.json"), {})
+        try:
+            with open(os.path.join(self.cfg.home, ".ssh", "config"), encoding="utf-8") as fh:
+                hosts = infra.parse_ssh_config(fh.read())
+        except OSError:
+            hosts = []
+        fl = self.fleet()
+        if nxt is None:
+            nxt = len(insight.whats_next(fl["projects"], fl["pending"], fl["activity"], load_json(self._p("answers.json"), {}),
+                                         time.time(), fl["screen_hidden"]))
+        desk = firstrun.desk_proposal({"projects": len(fl["projects"]), "next": nxt,
+                                       "people": len(self.people_rows(time.time()))})
+        return firstrun.view(step, prog, live=up, setup_pending=pending,
+                             art=self._cached("firstrun-art", 300, lambda: firstrun.art(self.cfg.fleet_root)),
+                             coordinator=self.cfg.coordinator,
+                             sources=firstrun.read_sources(insight.insight_sources(self.insight_defs(), perms), hosts, perms),
+                             desk=desk)
+
+    def first_registry(self):
+        """A fresh template has no registry.md until af runs (afleet-lib.sh parse_registry writes a minimal one, or the
+        fleet's first-run refinement does); fleet-session.sh start resolves the project from it, so the first run's start
+        writes that same minimal registry — the config project only — when there is none. An existing one is never touched."""
+        reg = os.path.join(self.cfg.fleet_root, "registry.md")
+        if os.path.exists(reg):
+            return False
+        root, home = os.path.normpath(self.cfg.fleet_root), os.path.normpath(self.cfg.home)
+        shown = "~/" + os.path.relpath(root, home) if root.startswith(home + os.sep) else root
+        with open(reg, "x", encoding="utf-8") as fh:
+            fh.write(firstrun.minimal_registry(self.cfg.coordinator, shown, socket.gethostname()))
+        self._cache.pop("fleet", None)
+        return True
+
+    def firstrun_op(self, body):
+        """POST /api/firstrun → (HTTP code, answer): {"op": "start"} (Start the Coordinator), {"op": "skip", "step":
+        "coordinator"|"technical"}, {"op": "read"} (what
+        may I read is answered), {"op": "desk", "hide": [widgets]} (the proposal taken: the unticked desk widgets hidden on
+        this desktop, the first run over) or {"op": "restart"} (Run onboarding again). The answer names the step now."""
+        op, path = body.get("op") if isinstance(body, dict) else None, self._p("firstrun.json")
+        if op == "start":   # "Start the Coordinator": the chat's own start (fleet-session.sh start <config project>)
+            self.first_registry()
+            code, r = self.session_verb(self.cfg.coordinator, "start", {})
+            ok = code == 200 and r.get("ok") is True
+            out = {"ok": ok, "step": self.firstrun_view().get("step")}
+            if not ok:
+                out["error"] = (r.get("error") if code != 200 else None) or (
+                    f"{self.cfg.coordinator} could not be started — start it in a terminal with af, or go on without it")
+            return 200, out
+        if op == "skip":
+            if body.get("step") not in firstrun.SKIPPABLE:
+                return 400, {"ok": False, "error": "only the Coordinator and the technical part can be skipped"}
+            firstrun.mark(path, body["step"], "skipped")
+        elif op == "read":
+            firstrun.mark(path, "read", "done")
+        elif op == "desk":
+            hide = body.get("hide", [])
+            if not isinstance(hide, list):
+                return 400, {"ok": False, "error": "hide: a list of the desk's widgets"}
+            for k in firstrun.DESK_KEYS:   # only the proposal's widgets — never the chat
+                if k in hide:
+                    self.signal("area:" + k, "hide")
+            firstrun.mark(path, "desk", "done")
+            open(self._p("onboarded"), "w").close()
+        elif op == "restart":
+            for f in ("onboarded", "firstrun.json"):
+                try:
+                    os.remove(self._p(f))
+                except FileNotFoundError:
+                    pass
+        else:
+            return 400, {"ok": False, "error": "op: start, skip, read, desk or restart"}
+        return 200, {"ok": True, "step": self.firstrun_view().get("step")}
+
+    def people_rows(self, now):
+        """contacts.md's people and WhatsApp's, the user's corrections applied — shared by every desktop (Q-079-STATE)."""
+        fl = self.fleet()
+        return corrections.apply(sources.merge_whatsapp(fl["people"], fl["whatsapp"]), self.people_corr(),
+                                 lambda x: person_importance(x, now))
+
+    def known_facets(self):
+        fl = self.fleet()
+        return facets.known(fl["projects"], [c["name"] for c in fl["topics"]["categories"]])
+
+    def _project_item(self, p, fl, live, usage):
+        acts = fl["activity"].get(p["name"], [])
+        present = p["path"] and os.path.isdir(p["path"])
+        closed = p["name"] in fl["screen_hidden"]
+        return {
+            "id": p["id"], "name": p["name"], "kind": "project", "priority": p["priority"],
+            "status": p["phase"] or ("on this machine" if present else "not on this machine"),
+            "detail": "" if closed else p["notes"][:220], "type": "" if closed else p["type"],
+            "confidential": closed, "present": bool(present), "last": max((ts for ts, _ in acts), default=None),
+            "recent": [] if closed else [s for _, s in sorted(acts, reverse=True) if sources.meaningful(s)][:4],
+            "commits60d": len(acts), "live": live.get(p["name"]), "parent": p["parent"],
+            "agif": self.agif.url_for(p["name"]) if live.get(p["name"]) else None,   # only while live (UN-099)
+            "usage": usage(p["id"], [ts for ts, _ in acts]),
+            "importance": weights.importance(p["priority"]) * (1.0 if present else 0.4)
+                          * (LIVE_BOOST if p["name"] in live else 1.0),
+        }
+
+    @staticmethod
+    def _topic_items(tv, usage):
+        tmax = max((t["count"] for t in tv["topics"]), default=1)
+        return [{"id": "topic:" + t["label"], "name": t["label"], "kind": "topic", "count": t["count"],
+                 "categories": t["categories"],
+                 "docs": [d["name"] for d in tv["documents"] if d["id"] in t["doc_ids"]][:12],
+                 "usage": usage("topic:" + t["label"]), "importance": 0.2 + 0.8 * t["count"] / tmax}
+                for t in tv["topics"][:60]]
+
+    def build_state(self):
+        now = time.time()
+        fl, learned, filt = self.fleet(), self.learned(), self.desks.filter_of()
+        fam = fl["families"]
+        ev = self.events()
+        ui = {}
+        for ts, item in ev:
+            ui.setdefault(item, []).append(ts)
+        hidden = set(learned.get("__hidden__", []))
+        conf = fl["screen_hidden"]
+
+        def usage(item_id, extra=()):
+            return weights.decay_usage(list(extra), now) + 3 * weights.decay_usage(ui.get(item_id, []), now)
+
+        live = {n: self.with_state(n, lv) for n, lv in self.sessions().items()}   # each with its persona dot's state (CFG-1344)
+        projects = [self._project_item(p, fl, live, usage) for p in fl["projects"]]
+        corr = self.people_corr()   # the user's merges and groups (state/people.json)
+        people = [{"id": x["id"], "name": x["name"], "kind": "person", "group": x["group"], "role": x["role"],
+                   "relationship": x["relationship"], "non_trusted": x["non_trusted"], "usage": usage(x["id"]),
+                   "presentation": x.get("presentation"), "channels": x["channels"], "importance": x["importance"],
+                   "text": x.get("text", "")}
+                  for x in self.people_rows(now)]
+        team = [{"id": "persona:" + t["key"], "name": t["name"], "kind": "persona", "role": t["role"],
+                 "line": t["line"], "usage": usage("persona:" + t["key"]), "importance": t["importance"],
+                 # the brain behind it (UN-102), whether that is its own (not the fleet), what it answers to ("local <name>")
+                 "brain": self.brains.active(t["key"]), "own_brain": self.own_brain(t["key"]), "hail": t["hail"],
+                 "sub_of": "persona:" + t["sub_of"] if t.get("sub_of") else None}
+                for t in self.team()]
+        tv = sources.topics_view([d for d in fl["topics"]["documents"] if facets.doc_ok(filt, d)])   # this desktop's documents
+        topics = self._topic_items(tv, usage)
+        yt = sorted(fl["youtube"], key=lambda t: t["saved_at"], reverse=True)
+        ent = [{"id": "ent:youtube", "name": "YouTube", "kind": "entertainment",
+                "status": f"{len(yt)} saved tabs" if yt else "no saved tabs",
+                "links": yt[:6], "usage": usage("ent:youtube"), "importance": 0.6 if yt else 0.2},
+               {"id": "ent:music", "name": "Music", "kind": "entertainment",
+                "status": "not connected yet — the music library (MMS) plugs in here", "links": [],
+                "usage": usage("ent:music"), "importance": 0.3}]
+        # every id's name before the desktop's filter: the picker, the facet editor and the art need the hidden ones too
+        self.labels = {i["id"]: i["name"] for i in projects + people + team + ent}
+        self.labels.update({"topic:" + t["label"]: t["label"] for t in fl["topics"]["topics"]})
+        self._kinds = {i["id"]: (i["kind"], i.get("type", "") or i.get("role", "")) for i in projects + people + team + ent}
+        self._kinds.update({"topic:" + t["label"]: ("topic", "") for t in fl["topics"]["topics"]})
+        self._presentation = {i["id"]: i.get("presentation") for i in people}
+        # a persona's generated face: neutral unless the team says otherwise (an overlay's "presentation")
+        self._presentation.update({"persona:" + t["key"]: t["presentation"] for t in self.team() if t.get("presentation")})
+        # the desktop's filter, applied where the items are assembled (UN-079): every widget agrees
+        projects = [p for p in projects if facets.project_ok(filt, p["name"], fam)]
+        people = [{k: v for k, v in p.items() if k != "text"} for p in people if facets.person_ok(filt, p)]
+        here = {"persona:" + t["key"] for t in self.team_here()}   # each legal advisor on its own desktops (UN-107)
+        team = [t for t in team if t["id"] in here]
+        groups = {"projects": projects, "people": people, "team": team, "topics": topics, "entertainment": ent}
+        all_items = [i for g in groups.values() for i in g]
+        w = weights.compute_weights(all_items, learned)
+        pins = learned.get("__pinned__", {})
+        pin_order = list(pins)
+        for g in groups.values():
+            pool = sorted((i for i in g if i["id"] not in hidden), key=lambda i: -w[i["id"]])[:SIZE_POOL]
+            sc = weights.size_classes({i["id"]: w[i["id"]] for i in pool})
+            for i in g:
+                i["weight"] = round(w[i["id"]], 4)
+                i["learned"] = round(float(learned.get(i["id"], 1.0)), 3)
+                i["usage"] = round(i["usage"], 3)
+                i["size"] = sc.get(i["id"], "s")
+                i["hidden"] = i["id"] in hidden
+                i["seed"] = self.seeds.get(i["id"])
+                i["photo"] = self.shown_photo(i["id"], corr["aliases"]) is not None
+                i["pinned"] = i["id"] in pins
+                if i["pinned"]:
+                    i["size"] = pins[i["id"]]
+            g.sort(key=lambda i: (0, pin_order.index(i["id"]), 0) if i["pinned"] else (1, 0, -i["weight"]))
+        groups["team"][:] = beside_parent(groups["team"])   # a sub-persona's tile sits beside its parent's (Q-1244-SHOW)
+        docs = self.recent_view(learned, usage)
+        for r in docs:   # icons follow the file type
+            self.labels[r["id"]] = r["name"]
+            self._kinds[r["id"]] = ("doc", DOC_HINT.get(r["kind"], ""))
+
+        vis = {i["id"] for i in all_items} | {r["id"] for r in docs}   # what this desktop shows: links stay among it
+        lev = [(ts, "project:" + n) for n, acts in fl["activity"].items() for ts, _ in acts] + ev
+        links = learner.cooccurrence(lev, window_s=3600)
+        sugg = [s for s in learner.suggestions(links, labels=self.labels, min_together=5, limit=6) if s["a"] in vis and s["b"] in vis]
+        for g in ("projects", "people", "topics"):
+            for i in groups[g][:20]:
+                i["related"] = [dict(r, name=self.labels.get(r["id"], r["id"])) for r in learner.related(links, i["id"], limit=3) if r["id"] in vis]
+
+        nxt = [n for n in insight.whats_next(fl["projects"], fl["pending"], fl["activity"],
+                                             load_json(self._p("answers.json"), {}), now, conf)
+               if facets.project_ok(filt, n["project"], fam)]
+        area_w = {}
+        for a, base in AREA_BASE.items():
+            top = sorted((i["weight"] for i in groups.get(a, [])), reverse=True)[:5]
+            fill = (sum(top) / len(top)) if top else 0.5
+            area_w[a] = base * (0.6 + 0.4 * min(fill, 1.5)) * float(learned.get("area:" + a, 1.0))
+        sides = learned.get("__side__", {})
+        areas = {a: {"weight": round(v, 4), "hidden": ("area:" + a) in hidden, "side": sides.get(a)}
+                 for a, v in area_w.items()}
+        for e in learned.get("__empty__", []):   # empty widgets sit and size like any other (UN-073)
+            areas[e] = {"weight": 0.25, "hidden": False, "side": sides.get(e)}
+        for w in websites.webs(learned):   # and so do website widgets (UN-094, CFG-1230); + and − teach them as any area
+            areas[w] = {"weight": round(WEB_WEIGHT * float(learned.get("area:" + w, 1.0)), 4), "hidden": False, "side": sides.get(w)}
+        drops = baskets.drops(learned)
+        for w in drops:   # and Drop areas (CFG-1273)
+            areas[w] = {"weight": round(DROP_WEIGHT * float(learned.get("area:" + w, 1.0)), 4), "hidden": False, "side": sides.get(w)}
+        pane_of = panes.panes_of(learned)
+        for w in pane_of:   # and the chat tabs dragged out onto the desk (CFG-1373)
+            areas[w] = {"weight": 1.0, "hidden": False, "side": sides.get(w)}
+        return {
+            "now": now, "first_run": not os.path.exists(self._p("onboarded")),
+            # the first run's step, its art, its sources and the desk proposal (CFG-1327 S2, UN-091); {"active": false} after it
+            "firstrun": self.firstrun_view(live, nxt=len(nxt)),
+            "areas": areas, "items": groups, "next": nxt, "suggestions": sugg,
+            "folders": tv["folders"][:40], "categories": tv["categories"],
+            # the strip, this desktop's filter (UN-079); one family: its projects as their own tiles (UN-101, CFG-1240)
+            "desktops": dict(self.desks.view(), facets=self.known_facets(), one_family=facets.one_family(filt)),
+            "insight": insight.insight_sources(self.insight_defs(), load_json(self._p("permissions.json"), {})),
+            "brain": self.brain_state(), "coordinator": self.cfg.coordinator,
+            "start_gif": self.agif.url_for("ui:start"),   # the taskbar's Start button: tron.gif, else the Windows logo (CFG-1281)
+            # the personas whose face is an animated GIF (e.g. a local Coordinator's blink.gif, UN-098): the page shows it still
+            # unless it should move (CFG-1392, the DEV: "<his> face blinks only while he has a session open, or on mouse over")
+            "agif_faces": {k: u for k in self.PERSONAS if (u := self.agif.url_for(k))},
+            "persona": self.persona_view(live),   # the badge top left and the persona overlay (UN-092)
+            "logo": self.logo.brief(),   # the badge's logo and place (CFG-1289); the picker reads GET /api/logo
+            "console": self.console.view(),   # the console view's look (CFG-1324): the page draws the console with it
+            "chat_colours": self.chat_colours(),   # each persona's reply colours (CFG-1396): the page styles her replies with them
+            "brains": self.brains_view(),   # every persona's ▾: its brain options (UN-102), the Coordinator that is on, LM Studio
+            "recent": docs,
+            "pc": self.pc.view() if self.pc is not None else None,   # AFOS on the Z8 (CFG-1302 S1): the PC's state, for "PC off"
+            "social": [dict(n, state=load_json(self._p("social.json"), {}).get(n["id"], "ask")) for n in social()],
+            # the mic's always-listening mode under the installation's name for it (UN-042; "Listen mode" by default)
+            "listen_label": overlay.get("listen_label", "Listen mode"),
+            # the desk chip's one-click forks (UN-079): the work preset under the overlay's name ("Work" by default)
+            "desk_presets": {k: {"name": v[0], "icon": v[1], "hint": v[2]} for k, v in desk_presets().items()},
+            "layout": layout.view(learned, self.desks.active()),   # columns, order, the UN-073 grid; the mode and the mosaic (UN-084)
+            "edges": edges.view(learned, layout.widgets(AREA_BASE, learned)),   # the auto-collapse panels, {edge: widget} (CFG-1346)
+            "panes": pane_of,   # the chat tabs on the desk as panes, {pane: {tab}} (CFG-1373)
+            "web": self.web_state(learned),   # this desktop's website widgets, the start page, the search, the presets (CFG-1230)
+            "dock": self.dock_view(),   # the docked browser's tabs (CFG-1328) and the docked LibreOffice documents (CFG-1348)
+            # this desktop's baskets and the Drop area showing each (CFG-1273): Documents › baskets, the 📎's ▾, the Drop areas
+            "baskets": baskets.view(self.basket_data(), drops), "drops": drops,
+        }
+
+    # ---- recent documents: Windows' order, sized and pinned like people (UN-050, UN-057) ----
+    def pinned_docs(self, learned=None):
+        pins = (learned if learned is not None else self.learned()).get("__pinned__", {})
+        kept = load_json(self._dp("pinned_docs.json"), {})
+        return [kept[i] for i in pins if i in kept]
+
+    # ---- the desktop's share of the calendar, the board and the fleet apps (UN-079: every view agrees) ----
+    def calendar_view(self, days, first):
+        raw = self._cached(f"calendar-{days}-{first}", 120, lambda: self.agenda.read(days=days, first=first))
+        filt, fam = self.desks.filter_of(), self.fleet()["families"]
+        return dict(raw, days=[dict(d, events=[e for e in d["events"] if facets.event_ok(filt, e, fam)]) for d in raw.get("days", [])])
+
+    def board_view(self, project):
+        fl, filt = self.fleet(), self.desks.filter_of()
+        b = board.read_board(fl["projects"], fl["screen_hidden"], project)
+        ok = lambda n: facets.project_ok(filt, n, fl["families"])   # noqa: E731
+        return {"cards": [c for c in b["cards"] if ok(c["project"])], "projects": [p for p in b["projects"] if ok(p)],
+                "confidential": [p for p in b["confidential"] if ok(p)]}
+
+    def services_filtered(self):
+        fl, filt = self.fleet(), self.desks.filter_of()
+        return [s for s in self._cached("services", 30, self.services_view) if facets.project_ok(filt, s.get("project", ""), fl["families"])]
+
+    def category_places(self):
+        """Per document category the places its files live in (UN-101, CFG-1239): the user's file, else the example."""
+        return places.load(self._p("category-places.json"), os.path.join(HERE, "assets", "category-places.example.json"))
+
+    def desk_docs(self, docs):
+        """The recent (or pinned) files this desktop shows: each with the categories of its place, by the filter's
+        rule (facets.recent_ok) — so the cap of 14 counts what this desktop shows."""
+        filt, where = self.desks.filter_of(), self.category_places()
+        tagged = [dict(r, categories=places.categories_of(r.get("target", ""), where)) for r in docs]
+        return [r for r in tagged if facets.recent_ok(filt, r, set(where))]
+
+    def recent_view(self, learned, usage):
+        hidden, pins = set(learned.get("__hidden__", [])), learned.get("__pinned__", {})
+        cur = self.desk_docs([r for r in self._cached("recent", 60, self.recent.list) if r["id"] not in hidden])[:14]
+        ids = {r["id"] for r in cur}
+        docs = cur + self.desk_docs([d for d in self.pinned_docs(learned) if d["id"] not in ids and d["id"] not in hidden])
+        out = []
+        for k, r in enumerate(docs):
+            rec = 1 - k / len(cur) if r["id"] in ids else 0.0
+            f = float(learned.get(r["id"], 1.0))
+            out.append(dict({x: r[x] for x in ("id", "name", "kind", "app", "when", "categories")}, learned=round(f, 3),
+                            weight=round((weights.FLOOR + rec + min(1.0, usage(r["id"]))) * f, 4)))
+        sc = weights.size_classes({d["id"]: d["weight"] for d in out})
+        order = list(pins)
+        for d in out:
+            d["pinned"] = d["id"] in pins
+            d["size"] = pins[d["id"]] if d["pinned"] else sc.get(d["id"], "s")
+        out.sort(key=lambda d: order.index(d["id"]) if d["pinned"] else len(order))   # stable: unpinned keep Windows' order
+        return out
+
+    def open_doc(self, ident):
+        return self.recent.open(ident, extra=self.pinned_docs())
+
+    # ---- the active persona (UN-092): shared by every desktop, like the Coordinator chat ----
+    @property
+    def PERSONAS(self):   # noqa: N802 — every persona id of this installation's team, the Coordinator's first
+        return tuple("persona:" + t["key"] for t in self.base_team())
+
+    def base_team(self):
+        """The team under this App's overlay, with its default names (before the user's own, team())."""
+        return team_of(self.owner)
+
+    def is_sub(self, pid):
+        """A sub-persona (a local Coordinator): his own tile and tab, never the Coordinator's seat (Q-LOCAL-ON)."""
+        p = self.persona(pid.split(":", 1)[1]) if isinstance(pid, str) and ":" in pid else None
+        return bool(p and p.get("sub_of"))
+
+    def persona_view(self, live):
+        """Who is active (state/persona.json, else the Coordinator) and whether they are working: an answer on its way in one
+        of their own chats (UN-117), or for a persona on the fleet the Coordinator session busy. A pick that is not on this
+        desktop (a member the overlay keeps to work-only or to other desktops: UN-107) shows the Coordinator here and stays
+        stored for its desktops; a sub-persona stored by an older shell (a local Coordinator, Q-1234-WAKE) shows the
+        Coordinator too."""
+        cur = load_json(self._p("persona.json"), {}).get("active")
+        cur = cur if cur in self.PERSONAS and cur in self.personas_here() and not self.is_sub(cur) else self.PERSONAS[0]
+        key = cur.split(":", 1)[1]
+        busy = self.chats.busy(key)
+        if busy or self.own_brain(key):
+            return {"active": cur, "working": busy}
+        status = (live.get(self.cfg.coordinator) or {}).get("status")
+        return {"active": cur, "working": status in ("busy", "shell")}
+
+    def logo_view(self):
+        return self.logo.view()
+
+    def set_persona(self, pid):
+        """The persona overlay's pick → the answer, or None for nobody. Only the shell's own state changes: the Coordinator
+        session is not told. Q-LOCAL-ON (CFG-1297, supersedes Q-1234-WAKE): both Coordinators stay on — a pick of the local
+        Coordinator opens his own tab and leaves the Coordinator's seat as it is. Only a persona on this desktop can be picked (UN-107:
+        the overlay lists no other)."""
+        if not isinstance(pid, str) or pid not in self.PERSONAS or pid not in self.personas_here():
+            return None
+        if self.is_sub(pid):
+            return {"ok": True, "tab": pid}
+        with self.lock:
+            save_json(self._p("persona.json"), {"active": pid})
+        return {"ok": True}
+
+    # ---- each persona's brain (UN-102, CFG-1244) and her own chats on any brain (UN-117, CFG-1267) ----
+    def own_brain(self, key):
+        """Whether a persona runs on a brain of her own (not the fleet). Every persona has her own chats either way
+        (UN-117); on the fleet they run on the fleet's Claude without tools, and the Coordinator tab is the fleet session."""
+        return self.brains.active(key) != "fleet"
+
+    def _desktop_work(self):
+        """Whether the active desktop is work-only (aos/facets.py: "copy as work only", "only <work>", a desktop based on a work
+        project) — the Store's gate for Perplexity where the overlay keeps it to work (CFG-1300)."""
+        return facets.work_only(self.desks.filter_of(), self.known_facets())
+
+    def brain_status(self, opt):
+        """What a persona's own-brain engine is up to, for her tab and her dot: LM Studio's state, the Z8's (aos/endpoint.py),
+        None for a cloud brain (Azure) or the fleet."""
+        if opt["id"] == "lmstudio":
+            return self.local.status()
+        if opt["id"] == "z8":
+            return self.z8.status()
+        return None
+
+    def brains_view(self):
+        # her chats for her ▾ (UN-117: "a persona chat or several"), only the personas on this desktop (UN-107)
+        return {"menus": {k: self.brains.menu(k) for k in self.brains.options},
+                "local": self.local.status(), "chats": {t["key"]: self.chats.summary(t["key"]) for t in self.team_here()}}
+
+    def persona(self, key):
+        return next((t for t in self.team() if t["key"] == key), None)
+
+    def trigger_persona(self, name):
+        """(persona id, tab) a spoken name reaches (Listen mode's trigger). The Coordinator's name is the Coordinator,
+        "local <name>" a local one (Q-LOCAL-ON) — each in his own tab when his brain is his own; any other name keeps today's
+        path (the active tab). Only the team on this desktop answers to its names (UN-107: a member kept off a work-only
+        desktop reaches nobody there)."""
+        t = next((t for t in self.team_here() if t["hail"].lower() == (name or "").lower()), None)
+        if not t:
+            return None, None
+        key = t["key"]
+        return "persona:" + key, ("persona:" + key if key in self.brains.locals and self.own_brain(key) else None)
+
+    def personas_md(self):
+        """foundation/personas.md: ~/.claude's copy, else the fleet repo's (the same file, symlinked)."""
+        return _read_file(os.path.join(self.cfg.home, ".claude", "foundation", "personas.md")) or \
+            self._read("global/foundation/personas.md")
+
+    def switch_brain(self, key, bid):
+        """The ▾ pick: switch, remember, and hand the new brain the chat so far (Q-1244-SHOW). (status, body)."""
+        if key not in self.brains.options:
+            return 400, {"ok": False, "error": "unknown persona"}
+        old = self.brains.option(key)
+        ok, why = self.brains.set(key, bid)
+        if not ok:
+            return 400, {"ok": False, "error": why}
+        out = {"ok": True, "tab": "persona:" + key}   # her own tab, whatever brain she is on (UN-117)
+        if old["id"] != bid:
+            out.update(self.hand_over(key, old, self.brains.option(key)))
+        return 200, out
+
+    def hand_over(self, key, old, new):
+        name = self.persona(key)["name"]
+        if new["kind"] == "perplexity" and not personachat.talked(self.chats.log(key)):
+            # CFG-1300 (Q-1300-PII: nothing beyond her system prompt and her own chat goes to Perplexity): the Coordinator tab's
+            # conversation is never seeded into a chat Perplexity will read — she starts from her own, empty one
+            self.chats.add(key, {"role": "note", "text": f"{name} is on {new['label']} now. Nothing of the Coordinator's chat goes "
+                                                         f"to Perplexity: it gets {name}'s character and this chat only."})
+            return {"handed": False}
+        if old["kind"] == "fleet" and not personachat.talked(self.chats.log(key)):
+            # she never talked in her own tab: the Coordinator tab's visible conversation is the chat so far (Q-1244-SHOW);
+            # once she has (UN-117), her own chat is, and nothing of the Coordinator's is mixed into it
+            view = self.session_view(self.cfg.coordinator) or {}
+            seed = [{"role": m["role"], "text": m["text"]} for m in view.get("messages") or []
+                    if m.get("role") in ("user", "assistant") and not m.get("working")]
+            self.chats.add(key, *seed, {"role": "note", "text": f"{name} is on {new['label']} now, with the chat so far."})
+            return {"handed": bool(seed)}
+        if new["kind"] != "fleet":   # her own chat goes on: the new brain gets it with the next line
+            self.chats.add(key, {"role": "note", "text": f"{name} is on {new['label']} now, with the chat so far."})
+            return {"handed": True}
+        # Q-1244-B2 (the DEV 2026-12-03): "persona sessions go to the persona session history" — nothing is typed into the
+        # Coordinator session; her own chat goes on with the fleet's Claude, no tools (UN-117, Q-PERSONA-OWNCHAT).
+        self.chats.add(key, {"role": "note", "text": f"{name} is on the agent fleet now: this chat goes on with Claude, "
+                                                     f"{name}'s character and no tools; the fleet session is the Coordinator tab."})
+        return {"handed": True, "why": f"{name}'s own chat goes on with Claude; nothing was typed into {self.cfg.coordinator}"}
+
+    def set_brain_url(self, bid, url):
+        return self.brains.set_url(bid, url)
+
+    def chat_of(self, cid):
+        """(persona key, chat number, persona) of one of her chats, or None: a persona with brains, a number she may hold."""
+        key, n = personachat.split(cid)
+        p = self.persona(key) if key in self.brains.options else None
+        return (key, n, p) if p else None
+
+    def persona_chat_view(self, cid):
+        """One of a persona's own chats (UN-117): her first ("companion") or another ("companion~2"), on her brain — on the fleet the
+        lightweight Claude ("light")."""
+        hit = self.chat_of(cid)
+        if not hit:
+            return None
+        key, n, p = hit
+        opt = self.brains.option(key)
+        # a line's attachments as the page draws them (CFG-1265): names, kinds, sizes, links — their paths stay here
+        msgs = [dict(m, files=[{k: f[k] for k in ("name", "kind", "size", "url") if k in f} for f in m["files"]])
+                if isinstance(m.get("files"), list) else m for m in self.chats.log(cid)[-80:]]
+        return {"persona": "persona:" + key, "chat": cid, "n": n, "name": p["name"], "own_brain": self.own_brain(key),
+                "light": not self.own_brain(key), "messages": msgs,
+                "brain": dict({k: opt.get(k) for k in ("id", "kind")}, label=brains.chat_label(opt)),
+                "pending": bool(self.chats.pending.get(cid)), "warning": self.azure_warning(key, p["name"], opt),
+                "status": self.brain_status(opt)}
+
+    def new_chat(self, key):
+        """POST /api/persona-chat/<key>/new: another chat with her (UN-117: "a persona chat or several") → (status, body)."""
+        hit = self.chat_of(key)
+        if not hit or hit[1] != 1:
+            return 404, {"ok": False, "error": "unknown persona"}
+        if "persona:" + key not in self.personas_here():   # UN-107, as for a line
+            return 409, {"ok": False, "error": f"{hit[2]['name']} is not on this desktop"}
+        cid = self.chats.new(key)
+        if not cid:
+            return 409, {"ok": False, "error": f"{hit[2]['name']} holds {personachat.MAX_CHATS} chats already"}
+        return 200, {"ok": True, "chat": cid, "tab": "persona:" + cid}
+
+    def azure_warning(self, key, name, opt):
+        """Q-SANJAY-AZURE: "i switch manually, afos warns if azure context in private" — a persona on Azure in a private
+        context: the desktop shows private things only, or the chat's project (a persona's chat lives in the Coordinator's
+        project, UN-060) is not on azure-ai.py's allowlist. A warning only: sending still works, nothing switches."""
+        if opt["kind"] != "azure":
+            return None
+        proj = self.cfg.coordinator
+        path = next((p["path"] for p in self.fleet()["projects"] if p["name"] == proj), "")
+        return brains.azure_warning(name, brains.private_desk(self.desks.filter_of(), self.known_facets()), proj,
+                                    self.azure.allowed(path))
+
+    def persona_send(self, cid, text, files=()):
+        """A line in one of a persona's own chats → (status, body): every line to her brain — on the fleet the lightweight
+        Claude (UN-117) — the answer arriving in that chat (the page polls GET /api/persona-chat/<chat>); never taken as a
+        layout or filter command by the shell (CFG-1367). files: the line's attachments, resolved (CFG-1265) — the brain
+        gets what it can take (brain_reply), the chat says at once what it cannot. Nothing is typed into any session (UN-108)."""
+        hit = self.chat_of(cid)
+        if not hit:
+            return 404, {"ok": False, "error": "unknown persona"}
+        key, _, p = hit
+        if "persona:" + key not in self.personas_here():   # UN-107: work matters never reach a private member, private ones never the work one
+            return 409, {"ok": False, "error": f"{p['name']} is not on this desktop"}
+        text = str(text or "")[:2000].strip()
+        if not text and not files:
+            return 400, {"ok": False, "error": "empty line"}
+        self.chats.add(cid, *self.persona_line(key, p["name"], text, files))
+        self.chats.pending[cid] = True
+        if self.brains.option(key)["id"] == "lmstudio":
+            self.local.ensure()   # the chat says at once: waiting for the GPU, or loading Gemma
+        self.spawn(lambda: self._answer(cid))
+        return 200, {"ok": True, "pending": True}
+
+    @staticmethod
+    def files_kind(opt):
+        """(what a brain takes of attachments, its cap): Azure's Opus and the lightweight Claude pictures too (CFG-1265), and
+        Perplexity (CFG-1300: the same image blocks, turned into OpenAI image_url parts in brain_reply)."""
+        return {"azure": ("azure", AZURE_FILES_CAP), "fleet": ("claude", CLAUDE_FILES_CAP),
+                "perplexity": ("azure", AZURE_FILES_CAP)}.get(opt["kind"], ("openai", LOCAL_FILES_CAP))
+
+    def persona_line(self, key, name, text, files):
+        """The user's line with its attachments, and the shell's notes on what its brain will not get (CFG-1265). On Azure
+        in a private context (Q-SANJAY-AZURE's warning, azure_warning) no file goes at all: the line goes without them."""
+        entry = {"role": "user", "text": text}
+        if not files:
+            return [entry]
+        opt = self.brains.option(key)
+        entry["files"] = [{k: f[k] for k in ("name", "kind", "size", "path", "url") if f.get(k) is not None} for f in files]
+        names = ", ".join(f["name"] for f in files)
+        if opt["kind"] == "azure" and self.azure_warning(key, name, opt):
+            entry["withheld"] = True
+            return [entry, {"role": "note", "text": f"Not sent to Azure: {names} — {name} is on your work's Azure AI and this chat "
+                                                    f"is in a private context, so no file goes there; the line went without them."}]
+        skipped = attachments.for_brain(files, *self.files_kind(opt))["skipped"]
+        if not skipped:
+            return [entry]
+        return [entry, {"role": "note", "text": f"Files not passed to {brains.chat_label(opt)}: " + "; ".join(f"{n} — {why}" for n, why in skipped)}]
+
+    def with_files(self, log, kind, cap):
+        """(the chat with each recent line's text files inline before its words, the pictures of the newest line): what a
+        persona's brain is handed (CFG-1265). Older pictures are not sent again; a withheld line's files never go."""
+        out, images, last = list(log), [], max((i for i, e in enumerate(log) if e.get("role") == "user"), default=-1)
+        for i in range(max(0, len(log) - 20), len(log)):
+            e = log[i]
+            if e.get("role") != "user" or not e.get("files") or e.get("withheld"):
+                continue
+            part = attachments.for_brain(e["files"], kind, cap)
+            if part["text"]:
+                out[i] = dict(e, text=part["text"] + ("\n\n" + e["text"] if e.get("text") else ""))
+            if i == last:
+                images = part["images"]
+        return out, images
+
+    def _answer(self, cid):
+        """Her brain's answer into the chat; a session she suggests for work rides along as "suggest" (UN-108) — a button
+        on the page, never a session started or typed into by the shell."""
+        key = personachat.split(cid)[0]
+        opt = self.brains.option(key)
+        try:
+            try:
+                reply = self.brain_reply(cid, opt)
+            except Exception as e:  # noqa: BLE001 — a persona with a fallback brain is answered by it (CFG-1299)
+                fb = self.brains.fallback.get(key)
+                if not fb or fb == opt["id"]:
+                    self.log_brain_failure(key, opt["id"], e, None) if fb else None
+                    raise
+                self.log_brain_failure(key, opt["id"], e, fb)
+                opt = dict(self.brains.all_options[fb], id=fb)
+                try:
+                    reply = self.brain_reply(cid, opt)
+                except Exception as e2:  # noqa: BLE001
+                    self.log_brain_failure(key, fb, e2, None)
+                    raise
+            # CFG-1300: Perplexity answers (text, sources); every other brain text — a MedGemma fallback's reply is a str
+            raw, sources = reply if isinstance(reply, tuple) else (reply, None)
+            text, proj = brains.split_suggestion(raw, [p["name"] for p in self.fleet()["projects"]])
+            entry = {"role": "assistant", "text": text or "(no answer)", "brain": opt["id"]}
+            if sources:   # Q-PPLX-SOURCES: stored on the entry, so they survive a reload and the page draws them
+                entry["sources"] = sources
+            self.chats.add(cid, dict(entry, suggest=proj) if proj else entry)
+        except Exception as e:  # noqa: BLE001 — any provider failure is a line in the chat, never a crash
+            why = str(e) if isinstance(e, brains.BrainError) else type(e).__name__
+            self.chats.add(cid, {"role": "note", "text": f"{brains.chat_label(opt)} did not answer: {why}"})
+        finally:
+            self.chats.pending[cid] = False
+
+    def log_brain_failure(self, key, brain, e, answered_by):
+        """One line per failed brain in state/brain-failures.jsonl (the DEV Q-DOC-FALLBACK-NOTE: "failures are reported separately
+        by the coordinator persona" — nothing in her own chat): when, who, which brain, why, who answered instead."""
+        why = str(e) if isinstance(e, brains.BrainError) else type(e).__name__
+        line = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "persona": key, "brain": brain, "why": why[:300], "answered_by": answered_by}
+        with open(os.path.join(self.cfg.state_dir, "brain-failures.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line) + "\n")
+
+    def prompt_projects(self, opt):
+        """The project names her brain is told, so she can name the session to start (UN-108): this desktop's projects,
+        never the confidential family (the EGRESS set, aos/confidential.py: a brain is a path off his machines — the fleet's
+        Claude, LM Studio, the Z8 at whatever address the user typed — so CFG-1339's screen switch does not reach here); none
+        to the work's Azure, which gets nothing of the user's private projects, and none to Perplexity (CFG-1300, Q-1300-PII: nothing
+        beyond her system prompt and her own chat)."""
+        if opt["kind"] in ("azure", "perplexity"):
+            return []
+        fl, filt = self.fleet(), self.desks.filter_of()
+        return [p["name"] for p in fl["projects"]
+                if p["name"] not in fl["egress_closed"] and facets.project_ok(filt, p["name"], fl["families"])]
+
+    def brain_reply(self, cid, opt):
+        key = personachat.split(cid)[0]
+        p = self.persona(key)
+        heading = next(t["name"] for t in self.base_team() if t["key"] == (p.get("sub_of") or key))   # personas.md: the defaults
+        system = brains.system_prompt(p, brains.persona_section(self.personas_md(), heading), self.prompt_projects(opt))
+        log, images = self.with_files(self.chats.log(cid), *self.files_kind(opt))
+        if opt["kind"] == "fleet":   # the lightweight chat (UN-117): her chat so far and the line as one message, no tools
+            prompt = brains.transcript_prompt(brains.chat_messages(log, CLAUDE_BUDGET), p["name"])
+            return self.claude.chat(system, [{"type": "text", "text": prompt}, *images] if images else prompt)
+        if opt["kind"] == "azure":
+            msgs = brains.chat_messages(log, AZURE_BUDGET)
+            if images and msgs and msgs[-1]["role"] == "user":   # the newest line's pictures as image blocks (CFG-1265)
+                msgs[-1] = {"role": "user", "content": [{"type": "text", "text": msgs[-1]["content"]}, *images]}
+            return self.azure.chat(system, msgs)
+        if opt["kind"] == "perplexity":   # CFG-1300 (Q-1300-PII): her system prompt without project names and her own chat, nothing else
+            msgs = brains.chat_messages(log, AZURE_BUDGET)
+            if images and msgs and msgs[-1]["role"] == "user":   # the newest line's pictures as image_url data URIs (CFG-1265)
+                msgs[-1] = {"role": "user", "content": [{"type": "text", "text": msgs[-1]["content"]}, *brains.openai_image_parts(images)]}
+            return self.pplx.chat(system, msgs, model=opt.get("model") or brains.PPLX_DEFAULT_MODEL)   # (text, sources)
+        key_text = None
+        lm = {"lmstudio": self.local, "medgemma": self.medgemma}.get(opt["id"])   # LM Studio here: Gemma, or MedGemma
+        if lm:
+            st = lm.ensure()
+            st = lm.wait_ready() if st["state"] != "ready" else st
+            if st["state"] != "ready":
+                raise brains.BrainError(st["detail"] or st["state"])
+            url, model = opt["url"], opt["model"]
+        else:   # the Z8 (CFG-1297): a fresh look first — not set up, freed for another job or a refused key is a plain note, never
+            # a fall-back to another engine; its key is read now and goes with this one request
+            st = self.z8.probe()
+            if st["state"] != "ready":
+                raise brains.BrainError(st["detail"])
+            url, model, key_text = opt["url"], st["model"], endpoint.read_key(self.z8.key_file)
+        msgs = [{"role": "system", "content": system}] + brains.chat_messages(log, LOCAL_BUDGET)
+        try:
+            text = self.openai(url, model, key_text).chat(msgs, max_tokens=LOCAL_MAX_TOKENS)
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                raise brains.BrainError(endpoint.refused_detail(self.z8.key_file, key_text)) from None
+            raise brains.BrainError(f"HTTP {e.code}") from None
+        if lm:
+            lm.touch()   # the 15-min idle clock starts after the answer
+        return brains.clean_reply(text)
+
+    # ---- sessions (tabs) ----
+    def team(self):
+        """The team with the names the user gave them (state/persona-names.json, e.g. {"coder": "Hans"}; Q-1327-1).
+        A missing, broken, empty or over-long name keeps the default. Only an unnamed persona asks for a name ("invite")."""
+        try:
+            with open(os.path.join(self.cfg.state_dir, "persona-names.json"), encoding="utf-8") as fh:
+                names = json.load(fh)
+        except (OSError, ValueError):
+            names = {}
+        names = names if isinstance(names, dict) else {}
+        ok = lambda n: isinstance(n, str) and 0 < len(n.strip()) <= 40   # noqa: E731
+        def one(t):
+            nk = t.get("sub_of") or t["key"]   # a sub-persona carries its parent's name (the local Coordinator is the Coordinator)
+            if ok(names.get(nk)):
+                t = dict(t, name=names[nk].strip())
+            else:
+                t = dict(t, line=(t["line"] + " " + t["invite"]) if t.get("invite") else t["line"])
+            # what it answers to, spoken (listen mode) — a sub-persona to "<call> <name>" ("local Hans", Q-LOCAL-ON)
+            return dict(t, hail=f"{t['call']} {t['name']}" if t.get("call") else t["name"])
+        return [one(t) for t in self.base_team()]
+
+    def chat_colours(self):
+        """Every persona's reply colours (CFG-1396, aos/chatcolours.py) — the whole team, whatever the desktop: the setting is
+        one for all, and Settings › Personas lists everyone — with the names a session reply opens with."""
+        return self.colours.view(self.team())
+
+    def team_here(self):
+        """The team on the active desktop (UN-107, CFG-1252): a persona with desktops of its own ("desks": work-only or
+        not-work-only) only there; the strip, the persona overlay, the badge, a pick and the names listen mode listens for."""
+        work = facets.work_only(self.desks.filter_of(), self.known_facets())
+        return [t for t in self.team() if facets.persona_ok(work, t)]
+
+    def personas_here(self):
+        return {"persona:" + t["key"] for t in self.team_here()}
+
+    def sessions(self):
+        return self._cached("sessions", 10, self._list_sessions)
+
+    def _list_sessions(self):
+        """fleet-session.sh list, remembering whether it answered (CFG-1391): a list that failed reads as no session at all, and
+        the page closes a session's tab once its project has had nothing going for a while — so fleet-state says which it was."""
+        rc, out, _ = self.fleet_client._call("list")
+        self.sessions_read = rc == 0
+        return parse_list(out if rc == 0 else "")
+
+    def transcript_for(self, pid):
+        return transcript.session_file(pid)
+
+    def live_now(self, live, path):
+        """The listed session with its status as it is NOW (CFG-1218): the list is cached 10 s, so its own record is
+        read again, and an unanswered AskUserQuestion in its transcript means "waiting" — Claude Code's record does
+        not say so for the whole time a question is shown (CFG-1162). Before this the card came up to 10 s late, or
+        not at all while the record said busy."""
+        if not live:
+            return live
+        status = (self.session_record(live["pid"]) or {}).get("status") or live["status"]
+        if status != "waiting" and path and (self.asks.held(askslot.sid_of(path)) or ask_pending(path)):   # a hook's hold is a question too (CFG-1395)
+            status = "waiting"
+        return live if status == live["status"] else {**live, "status": status}
+
+    def question(self, project, live, confidential, path=None):
+        """The card of a session that waits (UN-052); a confidential session's question never leaves its console. An
+        AskUserQuestion comes from the transcript with every question of the round (CFG-1283); the screen is read only
+        for permission and other dialogs, and "answer it in its console" is left for when neither can be read."""
+        if confidential:
+            return {"kind": "confidential"}
+        pid = live["pid"]
+        held = self.asks.held(askslot.sid_of(path)) if path else None   # CFG-1395: the hook holds it for AFOS — the exact tool input
+        if held:
+            card = askslot.AskSlots.card(held, project, question_of)
+            if card:
+                return card
+        ask = ask_open(path) if path else None
+        if ask:
+            return {"kind": "ask", "id": ask["id"], "questions": ask["questions"], "label": f"{project} asks"}
+        d = self._cached(f"dialog-{pid}", DIALOG_TTL, lambda: self.dialogs.read(pid))
+        return d or {"kind": "console-only", "label": f"{project} waits at a question", "options": [], "question": None}
+
+    def answer_round(self, view, path, body):
+        """POST /api/session/<p>/answer with {"id", "answers": [...]} — the card's Send answers (CFG-1283; a blank answer is a
+        skipped question, Q-1322-SKIP) — or {"id", "decline": true} / {"id", "chat": "<line>"}: Claude Code's own two ways
+        out of a round (Q-1322-DECLINE), the chat line sent to the session once the round is closed. The transcript is
+        read again first — a round that changed or was answered in the console gets nothing typed ("changed").
+        CFG-1395: while the session's hook HOLDS the question for AFOS, the answer is written into its slot as data — the
+        whole round, decline or chat (the line travels with it) — and nothing is typed; the hook maps it as Claude Code's own
+        picker would, so a long text, a long question, a multiSelect and a skipped question all go through."""
+        sid = askslot.sid_of(path)
+        held = self.asks.held(sid) if path else None
+        if held:
+            if body.get("id") not in (held.get("tool_use_id"), "held-" + sid):
+                return {"ok": False, "why": "changed", "error": "the question changed or was answered in its console — nothing sent"}
+            ok, why, err = self.asks.answer(sid, held, body)
+            return {"ok": True} if ok else {"ok": False, "why": why, "error": err}
+        ask = ask_open(path) if path else None
+        if not ask or ask["id"] != body.get("id"):
+            return {"ok": False, "why": "changed", "error": "the question changed or was answered in its console — nothing sent"}
+        pid = view["live"]["pid"]
+        try:
+            if isinstance(body.get("answers"), list):   # CFG-1365: a body with answers is answered — never declined or chatted about
+                round_args(pid, ask, body.get("answers"))
+                ok, why = self.dialogs.answer_round(pid, ask, body.get("answers"))
+            elif body.get("decline"):
+                ok, why = self.dialogs.decline_round(pid, ask)
+            else:   # "Chat about this": its own button's body, {"id", "chat"} only
+                chat_args(pid, ask, str(body.get("chat") or ""))
+                ok, why = self.dialogs.chat_round(pid, ask, str(body.get("chat") or ""))
+                if ok:
+                    r = self.fleet_client.at(view["project"]).deliver(" ".join(str(body["chat"]).split()))
+                    if not r["ok"]:
+                        return {"ok": False, "why": "send", "error": f"the round is closed, but the line was not delivered: {r['detail']}"}
+        except ValueError as e:
+            return {"ok": False, "why": "invalid", "error": str(e)}
+        return {"ok": True} if ok else {"ok": False, "why": "driver", "error": why}
+
+    def asks_now(self, pid, path):
+        """The ? flag (Q-1283-SIGNAL): an unanswered AskUserQuestion in the transcript, read at most every DIALOG_TTL s — or
+        one its hook holds for AFOS right now (CFG-1395; a file test, not cached)."""
+        return bool(path) and (bool(self.asks.held(askslot.sid_of(path))) or self._cached(f"askpend-{pid}", DIALOG_TTL, lambda: ask_pending(path)))
+
+    def project_hue(self, name):
+        """The project's colour where AFOS has one: the hue its tile's gradient starts with (art.icon_hue, the same seed and
+        hint `art()` draws it with); None for a glyph of the overlay's own (a company's logo)."""
+        key = "project:" + name
+        if not self.labels:
+            self.build_state()
+        kind, hint = getattr(self, "_kinds", {}).get(key, ("", ""))
+        return art.icon_hue(self.labels.get(key, name), self.seeds.get(key), f"{hint} {key}")
+
+    def questions_view(self, sessions, live, conf, now):
+        """Every waiting question across the live sessions, the one waited on longest first (CFG-1329, UN-130 — the DEV: "they
+        should be presented to him no matter in which session he is, clearly indicated … which project the question is
+        about"): the pinned card's source in every tab. Each entry carries the project, the card's kind and content (the same
+        `question()` the session's own tab draws — a confidential session's is a kind only), `since` (the transcript's time
+        for a round, else when this shell first listed it) and the project's hue. Every session flagged `question` is here
+        and only those: the "?" badges and the card are one list, so a "?" always has a card behind it."""
+        out, keep = [], set()
+        for name, s in sessions.items():
+            if not s.get("live") or not s.get("question"):
+                continue
+            lv = live[name]
+            if self.machines.is_remote(name):   # a session on another machine: its card from the snapshot, else its screen over the hop
+                d = self.remote_question(name, s)
+            else:
+                d = self.question(name, lv, name in conf, self.transcript_for(lv["pid"]))
+            key = (name, d.get("id") or d.get("kind"))
+            keep.add(key)
+            since = s.get("asked_at")
+            if since is None:
+                since = self._qseen.setdefault(key, now)
+            out.append({"project": name, "kind": d["kind"], "since": since, "hue": self.project_hue(machines.split_key(name)[0]), "dialog": d,
+                        "machine": s.get("machine")})
+        for key in [k for k in list(self._qseen) if k not in keep]:   # answered or gone: forgotten, so a later one is new again (two pages may poll at once)
+            self._qseen.pop(key, None)
+        out.sort(key=lambda q: (q["since"], q["project"]))
+        return out
+
+    # ---- each persona's sessions, accumulated (CFG-1289, UN-122; aos/pstate.py) ----
+    def persona_names(self):
+        """{lower-case name: key} of the personas a fleet session can be answered by — the names the user gave them count
+        (persona-names.json); a sub-persona (a local Coordinator) is never a Claude Code session's voice."""
+        return {t["name"].lower(): t["key"] for t in self.team() if not t.get("sub_of")}
+
+    def pscan(self, pid, path, names):
+        """The persona answering in a session now and when its open question was asked, read at most every DIALOG_TTL s."""
+        return self._cached(f"pscan-{pid}", DIALOG_TTL, lambda: pstate.scan(path, names)) if path else {"persona": None, "asked_at": None}
+
+    def personas_view(self, sessions):
+        """Every persona on this desktop with her dots (Q-1289-WHERE): one per live session she answers in (its state, and for a
+        question when it was asked) — the most urgent first — plus, on a brain of her own (UN-102), one for that brain."""
+        out = {}
+        for t in self.team_here():
+            pid, key = "persona:" + t["key"], t["key"]
+            dots = [{"kind": "session", "project": n, "state": s["state"], "since": s.get("asked_at"), "why": s.get("why")}
+                    for n, s in sessions.items() if s.get("live") and s.get("persona") == pid]
+            if self.own_brain(key):
+                opt = self.brains.option(key)
+                local = self.brain_status(opt)   # LM Studio's or the Z8's state; None for a cloud brain
+                st = pstate.brain_state(local["state"] if local else None, busy=self.chats.busy(key))
+                dots.append({"kind": "brain", "label": opt["label"], "state": st, "project": None, "since": None,
+                             "why": (local or {}).get("detail") or None})
+            out[pid] = {"dots": pstate.sort_dots(dots)}
+        return out
+
+    def session_view(self, project, console=False):
+        if self.machines.is_remote(project):   # project@machine (CFG-1321): the other machine's session
+            return self.remote_view(project, console)
+        fl = self.fleet()
+        known = {p["name"] for p in fl["projects"]}
+        live = self.sessions().get(project)
+        if project not in known and not live:
+            return None
+        path = self.transcript_for(live["pid"]) if live else None
+        live = self.with_state(project, self.live_now(live, path))
+        view = {"project": project, "live": live, "confidential": project in fl["screen_hidden"], "messages": [],
+                "view": "console" if console else "chat", "dialog": None,
+                "statusline": self.statusline(project, live) if live else None,
+                "sends": self.sends.of(project)}   # the sends whose driver outlived their request, and their verdicts (CFG-1379)
+        if self.machines.enabled:   # where it runs (Q-1321-1), and that it can be typed into from here
+            view.update(key=project, machine=self.machines.this, machine_label=self.machines.label(self.machines.this), reachable=True,
+                        drivable=True, readonly=None)
+        if live and live["status"] == "waiting":
+            view["dialog"] = self.question(project, live, view["confidential"], path)
+        if live and not view["confidential"] and path:
+            view["messages"] = transcript.console_view(path) if console else \
+                transcript.conversation(path, limit=60, busy=live["status"] in ("busy", "shell"))
+        return view
+
+    def statusline(self, project, live):
+        """The console's status line (CFG-1271, UN-129): the statusline's sidecar of this session (model, exact tokens, the
+        5-h and weekly windows) and cswap's status.json, composed by aos/constatus.py — numbers only, never a line of the
+        transcript, so a confidential session's view carries it too."""
+        p = self.night_paths()
+        sid = (self.session_record(live["pid"]) or {}).get("sessionId")
+        # CFG-1380: and the statusline's marks — persona, [AFK], cswap's pending switch, the GPI job — read on every request
+        return {**constatus.line(project, live, constatus.read_sidecar(p["sidecars"], sid), nightcare.read_json(p["cswap"])),
+                **constatus.marks(self.cfg.home, time.time(), self._cached("tmux", 10, self.tmux_live), os.environ)}
+
+    def session_verb(self, project, verb, body):
+        """A tab's send / start / answer → (HTTP code, answer). A send refused at a question says so (CFG-1218)."""
+        if self.machines.is_remote(project):   # a session on another machine (CFG-1321)
+            return self.remote_verb(project, verb, body)
+        if verb == "start" and self.machines.enabled:   # Start it ▾ (Q-1321-6): the picked machine, else the config's default
+            mid = self.machines.start_target(body.get("machine"))
+            if mid != self.machines.this:
+                return self.remote_verb(f"{project}@{mid}", "start", body)
+        view = self.session_view(project)
+        if view is None:
+            return 404, {"error": "unknown project"}
+        client, out = self.fleet_client.at(project), {}
+        if verb == "answer" and (isinstance(body.get("answers"), list) or body.get("decline") or "chat" in body):   # a whole round (CFG-1283 / CFG-1322)
+            if not view["live"] or view["confidential"]:
+                return 200, {"ok": False, "why": "closed", "error": "this session takes no answers from here"}
+            out = self.answer_round(view, self.transcript_for(view["live"]["pid"]), body)
+            ok = out.pop("ok")
+            self._cache.pop(f"askpend-{view['live']['pid']}", None)
+        elif verb == "answer":
+            picks = [int(p) for p in body.get("picks", []) if str(p).isdigit()]
+            text = str(body.get("text") or "")[:TEXT_MAX].strip() or None   # the driver's own cap (CFG-1390: 500 cut the user's answers short)
+            ok = bool(view["live"]) and not view["confidential"] and self.dialogs.answer(view["live"]["pid"], picks, text)
+        elif verb == "send":
+            files, err = self.resolve_refs(body.get("files"))   # the chips (CFG-1265): ids AFOS listed, never a path
+            if err:
+                return 400, {"ok": False, "error": err}
+            if view["live"] and self.asks.held(askslot.sid_of(self.transcript_for(view["live"]["pid"]))):
+                # CFG-1395: the hook holds a question for the card; a chat line typed now would become its console answer
+                # (lib-afd-console.sh), so it is refused as at any dialog — the page says "waits for your answer"
+                self.log_send(project, "refused", "dialog", str(body.get("text", ""))[:2000])
+                return 200, {"ok": False, "why": "dialog"}
+            line = attachments.session_line(str(body.get("text", ""))[:2000].strip(), files)
+            try:
+                r, out = self.send_line(client, project, line) if line else ({"ok": False, "why": "empty"}, {})
+            except Exception as e:  # noqa: BLE001 — CFG-1366: logged and answered with its reason, never a dropped line
+                self.log_send(project, "error", f"{type(e).__name__}: {e}"[:200], line)
+                return 500, {"ok": False, "error": f"AFOS could not handle the line ({type(e).__name__}) — it was not sent"}
+            ok = r["ok"]
+            if r["why"] == "dialog":   # the page can say "it waits for your answer"
+                out["why"] = "dialog"
+        else:
+            ok = client.start(f"start {project} (clicked in aos-shell)")
+        self._cache.pop("sessions", None)
+        if view["live"]:
+            self._cache.pop(f"dialog-{view['live']['pid']}", None)
+        return 200, {"ok": ok, **out}
+
+    # ---- sessions on another machine (CFG-1321, aos/machines.py) ----
+    def remote_view(self, key, console=False):
+        """A session on another machine: what its snapshot carries plus its transcript view over the hop (cached VIEW_TTL s);
+        a known project with no session there still gets a view, so its tab can offer Start it there. None for an unknown
+        project or machine. `readonly` says why the input is off: "unreachable" (grey until it answers, Q-1321-3) or
+        "outside-tmux" (no pane to type into there, Q-1321-7)."""
+        project, mid = machines.split_key(key)
+        self._background(f"snap-{mid}", machines.SNAP_TTL, lambda: self.machines.refresh(mid, self.persona_names()))   # fresh, off this thread
+        s, rec, fl = self.machines.session(mid, project), self.machines.snapshot(mid), self.fleet()
+        if not s and project not in {p["name"] for p in fl["projects"]}:
+            return None
+        up = rec["up"] is True
+        view = {"project": project, "key": key, "machine": mid, "machine_label": self.machines.label(mid), "reachable": up, "since": rec["since"],
+                "drivable": bool(s and s.get("drivable")), "live": None, "messages": [], "view": "console" if console else "chat",
+                "confidential": bool(s and s.get("confidential")) or project in fl["screen_hidden"], "dialog": None,
+                "statusline": (s or {}).get("statusline"), "readonly": None}
+        if not s:
+            return view
+        view["live"] = self.with_state(key, {"status": s["status"], "pid": s["pid"], "context": s.get("context")})
+        view["readonly"] = "unreachable" if not up else None if s.get("drivable") else "outside-tmux"
+        if s["status"] == "waiting":
+            view["dialog"] = self.remote_question(key, s)
+        if up and not view["confidential"]:
+            kind = view["view"]
+            view["messages"] = self._cached(f"view-{key}-{kind}", machines.VIEW_TTL,
+                                            lambda: self.machines.transcript_view(mid, project, s["pid"], kind)) or []
+        return view
+
+    def remote_question(self, key, s):
+        """The card of a waiting session on another machine: the snapshot's AskUserQuestion (every question of the round); a
+        permission or other dialog read from its screen over the hop (cached DIALOG_TTL s); a confidential session's is a kind
+        only. The card names the machine (S3: the pinned card shows it)."""
+        project, mid = machines.split_key(key)
+        label = self.machines.label(mid)
+        if s.get("confidential") or project in self.fleet()["screen_hidden"]:
+            return {"kind": "confidential"}
+        if s.get("dialog"):
+            return dict(s["dialog"], label=f"{project} asks ({label})", machine=mid)
+        d = self._cached(f"dialog-{key}", DIALOG_TTL, lambda: machines.RemoteDialogClient(self.machines, mid).read(s["pid"]))
+        return dict(d, machine=mid) if d else {"kind": "console-only", "label": f"{project} waits at a question ({label})", "options": [],
+                                               "question": None, "machine": mid}
+
+    def remote_verb(self, key, verb, body):
+        """A tab's send / start / answer for a session on another machine (S2, S3): the local answers plus why "unreachable"
+        (nothing sent while the machine is down) and "readonly" (a session outside tmux there). Files go to that machine's
+        inbox first (`put`, Q-1321-5) and the line names their paths THERE; the typing gate runs and logs on that machine."""
+        project, mid = machines.split_key(key)
+        label, view = self.machines.label(mid), self.remote_view(key)
+        if view is None:
+            return 404, {"error": "unknown project"}
+        client, out = machines.RemoteFleetClient(self.machines, mid, project), {}
+        if verb == "start":
+            ok = client.start(f"start {project} on {label} (clicked in aos-shell)")
+            self._cache.pop(f"snap-{mid}", None)
+            return 200, {"ok": ok, "machine": mid}
+        if not view["live"]:
+            return 200, {"ok": False, "why": "not-running", "error": f"{project} has no live session on {label}"}
+        if not view["reachable"]:
+            return 200, {"ok": False, "why": "unreachable", "error": f"{label} is unreachable — nothing sent"}
+        if not view["drivable"]:
+            return 200, {"ok": False, "why": "readonly", "error": f"{project} on {label} runs outside tmux, so nothing can be typed into it from here — type in its terminal"}
+        if verb == "answer":
+            ok, out = self.remote_answer(key, view, body)
+        else:
+            files, err = self.resolve_refs(body.get("files"))   # the chips (CFG-1265): ids AFOS listed, never a path
+            if err:
+                return 400, {"ok": False, "error": err}
+            try:
+                files = self.machines.remote_files(mid, files)
+            except machines.PutError as e:
+                return 400, {"ok": False, "error": str(e)}
+            if files is None:
+                return 200, {"ok": False, "why": "unreachable", "error": f"{label} is unreachable — the files were not copied, nothing sent"}
+            line = attachments.session_line(str(body.get("text", ""))[:2000].strip(), files)
+            r = client.deliver(line) if line else {"ok": False, "why": "empty", "rc": 0, "detail": ""}
+            self.log_send(key, "delivered" if r["ok"] else "refused", None if r["ok"] else r.get("why"), line)
+            ok = r["ok"]
+            if ok:
+                out["sent"] = " ".join(line.split())
+            elif r.get("detail"):
+                out["error"] = r["detail"]
+            if r["why"] in ("dialog", "unreachable"):
+                out["why"] = r["why"]
+        self._cache.pop(f"snap-{mid}", None)
+        self._cache.pop(f"dialog-{key}", None)
+        return 200, {"ok": ok, **out}
+
+    def remote_answer(self, key, view, body):
+        """(ok, extra) for an answer to a session on another machine: a round (answers / decline / chat) is checked against the
+        question read AGAIN over the hop — a changed round gets nothing typed — then goes as ONE driver call there; a single
+        pick answers the screen dialog the card showed (a permission prompt)."""
+        project, mid = machines.split_key(key)
+        pid, d = view["live"]["pid"], machines.RemoteDialogClient(self.machines, mid)
+        if view["confidential"]:
+            return False, {"why": "closed", "error": "this session takes no answers from here"}
+        if not (isinstance(body.get("answers"), list) or body.get("decline") or "chat" in body):
+            picks = [int(p) for p in body.get("picks", []) if str(p).isdigit()]
+            return d.answer(pid, picks, str(body.get("text") or "")[:TEXT_MAX].strip() or None), {}
+        ask = self.machines.question_now(mid, project)
+        if not ask or ask.get("id") != body.get("id"):
+            return False, {"why": "changed", "error": "the question changed or was answered in its console — nothing sent"}
+        try:
+            if isinstance(body.get("answers"), list):
+                round_args(pid, ask, body["answers"])
+                ok, why = d.answer_round(pid, ask, body["answers"])
+            elif body.get("decline"):
+                ok, why = d.decline_round(pid, ask)
+            else:
+                chat_args(pid, ask, str(body.get("chat") or ""))
+                ok, why = d.chat_round(pid, ask, str(body.get("chat") or ""))
+                if ok:
+                    r = machines.RemoteFleetClient(self.machines, mid, project).deliver(" ".join(str(body["chat"]).split()))
+                    if not r["ok"]:
+                        return False, {"why": "send", "error": f"the round is closed, but the line was not delivered: {r['detail']}"}
+        except ValueError as e:
+            return False, {"why": "invalid", "error": str(e)}
+        return ok, ({} if ok else {"why": "driver", "error": why})
+
+    # ---- care, loop, AFK and DND (CFG-1259, UN-111) and the usage (CFG-1269, UN-118) ----
+    def night_paths(self):
+        return nightcare.paths(self.cfg.home, os.environ)
+
+    def user_info(self):
+        """The account chip's name (UN-115): the fleet's user profile — the "Your profile" insight source — unless the user
+        declined it, else the account the shell runs as."""
+        declined = load_json(self._p("permissions.json"), {}).get("profile") == "declined"
+        name = None if declined else nightcare.user_name(self._read("global/foundation/user-profile.md"))
+        return {"name": name, "from": "profile"} if name else {"name": getpass.getuser().capitalize(), "from": "account"}
+
+    def parked_all(self):
+        """Every present project's parked decisions (Q-AFOS-PARKED); a confidential one's are a count only."""
+        fl, out = self.fleet(), {}
+        for p in fl["projects"]:
+            ds = nightcare.parked_in(p["path"]) if p["path"] and os.path.isdir(p["path"]) else []
+            if ds:
+                out[p["name"]] = [{"id": None, "text": None} for _ in ds] if p["name"] in fl["screen_hidden"] else ds
+        return out
+
+    def fleet_state(self):
+        """GET /api/fleet-state, polled by the page: the moon, the account chip, the session tabs' ↻ ☾ badge and ring, the
+        top line's long-running tasks (GPI jobs, GPU leases), the Coordinator lines being typed."""
+        p, now = self.night_paths(), time.time()
+        fl, live, care = self.fleet(), self.sessions(), nightcare.read_care(p["care"])
+        by, conf = {x["name"]: x for x in fl["projects"]}, fl["screen_hidden"]
+        parked = self._cached("parked", 30, self.parked_all)
+        sessions, recs, flags = {}, {}, autocls.flag_dir(self.cfg.home, os.environ)
+        names, leases = self.persona_names(), nightcare.lease_tasks(self._cached("leases", 30, self.lease_raw))
+        for name in sorted(set(live) | set(parked)):
+            lv, s = live.get(name), {"live": False, "loop": None, "care": False, "ctx": None, "parked": parked.get(name, []),
+                                     "autocls": None, "idle_s": None, "question": False, "persona": None, "state": "off", "asked_at": None,
+                                     "sid": None}
+            if lv:
+                rec = recs[name] = self.session_record(lv["pid"]) or {}
+                path = self.transcript_for(lv["pid"])
+                # which session this is (CFG-1333): its pid and Claude Code session id — a tab closed for this one comes back
+                # with the next (a new pid, or the same pid after /clear)
+                s["sid"] = f"{lv['pid']}:{rec.get('sessionId') or ''}"
+                # the ? badge on its tab and tile (Q-1283-SIGNAL): the record says waiting, or its transcript holds an open question
+                s["question"] = (rec.get("status") or lv["status"]) == "waiting" or self.asks_now(lv["pid"], path)
+                # whose session it is now (CFG-1289, Q-1289): the persona answering there, else the hook's, else the Coordinator
+                sc = self.pscan(lv["pid"], path, names)
+                s["persona"] = "persona:" + sc["persona"] if sc["persona"] else self.PERSONAS[0]
+                s["asked_at"], s["_status"] = sc["asked_at"], rec.get("status") or lv["status"]
+                loop = nightcare.loop_view(nightcare.read_loop(p["loops"], lv["pid"]))
+                if loop and name in conf:   # a confidential session: its status only, never its items
+                    loop = dict(loop, items=[], left="looping" if loop["on"] else "loop ended")
+                s.update(live=True, loop=loop, care=nightcare.covers(care, name, (by.get(name) or {}).get("path")),
+                         caretaker=bool(care) and care["project"] == name,
+                         ctx=nightcare.ring(lv.get("context"), nightcare.read_sidecar(p["sidecars"], rec.get("sessionId"))),
+                         autocls=autocls.view(autocls.read_flag(flags, lv["pid"]), now), idle_s=autocls.idle_seconds(rec, now))
+            sessions[name] = s
+        # the other machines' sessions (CFG-1321), keyed project@machine — the same project here and there is two tabs
+        # (Q-1321-2) — and every session says where it runs (Q-1321-1: a chip on each); the remote reads run off this thread
+        asked = live
+        if self.machines.enabled:
+            for s in sessions.values():
+                s["machine"], s["reachable"] = self.machines.this, True
+            remote = self.machines.remote_sessions(names, self._background, self.PERSONAS[0])
+            sessions.update(remote)
+            asked = {**live, **self.machines.remote_live(remote)}
+        status = nightcare.read_json(p["cswap"])
+        gpi = nightcare.gpi_entries(nightcare.read_json(p["gpi"]), now, self._cached("tmux", 10, self.tmux_live))
+        tasks = [j for j, _ in gpi] + leases
+        bg = self.background(fl, live, recs, now, gpi, leases)
+        self.set_states(sessions, bg, leases, conf)
+        # every waiting question with its card, oldest first (CFG-1329): the pinned card in every tab; the flags above are
+        # its only source, so the "?" on a tab, a tile or a face always has this card behind it
+        questions = self.questions_view(sessions, asked, conf, now)
+        dnd = nightcare.read_flag(p["dnd"])
+        st = self.autocls_settings()
+        total, by_machine = self.machines.live_counts(sessions)   # the 3–5 warning counts both machines (Q-1321-10)
+        return {"user": self._cached("user", 60, self.user_info), "dnd": dnd, "afk": nightcare.read_flag(p["afk"]),
+                "machines": self.machines.view(), "live_total": total, "live_by_machine": by_machine,
+                "care": care, "care_default": autocls.read_care_default(autocls.care_default_path(self.cfg.home, os.environ), os.environ),
+                "night": dnd["on"], "autocls": {"on": st["auto_cls"], "care_threshold": st["care_threshold"]},
+                "usage": nightcare.weekly(status), "accounts": nightcare.accounts(status), "tasks": tasks, "sessions": sessions, "questions": questions,
+                # the list behind `sessions` answered (CFG-1391): a failed one is no session at all, which must not close a tab
+                "sessions_read": self.sessions_read,
+                "parked": [dict(d, project=n) for n in sorted(parked) for d in parked[n]],
+                "parked_total": sum(len(v) for v in parked.values()), "coordinator": self.cfg.coordinator,
+                "sending": self.night_job(), "background": bg, "glance": self.glance(),
+                # each persona's dots (CFG-1289) and the order the page sorts and collapses them in (Q-1289-ONEDOT)
+                "personas": self.personas_view(sessions), "urgency": list(pstate.URGENCY),
+                "build": self.build,   # the served code (CFG-1342): another one than the page's → its Reload notice
+                "here": self.here_view()}   # which machine answers, the fallback switch (CFG-1302 S2): another machine → the page reloads
+
+    def set_states(self, sessions, bg, leases, conf):
+        """Each live session's state and why from the signals of the fleet state (CFG-1289, Q-1289-COLOURS) — what its
+        persona dot shows — kept for its project tile and session tab too (CFG-1344)."""
+        for name, s in sessions.items():
+            if s["live"]:
+                failed, gpu = pstate.failed_why(bg.get(name), name in conf), pstate.gpu_queue(leases, name)
+                s["why"] = failed or gpu
+                s["state"] = pstate.session_state(s.pop("_status"), question=s["question"], gpu=bool(gpu), failed=failed,
+                                                  restarting=(s["autocls"] or {}).get("state") in ("woken", "running"))
+        self._cache["live-states"] = (time.time(), {n: {"state": s["state"], "why": s["why"]} for n, s in sessions.items() if s["live"]})
+
+    def live_states(self):
+        """{project: {"state", "why"}} of every live session, as its persona dot has it — from the last fleet state, which
+        the page polls every 5 s, read again when older than LIVE_STATE_TTL s. CFG-1344: the DEV saw the Coordinator's dot for a
+        project in error while that project's tile and tab said idle — "but then <it> should have shown the error dot as
+        well"."""
+        hit = self._cache.get("live-states")
+        if not hit or time.time() - hit[0] >= LIVE_STATE_TTL:
+            self.fleet_state()
+            hit = self._cache["live-states"]
+        return hit[1]
+
+    def with_state(self, name, lv):
+        """A live session as its project tile and session tab get it: its status and context, and its persona dot's state
+        and why (CFG-1344) — none yet for a session the last fleet state did not list."""
+        return {**lv, "state": None, "why": None, **self.live_states().get(name, {})} if lv else lv
+
+    # ---- the top row at a glance (UN-121): under Performance, Infrastructure and Settings (Home's dots are placeholders) ----
+    def glance(self):
+        """The VRAM bar's numbers (CFG-1284: the whole card, the fleet's lease as the tick), one dot per probed machine
+        plus AFD (CFG-1285) and the worst dependency dot (CFG-1286) — the last two from values refreshed off this thread."""
+        return {"vram": infra.vram_segments(self._cached("vram", VRAM_TTL, self.gpu_card), self._cached("leases", 30, self.lease_raw),
+                                            self.remote_loads(), self._cached("remote-leases", 30, self.remote_leases)),
+                "infra": infra.infra_dots(self._background("infrastructure", INFRA_TTL, self.infrastructure)),
+                "deps": deps.worst(self.deps_view())}
+
+    def remote_loads(self):
+        """{host: its CPU, memory and cards} for the machines with cards besides this PC (CFG-1314), each kept fresh off the
+        request thread on the VRAM line's pace — None for one not answered yet or not reachable."""
+        return {m["host"]: self._background("remote-" + m["host"], VRAM_TTL, lambda h=m["host"]: self.remote_load(h))
+                for m in infra.remote_gpu_machines()}
+
+    def remote_leases(self):
+        return {r: self.remote_lease_raw(r) for m in infra.remote_gpu_machines() for r in m["resources"]}
+
+    def deps_view(self):
+        """GET /api/deps: Settings' version rows (CFG-1286); None until the first read finished."""
+        return self._background("deps", DEPS_TTL, self.deps_read)
+
+    # ---- the automatic cls (CFG-1242 S2, aos/autocls.py): AFOS records, the session acts ----
+    def autocls_settings(self):
+        return autocls.load_settings(self._p("autocls.json"))
+
+    def autocls_exempt(self, name, pid, care, by, loops):
+        """Left to care (an active shift that covers the session, or the caretaker itself) or to its loop (Q-1242-WHO)."""
+        lp = nightcare.read_loop(loops, pid)
+        return nightcare.covers(care, name, (by.get(name) or {}).get("path")) or bool(care and care["project"] == name) \
+            or bool(lp and lp["state"] == "active")
+
+    def autocls_tick(self, now=None):
+        """The rules on every live session, every AUTOCLS_TICK s on the live shell: each session's flag written, kept or
+        removed (aos/autocls.py decide); flags of pids that are gone go too. Never types, never reads a chat."""
+        now = int(now or time.time())
+        p, st = self.night_paths(), self.autocls_settings()
+        d = autocls.flag_dir(self.cfg.home, os.environ)
+        fl, live, care = self.fleet(), self.sessions(), nightcare.read_care(p["care"])
+        by, seen = {x["name"]: x for x in fl["projects"]}, set()
+        for name, lv in live.items():
+            pid = lv["pid"]
+            seen.add(pid)
+            rec = self.session_record(pid) or {}
+            ctx = nightcare.ring(lv.get("context"), nightcare.read_sidecar(p["sidecars"], rec.get("sessionId")))
+            flag = autocls.read_flag(d, pid)
+            new = autocls.decide(flag, rec.get("sessionId"), ctx["pct"] if ctx else None, rec.get("status") or lv.get("status"),
+                                 autocls.idle_seconds(rec, now), now, st["auto_cls"], self.autocls_exempt(name, pid, care, by, p["loops"]))
+            if new is None and flag:
+                autocls.remove_flag(d, pid)
+            elif new is not None and new != flag:
+                autocls.write_flag(d, pid, new)
+        for pid in autocls.flag_pids(d):
+            if pid not in seen and not self.pid_alive(pid):
+                autocls.remove_flag(d, pid)
+
+    def autocls_settings_op(self, body):
+        """POST /api/autocls/settings: the switch (off by default) and care's default restart limit, which also goes to the
+        fleet's ~/.afd-care-default so `care` and `loop` read it (the DEV: "that number goes under settings in afos")."""
+        st, why = autocls.save_settings(self._p("autocls.json"), body)
+        if why:
+            return 400, {"ok": False, "error": why}
+        if isinstance(body, dict) and "care_threshold" in body:
+            autocls.write_care_default(autocls.care_default_path(self.cfg.home, os.environ), st["care_threshold"])
+        return 200, {"ok": True, "settings": st}
+
+    def autocls_op(self, project, body):
+        """POST /api/session/<p>/autocls {"op": "postpone"}: the click on the countdown (Q-1242-CANCEL) — the cls moves to
+        the end of that session's next turn, once. Nothing is typed: the session's hooks read the flag."""
+        if not isinstance(body, dict) or body.get("op") != "postpone":
+            return 400, {"ok": False, "error": "unknown action (postpone)"}
+        lv = self.sessions().get(project)
+        d = autocls.flag_dir(self.cfg.home, os.environ)
+        flag = autocls.read_flag(d, lv["pid"]) if lv else None
+        if not flag:
+            return 404, {"ok": False, "error": f"no automatic cls is pending for {project}"}
+        new, why = autocls.postpone(flag)
+        if why:
+            return 409, {"ok": False, "error": why}
+        autocls.write_flag(d, lv["pid"], new)
+        return 200, {"ok": True, "autocls": autocls.view(new, time.time())}
+
+    def background(self, fl, live, recs, now, gpi, leases):
+        """Each session's background work for its chat window (CFG-1270, UN-118: "the background agents are not visible from
+        the chat window"): a live session's subagents (aos/agents.py) and any project's tmux jobs — GPI's, by the project
+        tmux-launch.sh pinned on their tmux session. A confidential session's: what runs and since when, never what."""
+        table = self._cached("tmux-projects", 10, self.tmux_projects)
+        jobs = self.finished.keep(agents.jobs_by_project(gpi, table, fl["projects"], leases), now)
+        out = {}
+        for name in sorted(set(live) | set(jobs)):
+            lv, rec = live.get(name), recs.get(name) or {}
+            path = lv and self._cached(f"tpath-{lv['pid']}-{rec.get('sessionId')}", 60, lambda pid=lv["pid"]: self.transcript_for(pid))
+            since = rec["startedAt"] / 1000 if isinstance(rec.get("startedAt"), (int, float)) else None
+            b = {"agents": agents.agent_list(path, self.notices, now, since) if path else [], "jobs": jobs.get(name, [])}
+            if b["agents"] or b["jobs"]:
+                out[name] = agents.redact(b) if name in fl["screen_hidden"] else b
+        return out
+
+    def night_job(self):
+        """The Coordinator lines being typed (or the last ones), as a copy: their thread changes them meanwhile."""
+        job = self._night
+        if not job:
+            return None
+        return {"op": job["op"], "done": job["done"], "started": job["started"], "lines": [dict(s) for s in list(job["lines"])]}
+
+    def coord_status(self):
+        """The Coordinator's status now: its own record, else the session list's (both read fresh)."""
+        lv = self.fleet_client.sessions().get(self.cfg.coordinator)
+        return ((self.session_record(lv["pid"]) or {}).get("status") or lv["status"]) if lv else None
+
+    def wait_idle(self):
+        for _ in range(int(NIGHT_WAIT / NIGHT_POLL)):
+            if self.coord_status() not in ("busy", "shell"):
+                return True
+            self.sleep(NIGHT_POLL)
+        return False
+
+    def night_op(self, body):
+        """POST /api/night → (status, answer). The moon (Q-AFOS-NIGHT): on = good night (`dnd`, then `care`), off = good
+        morning (`dnd off`, `care off`); its ▾'s switches: dnd, care (scope, limit) — each typed into the Coordinator
+        session as the whole message, in its own thread, one line at a time while it is idle; afk through the afd CLI."""
+        op = body.get("op") if isinstance(body, dict) else None
+        if op == "afk":
+            return self.afk_switch(bool(body.get("on")))
+        what = {"on": "good night: the moon", "off": "good morning: the moon", "dnd": "do not disturb: the moon's ▾",
+                "care": "care: the moon's ▾"}.get(op)
+        if op == "care":
+            line, why = nightcare.care_line(bool(body.get("on")), body.get("projects") or [], body.get("threshold"),
+                                            set(self.fleet_client.sessions()) - {self.cfg.coordinator})
+            if why:
+                return 400, {"ok": False, "error": why}
+            lines = [line]
+        else:
+            lines = nightcare.night_lines(op, on=bool(body.get("on"))) if what else None
+        if not lines:
+            return 400, {"ok": False, "error": "unknown night action (on, off, dnd, care, afk)"}
+        c = self.cfg.coordinator
+        if self.cfg.brain != "fleet":
+            return 409, {"ok": False, "error": "AFOS talks to a model endpoint here, not to the Coordinator session, so nothing can switch care or DND"}
+        if c not in self.fleet_client.sessions():
+            return 409, {"ok": False, "error": f"The Coordinator session ({c}) is not running, so nothing switched. Start it with: af {c}"}
+        with self.lock:
+            if self._night and not self._night["done"]:
+                return 409, {"ok": False, "error": "still typing the last switch into the Coordinator — a moment, please"}
+            job = self._night = {"op": op, "done": False, "started": time.time(),
+                                 "lines": [{"line": l, "state": "waiting", "why": None} for l in lines]}
+        self.spawn(lambda: self._run_night(job, what))
+        return 200, {"ok": True, "lines": lines}
+
+    def _run_night(self, job, what):
+        try:
+            for i, step in enumerate(job["lines"]):
+                if i:
+                    self.sleep(NIGHT_SETTLE)   # the last line's turn has started
+                self.wait_idle()
+                step["state"] = "typing"
+                r = self.fleet_client.deliver(step["line"], ordered=f"{step['line']} — {what}, clicked in aos-shell")
+                if r["ok"]:
+                    step["state"] = "sent"
+                    continue
+                step.update(state="failed", why=r["why"] or "other", detail=r["detail"])
+                for rest in job["lines"][i + 1:]:
+                    rest["state"] = "skipped"
+                break
+        except Exception as e:  # noqa: BLE001 — the job must end, whatever a script does
+            for step in job["lines"]:
+                if step["state"] in ("waiting", "typing"):
+                    step.update(state="failed", why="other", detail=type(e).__name__)
+        finally:
+            job["done"] = True
+            self._cache.pop("sessions", None)
+
+    def afk_switch(self, on):
+        """AFK alone (the ▾'s switch): `afd afk on|off`, as the fleet's `afk` quick command runs it — no turn of the
+        Coordinator needed. On a real host the afd on PATH; in tests only a stub named in the config."""
+        cli = self.cfg.afd_cli or ((shutil.which("afd") or os.path.expanduser("~/.local/bin/afd")) if self.cfg.platform else "")
+        if not cli or not os.path.isfile(cli):
+            return 409, {"ok": False, "error": "the afd CLI is not on this machine, so AFK is unchanged"}
+        try:
+            r = subprocess.run([cli, "afk", "on" if on else "off"], capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return 200, {"ok": False, "error": f"afd did not answer ({type(e).__name__}); AFK may be unchanged"}
+        if r.returncode:
+            return 200, {"ok": False, "error": ((r.stderr or r.stdout).strip()[-200:] or f"afd exited {r.returncode}")}
+        return 200, {"ok": True, "afk": on}
+
+    def loop_op(self, project, body):
+        """A tab's ↻▾ (Q-AFOS-TABSTATE): `loop …` / `loop off` typed into THAT session as the whole message, through the
+        path the tab's own send uses."""
+        line, why = nightcare.loop_line(body)
+        if why:
+            return 400, {"ok": False, "error": why}
+        if not self.sessions().get(project):
+            return 409, {"ok": False, "error": f"{project} is not running: start its session first, then loop it"}
+        r = self.fleet_client.at(project).deliver(line, ordered=f"{line} — the {project} tab's loop control, clicked in aos-shell")
+        self._cache.pop("sessions", None)
+        out = {"ok": r["ok"], "sent": line}
+        if not r["ok"]:
+            out.update(why=r["why"], error=r["detail"])
+        return 200, out
+
+    # ---- attachments (CFG-1265, UN-116, Q-ATTACH-HOW) and baskets (CFG-1273) ----
+    def attach_root(self):
+        """Where uploaded and pasted files and basket snippets are kept: AFOS's own local state, gitignored."""
+        return os.path.join(self.cfg.state_dir, "attachments")
+
+    def upload(self, raw_name, data):
+        uid = attachments.save(self.attach_root(), raw_name, data)
+        path = attachments.resolve(self.attach_root(), uid)
+        return {"ok": True, "ref": {"up": uid}, "name": attachments.name_of(uid), "size": len(data), "kind": attachments.kind_of(path)}
+
+    def resolve_ref(self, ref):
+        """An attachment's {name, path | url, size, kind} for an id AFOS gave out — a saved upload, a Documents item (recent
+        or pinned) it lists, a folder-tree node it listed, an item of one of this desktop's baskets — else None. The page
+        never sends a path, so a page cannot make AFOS hand a session (or a basket) a file it did not list."""
+        if not isinstance(ref, dict):
+            return None
+        keys = set(ref)
+        if keys == {"up"}:
+            p = attachments.resolve(self.attach_root(), ref["up"])
+            return {"name": attachments.name_of(ref["up"]), "path": p, "size": os.path.getsize(p), "kind": attachments.kind_of(p)} if p else None
+        if keys == {"doc"} and isinstance(ref["doc"], str):
+            hit = next((r for r in [*self._cached("recent", 60, self.recent.list), *self.pinned_docs()] if r["id"] == ref["doc"]), None)
+            if not hit:
+                return None
+            p = attachments.session_path(hit["target"])
+            return {"name": hit["name"], "path": p, "size": _size(p), "kind": hit["kind"]}
+        if keys == {"fs"}:
+            node = self.tree.path_of(ref["fs"])
+            if not node:
+                return None
+            p, is_dir = node
+            return {"name": os.path.basename(p.rstrip("/")) or p, "path": p, "size": None if is_dir else _size(p),
+                    "kind": "folder" if is_dir else attachments.kind_of(p)}
+        if keys == {"basket", "item"}:
+            it = baskets.item(self.basket_data(), ref["basket"], ref["item"])
+            if not it:
+                return None
+            return {k: it[k] for k in ("name", "path", "url", "size") if it.get(k) is not None} | \
+                {"kind": "link" if it["kind"] == "link" else it.get("type") or "text"}
+        return None
+
+    def resolve_refs(self, refs):
+        """(files, None) for a message's chips, or (None, why) — one unknown chip refuses the whole message."""
+        if refs in (None, []):
+            return [], None
+        if not isinstance(refs, list):
+            return None, "attachments must be a list"
+        if len(refs) > attachments.FILES_MAX:
+            return None, f"too many attachments: at most {attachments.FILES_MAX} on one message"
+        out = [self.resolve_ref(r) for r in refs]
+        if not all(out):
+            return None, "unknown attachment — it is gone or was never listed here; attach it again"
+        return out, None
+
+    def basket_data(self):
+        return baskets.clean(load_json(self._dp("baskets.json"), None))
+
+    def basket_items(self, refs):
+        """A drop into a basket → its items (file, snippet, link), or None when any part is not one AFOS can take.
+        Nothing is written before every part was checked; a snippet is then saved as a .txt beside the uploads."""
+        if not isinstance(refs, list) or not refs or len(refs) > baskets.MAX_ITEMS:
+            return None
+        plan = []
+        for r in refs:
+            if isinstance(r, dict) and set(r) == {"text"}:
+                t = r["text"].strip() if isinstance(r["text"], str) else ""
+                if not 0 < len(t) <= attachments.TEXT_MAX:
+                    return None
+                plan.append(("text", t))
+            elif isinstance(r, dict) and set(r) == {"url"}:
+                if not websites.valid_url(r["url"]):
+                    return None
+                plan.append(("link", r["url"]))
+            elif isinstance(r, dict) and set(r) == {"basket", "item"}:   # from another basket: a copy
+                it = baskets.item(self.basket_data(), r["basket"], r["item"])
+                if not it:
+                    return None
+                plan.append(("item", it))
+            else:
+                f = self.resolve_ref(r)
+                if not f or not f.get("path"):
+                    return None
+                plan.append(("file", f))
+        out = []
+        for kind, v in plan:
+            if kind == "text":
+                uid = attachments.save(self.attach_root(), "snippet.txt", v.encode())
+                out.append({"kind": "text", "name": attachments.preview(v), "type": "text", "size": len(v.encode()),
+                            "path": attachments.resolve(self.attach_root(), uid)})
+            elif kind == "link":
+                out.append({"kind": "link", "name": attachments.link_name(v), "url": v})
+            elif kind == "item":
+                out.append(v)
+            else:
+                out.append({"kind": "file", "name": v["name"], "path": v["path"], "size": v.get("size"), "type": v.get("kind")})
+        return out
+
+    def basket_op(self, body):
+        """POST /api/basket → (status, answer): new, add (to a basket, or "new" for a new one: Documents › baskets' drop
+        target), remove one item, clear, delete. A basket a Drop area shows is not deleted: × on the Drop area first."""
+        op, bid = body.get("op"), body.get("id")
+        with self.lock:
+            d = self.basket_data()
+            if op == "new" or (op == "add" and bid == "new"):
+                items = self.basket_items(body.get("items")) if op == "add" else []
+                if items is None:
+                    return 400, {"ok": False, "error": "nothing here AFOS can put into a basket"}
+                d, bid = baskets.new(d)
+                if not bid:
+                    return 400, {"ok": False, "error": f"that is enough baskets ({baskets.MAX_BASKETS}) on this desktop"}
+                d, ids = baskets.add(d, bid, items)
+                save_json(self._dp("baskets.json"), d)
+                return 200, {"ok": True, "id": bid, "added": ids}
+            if not isinstance(bid, str) or bid not in d["baskets"]:
+                return 400, {"ok": False, "error": "unknown basket"}
+            if op == "add":
+                items = self.basket_items(body.get("items"))
+                if items is None:
+                    return 400, {"ok": False, "error": "nothing here AFOS can put into a basket"}
+                d, ids = baskets.add(d, bid, items)
+                out = {"ok": True, "id": bid, "added": ids}
+            elif op in ("remove", "clear"):
+                ok, d = baskets.remove(d, bid, body.get("item")) if op == "remove" else baskets.clear(d, bid)
+                if not ok:
+                    return 400, {"ok": False, "error": "unknown item"}
+                out = {"ok": True}
+            elif op == "delete":
+                shown = [w for w, b in baskets.drops(self.learned()).items() if b == bid]
+                if shown:
+                    return 400, {"ok": False, "error": "this basket is shown in a Drop area — close that Drop area (×) first; its basket stays"}
+                d = baskets.delete(d, bid)[1]
+                out = {"ok": True}
+            else:
+                return 400, {"ok": False, "error": "unknown basket action"}
+            save_json(self._dp("baskets.json"), d)
+            return 200, out
+
+    # ---- photos (real portraits for people; generated portraits for personas later) ----
+    def photo_path(self, item):
+        if not PHOTO_ID.match(item or ""):
+            return None
+        for ext in PHOTO_TYPES.values():
+            p = os.path.join(self.cfg.state_dir, "photos", item.replace(":", "_") + ext)
+            if os.path.isfile(p):
+                return p
+        return None
+
+    def save_photo(self, item, ctype, data):
+        ext = PHOTO_TYPES[ctype]
+        d = os.path.join(self.cfg.state_dir, "photos")
+        os.makedirs(d, exist_ok=True)
+        self.remove_photo(item)
+        with open(os.path.join(d, item.replace(":", "_") + ext), "wb") as fh:
+            fh.write(data)
+
+    def remove_photo(self, item):
+        while (p := self.photo_path(item)) is not None:
+            os.remove(p)
+
+    def shown_photo(self, item, aliases=None):
+        """The person's own photo, else a merged-in alias's: its face only when the target has none of its own."""
+        own = self.photo_path(item)
+        if own or not (item or "").startswith("person:"):
+            return own
+        al = corrections.live_aliases(self.people_corr()["aliases"] if aliases is None else aliases)
+        return next((p for a in sorted(al) if al[a] == item and (p := self.photo_path(a))), None)
+
+    # ---- the user's corrections to his people: who is one person, who belongs where (state/people.json) ----
+    def people_corr(self):
+        return corrections.load(self._p("people.json"))
+
+    def known_people(self):
+        fl = self.fleet()
+        return {p["id"] for p in sources.merge_whatsapp(fl["people"], fl["whatsapp"])}
+
+    def merge_people(self, a, b):
+        """`a` folds into `b` (the DEV: "<a nickname> and <a full name> are one person, merge"). None when saved, else why not."""
+        known = self.known_people()
+        with self.lock:
+            corr = self.people_corr()
+            err = corrections.merge_error(corr["aliases"], known, a, b)
+            if not err:
+                corr["aliases"][a] = b
+                save_json(self._p("people.json"), corr)
+            return err
+
+    def set_group(self, pid, name):
+        """A person's group, by a known group's name or first word (the DEV: "<a name> is <the work group>"). None or why not."""
+        g = corrections.group_name(name)
+        if not isinstance(pid, str) or pid not in self.known_people():
+            return "unknown person"
+        if not g:
+            return "unknown group; one of: " + ", ".join(corrections.groups())
+        with self.lock:
+            corr = self.people_corr()
+            corr["groups"][pid] = g
+            save_json(self._p("people.json"), corr)
+        return None
+
+    def set_email(self, pid, email):
+        """Add an email address to a person (CFG-1360: from the messages pane). None or why not."""
+        if not isinstance(pid, str) or pid not in self.known_people():
+            return "unknown person"
+        if not isinstance(email, str) or not corrections._EMAIL_PATTERN.match(email):
+            return "invalid email address"
+        with self.lock:
+            corr = self.people_corr()
+            emails = corr.setdefault("emails", {})
+            addrs = emails.setdefault(pid, [])
+            low = email.lower()
+            if low not in [a.lower() for a in addrs]:
+                addrs.append(low)
+            save_json(self._p("people.json"), corr)
+        return None
+
+    # ---- actions ----
+    def art(self, key):
+        """(bytes or str, content type): a real photo when the user gave one, else the generated artwork."""
+        photo = self.shown_photo(key)
+        if photo:
+            with open(photo, "rb") as fh:
+                return fh.read(), mimetypes.guess_type(photo)[0] or "image/jpeg"
+        gif = self.agif.read(key) if key.startswith("persona:") else None   # e.g. a local Coordinator's blink.gif (UN-098)
+        if gif:
+            return gif, "image/gif"
+        if not self.labels:
+            self.build_state()
+        label = self.labels.get(key, key.split(":", 1)[-1])
+        seed = self.seeds.get(key)
+        kind, hint = getattr(self, "_kinds", {}).get(key, ("", ""))
+        if key.startswith(("person:", "persona:")):
+            traits = {"presentation": getattr(self, "_presentation", {}).get(key)}   # explicit words in the contact
+            traits.update({k: v for k, v in (load_json(self._p("traits.json"), {}).get(key) or {}).items()
+                           if v not in (None, "", "auto")})                         # the user's own setting wins
+            return art.face_svg(label, seed, traits), "image/svg+xml"
+        return art.icon_svg(label, seed, f"{hint} {key}"), "image/svg+xml"
+
+    def signal(self, item, op, before=None):
+        with self.lock:
+            learned = self.learned()
+            if op == "open":
+                self.log_event(item)
+                return
+            if item.startswith("area:") and op in ("left", "right"):
+                learned = layout.place(learned, item[5:], op)
+            else:
+                st = self.build_state()
+                w = {i["id"]: i["weight"] for g in st["items"].values() for i in g}
+                for a, v in st["areas"].items():
+                    w["area:" + a] = v["weight"]
+                sizes = {i["id"]: i["size"] for g in st["items"].values() for i in g}
+                sizes.update({d["id"]: d["size"] for d in st["recent"]})
+                if item.startswith("doc:") and op in ("pin", "unpin"):   # a pinned document outlives Windows' list
+                    kept = load_json(self._dp("pinned_docs.json"), {})
+                    hit = next((r for r in self._cached("recent", 60, self.recent.list) if r["id"] == item), None)
+                    if op == "unpin":
+                        kept.pop(item, None)
+                    elif hit:
+                        kept[item] = hit
+                    save_json(self._dp("pinned_docs.json"), kept)
+                learned = weights.apply_signal(learned, w, item, op, before, size=sizes.get(item))
+                if item.startswith("area:"):   # a dragged height steps with + and − too (UN-073)
+                    learned = layout.scale_height(learned, item[5:], op)
+            save_json(self._dp("learned.json"), learned)
+
+    # ---- desktops (UN-079): the strip's verbs ----
+    @staticmethod
+    def _ok(ok, err):
+        return (200, {"ok": True}) if ok else (400, {"ok": False, "error": err})
+
+    def desktop_op(self, op, body):
+        """(status, body) for POST /api/desktops/<op>."""
+        d, did = self.desks, body.get("id")
+        with self.lock:
+            if op == "switch":
+                return self._ok(d.switch(did), "unknown desktop")
+            if op == "fork":
+                return self.fork_desktop(body)
+            if op == "from-project":
+                return self.desktop_from_project(str(body.get("project") or ""))
+            if op == "rename":
+                return self._ok(d.rename(did, body.get("name")), "a name of 1 to 40 characters, please")
+            if op == "icon":
+                return self._ok(d.set_icon(did, body.get("icon")), "unknown icon")
+            if op == "delete":
+                return self._ok(*d.delete(did))
+            if op == "filter":
+                return self._ok(d.set_filter(did, body.get("filter")), "not a filter")
+            if op == "alias":   # the page draws a project's name as the alias on that desktop; "" or null removes it
+                return self._ok(d.set_alias(did, body.get("name"), body.get("alias")),
+                                "unknown desktop, or not a project name and an alias of 1 to 40 characters")
+            if op == "include":   # Q-079-SHIFT: added to that desktop's filter as an explicit include, and that desktop opens
+                return self._ok(d.include(did, body.get("item"), body.get("label")) and d.switch(did), "unknown desktop or item")
+            if op == "exclude":
+                return self._ok(d.exclude(did, body.get("item")), "unknown desktop")
+            if op == "widget":
+                return self.copy_widget_to(did, body.get("widget"))
+            if op == "tabs":   # the hand-opened tabs, and the 'closed until' memory of the automatic ones (CFG-1333)
+                return self._ok(d.set_tabs(d.active(), body.get("tabs"), body.get("active"), body.get("closed")), "not a tab list")
+        return 404, {"ok": False, "error": "unknown desktop action"}
+
+    def fork_desktop(self, body):
+        """A copy of a desktop (the DEV: "copy my current desktop config"); a preset is one of the one-click forks."""
+        d = self.desks
+        src, preset = body.get("id") or d.active(), body.get("preset")
+        cur = next((x for x in d.view()["list"] if x["id"] == src), None)
+        if not cur:
+            return 400, {"ok": False, "error": "unknown desktop"}
+        if preset in desk_presets():
+            name, icon, _hint = desk_presets()[preset]
+            filt, aliases = facets.preset(self.known_facets(), preset), desk_aliases().get(preset, {})
+        else:
+            name, icon, filt, aliases = body.get("name") or f"{cur['name']} copy", body.get("icon") or cur["icon"], None, None
+        new = d.fork(src, name, icon, filt, aliases=aliases)
+        return (200, {"ok": True, "id": new}) if new else (400, {"ok": False, "error": "a name of 1 to 40 characters and a known icon, please"})
+
+    def desktop_from_project(self, name):
+        """"New desktop based on this project" (the DEV): a copy of the active desktop filtered to the project's family, the
+        people whose contact row names it and the labels that are its name."""
+        fl = self.fleet()
+        if name not in {p["name"] for p in fl["projects"]}:
+            return 400, {"ok": False, "error": "unknown project"}
+        people = self.people_rows(time.time())
+        filt = facets.for_project(name, fl["families"], people, fl["topics"]["documents"])
+        names = {p["id"]: p["name"] for p in people}
+        labels = {i: names.get(i, i.split(":", 1)[-1]) for i in filt["include"]}
+        new = self.desks.fork(self.desks.active(), name, "flask", filt, labels)
+        return (200, {"ok": True, "id": new}) if new else (400, {"ok": False, "error": "could not create the desktop"})
+
+    def copy_widget_to(self, did, widget):
+        """Shift-click on a widget's header: the widget as shown here, onto the picked desktop, which then opens."""
+        src = self.learned()
+        known = widget in layout.MOVABLE or (desktops.is_empty_id(widget) and widget in src.get("__empty__", [])) \
+            or (websites.is_web_id(widget) and widget in websites.webs(src))   # a website widget: a new one there (CFG-1230)
+        drop = baskets.is_drop_id(widget) and widget in baskets.drops(src)   # a Drop area: a new one with a copy of its basket
+        if not (known or drop) or did not in {x["id"] for x in self.desks.view()["list"]}:
+            return 400, {"ok": False, "error": "unknown desktop or widget"}
+        if drop:
+            return self.copy_drop_to(did, widget)
+        path = self.desks.path(did, "learned.json")
+        save_json(path, desktops.copy_widget(src, load_json(path, {}), widget))
+        return self._ok(self.desks.switch(did), "unknown desktop")
+
+    def widget_op(self, body):
+        """× under Ctrl ("close": an empty widget keeps the place) and the picker in an empty widget ("fill") (CFG-1223);
+        the active desktop's layout mode decides which arrangement changes."""
+        op, eid, ok, wid = body.get("op") if isinstance(body, dict) else None, None, False, None
+        if op == "fill" and body.get("key") == "drop":
+            return self.fill_drop(body)
+        with self.lock:
+            learned, did = self.learned(), self.desks.active()
+            if op == "close":
+                ok, learned, eid = layout.close_widget(learned, body, AREA_BASE, did)
+            elif op == "fill" and body.get("key") in websites.PICKS:   # a NEW website widget there, never one moved (CFG-1230)
+                preset = websites.PICKS[body["key"]]
+                learned, wid = websites.add(learned, preset, s=self.web_settings())
+                if wid:
+                    ok, learned = layout.fill_widget(learned, dict(body, key=wid), AREA_BASE, did)
+            elif op == "fill":
+                ok, learned = layout.fill_widget(learned, body, AREA_BASE, did)
+            if ok:
+                save_json(self._dp("learned.json"), learned)
+        if op == "close" and ok:
+            return {"ok": ok, "id": eid}
+        if wid and ok:
+            self.log_web(wid, websites.webs(learned)[wid]["url"], "preset" if preset else "picked")   # UN-110
+            return {"ok": True, "key": wid}
+        if op == "fill" and body.get("key") in websites.PICKS and not wid:
+            if websites.PICKS[body["key"]] and websites.PICKS[body["key"]] not in websites.presets():
+                return {"ok": False, "error": "no Home Assistant address is set yet"}   # Q-1327-17: the preset waits for it
+            return {"ok": False, "error": f"that is enough website widgets ({websites.MAX_WEB})"}
+        return {"ok": ok}
+
+    def fill_drop(self, body):
+        """The picker's "Drop area" (CFG-1273): a NEW Drop area in the empty widget's place, showing a new basket of its own."""
+        with self.lock:
+            learned, did, d = self.learned(), self.desks.active(), self.basket_data()
+            d, bid = baskets.new(d)
+            learned, wid = baskets.add_drop(learned, bid) if bid else (learned, None)
+            if not wid:
+                return {"ok": False, "error": f"that is enough Drop areas ({baskets.MAX_DROP})" if bid
+                        else f"that is enough baskets ({baskets.MAX_BASKETS}) on this desktop"}
+            ok, learned = layout.fill_widget(learned, dict(body, key=wid), AREA_BASE, did)
+            if not ok:
+                return {"ok": False}
+            save_json(self._dp("baskets.json"), d)
+            save_json(self._dp("learned.json"), learned)
+        return {"ok": True, "key": wid}
+
+    def copy_drop_to(self, did, widget):
+        """Shift-click on a Drop area's header: a new Drop area on that desktop, with a copy of its basket (CFG-1273)."""
+        src = self.basket_data()["baskets"].get(baskets.drops(self.learned()).get(widget))
+        if not src:
+            return 400, {"ok": False, "error": "unknown Drop area"}
+        side = self.learned().get("__side__", {}).get(widget)
+        bp, lp = self.desks.path(did, "baskets.json"), self.desks.path(did, "learned.json")
+        dst, nb = baskets.new(baskets.clean(load_json(bp, None)), src["name"])
+        dst_l, wid = baskets.add_drop(load_json(lp, {}), nb) if nb else ({}, None)
+        if not wid:
+            return 400, {"ok": False, "error": "that desktop has enough Drop areas or baskets"}
+        dst = baskets.add(dst, nb, src["items"])[0]
+        save_json(bp, dst)
+        save_json(lp, layout.place(dst_l, wid, side) if side else dst_l)
+        return self._ok(self.desks.switch(did), "unknown desktop")
+
+    # ---- website widgets (UN-094, CFG-1230) ----
+    def web_settings(self):
+        """The start page and the search (Q-1230 3/4: google.at), stored in state/web.json, shared by every desktop."""
+        return websites.settings(load_json(self._p("web.json"), {}))
+
+    def set_web_settings(self, body):
+        parts = {k: body[k] for k in ("start", "search") if isinstance(body, dict) and k in body}
+        if not parts or websites.settings(parts) != dict(websites.defaults(), **parts):   # every part sent must be valid
+            return False
+        with self.lock:
+            save_json(self._p("web.json"), dict(load_json(self._p("web.json"), {}), **parts))
+        return True
+
+    def web_state(self, learned):
+        return dict(self.web_settings(), presets=websites.presets(), widgets=websites.view(learned))
+
+    def log_web(self, wid, url, how):
+        """UN-110 (the DEV): website widgets on the desk are LOGGED but never actively read — every address a widget opens and
+        how (picked, preset, typed, searched, back, reload, ↗ browser, the automatic Chrome tab) goes into the desktop's own
+        event log, as the clicks do; nothing of the page is fetched, read or stored for it, and it goes nowhere else."""
+        with open(self._dp("events.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": time.time(), "item": "web:" + wid, "widget": wid, "url": url, "how": how}) + "\n")
+
+    def web_op(self, body):
+        """A widget's address typed (go), ◀ (back: its own way back; with none left, its own address once more) and ⟳
+        (reload) → (status, answer). Every address it opens is logged (UN-110). "opened": the page says Chrome opened the
+        widget's address by itself — also where that open never reached this server (the tour answers it in its own
+        browser) — so a reload never opens it again (Q-1230 7); nothing opened here, nothing logged."""
+        op, wid = body.get("op"), body.get("id")
+        with self.lock:
+            learned = self.learned()
+            w = websites.webs(learned).get(wid) if isinstance(wid, str) else None
+            if not w or op not in ("go", "back", "reload", "opened"):
+                return 400, {"ok": False, "error": "unknown website widget or action"}
+            if op == "opened":
+                if body.get("url") != w["url"]:
+                    return 400, {"ok": False, "error": "not this widget's address"}
+                save_json(self._dp("learned.json"), websites.mark_opened(learned, wid, w["url"]))
+                return 200, {"ok": True}
+            if op == "go":
+                url, how = websites.normalize(str(body.get("text") or "")[:2048], self.web_settings())
+                ok, learned = websites.go(learned, wid, url)
+                if not ok:
+                    return 400, {"ok": False, "error": "not an address"}
+            elif op == "back":
+                learned = websites.back(learned, wid)[1]
+                url, how = websites.webs(learned)[wid]["url"], "back"
+            else:
+                url, how = w["url"], "reload"
+            save_json(self._dp("learned.json"), learned)
+        self.log_web(wid, url, how)
+        return 200, {"ok": True, "url": url, "how": how}
+
+    def open_url(self, body):
+        """Chrome opens the address (a host action: never on a test copy). The automatic tab for a site that cannot show
+        inside its widget (auto) opens at most once per address entered or picked (Q-1230 7) — marked before it opens,
+        so two redraws cannot both open it; ↗ always opens it."""
+        url, wid, auto = body.get("url"), body.get("id"), bool(body.get("auto"))
+        if not websites.valid_url(url):
+            return {"ok": False, "error": "an http(s) address, please"}
+        known = isinstance(wid, str) and wid in websites.webs(self.learned())
+        if auto:
+            with self.lock:
+                learned = self.learned()
+                w = websites.webs(learned).get(wid) if isinstance(wid, str) else None
+                if not w:
+                    return {"ok": False, "error": "unknown website widget"}
+                if w.get("opened") == url:
+                    return {"ok": False, "error": "already opened in Chrome once for this address"}
+                save_json(self._dp("learned.json"), websites.mark_opened(learned, wid, url))
+        # a paired browser (CFG-1328) opens it as a tab of AFOS's — the hands may fill a form there later; else Chrome itself
+        ok = bool(self.hands.open(url).get("ok")) if self.hands.connected() else bool(self.opener.open(url))
+        if not ok:
+            if auto:
+                with self.lock:
+                    save_json(self._dp("learned.json"), websites.mark_opened(self.learned(), wid, None))
+            return self.pc_note({"ok": False, "error": "Chrome could not be started"})
+        if known:
+            self.log_web(wid, url, "auto-browser" if auto else "browser")
+        return {"ok": True}
+
+    def dock_view(self):
+        """…and the tabs the fleet's hands are stopped in: their website buttons carry the red mark with Resume (Q-1328-11)."""
+        return dict(self.dock.view(), docs=self.office.view(), stopped=self.hands.stops())
+
+    def office_op(self, body):
+        """POST /api/office (CFG-1348): open — an office document from the Documents widget (its id) in his LibreOffice, docked;
+        {fallback: true} where there is no driver (not the live Windows shell) or it is no office file: the page opens it as
+        before — or show / hide / close a docked document's window (aos/office.py)."""
+        if not isinstance(body, dict) or body.get("op") != "open":
+            return self.office.op(body)
+        hit = next((i for i in [*self.recent.list(), *self.pinned_docs()] if i.get("id") == body.get("id")), None)
+        if not hit or not self.office.driver or not office.is_office(hit.get("target")):
+            return 200, {"ok": False, "fallback": True}
+        self.log_event(hit["id"])
+        return 200, self.office.open(hit["target"])
+
+    def dock_op(self, body):
+        """POST /api/dock (CFG-1328 Q-1328-9): open a website as a tab of the docked Chrome window — an address or words, the
+        Website widget's rules, logged as its addresses are (UN-110); blank: his new-tab page ("+" › Website, the DEV) — or show /
+        hide the window, close tabs of it (aos/dock.py)."""
+        if not isinstance(body, dict) or body.get("op") != "open":
+            return self.dock.op(body)
+        url = "" if body.get("blank") is True else websites.normalize(str(body.get("text") or "")[:2048], self.web_settings())[0]
+        r = self.dock.open(url, body, owner_title=body.get("owner"))
+        if r.get("ok") and url:
+            self.log_web("dock", url, "docked")
+        return (400 if r.get("error") in (dock.BAD_URL, dock.BAD_GEO) else 200), r
+
+    def site_info(self, body):
+        """The widget's header (title, icon) and, without the AFOS frames extension, whether the site lets AFOS frame it."""
+        return self.sites.info(str(body.get("url") or ""), set(self.origins_for(self.cfg.port).hands_origins), fresh=bool(body.get("fresh")))
+
+    def chat(self, text, files=(), page=None):
+        """A line in the Coordinator tab: every line goes to the Coordinator — AFOS never takes one as a layout or desktop-
+        filter command itself (CFG-1367, the DEV 2026-12-08: "make the team smaller" was applied as "Done — team shrink." and
+        never sent). With attachments (CFG-1265) the session gets their paths. Typed below the docked browser (CFG-1328), it
+        carries the Chrome tab he is viewing, so "fill the rest of this form" has its target (aos/dock.py page_line)."""
+        # Q-LOCAL-ON (CFG-1297): this tab is the Coordinator's on Claude, whatever a local Coordinator does in his own
+        text = attachments.session_line(text, files)   # the Coordinator session gets the paths in its line
+        ctx = self.dock.page_line(page) or self.office.page_line(page)   # the page or the document he is looking at
+        text = f"{text} {ctx}" if ctx else text
+        if self.cfg.brain == "fleet":
+            return self.chat_fleet(text)
+        if self.model_available():
+            try:
+                reply = self.model.chat([
+                    {"role": "system", "content": f"You are {self.team()[0]['name']}, the Coordinator of the user's agentic OS. "
+                                                  "Dry, short, helpful. Plain language, no technical stream."},
+                    {"role": "user", "content": text}])
+                return {"reply": reply}
+            except Exception as e:  # noqa: BLE001 — any provider failure degrades to the local answer
+                return {"reply": f"The local model did not answer ({type(e).__name__}). The shell keeps working without it."}
+        return {"reply": f"The endpoint at {self.cfg.model_url} does not answer, so nobody can answer your line right now."}
+
+    SENDS_MAX = 2_000_000   # bytes of chat-sends.jsonl before it is rolled to .1
+
+    def send_line(self, client, project, line):
+        """One line into `project`'s session through its fleet client, logged (CFG-1366): (the client's verdict, the answer's
+        extra fields). CFG-1379: while a driver is still typing into that session the line is refused as `typing` — a second
+        driver's clear would wipe the first's text; a driver that outlives the client's wait makes the send `unknown`: the
+        answer carries `why: "timeout"` and the send's id, the view's `sends` the verdict once the driver has one (send_late)."""
+        norm = " ".join(line.split())   # what the session gets, as its console shows it
+        if self.sends.busy(project):
+            self.log_send(project, "refused", "typing", line)
+            return {"ok": False, "why": "typing", "rc": None, "detail": ""}, {
+                "why": "typing", "error": f"a line is still being typed into {project} — wait until it shows in its console, then send this one"}
+        sid = self.sends.open(project, norm)   # before the driver runs: a verdict right after the timeout finds its entry
+        r = client.deliver(line, late=lambda v: self.send_late(project, sid, line, v))
+        if r.get("why") == "timeout":
+            self.sends.late(sid)
+            self.log_send(project, "unknown", "timeout", line)
+            return r, {"why": "timeout", "send": sid, "sent": norm}
+        self.sends.settle(sid, r)   # answered in time: the entry goes, the answer says it all
+        self.log_send(project, "delivered" if r["ok"] else "refused", None if r["ok"] else r.get("why"), line)
+        return r, ({"sent": norm} if r["ok"] else {})
+
+    def send_late(self, project, sid, line, verdict):
+        """The driver's verdict for a send that was answered `timeout` (from the fleet client's reaper thread)."""
+        self.sends.settle(sid, verdict)
+        self.log_send(project, "delivered" if verdict["ok"] else "refused", None if verdict["ok"] else verdict.get("why"), line, late=True)
+        self._cache.pop("sessions", None)
+
+    def log_send(self, project, result, why, text, late=False):
+        """CFG-1366 (2026-12-08: a line the user sent from AFOS never reached the typing gate, and AFOS logged nothing): one line
+        per chat send and its outcome — time, project, delivered | refused | error | unknown, why, the first 40 characters —
+        in state/chat-sends.jsonl (0600), so the next lost line can be traced. `late` (CFG-1379): the driver's verdict for a
+        send already logged as unknown."""
+        path = self._p("chat-sends.jsonl")
+        rec = {"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "project": project, "result": result, "why": why,
+               "text": " ".join(str(text or "").split())[:40], **({"late": True} if late else {})}
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            if os.path.exists(path) and os.path.getsize(path) > self.SENDS_MAX:
+                os.replace(path, path + ".1")
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+
+    def chat_fleet(self, text):
+        """The line goes to the Coordinator session. A refusal says why: a session waiting at a question is not "not
+        running" (CFG-1218, the DEV 2026-12-03)."""
+        c = self.cfg.coordinator
+        before = self.fleet_client.read()
+        r, out = self.send_line(self.fleet_client, c, text)
+        if r["ok"]:
+            self._pending = {"since": before}
+            return {"pending": True, "reply": "", "sent": " ".join(text.split())}
+        if r["why"] == "timeout":   # CFG-1379: unknown, not refused — the page follows the view's `sends`
+            return {"ok": False, "reply": "", **out}
+        if r["why"] == "typing":
+            return {"ok": False, "why": "typing", "reply": out["error"]}
+        if r["why"] == "dialog":
+            self._cache.pop("sessions", None)
+            typed = " It was typed but not entered — look at its input line in the console before you send it " \
+                    "again." if r["rc"] == 4 else ""
+            return {"waiting": True,
+                    "reply": f"The Coordinator ({c}) is waiting for your answer to a question, so your line was not "
+                             f"sent. Answer it in the question card below (or in its console), then send your line "
+                             f"again.{typed}"}
+        if r["why"] == "not-running":
+            return {"reply": f"The Coordinator session ({c}) is not running, so nobody can answer yet. Start it with: af {c}"}
+        return {"reply": f"The Coordinator session ({c}) did not take your line: {r['detail']}"}
+
+    def chat_reply(self):
+        """The Coordinator's next finished reply after the last line sent, or not yet."""
+        if not self._pending:
+            return {"done": True}
+        r = self.fleet_client.read()
+        if is_busy(r, self.cfg.coordinator) or r == self._pending["since"]:
+            return {"done": False}
+        self._pending = None
+        return {"done": True, "reply": r}
+
+
+class Handler(BaseHTTPRequestHandler):
+    app = None
+    server_version = "aos-shell/0.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send(self, code, body, ctype="application/json", cache=False, extra=()):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body)
+        if isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        # frames: the stage's videos and the fleet's own apps (UN-069, UN-051) and, since the Website widget (UN-094,
+        # CFG-1230: "many, each with its own address"), any http(s) page — never javascript:, data:, blob: or file:
+        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; "
+                                                    "media-src 'self' blob:; "   # a persona's rendered line, played from a blob (CFG-1238)
+                                                    "frame-src 'self' http: https:; "
+                                                    "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+        self.send_header("Cache-Control", "max-age=300" if cache else "no-store")
+        for k, v in extra:
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _guard(self):
+        port = self.server.server_address[1]
+        if not host_ok(self.headers.get("Host"), port, self.app.origins_for(port)):
+            self._send(403, {"error": "host not allowed"})
+            return False
+        return True
+
+    def _hands_key(self):
+        key = self.headers.get("X-Hands-Key")
+        if key is None and (self.headers.get("Authorization") or "").startswith("Bearer "):
+            key = self.headers["Authorization"][len("Bearer "):].strip()
+        return key
+
+    def _hands_ws(self):
+        """GET /api/hands: the afos-hands extension's WebSocket (CFG-1328) — its own origin only (a web page never gets the
+        door), then the pairing and the link's whole life on this thread; nothing else is served on this connection."""
+        origin = self.headers.get("Origin") or ""
+        if not self.app.hands.origin_ok(origin):   # chrome-extension:// only, and once paired only that extension's id
+            return self._send(403, {"error": "the AFOS hands extension only"})
+        ws = wsock.accept(self)
+        self.close_connection = True
+        if ws is not None:
+            port = self.server.server_address[1]
+            self.app.hands.serve(ws, port, origin, self.app.origins_for(port))
+
+    def do_GET(self):
+        if not self._guard():
+            return
+        path = unquote(urlparse(self.path).path)
+        # CFG-1395: a page is polling — the heartbeat the sessions' hooks read as "AFOS is running" (every poll of the page:
+        # /api/persona every 3 s, the tab every 4 s, /api/fleet-state every 5 s, the state). The live shell only: a test copy
+        # (the screenshot tour on :8432) must not make a hook hold a question for a card nobody looks at.
+        if self.app.cfg.host_actions and (path in ("/api/state", "/api/fleet-state", "/api/persona", "/api/afos-alive") or path.startswith("/api/session/")):
+            self.app.asks.beat()
+        if path == "/api/afos-alive":   # CFG-1392: a HIDDEN page polls nothing and beats this once a minute instead
+            return self._send(200, {"ok": True, "live": bool(self.app.cfg.host_actions)})
+        if path == "/api/here":   # CFG-1302 S2: which machine answers here + the fallback switch's state — the watcher's probe (no beat)
+            return self._send(200, self.app.here_view())
+        if path == "/api/hands":   # the hands extension's door (CFG-1328)
+            return self._hands_ws()
+        if path == "/api/hands/status":   # a caller's look: is a browser paired, which tabs did the user stop
+            if not self.app.hands.caller_ok(self._hands_key()):
+                return self._send(401, {"error": "hands key required"})
+            return self._send(200, self.app.hands.status())
+        if path == "/api/state":
+            return self._send(200, self.app.build_state())
+        if path == "/api/firstrun":   # the first run's step (CFG-1327 S2, UN-091): the page asks every 4 s while it waits
+            return self._send(200, self.app.firstrun_view())
+        if path == "/api/dock":   # the docked browser's tabs and the docked documents, every 2 s (CFG-1328, CFG-1348; dock-ui.js)
+            return self._send(200, self.app.dock_view())
+        if path == "/api/infra":
+            return self._send(200, infra.collect())
+        if path == "/api/performance":   # UN-067: a task manager's performance tab
+            d = {k: v for k, v in self.app._cached("perf-slow", 15, infra.collect).items() if k != "home"}
+            loads = self.app.remote_loads()   # the Z8 too (CFG-1314); "pending" until its first read answered
+            machines = infra.remote_machines(loads, self.app.remote_lease_raw,
+                                             pending={h for h in loads if ("remote-" + h) not in self.app._cache})
+            return self._send(200, dict(d, **self.app.live_load(), machines=machines))
+        if path == "/api/infrastructure":   # shares the dots' probe (CFG-1285): fresh from the background, else probed now
+            return self._send(200, self.app._cached("infrastructure", INFRA_TTL, self.app.infrastructure) or {"hosts": [], "afd": False})
+        if path == "/api/deps":   # Settings' dependency versions (CFG-1286), read off the request thread
+            return self._send(200, self.app.deps_view() or {"rows": None, "pending": True})
+        if path == "/api/services":   # web apps the fleet built, for the stage (UN-051); this desktop's projects only
+            return self._send(200, self.app.services_filtered())
+        if path == "/api/home":
+            return self._send(200, self.app._cached("home", 60, self.app.home))
+        if path == "/api/apps":   # the taskbar mirror (UN-062, UN-063)
+            return self._send(200, self.app._cached("apps", 15, self.app.apps.view))
+        if path == "/api/calendar":   # what's next, led by the calendar (UN-054); the month tab asks for more days
+            q = parse_qs(urlparse(self.path).query)
+            days = int(q["days"][0]) if q.get("days", [""])[0].isdigit() else 7
+            days = max(1, min(62, days))
+            first = q.get("from", [""])[0]
+            first = first if re.fullmatch(r"\d{4}-\d{2}-\d{2}", first) else None
+            return self._send(200, self.app.calendar_view(days, first))   # the raw read is cached, the desktop's filter applied after
+        if path == "/api/messages":   # the messages tab (CFG-1347): grouped by person or newest first
+            q = parse_qs(urlparse(self.path).query)
+            view = q.get("view", ["time"])[0]
+            before_str = q.get("before", [""])[0]
+            before = float(before_str) if before_str and re.fullmatch(r"\d+(\.\d+)?", before_str) else None
+            limit_str = q.get("limit", ["50"])[0]
+            limit = int(limit_str) if limit_str.isdigit() else 50
+            return self._send(200, self.app.messages_view(view, before, min(limit, 200)))
+        if path == "/api/board":   # the task board tab (UN-071), filterable by project; this desktop's projects only
+            proj = parse_qs(urlparse(self.path).query).get("project", [""])[0] or None
+            return self._send(200, self.app.board_view(proj))
+        if path == "/api/tree":   # folders as an Explorer tree (UN-058); nodes by id only
+            return self._send(200, self.app.tree.roots())
+        if path.startswith("/api/tree/"):
+            kids = self.app.tree.children(path[len("/api/tree/"):])
+            return self._send(200, kids) if kids is not None else self._send(404, {"error": "unknown folder"})
+        if path.startswith("/api/icon/") and path.endswith(".png"):
+            img = self.app.apps.icon(path[len("/api/icon/"):-4])
+            kind = "image/svg+xml" if img and img.lstrip()[:1] == b"<" else "image/png"   # KDE themes are mostly SVG
+            return self._send(200, img, kind, cache=True) if img else self._send(404, {"error": "no icon"})
+        if path == "/api/chat/reply":
+            return self._send(200, self.app.chat_reply())
+        if path == "/api/frame-probe":   # Website widgets (CFG-1230): readable in a frame only when the AFOS frames extension
+            # (CFG-1229) removed these two headers — the page's same-origin test whether the extension is on
+            return self._send(200, '<!doctype html><p id="afos-probe">framed</p>', "text/html; charset=utf-8",
+                              extra=(("X-Frame-Options", "DENY"),))
+        if path == "/api/fleet-state":   # the moon, the account chip, the tabs' ↻ ☾ badge and ring, the top line (CFG-1259, CFG-1269)
+            return self._send(200, self.app.fleet_state())
+        if path == "/api/persona":   # the badge's light poll: who is active, whether they are working (UN-092)
+            return self._send(200, self.app.persona_view(self.app.sessions()))
+        if path == "/api/voice/status":   # the cloned voices (CFG-1238): the worker, the fallback setting, each voice's state
+            return self._send(200, self.app.voices.status())
+        if path == "/api/assistant/devices":   # the mic's drop-up: the voice assistant's tray picks while it runs (CFG-1250, UN-042)
+            return self._send(200, self.app.assistant.devices())
+        if path.startswith("/api/voice/"):   # a persona's line (default: her fixed one) as WAV, from the cache or the Z8 worker;
+            # 503 + {"why"} when she cannot speak now — the page shows the note, or the browser voice if the user chose that
+            text = parse_qs(urlparse(self.path).query).get("text", [None])[0]
+            return self._send(*self.app.voices.speak(path[len("/api/voice/"):], text))
+        if path == "/api/logo":   # the logo picker (CFG-1289): the built-in marks, the upload, the pick, the badge's place
+            return self._send(200, self.app.logo.view())
+        if path == "/api/console":   # the console view's settings (CFG-1324): the gear's popover and Settings › Console read them
+            return self._send(200, self.app.console.view())
+        if path == "/api/chat-colours":   # each persona's reply colours (CFG-1396): Settings › Personas and her ▾ read them
+            return self._send(200, self.app.chat_colours())
+        if path == "/api/logo/upload":   # the user's own logo, from the shell's state dir
+            up = self.app.logo.upload_path()
+            if not up:
+                return self._send(404, {"error": "no uploaded logo"})
+            with open(up, "rb") as fh:
+                return self._send(200, fh.read(), self.app.logo.upload_type() or "application/octet-stream")
+        if path.startswith("/api/logo/") and path.endswith(".svg"):   # a built-in mark
+            svg = logo.SVG.get(path[len("/api/logo/"):-4])
+            return self._send(200, svg, "image/svg+xml", cache=True) if svg else self._send(404, {"error": "unknown logo"})
+        if path.startswith("/api/persona-chat/"):   # a persona's own tab: its chat, its brain, LM Studio's state, a warning
+            view = self.app.persona_chat_view(path[len("/api/persona-chat/"):])
+            return self._send(200, view) if view else self._send(404, {"error": "unknown persona"})
+        if path.startswith("/api/agif/") and path.endswith(".gif"):   # a live project's animated GIF (UN-099)
+            gif = self.app.agif.read(path[len("/api/agif/"):-4])
+            return self._send(200, gif, "image/gif", cache=True) if gif else self._send(404, {"error": "no gif"})
+        if path.startswith("/api/agif/") and path.endswith(".png"):   # … its first frame, still: the tile while idle (CFG-1392)
+            png = self.app.agif.still(path[len("/api/agif/"):-4])
+            return self._send(200, png, "image/png", cache=True) if png else self._send(404, {"error": "no gif"})
+        if path.startswith("/api/art/") and path.endswith(".svg"):
+            body, ctype = self.app.art(path[len("/api/art/"):-4])
+            return self._send(200, body, ctype)
+        if path.startswith("/api/session/"):
+            view = self.app.session_view(path[len("/api/session/"):],
+                                         console="view=console" in (urlparse(self.path).query or ""))
+            return self._send(200, view) if view else self._send(404, {"error": "unknown project"})
+        rel = "index.html" if path == "/" else path.lstrip("/")
+        full = os.path.realpath(os.path.join(STATIC, rel))
+        if not full.startswith(os.path.realpath(STATIC) + os.sep) or not os.path.isfile(full):
+            return self._send(404, {"error": "not found"})
+        with open(full, "rb") as fh:
+            data = fh.read()
+        if rel == "index.html":   # the page learns the build it was loaded with (CFG-1342)
+            data = owner_page(build.stamp(data, self.app.build), self.app.owner)
+        self._send(200, data, mimetypes.guess_type(full)[0] or "application/octet-stream")
+
+    def do_POST(self):
+        if not self._guard():
+            return
+        raw_path = urlparse(self.path).path
+        if raw_path.startswith("/api/photo/"):
+            return self._post_photo(unquote(raw_path[len("/api/photo/"):]))
+        if raw_path == "/api/voice":   # the query (trigger=1) is read inside
+            return self._post_voice()
+        if raw_path == "/api/attach":   # a file's bytes for a chat or a basket (CFG-1265): raw, not JSON
+            return self._post_attach()
+        if raw_path == "/api/logo/upload":   # the user's own AFOS logo (CFG-1289, Q-1289-LOGO): raw, not JSON
+            return self._post_logo()
+        if raw_path == "/api/afos-alive":   # CFG-1392 / CFG-1395: the page's pagehide beacon {"gone": true} — sendBeacon sends it as
+            # text/plain, so it is read before the JSON gate; the heartbeat goes at once (live shell only), and a hook holding a
+            # question for the card releases it to the built-in box within one poll
+            raw = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096))
+            try:
+                gone = bool((json.loads(raw or b"{}") or {}).get("gone"))
+            except (ValueError, AttributeError):
+                gone = b"gone" in raw
+            if gone and self.app.cfg.host_actions:
+                self.app.asks.gone()
+            return self._send(200, {"ok": True, "gone": bool(gone and self.app.cfg.host_actions)})
+        if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+            return self._send(415, {"error": "json only"})
+        try:
+            body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 65536)) or b"{}")
+        except (ValueError, RecursionError):   # deep nesting raises RecursionError, not ValueError
+            return self._send(400, {"error": "bad json"})
+        app, path = self.app, urlparse(self.path).path
+        if path == "/api/hands/call":   # a caller's command to the hands broker (CFG-1328): the 0600 key, then the policy
+            if not app.hands.caller_ok(self._hands_key()):
+                return self._send(401, {"error": "hands key required"})
+            return self._send(*app.hands.call(body))
+        if path == "/api/hands/resume":   # his Resume on a stopped tab's button (Q-1328-11): the AFOS page only, never a caller
+            why = app.hands.page_ok(self.headers, self.server.server_address[1], app.origins_for(self.server.server_address[1]))
+            if why:
+                return self._send(403, {"ok": False, "error": why})
+            tab = body.get("tab") if isinstance(body, dict) else None
+            if not isinstance(tab, int) or isinstance(tab, bool):
+                return self._send(400, {"ok": False, "error": "a tab id, please"})
+            return self._send(200, app.hands.resume(tab))
+        if path in HOST_ACTIONS and not app.cfg.host_actions:
+            print(f"refused on a test copy: {path} {json.dumps(body)[:200]}", flush=True)
+            return self._send(200, {"ok": False, "error": f"test copy: {path} acts on the PC only from the live :{DEFAULT_PORT}"})
+        loop = re.fullmatch(r"/api/session/([^/]+)/(loop|autocls)", path)
+        if (path in CONTROL_ACTIONS or loop) and not app.cfg.host_actions:   # the user's real night: DND, AFK, care, loops, the automatic cls (CFG-1259, CFG-1242)
+            print(f"refused on a test copy: {path} {json.dumps(body)[:200]}", flush=True)
+            return self._send(200, {"ok": False, "error": f"test copy: care, loop, AFK, DND and the automatic cls switch only from the live :{DEFAULT_PORT}"})
+        if path == "/api/here":   # the one click back to the Z8 (CFG-1302 S2, Q-1302-7): recorded for the watcher
+            return self._send(*app.here_op(body))
+        if path == "/api/night":   # the moon and its ▾ (Q-AFOS-NIGHT)
+            return self._send(*app.night_op(body))
+        if path == "/api/autocls/settings":   # Settings › Automatic cls: the switch, care's default limit (CFG-1242 S2)
+            return self._send(*app.autocls_settings_op(body))
+        if path == "/api/voice/settings":   # Settings › Voices: what happens when a cloned voice is unavailable (CFG-1238);
+            if "persona" in body:            # with a persona: her pick among her voices, from her ▾ (UN-125, CFG-1309)
+                return self._send(*app.voices.set_voice(body.get("persona"), body.get("voice")))
+            return self._send(*app.voices.set_fallback(body.get("fallback")))
+        if path == "/api/assistant/hush":   # before a persona's line plays: the voice assistant ignores its wake word meanwhile
+            return self._send(200, app.assistant.hush(body.get("seconds")))   # (CFG-1318; over the key on another machine, CFG-1302 S1)
+        if path == "/api/assistant/devices":   # a pick in its tray's menus, {"speaker"|"mic": name|"automatic"} → its answer (CFG-1250)
+            kind, name = next(iter(body.items())) if isinstance(body, dict) and len(body) == 1 else (None, None)
+            return self._send(200, app.assistant.set_device(kind, name))
+        if loop and loop.group(2) == "autocls":   # the countdown clicked: postpone (Q-1242-CANCEL)
+            return self._send(*app.autocls_op(unquote(loop.group(1)), body))
+        if loop:   # a session tab's ↻▾ (Q-AFOS-TABSTATE)
+            return self._send(*app.loop_op(unquote(loop.group(1)), body))
+        if path.startswith("/api/desktops/"):   # the desktop strip's verbs (UN-079)
+            return self._send(*app.desktop_op(path[len("/api/desktops/"):], body))
+        if path == "/api/signal":
+            app.signal(str(body.get("item", "")), str(body.get("op", "")), body.get("before"))
+        elif path == "/api/reseed":
+            return self._send(200, {"seed": app.seeds.reseed(str(body.get("item")))})
+        elif path == "/api/seed-reset":
+            app.seeds.reset(str(body.get("item")))
+        elif path == "/api/permission" and body.get("state") in ("granted", "declined", "ask"):
+            perms = load_json(app._p("permissions.json"), {})
+            perms[str(body.get("source"))] = body["state"]
+            save_json(app._p("permissions.json"), perms)
+        elif path == "/api/answer" and body.get("answer") in ("yes", "later", "no"):
+            ans = load_json(app._p("answers.json"), {})
+            ans[str(body.get("id"))] = body["answer"]
+            save_json(app._p("answers.json"), ans)
+            if body["answer"] == "yes" and body.get("project"):
+                app.signal("project:" + str(body["project"]), "grow")
+                app.signal("project:" + str(body["project"]), "open")
+        elif path == "/api/traits":
+            tr = load_json(app._p("traits.json"), {})
+            tr[str(body.get("item"))] = body.get("traits") or {}
+            save_json(app._p("traits.json"), tr)
+        elif path.startswith("/api/session/") and path.endswith(("/send", "/start", "/answer")):   # the key may be project%40machine (CFG-1321)
+            return self._send(*app.session_verb(*unquote(path[len("/api/session/"):]).rsplit("/", 1), body))
+        elif path == "/api/open":
+            ident = str(body.get("id", ""))
+            ok = app.open_doc(ident)
+            if ok:
+                app.log_event(ident)
+            return self._send(200, app.pc_note({"ok": ok}))   # pc_note: "PC off" while the PC is away (CFG-1302 S1)
+        elif path == "/api/media":   # previous / play-pause / next (UN-068)
+            return self._send(200, app.pc_note({"ok": app.media.send(str(body.get("op", "")))}))
+        elif path == "/api/fs-open":
+            return self._send(200, {"ok": app.tree.open(str(body.get("id", "")))})
+        elif path == "/api/launch":
+            ident = str(body.get("id", ""))
+            ok = app.apps.launch(ident)
+            if ok:
+                app.log_event(ident)
+            return self._send(200, app.pc_note({"ok": ok}))
+        elif path == "/api/photo-remove":
+            app.remove_photo(str(body.get("item", "")))
+        elif path in ("/api/people/merge", "/api/people/group", "/api/people/email"):   # the user's corrections
+            if path.endswith("merge"):
+                err = app.merge_people(body.get("from"), body.get("into"))
+            elif path.endswith("group"):
+                err = app.set_group(body.get("id"), body.get("group"))
+            else:   # /api/people/email (CFG-1360)
+                err = app.set_email(body.get("id"), body.get("email"))
+            return self._send(400, {"ok": False, "error": err}) if err else self._send(200, {"ok": True})
+        elif path == "/api/social":   # the user's choice per network (UN-061)
+            sid, st = str(body.get("id", "")), str(body.get("state", ""))
+            ok = sid in {n["id"] for n in social()} and st in SOCIAL_STATES
+            if ok:
+                with app.lock:
+                    soc = load_json(app._p("social.json"), {})
+                    soc[sid] = st
+                    save_json(app._p("social.json"), soc)
+            return self._send(200, {"ok": ok})
+        elif path == "/api/layout":   # column order, up/down order (UN-069); sides, widths, heights under Ctrl (UN-073)
+            with app.lock:
+                ok, learned = layout.apply(app.learned(), body, AREA_BASE)
+                if ok:
+                    save_json(app._dp("learned.json"), learned)
+            return self._send(200, {"ok": ok})
+        elif path == "/api/mosaic":   # Columns | Mosaic, the mosaic's sequence, dragged ratios, hover panels (UN-084)
+            with app.lock:
+                ok, learned = layout.apply_mosaic(app.learned(), body, AREA_BASE)
+                if ok:
+                    save_json(app._dp("learned.json"), learned)
+            return self._send(200, {"ok": ok})
+        elif path == "/api/edges":   # a widget onto an edge as an auto-collapse panel, or back onto the desk (CFG-1346)
+            with app.lock:
+                learned, op, key = app.learned(), body.get("op"), body.get("key")
+                ok, why = False, "unknown action"
+                if op == "put":
+                    ok, learned, why = edges.put(learned, key, body.get("edge"), layout.widgets(AREA_BASE, learned))
+                elif op == "back":
+                    ok, learned = edges.back(learned, key)
+                    why = None if ok else "that widget is on no edge"
+                if ok:
+                    save_json(app._dp("learned.json"), learned)
+            return self._send(200, {"ok": True}) if ok else self._send(400, {"ok": False, "error": why})
+        elif path == "/api/panes":   # a chat tab dragged out onto the desk as a pane, or back into the tab row (CFG-1373)
+            with app.lock:
+                learned, op = app.learned(), body.get("op")
+                if op == "add":
+                    ok, learned, pid, why = layout.pane_add(learned, body, AREA_BASE, app.cfg.coordinator)
+                    out = {"ok": True, "id": pid}
+                elif op == "remove":
+                    ok, learned, tab = layout.pane_remove(learned, body.get("id"))
+                    out, why = {"ok": True, "tab": tab}, "no such pane"
+                else:
+                    ok, why = False, "unknown action"
+                if ok:
+                    save_json(app._dp("learned.json"), learned)
+            return self._send(200, out) if ok else self._send(400, {"ok": False, "error": why})
+        elif path == "/api/empty":   # an empty widget: free real estate (UN-073)
+            with app.lock:
+                learned, op = app.learned(), body.get("op")
+                ok, eid = False, None
+                if op == "add":
+                    learned, eid = layout.add_empty(learned)
+                    ok = eid is not None
+                elif op == "remove":
+                    ok, learned = layout.remove_empty(learned, str(body.get("id", "")))
+                if ok:
+                    save_json(app._dp("learned.json"), learned)
+            return self._send(200, {"ok": ok, "id": eid} if op == "add" and ok else {"ok": ok})
+        elif path == "/api/widget":   # × under Ctrl, the picker in an empty widget (CFG-1223)
+            return self._send(200, app.widget_op(body))
+        elif path == "/api/web":   # a Website widget's address, ◀ and ⟳ (CFG-1230); every address logged (UN-110)
+            return self._send(*app.web_op(body))
+        elif path == "/api/web/settings":   # the start page and the search (Q-1230 3)
+            ok = app.set_web_settings(body)
+            return self._send(200 if ok else 400, {"ok": ok} if ok else {"ok": False, "error": "an http(s) start page, a search URL with {q}"})
+        elif path == "/api/dock":   # a website tab: open it, show / hide / close its docked Chrome window (CFG-1328)
+            return self._send(*app.dock_op(body))
+        elif path == "/api/office":   # an office document docked in LibreOffice: open, show, hide, close (CFG-1348)
+            return self._send(*app.office_op(body))
+        elif path == "/api/site":   # title, icon, and whether it may be framed (memory only; POST: a cross-site page cannot ask)
+            return self._send(200, app.site_info(body))
+        elif path == "/api/open-url":   # Chrome opens it (a host action: refused above on a test copy)
+            return self._send(200, app.open_url(body))
+        elif path == "/api/persona":   # the persona overlay switches who is active (UN-092); a local Coordinator: his tab (Q-LOCAL-ON)
+            r = app.set_persona(body.get("id"))
+            return self._send(200, r) if r else self._send(400, {"ok": False, "error": "unknown persona"})
+        elif path == "/api/logo":   # the logo picker's pick, the badge's place (CFG-1289)
+            ok, why = app.logo.set(body)
+            return self._send(200 if ok else 400, {"ok": ok, "logo": app.logo.view()} if ok else {"ok": False, "error": why})
+        elif path == "/api/console":   # the console's text size, colours, background and opacity, or reset (CFG-1324)
+            ok, why = app.console.set(body)
+            return self._send(200 if ok else 400, {"ok": True, "console": app.console.view()} if ok else {"ok": False, "error": why})
+        elif path == "/api/chat-colours":   # a persona's text or reply background colour, or reset (CFG-1396)
+            ok, why = app.colours.set(body, {t["key"] for t in app.base_team()})
+            return self._send(200 if ok else 400, {"ok": True, "chat_colours": app.chat_colours()} if ok else {"ok": False, "error": why})
+        elif path == "/api/persona-brain":   # a persona's ▾: its brain (UN-102, Q-1244-SHOW)
+            return self._send(*app.switch_brain(str(body.get("persona") or ""), str(body.get("brain") or "")))
+        elif path == "/api/pplx-model":   # CFG-1300 (Q-PPLX-MODEL): a persona's Perplexity model, from her ▾, remembered
+            ok, why = app.brains.set_pplx_model(str(body.get("persona") or ""), str(body.get("model") or ""))
+            return self._send(200 if ok else 400, {"ok": True} if ok else {"ok": False, "error": why})
+        elif path == "/api/brain-url":   # the Z8's address (Q-1234-Z8); "" forgets it
+            ok = app.set_brain_url(body.get("brain"), body.get("url"))
+            return self._send(200 if ok else 400, {"ok": ok} if ok else {"ok": False, "error": "an http(s) address, please"})
+        elif path.startswith("/api/persona-chat/") and path.endswith("/send"):   # a line into one of her chats (UN-117)
+            files, err = app.resolve_refs(body.get("files"))   # the chips (CFG-1265)
+            if err:
+                return self._send(400, {"ok": False, "error": err})
+            return self._send(*app.persona_send(path[len("/api/persona-chat/"):-len("/send")], body.get("text"), files=files))
+        elif path.startswith("/api/persona-chat/") and path.endswith("/new"):   # another chat with her (UN-117)
+            return self._send(*app.new_chat(path[len("/api/persona-chat/"):-len("/new")]))
+        elif path == "/api/basket":   # a basket's items: add, remove, clear; a new basket; delete one (CFG-1273)
+            return self._send(*app.basket_op(body))
+        elif path == "/api/reset-layout":   # the active desktop only (UN-079); its website widgets and Drop areas stay (their
+            with app.lock:                  # addresses, their baskets), their places and shapes go with the rest (CFG-1230, CFG-1273)
+                keep = {k: v for k, v in app.learned().items() if k in ("__web__", "__drop__") and v}
+                save_json(app._dp("learned.json"), keep)
+        elif path == "/api/onboarded":
+            open(app._p("onboarded"), "w").close()
+        elif path == "/api/firstrun":   # the first run's steps (CFG-1327 S2): skip, read, desk, restart
+            return self._send(*app.firstrun_op(body))
+        elif path == "/api/chat":
+            text = str(body.get("text", ""))[:2000]
+            files, err = app.resolve_refs(body.get("files"))   # the chips (CFG-1265)
+            if err:
+                app.log_send(app.cfg.coordinator, "refused", "attachment", text)
+                return self._send(400, {"ok": False, "error": err, "reply": err})
+            try:
+                return self._send(200, app.chat(text, files, body.get("page")))   # page: the docked tab he views
+            except Exception as e:  # noqa: BLE001 — CFG-1366: a failure inside AFOS answers with its reason, never a dropped line
+                why = f"{type(e).__name__}: {e}"[:200]
+                app.log_send(app.cfg.coordinator, "error", why, text)
+                return self._send(500, {"ok": False, "error": f"AFOS could not handle the line ({type(e).__name__}) — it was not sent"})
+        else:
+            return self._send(404, {"error": "unknown action"})
+        self._send(200, {"ok": True})
+
+
+def _is_image(data):
+    return data.startswith(b"\x89PNG\r\n\x1a\n") or data.startswith(b"\xff\xd8\xff") or \
+        (data[:4] == b"RIFF" and data[8:12] == b"WEBP")
+
+
+def _post_photo(self, item):
+    ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip()
+    if ctype not in PHOTO_TYPES:
+        return self._send(415, {"error": "png, jpeg or webp only"})
+    if not PHOTO_ID.match(item):
+        return self._send(400, {"error": "bad item"})
+    n = int(self.headers.get("Content-Length") or 0)
+    if n > PHOTO_MAX:
+        return self._send(413, {"error": "photo larger than 8 MB"})
+    data = self.rfile.read(n)
+    if not _is_image(data):
+        return self._send(400, {"error": "not an image"})
+    self.app.save_photo(item, ctype, data)
+    return self._send(200, {"ok": True})
+
+
+Handler._post_photo = _post_photo
+
+
+def _post_voice(self):
+    ctype = self.headers.get("Content-Type") or ""
+    if not voice_suffix(ctype):
+        return self._send(415, {"error": "audio only"})
+    n = int(self.headers.get("Content-Length") or 0)
+    if n > VOICE_MAX:
+        return self._send(413, {"error": "voice message too long"})
+    r = self.app.voice.transcribe(self.rfile.read(n), ctype)
+    if "trigger=1" in (urlparse(self.path).query or ""):   # listen mode: only speech that starts with a persona's name counts
+        names = [t["hail"] for t in self.app.team_here()]   # this desktop's names (a renamed coder, "local <name>" …; UN-107)
+        taken = self.app.assistant.wake_word_taken()   # UN-042: while a voice assistant listens, its wake word is its own (CFG-1250)
+        hit = voice_trigger(r.get("text", ""), [n for n in names if not taken or n.lower() != taken.lower()])
+        pid, tab = self.app.trigger_persona(hit[0]) if hit else (None, None)   # the Coordinator's name; a sub-persona: its own tab (Q-LOCAL-ON)
+        r = dict(r, trigger=hit[0] if hit else None, message=hit[1] if hit else "", persona=pid, tab=tab)
+    return self._send(200, r)
+
+
+Handler._post_voice = _post_voice
+
+
+def _post_attach(self):
+    """A file's bytes for a chat or a basket (CFG-1265, Q-ATTACH-HOW): saved under state/attachments/ only. A cross-site
+    page cannot send this: application/octet-stream and the X-File-Name header both need a CORS preflight this server never
+    answers, and a foreign Origin is refused outright. Over UPLOAD_MAX it is refused before a byte is read."""
+    port = self.server.server_address[1]
+    if not self.app.origins_for(port).origin_ok(self.headers.get("Origin")):
+        return self._send(403, {"error": "foreign origin"})
+    if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/octet-stream":
+        return self._send(415, {"error": "application/octet-stream only"})
+    name = self.headers.get("X-File-Name")
+    if name is None:
+        return self._send(400, {"error": "X-File-Name missing"})
+    try:
+        n = int(self.headers.get("Content-Length") or "")
+    except ValueError:
+        n = -1
+    if n < 0:   # a missing or negative length would read until the client stops
+        return self._send(411, {"error": "length required"})
+    if n > attachments.UPLOAD_MAX:
+        return self._send(413, {"error": f"a file larger than {attachments.UPLOAD_MAX // attachments.MB} MB"})
+    data = self.rfile.read(n)
+    try:
+        return self._send(200, self.app.upload(unquote(name), data))
+    except ValueError as e:
+        return self._send(413, {"error": str(e)})
+
+
+Handler._post_attach = _post_attach
+
+
+def _post_logo(self):
+    """The user's own AFOS logo (CFG-1289, Q-1289-LOGO: "Upload your own", PNG/SVG/GIF): saved as the one upload in the shell's
+    state dir and made the active logo. A foreign Origin is refused; the type and the bytes must agree (aos/logo.py)."""
+    port = self.server.server_address[1]
+    if not self.app.origins_for(port).origin_ok(self.headers.get("Origin")):
+        return self._send(403, {"error": "foreign origin"})
+    ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip()
+    if ctype not in logo.UPLOAD_TYPES:
+        return self._send(415, {"error": "png, gif or svg only"})
+    try:
+        n = int(self.headers.get("Content-Length") or "")
+    except ValueError:
+        n = -1
+    if n < 0:
+        return self._send(411, {"error": "length required"})
+    if n > logo.UPLOAD_MAX:   # drained (up to a few MB) so the page gets the answer instead of a broken pipe
+        self.rfile.read(min(n, 8 * logo.UPLOAD_MAX))
+        return self._send(413, {"error": f"a logo larger than {logo.UPLOAD_MAX // 1024} KB"})
+    code, why = self.app.logo.upload(ctype, self.rfile.read(n))
+    return self._send(code, {"ok": True, "logo": self.app.logo.view()} if code == 200 else {"ok": False, "error": why})
+
+
+Handler._post_logo = _post_logo
+
+
+def make_server(cfg):
+    check_bind(cfg.host)
+    handler = type("BoundHandler", (Handler,), {"app": App(cfg)})
+    httpd = ThreadingHTTPServer((cfg.host, cfg.port), handler)
+    cfg.port = httpd.server_address[1]
+    return httpd
+
+
+def config_from_args(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--port", type=int, default=int(os.environ.get("AOS_PORT", DEFAULT_PORT)))
+    # the fleet repository this checkout lives in (prototypes/aos-shell → two levels up), whatever it is called
+    ap.add_argument("--fleet-root", default=os.environ.get("AOS_FLEET_ROOT", os.path.dirname(os.path.dirname(HERE))))
+    ap.add_argument("--state-dir", default=os.environ.get("AOS_STATE", os.path.join(HERE, "state")))
+    ap.add_argument("--brain", choices=("fleet", "openai"), default=os.environ.get("AOS_BRAIN", "fleet"))
+    # the Coordinator's project: the fleet repository's own name (its registry row), unless told otherwise (CFG-1327 S1)
+    ap.add_argument("--coordinator", default=os.environ.get("AOS_COORDINATOR", ""))
+    ap.add_argument("--model-url", default=os.environ.get("AOS_MODEL_URL", "http://127.0.0.1:1234"))
+    ap.add_argument("--local-context", type=int, default=int(os.environ.get("AOS_LOCAL_CONTEXT", lmstudio.CONTEXT)))
+    ap.add_argument("--voice-cmd", default=os.environ.get("AOS_VOICE_CMD", "auto"))   # CFG-1238: auto | off | a command
+    ap.add_argument("--z8-key-file", default=os.environ.get("AOS_Z8_KEY_FILE", ""))   # CFG-1297: default ~/.config/z8-llm/api-key
+    ap.add_argument("--pplx-key-file", default=os.environ.get("AOS_PPLX_KEY_FILE", ""))   # CFG-1300: default ~/.config/perplexity/api-key
+    ap.add_argument("--assistant-state", default=os.environ.get("AOS_ASSISTANT_STATE", ""))   # CFG-1250: the voice assistant's shell-api.json (owner)
+    # CFG-1327 S1: the public AFOS even where the checkout carries an owner overlay (aos/overlay.py)
+    ap.add_argument("--public", action="store_true", default=os.environ.get("AOS_PUBLIC", "") == "1")
+    ap.add_argument("--machines", default=os.environ.get("AOS_MACHINES", ""))   # CFG-1321: default ~/.config/afos/machines.json on :8431
+    ap.add_argument("--origins", default=os.environ.get("AOS_ORIGINS", ""))   # CFG-1302 S1: more page origins (aos/origins.py)
+    ap.add_argument("--voice-host", default=os.environ.get("AOS_VOICE_HOST", "z8"))   # CFG-1302 S1: where the speech socket lives
+    ap.add_argument("--here-file", default=os.environ.get("AOS_HERE_FILE", ""))   # CFG-1302 S2: the fallback switch's state (aos/here.py)
+    a = ap.parse_args(argv)
+    ask_dir = os.path.join(os.environ["AFD_MSG_DIR"], ".ask") if os.environ.get("AFD_MSG_DIR") else ""   # the hooks' own override (CFG-1395)
+    # the PC this host may call over the key (CFG-1302 S1): machines.json's "pc": true — read here so the platform can be
+    # remote-windows on a host without a desktop of its own (the Z8); a test copy reads no machines file unless given one
+    pc = machines.pc_of(machines.load_config(a.machines or (machines.DEFAULT_CONFIG if a.port == DEFAULT_PORT else ""))) or ""
+    return Config(fleet_root=a.fleet_root, home=os.path.expanduser("~"), state_dir=a.state_dir, port=a.port,
+                  model_url=a.model_url, brain=a.brain, coordinator=a.coordinator or os.path.basename(os.path.normpath(a.fleet_root)),
+                  platform=detect_platform(remote_pc=bool(pc)),
+                  host_actions=a.port == DEFAULT_PORT, local_context=a.local_context, voice_cmd=a.voice_cmd,
+                  z8_key_file=a.z8_key_file, pplx_key_file=a.pplx_key_file, assistant_state=a.assistant_state, machines_file=a.machines,
+                  ask_dir=ask_dir, origins=a.origins, pc=pc, voice_host=a.voice_host, here_file=a.here_file, owner=not a.public)
+
+
+def owner_startup(cfg, out=print):
+    """What an installation's owner package runs once at each start, before the server is built (CFG-1327 S1): its state
+    migration (owner/migrate.py), whose report lines are printed. Never fatal: a migration that refuses leaves the state as
+    it was and says why; the server starts either way. Nothing without an owner package, or for the public AFOS."""
+    if not cfg.owner:
+        return None
+    try:
+        from owner import migrate
+    except ImportError:
+        return None
+    try:
+        rep = migrate.run(cfg.state_dir)
+    except Exception as e:  # noqa: BLE001 — a broken migration must not keep AFOS from starting
+        out(f"owner migration failed: {type(e).__name__}: {e} — the state was left as it was", flush=True)
+        return None
+    for line in rep.lines():
+        out(line, flush=True)
+    return rep
+
+
+def main():
+    cfg = config_from_args()
+    owner_startup(cfg)
+    httpd = make_server(cfg)
+    if not cfg.host_actions:
+        print(f"test copy: launch / open / media are refused (only :{DEFAULT_PORT} acts on the PC)", flush=True)
+    where = f", the PC's parts over the key to {cfg.pc or '(no pc in machines.json)'}" if cfg.platform == "remote-windows" else ""
+    print(f"aos-shell on http://127.0.0.1:{cfg.port}/  (loopback only; platform {cfg.platform}{where})", flush=True)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))   # serve.sh stop: a normal exit, so the voices' worker is quit (its lease freed)
+    httpd.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

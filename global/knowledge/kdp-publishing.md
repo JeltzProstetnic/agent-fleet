@@ -104,6 +104,11 @@ Measured from a live KDP dashboard, Aug 2026. Re-check, because KDP's lists chan
 
 Key points (measured in a book project, 2026-11-03; its project knowledge file `kdp-specs.md` holds the full recipe): log in from vault `amazon_kdp.*` through the `/dev/shm` bridge (`knowledge/dev-browser-ops.md`); go straight to the title-setup URLs; the description field is CKEditor; upload with `browser_file_upload`, not `waitForEvent('filechooser')`; the Previewer is mandatory before publishing; after new files the AI-disclosure checkbox must be re-confirmed.
 
+**Free promotion, login, ads (social, 2026-12-10, measured on 8 titles):**
+- KDP Select free promotion: open `https://kdp.amazon.com/marketing/<kindleBookId>/promotion-manager/create-freebook` directly (the bookId is in the Bookshelf's 'Promote and advertise' link, `…/marketing/<id>/promotion-manager`). `#start-date-input`/`#end-date-input` are READONLY jQuery datepickers: click the input, then the day cell in `#ui-datepicker-div` (`td:not(.ui-datepicker-other-month) a`). The visible 'Save Changes' text is not clickable (the click times out) — click `input[type=submit]`. Success = URL `?saveStatus=add-success` and a 'Free Book Promotion … Scheduled' row. Dates are midnight Pacific.
+- Login: a passkey popup can block sign-in although only `#signInSubmit` was clicked — the page stays on `/ap/signin` through retries until MG dismisses the popup by hand. Ask MG at once instead of retrying.
+- Amazon Ads for KDP authors take only a credit/debit card — no direct debit, invoice or royalty deduction ('Deduct from Payment' exists only for Seller Central sellers); a card can fail validation on the pre-authorization hold.
+
 ## KDP form rules that hold for every title
 
 A NEW title starts with every field blank. An update to an existing listing inherits the owner's earlier hand-entered answers, so "it worked last time" on an update proves nothing for a new title (2026-11-08: two of these rules were missed on a new title after an update round had passed).

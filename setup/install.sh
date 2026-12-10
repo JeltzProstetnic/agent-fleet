@@ -386,6 +386,11 @@ fi
 # new-project.sh gives it to every new one. Asks nothing without a terminal (NON_INTERACTIVE); never fails setup.
 bash "${CONFIG_REPO_ROOT}/setup/scripts/afleet-ide.sh" autostart offer || true
 
+# AFOS alpha 0.1 (CFG-1327, Q-1327-9): the agent fleet's desktop in the browser is optional — the installer asks, the
+# default is no, and nothing starts by itself. A yes installs the `afos` command (start / stop / open / status) and the
+# marker ~/.config/afos/installed; AFOS_INSTALL=1 says yes without a terminal (scripted and corporate setups).
+bash "${CONFIG_REPO_ROOT}/setup/scripts/afos.sh" offer || true
+
 # ============================================================================
 # FINAL SUMMARY
 # ============================================================================
@@ -401,6 +406,9 @@ if [[ "${_af_installed:-false}" == true ]]; then
     echo "  2. Run: af          (short for: afleet)"
 else
     echo "  2. Run: afleet      (the 'af' shortcut was skipped, see the warning above)"
+fi
+if [[ -f "${HOME}/.config/afos/installed" ]]; then
+    echo "  3. AFOS alpha 0.1: afos start, then afos open"
 fi
 echo ""
 echo -e "${COLOR_BLUE}Logs:${COLOR_RESET}"

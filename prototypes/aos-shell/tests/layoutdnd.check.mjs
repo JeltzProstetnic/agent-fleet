@@ -1,0 +1,266 @@
+// CFG-1373 (UN-138) in a real headless Chrome (tests/test_layoutdnd_chrome.py): layout by drag and drop, one phase per run.
+//   containers  every column is a parent container with a stable id kept by the server — the Columns desk's sections, the
+//               mosaic's .mcol boxes; the mosaic adopts its clusters as columns without moving a pixel, and keeps them across
+//               a reload
+//   panes       a session's tab dragged out of the chat's tab row onto a column placeholder is a pane in a new column: its log,
+//               its own input; two chats side by side; a second tab into the pane's column; a line sent from the pane goes to
+//               its session; a reload keeps them; the pane's header dropped onto the tab row makes it a tab again; the docked
+//               browser's website button dragged out is a pane whose slot the Chrome window follows (the dock is mocked)
+// Prints one JSON line. Usage: node tests/layoutdnd.check.mjs <afos-base> <phase> <columns|mosaic> [shot-dir]
+import { mkdtempSync, existsSync, readdirSync } from "node:fs";
+import { tmpdir, homedir } from "node:os";
+import { join } from "node:path";
+
+const [base, phase, layout = "columns", shotDir = ""] = process.argv.slice(2);
+const npx = join(homedir(), ".npm/_npx");
+const pc = process.env.AOS_PLAYWRIGHT_CORE ||
+  readdirSync(npx).map((d) => join(npx, d, "node_modules/playwright-core/index.mjs")).find(existsSync);
+const exe = process.env.AOS_FULL_CHROME || join(homedir(), ".cache/ms-playwright/chromium-1200/chrome-linux64/chrome");
+const { chromium } = await import(pc);
+const ctx = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), "afos-dnd-")),
+  { executablePath: exe, headless: true, chromiumSandbox: true, viewport: { width: 1800, height: 1000 } });
+const page = await ctx.newPage();
+const errors = [];
+page.on("pageerror", (e) => errors.push(String(e.message || e).slice(0, 200)));
+const post = async (p, body) => (await fetch(base + p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
+const state = async () => (await fetch(base + "/api/state")).json();
+await post("/api/mosaic", { mode: layout });
+const ready = async () => { await page.waitForSelector(".area.chat #chat-in", { timeout: 30000 }); await page.waitForTimeout(900); };
+await page.goto(base + "/", { waitUntil: "domcontentloaded" });
+await ready();
+const wait = (ms) => page.waitForTimeout(ms);
+const out = { errors, layout, phase };
+
+// every widget on the desk, its parent container and that container's id
+const containers = () => page.evaluate(() => {
+  const mos = !document.querySelector("#mosaic").hidden;
+  const areas = [...document.querySelectorAll(mos ? "#mosaic .mcell > .area[data-w], #mosaic .mcell > .mstack > .area[data-w]" : "#desk > .col > .area[data-w]")];
+  const box = (a) => (mos ? a.closest(".mcol") : a.parentElement);
+  return {
+    stored: mos ? (S.layout.mosaic.cols || []).map((c) => c.id) : S.layout.cols,
+    widgets: areas.map((a) => ({ w: a.dataset.w, box: box(a)?.className || null, id: box(a)?.dataset.col || null })),
+    boxes: [...document.querySelectorAll(mos ? "#mosaic > .mcol" : "#desk > .col:not([hidden])")].map((c) => ({ id: c.dataset.col || null,
+      kids: [...c.querySelectorAll(mos ? ":scope > .mcell" : ":scope > .area[data-w]")].map((k) => k.dataset.w) })),
+  };
+});
+const cellRects = () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll("#mosaic .mcell[data-w]")].map((c) => {
+  const r = c.getBoundingClientRect(); return [c.dataset.w, [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)].join(",")]; })));
+
+if (phase === "containers") {
+  out.first = await containers();
+  if (layout === "mosaic") {
+    // the pixels the mosaic had before it had columns: the pack without them, at today's size and caps, against what is drawn
+    await page.waitForFunction(() => (S.layout.mosaic.cols || []).length > 0, null, { timeout: 10000 }).catch(() => {});
+    out.storedAfterAdopt = (await state()).layout.mosaic.cols || [];
+    out.sameAsWithout = await page.evaluate(() => {
+      const box = document.querySelector("#mosaic"), W = box.clientWidth, H = box.clientHeight, r0 = box.getBoundingClientRect();
+      const free = Mosaic.pack(mosaicItems(), W, H, mosaicCaps());
+      const drawn = Object.fromEntries([...box.querySelectorAll(".mcell[data-w]")].map((c) => { const r = c.getBoundingClientRect();
+        return [c.dataset.w, [Math.round(r.x - r0.x), Math.round(r.y - r0.y), Math.round(r.width), Math.round(r.height)].join(",")]; }));
+      const want = Object.fromEntries(free.cells.map((c) => [c.key, [c.x, c.y, c.w, c.h].join(",")]));
+      return { equal: JSON.stringify(Object.keys(want).sort().map((k) => want[k])) === JSON.stringify(Object.keys(want).sort().map((k) => drawn[k])), want, drawn };
+    });
+    out.rectsBefore = await cellRects();
+  }
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await ready();
+  out.afterReload = await containers();
+  if (layout === "mosaic") out.rectsAfter = await cellRects();
+  if (shotDir) await page.screenshot({ path: join(shotDir, `cfg1373-containers-${layout}.png`) });
+}
+
+// ---- synthetic drags: press, move past the 6 px, read the targets, go to the one `pick` names, let go ----
+const mid = (r) => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
+const targets = () => page.evaluate(() => {
+  const rr = (n) => { const r = n.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; };
+  return { ph: [...document.querySelectorAll("#dndlayer .dph")].map((d) => ({ kind: d.classList.contains("col") ? "col" : "row", before: d.dataset.before || null, col: d.dataset.col || null, ...rr(d) })),
+    edges: [...document.querySelectorAll("#edges .edrop")].map((d) => ({ edge: d.dataset.edge, taken: d.classList.contains("taken"), text: d.textContent, ...rr(d) })),
+    strip: document.querySelector(".area.chat .tabs") ? rr(document.querySelector(".area.chat .tabs")) : null, dragging: document.body.classList.contains("dnd") };
+});
+const lit = () => page.evaluate(() => ({ ph: [...document.querySelectorAll("#dndlayer .dph.over")].map((d) => ({ before: d.dataset.before || null, col: d.dataset.col || null,
+  kind: d.classList.contains("col") ? "col" : "row" })), edge: document.querySelector("#edges .edrop.over")?.dataset.edge || null,
+  strip: !!document.querySelector(".area.chat .tabs.dnd-over"), onto: document.querySelector(".dnd-onto")?.dataset.col || null }));
+async function drag(fromSel, pick, shot = "") {
+  // pressed near its left end: on a header that is its title, never the tabs or tools further right
+  const from = await page.evaluate((s) => { const n = document.querySelector(s); if (!n) return null; const r = n.getBoundingClientRect(); return { x: r.x + Math.min(10, r.width / 2), y: r.y + r.height / 2 }; }, fromSel);
+  if (!from) return { error: "no " + fromSel };
+  await page.mouse.move(from.x, from.y); await page.mouse.down();
+  await page.mouse.move(from.x + 14, from.y + 10, { steps: 4 });   // past the 6 px: the drag begins
+  await wait(150);
+  const t = await targets(), to = pick(t);
+  if (!to) { await page.mouse.up(); return { error: "no target", t }; }
+  await page.evaluate(() => { window.__mv = []; addEventListener("mousemove", (e) => { const h = dndHit(e.clientX, e.clientY); window.__mv.push([e.clientX, e.clientY, h ? h.kind : null]); }); });
+  await page.mouse.move(to.x, to.y, { steps: 14 });
+  await wait(200);
+  const shown = await lit();
+  shown.to = { x: Math.round(to.x), y: Math.round(to.y) };
+  shown.hit = await page.evaluate(({ x, y }) => { const h = dndHit(x, y); return h ? { kind: h.kind, before: h.before ?? null, col: h.col ?? null } : null; }, to);
+  shown.state = await page.evaluate(() => ({ lit: DND.lit, over: DND.over?.kind || null, on: DND.on, layer: !!DND.layer?.isConnected, mv: window.__mv.slice(-4) }));
+  if (shot) await page.screenshot({ path: shot });
+  await page.mouse.up();
+  await wait(1200);
+  return { t, shown };
+}
+const strip = () => page.evaluate(() => [...document.querySelectorAll(".area.chat .tabs > .tab[data-tab]")].map((t) => t.dataset.tab));
+const paneInfo = (tab) => page.evaluate((tab) => {
+  const a = [...document.querySelectorAll("#desk .area.pane")].find((x) => x.dataset.tab === tab);
+  if (!a) return null;
+  const box = a.closest("#mosaic") ? a.closest(".mcol") : a.parentElement, r = a.getBoundingClientRect();
+  return { key: a.dataset.w, col: box?.dataset.col || null, colKids: box ? [...box.querySelectorAll(".area[data-w]")].map((x) => x.dataset.w) : [],
+    title: a.querySelector(".pname")?.textContent, log: a.querySelector(".pane-log")?.innerText.slice(0, 300) || "", input: !!a.querySelector(".pane-in"),
+    card: !!a.querySelector(".pane-log .qcard"), slot: a.querySelector(".dockslot") ? (() => { const s = a.querySelector(".dockslot").getBoundingClientRect();
+      return { left: s.left, top: s.top, width: s.width, height: s.height }; })() : null, rect: { x: r.x, y: r.y, w: r.width, h: r.height } };
+}, tab);
+
+async function panes() {
+  const sent = [];
+  page.on("request", (r) => { if (r.method() === "POST" && /\/api\/session\/[^/]+\/send$/.test(r.url())) sent.push({ url: r.url().replace(base, ""), body: r.postDataJSON() }); });
+  out.stripBefore = await strip();
+  const rightmost = (t) => { const cs = t.ph.filter((p) => p.kind === "col"); return cs[cs.length - 2]; };   // the gap before the last column
+  // 1. alpha's tab onto the gap before the last column: a pane in a column of its own
+  const d1 = await drag(".area.chat .tabs > .tab[data-tab='alpha']", (t) => mid(rightmost(t)), shotDir ? join(shotDir, `cfg1373-placeholder-${layout}.png`) : "");
+  out.drag1 = { placeholders: d1.t?.ph.length, cols: d1.t?.ph.filter((p) => p.kind === "col").map((p) => p.before), lit: d1.shown, edges: d1.t?.edges.map((e) => e.edge), dragging: d1.t?.dragging };
+  await page.waitForSelector("#desk .area.pane[data-tab='alpha'] .pane-log .msg", { timeout: 10000 }).catch(() => {});
+  out.pane1 = await paneInfo("alpha");
+  out.stripAfter1 = await strip();
+  out.stored1 = (await state()).panes;
+  // two chats side by side
+  out.side = await page.evaluate(() => { const c = document.querySelector("#desk .area.chat")?.getBoundingClientRect(), p = document.querySelector("#desk .area.pane[data-tab='alpha']")?.getBoundingClientRect();
+    if (!c || !p) return { missing: !c ? "chat" : "pane", toast: document.querySelector("#toast")?.textContent };
+    return { chat: { x: c.x, w: c.width, h: c.height }, pane: { x: p.x, w: p.width, h: p.height }, overlapX: Math.max(0, Math.min(c.right, p.right) - Math.max(c.left, p.left)),
+      inputs: document.querySelectorAll("#desk .area.chat #chat-in, #desk .area.pane .pane-in").length }; });
+  if (shotDir) await page.screenshot({ path: join(shotDir, `cfg1373-two-chats-${layout}.png`) });
+  // 2. waity's tab into the pane's column, at its bottom: two panes stacked; waity's question card is in its pane, not pinned
+  const col1 = out.pane1?.col;
+  const d2 = await drag(".area.chat .tabs > .tab[data-tab='waity']", (t) => { const p = t.ph.find((x) => x.kind === "row" && x.col === col1 && !x.before); return p ? mid(p) : null; });
+  out.drag2 = { lit: d2.shown, error: d2.error || null };
+  await page.waitForSelector("#desk .area.pane[data-tab='waity'] .pane-log .qcard", { timeout: 10000 }).catch(() => {});
+  out.pane2 = await paneInfo("waity");
+  out.pinnedWaity = await page.evaluate(() => (document.querySelector("#qpin .qpin-title")?.textContent || "").includes("waity "));
+  // 3. a line typed into alpha's pane goes to the alpha session
+  await page.click("#desk .area.pane[data-tab='alpha'] .pane-in");
+  await page.keyboard.type("hello from the pane");
+  await page.keyboard.press("Enter");
+  await wait(1500);
+  out.sent = sent;
+  // 4. a reload keeps both
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await ready();
+  out.reload = { alpha: await paneInfo("alpha"), waity: await paneInfo("waity"), strip: await strip() };
+  // 5. alpha's pane header onto the chat's tab row: a tab again, in front
+  const d3 = await drag("#desk .area.pane[data-tab='alpha'] > h2 .pname", (t) => (t.strip ? mid(t.strip) : null));
+  out.drag3 = { lit: d3.shown, error: d3.error || null };
+  out.back = { pane: await paneInfo("alpha"), strip: await strip(), active: await page.evaluate(() => activeTab), stored: (await state()).panes };
+  // 6. the docked browser (mocked: no Chrome here): its website button dragged out is a pane; the window follows its slot
+  const shows = [];
+  await page.route("**/api/dock", async (route) => {
+    const rq = route.request();
+    if (rq.method() === "POST") { const b = rq.postDataJSON(); if (b.op === "show" || b.op === "open") shows.push(b); return route.fulfill({ json: { ok: true } }); }
+    return route.fulfill({ json: { tabs: [{ id: 7, url: "https://example.com/", title: "Example", active: true }], docs: [], stopped: [] } });
+  });
+  await page.setViewportSize({ width: 2600, height: 1000 });   // room in the tab row: the website button is not under "+N ▾"
+  // the page looks at the docked window's tabs at once after it opened one (dockOpen); with none docked before, its own look
+  // comes only every 30 s (CFG-1392) — the mocked window here appeared without this page opening it
+  await page.evaluate(() => dockTabsLoad());
+  await page.waitForSelector(".area.chat .tabs > .site-tab:not([hidden])", { timeout: 10000 }).catch(() => {});
+  out.siteButton = await page.evaluate(() => !!document.querySelector(".area.chat .tabs > .site-tab:not([hidden])"));
+  const d4 = await drag(".area.chat .tabs > .site-tab > img", (t) => { const cs = t.ph.filter((p) => p.kind === "col"); return cs.length ? mid(cs[0]) : null; });
+  out.drag4 = { lit: d4.shown, error: d4.error || null, targets: d4.error ? d4.t : undefined };
+  await wait(1200);
+  out.dock = { pane: await paneInfo("web:dock"), lastShow: shows.at(-1) || null, siteInStrip: await page.evaluate(() => !!document.querySelector(".area.chat .tabs > .site-tab")) };
+  await page.setViewportSize({ width: 1500, height: 950 });
+  await wait(1200);
+  out.dockResized = { pane: await paneInfo("web:dock"), lastShow: shows.at(-1) || null };
+}
+// ---- widgets under Ctrl (UN-073's drag by the header): the placeholders spawn a column or a row ----
+const where = (k) => page.evaluate((k) => {
+  const a = document.querySelector(`#desk .area[data-w='${k}']`);
+  if (!a) return null;
+  const box = a.closest("#mosaic") ? a.closest(".mcol") : a.parentElement;
+  return { col: box?.dataset.col || null, kids: box ? [...box.querySelectorAll(".area[data-w]")].map((x) => x.dataset.w) : [] };
+}, k);
+async function ctrlDrag(key, pick, from = `#desk .area[data-w='${key}'] > h2`) {
+  await page.keyboard.down("Control");
+  await wait(450);   // held alone for 300 ms: the map and the separators are up
+  const d = await drag(from, pick);
+  await page.keyboard.up("Control");
+  await wait(900);
+  return d;
+}
+async function widgets() {
+  const mos = layout === "mosaic", st0 = await state();
+  out.before = { people: await where("people"), topics: await where("topics"), projects: await where("projects"),
+    cols: mos ? st0.layout.mosaic.cols.map((c) => c.id) : st0.layout.cols,
+    rows: mos ? Object.fromEntries(st0.layout.mosaic.cols.filter((c) => !c.rows.flat().includes("chat")).map((c) => [c.id, c.rows])) : {} };
+  // 1. People into the gap before the last column: a column of its own
+  const lastGap = (t) => { const cs = t.ph.filter((p) => p.kind === "col"); return cs.length > 1 ? mid(cs[cs.length - 2]) : null; };
+  const d1 = await ctrlDrag("people", lastGap);
+  out.w1 = { lit: d1.shown, error: d1.error || null, kinds: d1.t ? [...new Set(d1.t.ph.map((p) => p.kind))] : [], n: d1.t?.ph.length || 0,
+    rowsPerCol: d1.t ? Object.fromEntries([...new Set(d1.t.ph.filter((p) => p.kind === "row").map((p) => p.col))].map((c) => [c, d1.t.ph.filter((p) => p.kind === "row" && p.col === c).length])) : {} };
+  out.people1 = await where("people");
+  out.cols1 = mos ? (await state()).layout.mosaic.cols.map((c) => c.id) : (await state()).layout.cols;
+  // 2. Documents into the column Projects is in, above Projects: a new row there
+  const projCol = (await where("projects"))?.col;
+  const d2 = await ctrlDrag("topics", (t) => { const p = t.ph.find((x) => x.kind === "row" && x.col === projCol && x.before === "projects"); return p ? mid(p) : null; });
+  out.w2 = { lit: d2.shown, error: d2.error || null };
+  out.topics2 = await where("topics");
+  // 3. People back to the bottom of Projects' column: its own column, empty now, is gone
+  // (by its place in the map: its own header may sit under the map now, at the top centre)
+  const d3 = await ctrlDrag("people", (t) => { const p = t.ph.find((x) => x.kind === "row" && x.col === projCol && !x.before); return p ? mid(p) : null; },
+    "#snap .zone[data-before='people']");
+  out.w3 = { lit: d3.shown, error: d3.error || null, ...(d3.error ? { t: d3.t ? { dragging: d3.t.dragging, rows: d3.t.ph.filter((p) => p.kind === "row").map((p) => `${p.col}:${p.before}`) } : null, projCol } : {}) };
+  out.people3 = await where("people");
+  out.cols3 = mos ? (await state()).layout.mosaic.cols.map((c) => c.id) : (await state()).layout.cols;
+  // 4. the chat: only the gaps between columns (it takes its whole column along), never a row
+  // (by its place in the map: hovering the chat's header shows the bookmarks bar there)
+  const d4 = await ctrlDrag("chat", (t) => { const cs = t.ph.filter((p) => p.kind === "col"); return cs.length ? mid(cs[0]) : null; }, "#snap .zone.chat");
+  out.w4 = { lit: d4.shown, error: d4.error || null, rows: d4.t ? d4.t.ph.filter((p) => p.kind === "row").length : -1, edges: d4.t?.edges.length ?? -1 };
+  out.chat4 = await page.evaluate(() => { const c = document.querySelector("#desk .area.chat").getBoundingClientRect(), o = [...document.querySelectorAll("#desk .area[data-w]")]
+    .filter((a) => a.dataset.w !== "chat" && !a.closest(".epanel")).map((a) => a.getBoundingClientRect().left); return { left: c.left, leftmost: Math.min(...o) >= c.left - 1 }; });
+  out.cols4 = mos ? (await state()).layout.mosaic.cols.map((c) => c.rows.flat().join("+")) : (await state()).layout.cols;
+  // 5. a tab let go anywhere on a column, away from every placeholder (the middle of Projects): onto it, at its bottom
+  const onto = await page.evaluate(() => { const r = document.querySelector("#desk .area[data-w='projects']").getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+  const d5 = await drag(".area.chat .tabs > .tab[data-tab='waity2']", () => onto);
+  out.w5 = { lit: d5.shown, error: d5.error || null };
+  out.pane5 = await paneInfo("waity2");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await ready();
+  out.reload = { people: await where("people"), topics: await where("topics") };
+}
+// ---- the edge panels (CFG-1346) as drop targets: a widget, a tab; one panel per edge ----
+async function edges() {
+  const edgeAt = (name) => (t) => { const e = t.edges.find((x) => x.edge === name); return e ? mid(e) : null; };
+  // 1. Projects (under Ctrl) onto the left edge
+  const d1 = await ctrlDrag("projects", edgeAt("left"), "#snap .zone[data-before='projects']");
+  out.e1 = { lit: d1.shown, error: d1.error || null, targets: d1.t?.edges.map((e) => ({ edge: e.edge, taken: e.taken, text: e.text })) };
+  out.edges1 = (await state()).edges;
+  out.projectsOnDesk = await page.evaluate(() => !!document.querySelector("#desk > .col .area[data-w='projects'], #mosaic .area[data-w='projects']"));
+  // 2. alpha's tab onto the right edge: a pane in that edge's panel
+  const d2 = await drag(".area.chat .tabs > .tab[data-tab='alpha']", edgeAt("right"));
+  out.e2 = { lit: d2.shown, error: d2.error || null, targets: d2.t?.edges.map((e) => ({ edge: e.edge, taken: e.taken, text: e.text })) };
+  const st = await state();
+  out.edges2 = st.edges; out.panes2 = st.panes;
+  out.strip2 = await strip();
+  // the pane in its panel: point at the strip, it opens with the pane's log and input box
+  const s = await page.evaluate(() => { const r = document.querySelector("#edges .estrip.right")?.getBoundingClientRect(); return r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null; });
+  if (s) { await page.mouse.move(s.x, s.y); await wait(800); }
+  out.panel2 = await page.evaluate(() => { const p = document.querySelector("#edges .egroup[data-edge='right'] .epanel"), a = p?.querySelector(".area.pane");
+    return { open: !!p?.classList.contains("open"), tab: a?.dataset.tab || null, log: a?.querySelector(".pane-log")?.innerText.slice(0, 200) || "", input: !!a?.querySelector(".pane-in") }; });
+  await page.mouse.move(700, 500); await wait(900);
+  // 3. Documents onto the left edge, which Projects holds: the band is dimmed, says so, and takes nothing
+  const d3 = await ctrlDrag("topics", edgeAt("left"), "#snap .zone[data-before='topics']");
+  out.e3 = { lit: d3.shown, error: d3.error || null };
+  out.edges3 = (await state()).edges;
+  out.topicsOnDesk = await page.evaluate(() => !!document.querySelector("#desk > .col .area[data-w='topics'], #mosaic .area[data-w='topics']"));
+}
+// a step that throws still prints what was measured up to it
+const PHASES = { panes, widgets, edges };
+if (PHASES[phase]) {
+  try { await PHASES[phase](); } catch (e) {
+    out.fatal = String(e.message || e).slice(0, 400);
+    out.toast = await page.evaluate(() => document.querySelector("#toast")?.textContent || "").catch(() => "");
+  }
+}
+
+await ctx.close();
+console.log(JSON.stringify(out));

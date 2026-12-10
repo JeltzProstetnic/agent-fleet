@@ -1,0 +1,878 @@
+{
+ "monitor-stretch": [
+  {
+   "kind": "event",
+   "text": "Agent \"CFG-1395 question hook channel\" finished · 14m 59s",
+   "ts": "2026-12-09T12:01:22.494Z",
+   "id": "83293ec2-0bde-4ae8-b905-1ff603c9e3c0:0"
+  },
+  {
+   "kind": "assistant",
+   "text": "The CFG-1395 switch builder is running its tests and hasn't reported yet.",
+   "ts": "2026-12-09T12:01:24.561Z",
+   "id": "3b0844aa-fef7-4566-b8a3-ea86686093ba:0"
+  },
+  {
+   "kind": "wait",
+   "text": "Waiting for 1 background agent to finish",
+   "ts": "2026-12-09T12:01:24.617Z",
+   "id": "4236cff7-34c2-4b3d-b156-2c981503311f:w"
+  },
+  {
+   "kind": "event",
+   "text": "Monitor event: \"care watch\"",
+   "ts": "2026-12-09T12:14:40.348Z",
+   "id": "ee94e01d-1c28-4c2d-ab17-e7e7ff209cd4:0"
+  },
+  {
+   "kind": "tool",
+   "name": "Monitor",
+   "arg": "care watch",
+   "mcp": false,
+   "status": "ok",
+   "text": "Monitor(care watch)",
+   "ts": "2026-12-09T12:14:43.399Z",
+   "id": "1ed65a30-159e-4589-8e44-3cabe2d4a681:0"
+  },
+  {
+   "kind": "result",
+   "tone": null,
+   "rows": [
+    {
+     "t": "o",
+     "r": [
+      [
+       "Monitor started · task bkr0rrjgd · timeout 1800s",
+       null
+      ]
+     ]
+    }
+   ],
+   "rest": [],
+   "more": 0,
+   "cut": 0,
+   "text": "Monitor started · task bkr0rrjgd · timeout 1800s",
+   "ts": "2026-12-09T12:14:43.424Z",
+   "id": "143d62e2-c95d-42ce-aa9f-fdadf3850fae:0"
+  },
+  {
+   "kind": "group",
+   "parts": [
+    [
+     "Ran ",
+     null
+    ],
+    [
+     "1",
+     {
+      "b": 1
+     }
+    ],
+    [
+     " shell command",
+     null
+    ]
+   ],
+   "active": false,
+   "members": [
+    "Bash(grep '^EXIT_CODE' /tmp/afosm8.log; sed 's/\\x1b\\[[0-9;]*m//g' /tmp/afosm8.log | grep -E 'passed|failed' | tail -1; sed 's/\\x1b\\[[0-9;]*m//g' /tmp/afosm8.log | g…)"
+   ],
+   "cmds": [],
+   "text": "Ran 1 shell command",
+   "ts": "2026-12-09T12:14:44.603Z",
+   "id": "a8401f5e-0965-4315-8cbe-807df66999b0:0:g"
+  },
+  {
+   "kind": "assistant",
+   "text": "The care watch is re-armed, and the AFOS suite on main with CFG-1392 merged is green: 1436/1436. CFG-1392 is ready to ship once CFG-1395's off-switch lands.",
+   "ts": "2026-12-09T12:14:48.359Z",
+   "id": "751baf03-90cf-48fc-b167-8560d2a5543f:0"
+  },
+  {
+   "kind": "wait",
+   "text": "Waiting for 1 background agent to finish",
+   "ts": "2026-12-09T12:14:48.404Z",
+   "id": "945293b9-02eb-448a-8fd0-652a7ad26dd6:w"
+  }
+ ],
+ "agent-background": [
+  {
+   "kind": "tool",
+   "name": "fable",
+   "arg": "CFG-1380 rest: collapse like CC",
+   "mcp": false,
+   "status": "ok",
+   "text": "fable(CFG-1380 rest: collapse like CC)",
+   "ts": "2026-12-09T12:30:04.394Z",
+   "id": "57faae97-b35f-4a7c-9d33-55e0faa8c84a:0"
+  },
+  {
+   "kind": "result",
+   "tone": null,
+   "rows": [
+    {
+     "t": "o",
+     "r": [
+      [
+       "Backgrounded agent",
+       null
+      ]
+     ]
+    }
+   ],
+   "rest": [],
+   "more": 0,
+   "cut": 0,
+   "text": "Backgrounded agent",
+   "ts": "2026-12-09T12:30:04.654Z",
+   "id": "4eb8cc8f-327f-4e48-a908-2ca8bd718cf2:0"
+  }
+ ],
+ "sendmessage": [
+  {
+   "kind": "result",
+   "tone": null,
+   "rows": [
+    {
+     "t": "o",
+     "r": [
+      [
+       "Message queued for delivery to af6c9d9d3b20fb2ab at its next tool round.",
+       null
+      ]
+     ]
+    }
+   ],
+   "rest": [],
+   "more": 0,
+   "cut": 0,
+   "text": "Message queued for delivery to af6c9d9d3b20fb2ab at its next tool round.",
+   "ts": "2026-12-09T12:30:18.395Z",
+   "id": "00638285-82e1-4407-81c1-f450432adba4:0"
+  }
+ ],
+ "ask-answered": [
+  {
+   "kind": "tool",
+   "name": "User answered Claude's questions:",
+   "arg": "",
+   "mcp": false,
+   "status": "ok",
+   "text": "User answered Claude's questions:",
+   "ts": "2026-12-09T07:56:59.141Z",
+   "id": "5aa34dde-14a2-41c1-afe9-02ca0d9023e8:0"
+  },
+  {
+   "kind": "result",
+   "tone": null,
+   "rows": [
+    {
+     "t": "o",
+     "r": [
+      [
+       "· CFG-1393: can a pulled-out chat tab (its own chat widget now) be put back into the main chat's tab row? → Yes, Ctrl-drag it back (Recommended)",
+       null
+      ]
+     ]
+    },
+    {
+     "t": "o",
+     "r": [
+      [
+       "· CFG-1393: can a pulled-out chat widget hold several tabs (you drag more tabs into it), or exactly one? → Several tabs (Recommended)",
+       null
+      ]
+     ]
+    }
+   ],
+   "rest": [],
+   "more": 0,
+   "cut": 0,
+   "text": "· CFG-1393: can a pulled-out chat tab (its own chat widget now) be put back into the main chat's tab row? → Yes, Ctrl-drag it back (Recommended)\n· CFG-1393: can a pulled-out chat widget hold several tabs (you drag more tabs into it), or exactly one? → Several tabs (Recommended)",
+   "ts": "2026-12-09T07:57:16.951Z",
+   "id": "1e9dee98-bae6-44b2-a2bb-0b30457e1017:0"
+  }
+ ],
+ "edit-update": [
+  {
+   "kind": "tool",
+   "name": "Update",
+   "arg": "prototypes/aos-shell/static/style.css",
+   "mcp": false,
+   "status": "ok",
+   "text": "Update(prototypes/aos-shell/static/style.css)",
+   "ts": "2026-12-09T06:35:35.094Z",
+   "id": "1602066e-88ec-4336-93c6-35e17d699823:0"
+  },
+  {
+   "kind": "result",
+   "tone": null,
+   "rows": [
+    {
+     "t": "s",
+     "r": [
+      [
+       "Added ",
+       null
+      ],
+      [
+       "4",
+       {
+        "b": 1
+       }
+      ],
+      [
+       " lines, removed ",
+       null
+      ],
+      [
+       "2",
+       {
+        "b": 1
+       }
+      ],
+      [
+       " lines",
+       null
+      ]
+     ]
+    },
+    {
+     "t": "d",
+     "op": " ",
+     "n": 573,
+     "x": "  height: var(--bmbar-h); overflow: hidden; text-transform: none; letter-spacing: 0; font-weight: 400; }",
+     "w": 4
+    },
+    {
+     "t": "d",
+     "op": " ",
+     "n": 574,
+     "x": "/* CFG-1372 (the DEV: \"hovering over the coordinator title area uncovering the favorites link makes the chat ui jump due to a few",
+     "w": 4
+    },
+    {
+     "t": "d",
+     "op": " ",
+     "n": 575,
+     "x": "   pixels height difference. use the upper of the two values\"): the header always holds the bar's height, the taller of the two",
+     "w": 4
+    },
+    {
+     "t": "d",
+     "op": "-",
+     "n": 576,
+     "x": "   (the title's row is 20 px), so the chat below never moves */",
+     "w": 4
+    },
+    {
+     "t": "d",
+     "op": "-",
+     "n": 577,
+     "x": ".area.chat > h2 { --bmbar-h: 24px; min-height: var(--bmbar-h); }",
+     "w": 4
+    },
+    {
+     "t": "d",
+     "op": "+",
+     "n": 576,
+     "x": "   (the title's row is 20 px), so the chat below never moves. 25 px, not the bar's 24: at Chrome's 80 % zoom of the AFOS tab",
+     "w": 4
+    },
+    {
+     "t": "d",
+     "op": "+",
+     "n": 577,
+     "x": "   24 px is 19.2 device px, and that fraction put the docked browser window 1 px short of its slot (test_dock_chrome);",
+     "w": 4
+    },
+    {
+     "t": "d",
+     "op": "+",
+     "n": 578,
+     "x": "   25 px is a whole 20 */",
+     "w": 4
+    },
+    {
+     "t": "d",
+     "op": "+",
+     "n": 579,
+     "x": ".area.chat > h2 { --bmbar-h: 24px; min-height: 25px; }",
+     "w": 4
+    },
+    {
+     "t": "d",
+     "op": " ",
+     "n": 580,
+     "x": ".area.chat > h2:hover .ctitle, .area.chat > h2:hover .why, .area.chat > h2.bm-open .ctitle, .area.chat > h2.bm-open .why { display: none; }",
+     "w": 4
+    },
+    {
+     "t": "d",
+     "op": " ",
+     "n": 581,
+     "x": ".area.chat > h2:hover .bmbar, .area.chat > h2.bm-open .bmbar { display: flex; }",
+     "w": 4
+    },
+    {
+     "t": "d",
+     "op": " ",
+     "n": 582,
+     "x": ".bmbar .bmitem, .bmbar .bmmore { display: grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border-radius: 6px;",
+     "w": 4
+    }
+   ],
+   "rest": [],
+   "more": 0,
+   "cut": 0,
+   "text": "Added 4 lines, removed 2 lines\n 573    height: var(--bmbar-h); overflow: hidden; text-transform: none; letter-spacing: 0; font-weight: 400; }\n 574  /* CFG-1372 (the DEV: \"hovering over the coordinator title area uncovering the favorites link makes the chat ui jump due to a few\n 575     pixels height difference. use the upper of the two values\"): the header always holds the bar's height, the taller of the two\n 576 -   (the title's row is 20 px), so the chat below never moves */\n 577 -.area.chat > h2 { --bmbar-h: 24px; min-height: var(--bmbar-h); }\n 576 +   (the title's row is 20 px), so the chat below never moves. 25 px, not the bar's 24: at Chrome's 80 % zoom of the AFOS tab\n 577 +   24 px is 19.2 device px, and that fraction put the docked browser window 1 px short of its slot (test_dock_chrome);\n 578 +   25 px is a whole 20 */\n 579 +.area.chat > h2 { --bmbar-h: 24px; min-height: 25px; }\n 580  .area.chat > h2:hover .ctitle, .area.chat > h2:hover .why, .area.chat > h2.bm-open .ctitle, .area.chat > h2.bm-open .why { display: none; }\n 581  .area.chat > h2:hover .bmbar, .area.chat > h2.bm-open .bmbar { display: flex; }\n 582  .bmbar .bmitem, .bmbar .bmmore { display: grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border-radius: 6px;",
+   "fold": "more",
+   "ts": "2026-12-09T06:35:35.187Z",
+   "id": "a4df7edc-47be-4578-ad48-6dbcf7bdf45b:0"
+  }
+ ],
+ "write-create": [
+  {
+   "kind": "tool",
+   "name": "Write",
+   "arg": "docs/research/cc-2.1.340-cswap-1.5.0-review-2026-12-09.md",
+   "mcp": false,
+   "status": "ok",
+   "text": "Write(docs/research/cc-2.1.340-cswap-1.5.0-review-2026-12-09.md)",
+   "ts": "2026-12-09T00:32:38.117Z",
+   "id": "426cecfa-2813-420b-9feb-64f29e933714:0"
+  },
+  {
+   "kind": "result",
+   "tone": null,
+   "rows": [
+    {
+     "t": "s",
+     "r": [
+      [
+       "Wrote ",
+       null
+      ],
+      [
+       "80",
+       {
+        "b": 1
+       }
+      ],
+      [
+       " lines to ",
+       null
+      ],
+      [
+       "docs/research/cc-2.1.340-cswap-1.5.0-review-2026-12-09.md",
+       {
+        "b": 1
+       }
+      ]
+     ]
+    },
+    {
+     "t": "c",
+     "n": 1,
+     "w": 3,
+     "x": "# Claude Code 2.1.335–2.1.340 + claude-swap 1.1.0 → 1.5.0 — review (CFG-1280, 2026-12-09)"
+    },
+    {
+     "t": "c",
+     "n": 2,
+     "w": 3,
+     "x": ""
+    },
+    {
+     "t": "c",
+     "n": 3,
+     "w": 3,
+     "x": "Continues `docs/research/cc-2.1.334-changelog-review-2026-12-02.md` (2.1.281–2.1.334). Research by a subagent on"
+    },
+    {
+     "t": "c",
+     "n": 4,
+     "w": 3,
+     "x": "2026-12-09 ~01:4x (WSL, cfg loop round 3) from the raw CHANGELOG.md, the npm registry, Claude Code issues #113656 and"
+    },
+    {
+     "t": "c",
+     "n": 5,
+     "w": 3,
+     "x": "#115029, PyPI + GitHub releases v1.2.0–v1.5.0 and the v1.1.0/v1.5.0 source tarballs of claude-swap. Treat findings as"
+    },
+    {
+     "t": "c",
+     "n": 6,
+     "w": 3,
+     "x": "hypotheses until the post-update checks below run. **Spot-checked here:** npm dist-tags (`stable` 2.1.332, `latest`"
+    },
+    {
+     "t": "c",
+     "n": 7,
+     "w": 3,
+     "x": "2.1.337, `next` 2.1.340); `setup/scripts/lib-rs-screen.py` hardcodes `Type something` and `Chat about this` (lines 24,"
+    },
+    {
+     "t": "c",
+     "n": 8,
+     "w": 3,
+     "x": "196, 232); WSL `ulimit -s` 8192, `overcommit_memory` 0; live settings env carries `CLAUDE_CODE_AUTO_COMPACT_WINDOW`."
+    },
+    {
+     "t": "c",
+     "n": 9,
+     "w": 3,
+     "x": ""
+    },
+    {
+     "t": "c",
+     "n": 10,
+     "w": 3,
+     "x": "## Claude Code — risks for this fleet"
+    }
+   ],
+   "rest": [
+    {
+     "t": "c",
+     "n": 11,
+     "w": 3,
+     "x": "1. **2.1.339 questions:** option previews and the \"Chat about this\" row removed; typing on an option writes free text,"
+    },
+    {
+     "t": "c",
+     "n": 12,
+     "w": 3,
+     "x": "   Esc moves it to the prompt. Open #115029: `AskUserQuestion` calls WITH previews fail with InputValidationError."
+    },
+    {
+     "t": "c",
+     "n": 13,
+     "w": 3,
+     "x": "   → `lib-rs-screen.py` (remote-session `answer` / `answer-all` / `dialog`) breaks on questions; the global CLAUDE.md"
+    },
+    {
+     "t": "c",
+     "n": 14,
+     "w": 3,
+     "x": "   \"User decisions as selectable options\" sentence names \"a preview\" (rule change → Meta-Rules consent)."
+    },
+    {
+     "t": "c",
+     "n": 15,
+     "w": 3,
+     "x": "2. **2.1.339 unsent text:** permission prompts and questions wait while the prompt box holds unsent text → keystroke"
+    },
+    {
+     "t": "c",
+     "n": 16,
+     "w": 3,
+     "x": "   injection (submit-lib, shutdown-follow, injected Telegram text)."
+    },
+    {
+     "t": "c",
+     "n": 17,
+     "w": 3,
+     "x": "3. **Account dialog (since 2.1.333, unannounced; #113656):** a running session stops with \"This session belongs to"
+    },
+    {
+     "t": "c",
+     "n": 18,
+     "w": 3,
+     "x": "   another account\" when the login changes. 2.1.339 adds \"don't ask again\", `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` and a"
+    },
+    {
+     "t": "c",
+     "n": 19,
+     "w": 3,
+     "x": "   prompt before a conversation continues on another account → `swap global`, `cswap confirm`, the hot-swap and"
+    },
+    {
+     "t": "c",
+     "n": 20,
+     "w": 3,
+     "x": "   `swap <acct>` (`--continue` on another account). cswap README says the switch exists from 2.1.337, the CC changelog"
+    },
+    {
+     "t": "c",
+     "n": 21,
+     "w": 3,
+     "x": "   says 2.1.339 — unverified. The 2026-12-02 review missed this."
+    },
+    {
+     "t": "c",
+     "n": 22,
+     "w": 3,
+     "x": "4. **2.1.339 Remote Control:** asks in the terminal before turning on by default; 2.1.340 fixes typed startup text"
+    },
+    {
+     "t": "c",
+     "n": 23,
+     "w": 3,
+     "x": "   being taken as the answer → check a fresh `af` start shows no question (`hasRemoteEnvironment=true` live)."
+    },
+    {
+     "t": "c",
+     "n": 24,
+     "w": 3,
+     "x": "5. **2.1.336 statusline:** `used_percentage` now against the auto-compact window → CONTEXT_BUDGET sidecar + care's"
+    },
+    {
+     "t": "c",
+     "n": 25,
+     "w": 3,
+     "x": "   threshold; with `CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000` nothing should change."
+    },
+    {
+     "t": "c",
+     "n": 26,
+     "w": 3,
+     "x": "6. **2.1.339 binaries:** ahead-of-time compiled, need stack ≥ 540 KB; Linux starts can fail with `overcommit_memory=2`"
+    },
+    {
+     "t": "c",
+     "n": 27,
+     "w": 3,
+     "x": "   or `ulimit -d` < 7 GB. WSL fine; check Decks, NUC, Z8, VPS. Layout unchanged (`bin/claude.exe`), linux-x64 297 MB."
+    },
+    {
+     "t": "c",
+     "n": 28,
+     "w": 3,
+     "x": "7. **2.1.340 browser:** auto mode blocks flagged MCP browser actions (Playwright clicks) even under allow rules."
+    },
+    {
+     "t": "c",
+     "n": 29,
+     "w": 3,
+     "x": "8. **2.1.339 auto-mode warnings:** hooks that edit tool input will change → `lib-afd-ask.sh` `updatedInput`; 2.1.340"
+    },
+    {
+     "t": "c",
+     "n": 30,
+     "w": 3,
+     "x": "   fixes auto mode refusing hook-changed actions → run the AFK round trip."
+    },
+    {
+     "t": "c",
+     "n": 31,
+     "w": 3,
+     "x": "9. **2.1.335 `Interrupt` hook event:** do not register until every machine runs ≥ 2.1.335."
+    },
+    {
+     "t": "c",
+     "n": 32,
+     "w": 3,
+     "x": "10. **2.1.337 screen text:** dialogs shorter, key hints reworded, notices start with \"∷\"; pasted digits no longer"
+    },
+    {
+     "t": "c",
+     "n": 33,
+     "w": 3,
+     "x": "    trigger number shortcuts; ← after emptying the prompt opens agent view → re-capture trust/permission fixtures."
+    },
+    {
+     "t": "c",
+     "n": 34,
+     "w": 3,
+     "x": ""
+    },
+    {
+     "t": "c",
+     "n": 35,
+     "w": 3,
+     "x": "## Claude Code — fixes that help"
+    },
+    {
+     "t": "c",
+     "n": 36,
+     "w": 3,
+     "x": "Stop hooks no longer get an earlier turn's `last_assistant_message` (2.1.339; shutdown-follow-stop relies on it) ·"
+    },
+    {
+     "t": "c",
+     "n": 37,
+     "w": 3,
+     "x": "conversations not lost at exit in a terminal another session opened (2.1.337) · background subagent waiting on a"
+    },
+    {
+     "t": "c",
+     "n": 38,
+     "w": 3,
+     "x": "Monitor wakes (2.1.337) · `/exit` leaves no empty conversation for `--continue` (2.1.335) · git `color.*=always` fixed ·"
+    },
+    {
+     "t": "c",
+     "n": 39,
+     "w": 3,
+     "x": "killed grep/diff no longer reported as \"No matches\"/\"Files differ\" (2.1.340) · `pkill`/`kill` no longer end the session"
+    },
+    {
+     "t": "c",
+     "n": 40,
+     "w": 3,
+     "x": "that ran them (2.1.340) · git hangs on quit/resume/worktrees fixed (2.1.340)."
+    },
+    {
+     "t": "c",
+     "n": 41,
+     "w": 3,
+     "x": ""
+    },
+    {
+     "t": "c",
+     "n": 42,
+     "w": 3,
+     "x": "**Skip:** 2.1.335 (sessions could silently stop answering; fixed 2.1.336), 2.1.339 (plugins turned off; fixed 2.1.340)."
+    },
+    {
+     "t": "c",
+     "n": 43,
+     "w": 3,
+     "x": "2.1.338 was never published."
+    },
+    {
+     "t": "c",
+     "n": 44,
+     "w": 3,
+     "x": ""
+    },
+    {
+     "t": "c",
+     "n": 45,
+     "w": 3,
+     "x": "## Verdict (subagent, to be decided by the DEV)"
+    },
+    {
+     "t": "c",
+     "n": 46,
+     "w": 3,
+     "x": "Not safe with the 2026-12-02 precautions alone. **Target 2.1.340** after: (a) `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in"
+    },
+    {
+     "t": "c",
+     "n": 47,
+     "w": 3,
+     "x": "the template `env`; (b) `lib-rs-screen.py` question fixtures re-captured, `answer`/`answer-all` disabled until then;"
+    },
+    {
+     "t": "c",
+     "n": 48,
+     "w": 3,
+     "x": "(c) the preview wording in the global rule changed (the DEV's consent). **2.1.337 (`latest`)** avoids the question changes"
+    },
+    {
+     "t": "c",
+     "n": 49,
+     "w": 3,
+     "x": "but likely carries the account-change abort without the off switch — on it, no cswap switching while sessions run."
+    },
+    {
+     "t": "c",
+     "n": 50,
+     "w": 3,
+     "x": ""
+    }
+   ],
+   "more": 70,
+   "cut": 30,
+   "text": "Wrote 80 lines to docs/research/cc-2.1.340-cswap-1.5.0-review-2026-12-09.md\n  1 # Claude Code 2.1.335–2.1.340 + claude-swap 1.1.0 → 1.5.0 — review (CFG-1280, 2026-12-09)\n  2 \n  3 Continues `docs/research/cc-2.1.334-changelog-review-2026-12-02.md` (2.1.281–2.1.334). Research by a subagent on\n  4 2026-12-09 ~01:4x (WSL, cfg loop round 3) from the raw CHANGELOG.md, the npm registry, Claude Code issues #113656 and\n  5 #115029, PyPI + GitHub releases v1.2.0–v1.5.0 and the v1.1.0/v1.5.0 source tarballs of claude-swap. Treat findings as\n  6 hypotheses until the post-update checks below run. **Spot-checked here:** npm dist-tags (`stable` 2.1.332, `latest`\n  7 2.1.337, `next` 2.1.340); `setup/scripts/lib-rs-screen.py` hardcodes `Type something` and `Chat about this` (lines 24,\n  8 196, 232); WSL `ulimit -s` 8192, `overcommit_memory` 0; live settings env carries `CLAUDE_CODE_AUTO_COMPACT_WINDOW`.\n  9 \n 10 ## Claude Code — risks for this fleet\n 11 1. **2.1.339 questions:** option previews and the \"Chat about this\" row removed; typing on an option writes free text,\n 12    Esc moves it to the prompt. Open #115029: `AskUserQuestion` calls WITH previews fail with InputValidationError.\n 13    → `lib-rs-screen.py` (remote-session `answer` / `answer-all` / `dialog`) breaks on questions; the global CLAUDE.md\n 14    \"User decisions as selectable options\" sentence names \"a preview\" (rule change → Meta-Rules consent).\n 15 2. **2.1.339 unsent text:** permission prompts and questions wait while the \n… (3321 more characters)",
+   "ts": "2026-12-09T00:32:38.212Z",
+   "id": "fbbe4807-6836-4483-8b07-d9ff755ce979:0"
+  }
+ ],
+ "bash-edit": [
+  {
+   "kind": "tool",
+   "name": "Bash",
+   "arg": "python3 - <<'EOF'\np='/home/alice/cfg-agent-fleet/backlog.md'…",
+   "mcp": false,
+   "status": "ok",
+   "text": "Bash(python3 - <<'EOF'\np='/home/alice/cfg-agent-fleet/backlog.md'…)",
+   "ts": "2026-12-09T13:11:43.392Z",
+   "id": "2bf20591-d580-4380-83bb-b82e75898c59:0"
+  },
+  {
+   "kind": "result",
+   "tone": null,
+   "rows": [
+    {
+     "t": "s",
+     "r": [
+      [
+       "Updated ",
+       null
+      ],
+      [
+       "backlog.md",
+       {
+        "b": 1
+       }
+      ],
+      [
+       " (+1 -1)",
+       null
+      ]
+     ]
+    },
+    {
+     "t": "d",
+     "op": " ",
+     "n": 4,
+     "x": "",
+     "w": 3
+    },
+    {
+     "t": "d",
+     "op": " ",
+     "n": 5,
+     "x": "### Infrastructure / Fleet",
+     "w": 3
+    },
+    {
+     "t": "d",
+     "op": " ",
+     "n": 6,
+     "x": "",
+     "w": 3
+    },
+    {
+     "t": "d",
+     "op": "-",
+     "n": 7,
+     "x": "- [ ] [P2] `CFG-1403` (P2 proposed; the DEV 2026-12-09 ~14:2x verbatim: \"and home should show the smart home stuff with an option to also have it as a widget in the normal layout\" + Q-1403-VIEW: \"we need afos native tiles and the option to show HA dashboards, and we need to at some point clean up the different HA dashboards i made and define which one should be the default.\" — more in his next message) **AFOS 'Home' = smart home**: the top bar's Home opens AFOS-native Home Assistant tiles plus the option to show HA dashboards; the same view can be added as a widget in the normal layout. Existing HA bits: aos/infra.py, static/glance-ui.js. Ask the DEV the tiles/entities before briefing.",
+     "w": 3
+    },
+    {
+     "t": "d",
+     "op": "+",
+     "n": 7,
+     "x": "- [ ] [P2] `CFG-1403` (P2 proposed; the DEV 2026-12-09 ~14:2x verbatim: \"and home should show the smart home stuff with an option to also have it as a widget in the normal layout\" + Q-1403-VIEW: \"we need afos native tiles and the option to show HA dashboards, and we need to at some point clean up the different HA dashboards i made and define which one should be the default.\" — more in his next message) **AFOS 'Home' = smart home**: the top bar's Home opens AFOS-native Home Assistant tiles plus the option to show HA dashboards; the same view can be added as a widget in the normal layout. +the DEV ~14:2x verbatim: \"i will want cameras always visible on certain layouts, but all controls except cameras under home\" → cameras are a separate widget a layout can show permanently; every other smart-home control lives under Home. Existing HA bits: aos/infra.py, static/glance-ui.js. Ask the DEV the tiles/entities before briefing.",
+     "w": 3
+    },
+    {
+     "t": "d",
+     "op": " ",
+     "n": 8,
+     "x": "- [ ] [P3] `CFG-1404` (P3 proposed; the DEV 2026-12-09 ~14:2x, same answer as CFG-1403: \"we need to at some point clean up the different HA dashboards i made and define which one should be the default\") **Clean up the DEV's Home Assistant dashboards and define the default one** (with infrastructure, which owns HA) — feeds CFG-1403's 'show HA dashboards' option.",
+     "w": 3
+    },
+    {
+     "t": "d",
+     "op": " ",
+     "n": 9,
+     "x": "- [>] [P2] `CFG-1402` (P2 proposed; the DEV 2026-12-09 ~14:1x verbatim: \"to save space and sensory overload in the top afos bar, queued jobs besides the first one should be in a dropdown, the first one should end with +n with n being the number of further queued or running jobs\") **Top bar jobs: one pill '+n', the rest in a dropdown** (static/night-ui.js renderTasks) — CORRECTED by the DEV ~14:1x verbatim: \"correction: they should appear right of infrastructure under the title Jobs, with up to three bars below, and the dropdown show the details. afos update stays where it is.\" +the DEV: \"infrastructure and performance should switch places so that performance and jobs are then next to each other\". +the DEV (final order): \"home should be first, then infrastructure, then performance, then jobs and then settings\". Opus builder in a worktree.",
+     "w": 3
+    },
+    {
+     "t": "d",
+     "op": " ",
+     "n": 10,
+     "x": "- [ ] [P2] `CFG-1401` (P2 proposed; the DEV 2026-12-09 ~14:0x verbatim: \"the plus website in the top row of the coordinator menu should open a new tab, not merge websites into the same chrome pseudo tab. the favorites also. chrome has its own control for sub-tabs\") **'+ website' and the favourites open a NEW AFOS tab each time**: today they load into the current website pseudo-tab (merging sites into one AFOS tab); each must become its own AFOS tab (its own docked Chrome tab), while pages a site opens itself stay Chrome's own sub-tabs. Build after the dock bundle (CFG-1388/1389/1399, same dock-ui.js/extension code) merges; ties in with CFG-1393 (pull chat tabs incl. Chrome tabs).",
+     "w": 3
+    }
+   ],
+   "rest": [],
+   "more": 0,
+   "cut": 0,
+   "text": "Updated backlog.md (+1 -1)\n  4  \n  5  ### Infrastructure / Fleet\n  6  \n  7 -- [ ] [P2] `CFG-1403` (P2 proposed; the DEV 2026-12-09 ~14:2x verbatim: \"and home should show the smart home stuff with an option to also have it as a widget in the normal layout\" + Q-1403-VIEW: \"we need afos native tiles and the option to show HA dashboards, and we need to at some point clean up the different HA dashboards i made and define which one should be the default.\" — more in his next message) **AFOS 'Home' = smart home**: the top bar's Home opens AFOS-native Home Assistant tiles plus the option to show HA dashboards; the same view can be added as a widget in the normal layout. Existing HA bits: aos/infra.py, static/glance-ui.js. Ask the DEV the tiles/entities before briefing.\n  7 +- [ ] [P2] `CFG-1403` (P2 proposed; the DEV 2026-12-09 ~14:2x verbatim: \"and home should show the smart home stuff with an option to also have it as a widget in the normal layout\" + Q-1403-VIEW: \"we need afos native tiles and the option to show HA dashboards, and we need to at some point clean up the different HA dashboards i made and define which one should be the default.\" — more in his next message) **AFOS 'Home' = smart home**: the top bar's Home opens AFOS-native Home Assistant tiles plus the option to show HA dashboards; the same view can be added as a widget in the normal layout. +the DEV ~14:2x verbatim: \"i will want cameras always visible on certain layouts, but all controls except cameras under home\" → ca\n… (2126 more characters)",
+   "fold": "more",
+   "ts": "2026-12-09T13:11:43.926Z",
+   "id": "16bfb54f-6d0f-44df-ac92-7c352b8ea6bd:0"
+  }
+ ],
+ "read-bash-group": [
+  {
+   "kind": "group",
+   "parts": [
+    [
+     "Read ",
+     null
+    ],
+    [
+     "1",
+     {
+      "b": 1
+     }
+    ],
+    [
+     " file, ran ",
+     null
+    ],
+    [
+     "1",
+     {
+      "b": 1
+     }
+    ],
+    [
+     " shell command",
+     null
+    ]
+   ],
+   "active": false,
+   "members": [
+    "Read(/home/alice/.claude/reference/persona-companion.md)",
+    "Bash(H=/home/alice/cfg-agent-fleet/global/hooks; grep -n 'permissionDecision\\|updatedInput\\|\"answers\"\\|deny' $H/afd-relay.sh $H/lib-afd-ask.sh 2>/dev/null | head -1…)"
+   ],
+   "cmds": [],
+   "text": "Read 1 file, ran 1 shell command",
+   "ts": "2026-12-09T07:59:00.999Z",
+   "id": "fe5aee56-242c-487f-bca5-caa8ee55a6e7:0:g"
+  }
+ ],
+ "notifications": [
+  {
+   "kind": "event",
+   "text": "Stop hook feedback",
+   "ts": "2026-12-09T00:48:23.508Z",
+   "id": "74d7bdc5-9b0f-49e2-94e9-23833beec012:0"
+  },
+  {
+   "kind": "event",
+   "text": "Monitor \"AFOS suite rerun finishing\" stream ended",
+   "ts": "2026-12-09T00:57:40.220Z",
+   "id": "25a1918d-b51e-42a7-830d-3743df2e05ce:0"
+  },
+  {
+   "kind": "event",
+   "text": "Background command \"Check fixture for personal data, commit, rerun the test\" completed (exit code 0)",
+   "ts": "2026-12-09T10:04:02.478Z",
+   "id": "61767e4c-4d09-4bd3-ac94-eae556d93ec1:0"
+  }
+ ],
+ "toolsearch-hidden": [],
+ "taskstop": [
+  {
+   "kind": "tool",
+   "name": "Stop Task",
+   "arg": "",
+   "mcp": false,
+   "status": "ok",
+   "text": "Stop Task",
+   "ts": "2026-12-08T08:17:07.098Z",
+   "id": "d6c0b31a-077d-4e31-8821-372eef8d430d:0"
+  },
+  {
+   "kind": "result",
+   "tone": null,
+   "rows": [
+    {
+     "t": "o",
+     "r": [
+      [
+       "afx care-watch · stopped",
+       null
+      ]
+     ]
+    }
+   ],
+   "rest": [],
+   "more": 0,
+   "cut": 0,
+   "text": "afx care-watch · stopped",
+   "ts": "2026-12-08T08:17:07.142Z",
+   "id": "cbb7877c-5fae-42b4-9a58-14e237ac8f2a:0"
+  }
+ ]
+}

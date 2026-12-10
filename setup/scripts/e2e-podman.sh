@@ -6,7 +6,7 @@
 # Usage:
 #   e2e-podman.sh                    # run deployment E2E
 #   e2e-podman.sh --all              # run all E2E tests
-#   e2e-podman.sh --test <name>      # run specific test (deployment, onboarding, upgrade-path, daily-workflow, …: test-e2e-<name>.sh)
+#   e2e-podman.sh --test <name>      # run specific test (deployment, onboarding, upgrade-path, daily-workflow, afos, …: test-e2e-<name>.sh)
 #   e2e-podman.sh --keep             # don't remove container after run (for debugging)
 #   e2e-podman.sh --image <img>      # use custom image (default: fedora:42)
 #   e2e-podman.sh --source <dir>     # test a LOCAL working tree (uncommitted edits included)
@@ -27,7 +27,7 @@ SOURCE_DIR=""
 # --- Parse args ---
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --all)     TESTS=("deployment" "onboarding" "upgrade-path" "daily-workflow"); shift ;;
+        --all)     TESTS=("deployment" "onboarding" "upgrade-path" "daily-workflow" "afos"); shift ;;
         --test)    TESTS=("$2"); shift 2 ;;
         --keep)    KEEP=true; shift ;;
         --image)   IMAGE="$2"; shift 2 ;;

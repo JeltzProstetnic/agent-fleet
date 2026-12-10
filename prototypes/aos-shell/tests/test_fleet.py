@@ -1,0 +1,176 @@
+import json
+import os
+import stat
+
+from aos.fleet import FleetClient, is_busy
+
+STUB = """#!/usr/bin/env bash
+printf '%s\\n' "$(printf '%s\\x1f' "$@")" >> "$STUB_LOG"
+case "$1" in
+  list) printf 'cfg-agent-fleet: busy, pid 1, context 40 %%\\nchemsafe: idle, pid 2, context 70 %%\\n' ;;
+  read) cat "$STUB_REPLY" ;;
+  send) echo "sent to $2" ;;
+  *) exit 2 ;;
+esac
+"""
+
+
+def make_stub(tmp_path, reply="the old reply"):
+    script = tmp_path / "fleet-session.sh"
+    script.write_text(STUB)
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    (tmp_path / "reply.txt").write_text(reply)
+    os.environ["STUB_LOG"] = str(tmp_path / "calls.log")
+    os.environ["STUB_REPLY"] = str(tmp_path / "reply.txt")
+    return script
+
+
+def calls(tmp_path):
+    return [l.rstrip("\x1f").split("\x1f") for l in (tmp_path / "calls.log").read_text().splitlines()]
+
+
+def test_send_passes_the_users_words_as_the_order(tmp_path):
+    c = FleetClient(str(make_stub(tmp_path)), "cfg-agent-fleet")
+    assert c.send("plan my\nweek") is True
+    assert calls(tmp_path)[-1] == ["send", "cfg-agent-fleet", "plan my week", "--ordered", "plan my week"]
+
+
+def test_a_handover_carries_the_users_click_as_the_order(tmp_path):
+    """A brain switch to the fleet hands the chat so far to the Coordinator (Q-1244-SHOW); the order is the user's pick, as
+    start() passes "start <project> (clicked in aos-shell)"."""
+    c = FleetClient(str(make_stub(tmp_path)), "cfg-agent-fleet")
+    r = c.deliver("Kai's chat so far:\nUser: hi", ordered="switch Kai to the agent fleet (picked in aos-shell)")
+    assert r["ok"] is True
+    assert calls(tmp_path)[-1] == ["send", "cfg-agent-fleet", "Kai's chat so far: User: hi", "--ordered",
+                                   "switch Kai to the agent fleet (picked in aos-shell)"]
+
+
+def test_read_returns_reply_text(tmp_path):
+    c = FleetClient(str(make_stub(tmp_path, "Here is the plan.\nLine two.")), "cfg-agent-fleet")
+    assert c.read() == "Here is the plan.\nLine two."
+    assert calls(tmp_path)[-1] == ["read", "cfg-agent-fleet"]
+
+
+def test_live_reads_the_list(tmp_path):
+    s = str(make_stub(tmp_path))
+    assert FleetClient(s, "cfg-agent-fleet").live() is True
+    assert FleetClient(s, "lab").live() is False
+
+
+def test_missing_script_is_not_live(tmp_path):
+    c = FleetClient(str(tmp_path / "nope.sh"), "cfg-agent-fleet")
+    assert c.live() is False and c.read() is None and c.send("x") is False
+
+
+# CFG-1379 (live 2026-12-08 23:30:52 → 23:31:21: a 1.9 KB paste's driver ran past the client's 30 s — the line was in the
+# session as a queued prompt, AFOS said "refused, why: other" and the user typed it a second time): a driver that outlives the
+# wait is never killed (subprocess.run's kill left the injector typing on anyway) and never a refusal — the verdict comes
+# late, through `late`, once the driver has read the transcript itself.
+SLOW_STUB = """#!/usr/bin/env bash
+printf '%s\\n' "$(printf '%s\\x1f' "$@")" >> "$STUB_LOG"
+sleep "$STUB_SLEEP"
+echo finished >> "$STUB_DONE"
+if [ -f "$STUB_RC" ]; then echo "remote-session: typed but NOT submitted into pid 11: no user prompt equal to the text, and no queued one, in its transcript after 3 Enter press(es)" >&2; exit "$(cat "$STUB_RC")"; fi
+echo "sent to $2"
+"""
+
+
+def _wait_for(pred, seconds=6):
+    import time
+    end = time.monotonic() + seconds
+    while not pred() and time.monotonic() < end:
+        time.sleep(0.05)
+    return pred()
+
+
+def test_a_driver_that_outlives_the_timeout_is_unknown_not_refused_and_its_verdict_comes_late(tmp_path):
+    import time
+
+    from aos.fleet import refusal
+    script = tmp_path / "slow.sh"
+    script.write_text(SLOW_STUB)
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    os.environ.update(STUB_LOG=str(tmp_path / "calls.log"), STUB_SLEEP="1.5", STUB_DONE=str(tmp_path / "done"), STUB_RC=str(tmp_path / "rc"))
+    c = FleetClient(str(script), "cfg-agent-fleet", timeout=0.5)
+    got = []
+    t0 = time.monotonic()
+    r = c.deliver("a long paste of pytest output", late=got.append)
+    dt = time.monotonic() - t0
+    print(f"deliver answered after {dt:.2f} s with why={r['why']!r}")
+    assert dt < 1.3, "the request is answered at the timeout, not when the driver ends"
+    assert r["ok"] is False and r["why"] == "timeout" and r["rc"] is None, r
+    assert "no confirmation within 0.5 s" in r["detail"] and "console" in r["detail"], r
+    assert got == [], "no verdict yet: the driver is still at work"
+    assert _wait_for(lambda: bool(got)), "the driver's verdict never arrived through `late`"
+    assert got == [{"ok": True, "why": None, "rc": 0, "detail": ""}], got
+    assert (tmp_path / "done").read_text().strip() == "finished", "the driver was killed instead of left to finish"
+    assert calls(tmp_path)[-1][:3] == ["send", "cfg-agent-fleet", "a long paste of pytest output"]
+    # the driver's own refusal, late: its reason and exit code, as an immediate refusal carries them
+    (tmp_path / "rc").write_text("4")
+    got.clear()
+    r = c.deliver("another long one", late=got.append)
+    assert r["why"] == "timeout" and _wait_for(lambda: bool(got))
+    assert got[0]["ok"] is False and got[0]["rc"] == 4 and got[0]["why"] == "other", got
+    assert got[0]["detail"].startswith("typed but NOT submitted into pid 11"), got
+    # without `late` nothing breaks: the driver is still reaped, the answer is the same
+    got.clear()
+    assert c.deliver("a third")["why"] == "timeout"
+    assert _wait_for(lambda: (tmp_path / "done").read_text().count("finished") == 3)
+    # the refusal reader knows the timeout apart from the driver's other reasons
+    assert refusal(None, "no confirmation within 30 s — the driver is still at work; its console decides") == "timeout"
+    assert refusal(None, "fleet-session.sh not found at /x") == "other"
+    assert refusal(4, "remote-session: typed but NOT submitted") == "other"
+
+
+def test_is_busy():
+    assert is_busy("cfg-agent-fleet: busy, no finished reply yet", "cfg-agent-fleet")
+    assert is_busy("cfg-agent-fleet: still busy after 5 s, no finished reply yet", "cfg-agent-fleet")
+    assert not is_busy("I am busy thinking about it, here is the answer.", "cfg-agent-fleet")
+    assert is_busy(None, "cfg-agent-fleet")
+
+
+def test_server_chat_goes_to_the_fleet_and_reply_comes_back(tmp_path):
+    import threading
+    import urllib.request
+
+    import server
+    stub = make_stub(tmp_path, "the old reply")
+    fleet = tmp_path / "fleet"
+    (fleet / "cross-project").mkdir(parents=True)
+    cfg = server.Config(fleet_root=str(fleet), home=str(tmp_path), state_dir=str(tmp_path / "state"), port=0,
+                        brain="fleet", fleet_session=str(stub))
+    httpd = server.make_server(cfg)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+    def post(path, obj):
+        req = urllib.request.Request(base + path, data=json.dumps(obj).encode(), headers={"Content-Type": "application/json"})
+        return json.loads(urllib.request.urlopen(req, timeout=10).read())
+
+    def get(path):
+        return json.loads(urllib.request.urlopen(base + path, timeout=10).read())
+
+    try:
+        r = post("/api/chat", {"text": "what should I do first today?"})
+        assert r["pending"] is True and "applied" not in r
+        assert ["send", "cfg-agent-fleet", "what should I do first today?", "--ordered",
+                "what should I do first today?"] in calls(tmp_path)
+        assert get("/api/chat/reply") == {"done": False}
+        (tmp_path / "reply.txt").write_text("cfg-agent-fleet: busy, no finished reply yet")
+        assert get("/api/chat/reply") == {"done": False}
+        (tmp_path / "reply.txt").write_text("Start with the web-shop security analysis.")
+        assert get("/api/chat/reply") == {"done": True, "reply": "Start with the web-shop security analysis."}
+        assert get("/api/chat/reply") == {"done": True}
+        st = get("/api/state")
+        assert st["brain"]["kind"] == "fleet" and st["brain"]["live"] is True
+        # CFG-1367 (the DEV 2026-12-08, option (a)): every chat line goes to the session — AFOS never takes one as a layout or
+        # desktop-filter command itself ("make the team smaller" was applied as "Done — team shrink." and never sent)
+        areas, flt = st["areas"], st["desktops"]["filter"]
+        for line in ("make the team smaller", "people bigger", "only work"):
+            r = post("/api/chat", {"text": line})
+            assert r["pending"] is True and r["sent"] == line and "applied" not in r, r
+            assert ["send", "cfg-agent-fleet", line, "--ordered", line] in calls(tmp_path), line
+        st = get("/api/state")
+        assert st["areas"] == areas and st["desktops"]["filter"] == flt, "a chat line changed the layout or the desktop's filter"
+    finally:
+        httpd.shutdown()

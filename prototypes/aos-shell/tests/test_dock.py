@@ -1,0 +1,756 @@
+"""The docked browser in the AFOS server (CFG-1328 Q-1328-9; fix round 2026-12-07; CFG-1401 part 2; CFG-1409). The DEV: "the
+browser should keep its adress bar and the favorites bar, as well as the open tabs bar if any", "the plus website should just
+open a blank chrome page", "the websites i already closed should not stay in the tabs"; since Q-1401-WINDOWS "One window per
+AFOS tab" every website AFOS opens is a normal Chrome window of its own, docked over the chat, its tab strip the pages that
+site opened; aos/dock.py relays open / show / hide / close to the afos-hands extension and keeps the extension's mirror of
+the docked windows (memory only: a closed tab or window is simply gone). The page sends CSS pixels; the extension places the
+window from Chrome's own zoom and window bounds and answers with the numbers, logged as one "dock-geom" line per placement
+(state/hands/log.jsonl, numbers only). The Windows owner helper (tools/dock-owner.ps1) is a fake runner here; the extension is
+a fake speaking the hands protocol (tests/test_hands_broker.py's FakeExtension)."""
+import json
+import os
+import threading
+import urllib.error
+import urllib.request
+
+import pytest
+
+import server
+from aos import dock, hands, office
+from aos.version import TITLE
+from test_hands_broker import FakeExtension
+
+SLOT = {"left": 1700.5, "top": 160.25, "width": 1700, "height": 900}
+INNER = {"width": 5120, "height": 1310}
+AT = {"x": -8, "y": -8}
+GEO = {"slot": SLOT, "inner": INNER, "at": AT}
+GEOM = {"slot": SLOT, "zoom": 1, "afos": {"left": -8, "top": -8, "width": 5136, "height": 1416}, "inner": INNER,
+        "target": {"left": 1701, "top": 250, "width": 1700, "height": 900}, "actual": {"left": 1701, "top": 250, "width": 1700, "height": 900}}
+TABS = [{"id": 5, "url": "https://www.youtube.com/watch?v=a#t=1", "title": "A – YouTube", "active": False},
+        {"id": 6, "url": "https://www.youtube.com/watch?v=b", "title": "B – YouTube", "active": True},
+        {"id": 7, "url": "chrome://newtab/", "title": "New Tab", "active": False}]
+
+
+class FakeHands:
+    """The broker's side the dock uses: relay(dock.* command) → the extension's answer; connected(); log(); on_dock."""
+
+    def __init__(self, answers=None, connected=True):
+        self.sent, self.answers, self._connected, self.logged, self.on_dock = [], list(answers or []), connected, [], None
+
+    def connected(self):
+        return self._connected
+
+    def relay(self, body):
+        self.sent.append(body)
+        return self.answers.pop(0) if self.answers else {"ok": True}
+
+    def log(self, rec):
+        self.logged.append(rec)
+
+
+class FakeOwner:
+    def __init__(self, answer=None):
+        self.calls, self.answer = [], answer or {"ok": True, "insets": [7, 0, 7, 7]}
+
+    def adopt(self, marker, owner_title):
+        self.calls.append((marker, owner_title))
+        return self.answer
+
+
+class FakeMeasurer:
+    """Stands in for tools/afos-content.ps1: where the AFOS page itself starts inside the AFOS window (DIPs)."""
+
+    def __init__(self, answers=None):
+        self.calls = []
+        self.answers = list(answers or [])
+
+    def measure(self, owner_title, hint, dock=None):
+        self.calls.append((owner_title, hint) if dock is None else (owner_title, hint, dock))
+        return self.answers.pop(0) if self.answers else {"ok": True, "dx": 7, "dy": 85, "width": 2574, "height": 1399,
+                                                          "rect": {"left": 1280, "top": 85, "width": 2318, "height": 1307}, "scale": 1}
+
+
+class FakeWindows:
+    """Stands in for the persistent Windows helper (tools/office-dock.ps1 through aos/office.Driver): every command recorded,
+    answered as the real one does (per command: a dict, or a function of the command)."""
+
+    def __init__(self, answers=None):
+        self.calls, self.answers = [], dict(answers or {})
+
+    def call(self, cmd):
+        self.calls.append(cmd)
+        a = self.answers.get(cmd.get("cmd"), {"ok": True})
+        return a(cmd) if callable(a) else a
+
+    def verbs(self):
+        return [c["cmd"] for c in self.calls]
+
+
+def _dock(tmp_path, h=None, owner=None, measurer=None, windows=None):
+    h = h or FakeHands()
+    d = dock.Dock(str(tmp_path), h, owner=owner, measurer=measurer, spawn=lambda f: f(), windows=windows)   # spawn: at once, so a test sees the order
+    d.settle_s = 0
+    return d, h
+
+
+TOOLS = os.path.join(os.path.dirname(dock.__file__), "..", "tools")
+LOCKED = ["minbox", "move"]   # CFG-1409: maximize is no longer taken away — AFOS's pseudo-maximize answers it
+
+
+def test_cfg1389_on_windows_the_docked_window_is_hidden_and_shown_by_windows_never_minimized(tmp_path):
+    """The DEV: "the bottom left of afos shows a strange gray box when chrome windows are in background that disappears when chrome
+    windows are in forground". A minimized window AFOS owns has no taskbar button, so Windows drew its caption stub there. On
+    Windows the helper hides it (SW_HIDE: a hidden window draws nothing at all) and shows it again without activating it
+    (SW_SHOWNOACTIVATE) after the extension placed it; the extension only learns it is hidden (minimize: false). Without a handle,
+    or when the helper finds it is no longer AFOS's docked window: minimized as before."""
+    owner = FakeOwner({"ok": True, "owner": "0x1", "popup": "0x3c4d", "insets": [7, 0, 7, 7], "transitions": "off", "locked": LOCKED})
+    win = FakeWindows()
+    d, h = _dock(tmp_path, FakeHands([{"ok": True, "created": True, "tab": 41, "window": 3}]), owner=owner, windows=win)
+    d.open("https://example.org/", GEO, owner_title=TITLE)
+    assert win.verbs() == ["alive"] and win.calls[0]["hwnds"] == ["0x3c4d"]   # the helper started now, not at his first tab switch
+    _mirror(h, [{"id": 41, "url": "https://example.org/", "title": "Example", "active": True}], window=3)
+    n = len(h.sent)
+    assert d.op({"op": "hide"}) == (200, {"ok": True})
+    assert win.calls[-1] == {"cmd": "dockhide", "hwnd": "0x3c4d"}
+    assert h.sent[n:] == [{"cmd": "dock.hide", "minimize": False}], h.sent[n:]   # no minimize: no caption stub
+    assert d.op({"op": "show", **GEO}) == (200, {"ok": True})
+    assert h.sent[-1]["cmd"] == "dock.show" and win.calls[-1] == {"cmd": "dockshow", "hwnd": "0x3c4d"}   # placed, then shown
+    k = len(win.calls)
+    d.op({"op": "show", **GEO, "at": {"x": 100, "y": 0}})   # AFOS moved while it is shown: the extension places it, Windows has nothing to do
+    assert len(win.calls) == k
+    win.answers["dockhide"] = {"ok": False, "gone": True, "error": "not AFOS's docked browser window"}
+    win.answers["docked"] = {"ok": True, "windows": []}
+    d.op({"op": "hide"})
+    assert h.sent[-1] == {"cmd": "dock.hide"} and d.hwnds.get(3) is None   # forgotten; minimized as before
+    e, h2 = _dock(tmp_path / "x", FakeHands([{"ok": True}]), windows=FakeWindows())
+    _mirror(h2, TABS)
+    e.op({"op": "show", **GEO})
+    assert e.windows.verbs() == ["docked"], e.windows.verbs()   # no handle known, and the lookup found no single window: nothing shown by Windows
+    e.windows.answers["docked"] = {"ok": True, "windows": ["0x55"]}
+    e.op({"op": "show", **GEO})
+    assert e.windows.verbs() == ["docked"]   # looked up once per window
+
+
+def test_cfg1389_after_an_afos_restart_the_docked_window_is_the_one_browser_window_afos_owns(tmp_path):
+    """A restarted AFOS server has no handle, but Windows still has the owner link: the one Chrome browser frame (a resizing
+    border — Chrome's own bubbles have none) that another Chrome window owns is it — looked up once per docked window; two of
+    them: neither. Never by the AFOS window's title: that is its active tab's, and a hide comes when another tab is in front."""
+    win = FakeWindows({"docked": {"ok": True, "windows": ["0x77", "; rm -rf /"]}})
+    d, h = _dock(tmp_path, windows=win)
+    _mirror(h, TABS, window=3)
+    d.op({"op": "hide"})
+    assert win.verbs() == ["docked", "dockhide"] and win.calls[0] == {"cmd": "docked"} and win.calls[1]["hwnd"] == "0x77"
+    assert h.sent[-1] == {"cmd": "dock.hide", "minimize": False}
+    d.op({"op": "show", **GEO})
+    d.op({"op": "hide"})
+    assert win.verbs().count("docked") == 1, win.verbs()
+    two = FakeWindows({"docked": {"ok": True, "windows": ["0x77", "0x78"]}})
+    e, h2 = _dock(tmp_path / "x", windows=two)
+    _mirror(h2, TABS, window=3)
+    e.op({"op": "hide"})
+    e.op({"op": "hide"})
+    assert two.verbs() == ["docked"] and h2.sent[-1] == {"cmd": "dock.hide"}   # neither trusted: minimized as before
+    _mirror(h2, TABS, window=4)   # another window: looked up again
+    e.op({"op": "hide"})
+    assert two.verbs() == ["docked", "docked"]
+    _mirror(h2, [], window=None)   # he closed it: nothing to look for
+    e.op({"op": "hide"})
+    assert two.verbs() == ["docked", "docked"]
+
+
+def test_cfg1388_a_window_relinked_after_a_browser_restart_is_owned_again_through_its_marker_page(tmp_path):
+    """CFG-1388: after a browser restart the extension finds the docked window again by its tabs' addresses and says relinked —
+    its Windows handle is new and unowned. The marker page comes to its front for a moment, the owner helper makes AFOS its
+    owner again (and locks it, CFG-1399), and the marker page goes."""
+    owner = FakeOwner({"ok": True, "owner": "0x1", "popup": "0x99", "insets": [7, 0, 7, 7], "transitions": "off", "locked": LOCKED})
+    win = FakeWindows()
+    d, h = _dock(tmp_path, FakeHands([{"ok": True, "tab": 77}, {"ok": True}]), owner=owner, windows=win)
+    d.hwnds[4] = "0x3c4d"   # the browser's window before the restart
+    h.on_dock({"type": "event", "event": "dock.tabs", "window": 4, "tabs": TABS, "relinked": True})
+    mark = h.sent[0]
+    assert mark["cmd"] == "dock.mark" and mark["marker"].startswith("AFOS dock ") and len(mark["marker"]) == len("AFOS dock ") + 12, h.sent
+    assert mark["win"] == 4   # in that window (CFG-1401 part 2: there may be several)
+    assert owner.calls == [(mark["marker"], TITLE)]
+    assert h.sent[1] == {"cmd": "dock.unmark", "tab": 77}
+    assert d.hwnds[4] == "0x99" and d.insets == [7, 0, 7, 7]
+    d.op({"op": "hide"})
+    assert win.calls[-1] == {"cmd": "dockhide", "hwnd": "0x99"}
+    assert [x for x in h.logged if x.get("kind") == "dock-owner"] == [{"kind": "dock-owner", "transitions": "off", "locked": LOCKED}]
+    e, h2 = _dock(tmp_path / "y")   # no owner helper (Linux, a test copy): nothing asked
+    h2.on_dock({"type": "event", "event": "dock.tabs", "window": 4, "tabs": TABS, "relinked": True})
+    assert h2.sent == [] and len(e.view()["tabs"]) == 3
+
+
+def test_cfg1399_the_owner_step_locks_what_windows_lets_it_and_says_what_took(tmp_path):
+    """The DEV: "tabbed chrome windows should not be moveable by the user, nor maximizable or minimizable". The owner helper drops the
+    minimize box from the window's style and Move from its system menu (Minimize stays there: AFOS's own fallback minimize goes
+    through the same Windows command); what Windows took is one "dock-owner" line, words only. CFG-1409 (the DEV: "maximizing (p3)
+    should pseudo maximize the chrome tab ... within afos"): maximize is no longer taken away — Win+Up, a double-click on the
+    caption and the menu's Maximize work again, and the extension turns each into AFOS's pseudo-maximize; a window an older
+    owner step locked gets them back (the system menu reset, the maximize box set). Whether Chrome's own drawn title bar honours
+    the style shows only live — the extension puts the window back either way."""
+    owner = FakeOwner({"ok": True, "owner": "0x1", "popup": "0x3c4d", "insets": [7, 0, 7, 7], "transitions": "off",
+                       "locked": LOCKED + ["maxbox", "maximize", "x\" ; Remove-Item"]})
+    d, h = _dock(tmp_path, FakeHands([{"ok": True, "created": True, "tab": 41, "window": 3}]), owner=owner)
+    d.open("https://example.org/", GEO, owner_title=TITLE)
+    assert [x for x in h.logged if x.get("kind") == "dock-owner"] == [{"kind": "dock-owner", "transitions": "off", "locked": LOCKED}]
+    src = open(os.path.join(TOOLS, "dock-owner.ps1"), encoding="utf-8").read()
+    for needle in ("GWL_STYLE", "WS_MINIMIZEBOX", "WS_MAXIMIZEBOX", "SWP_FRAMECHANGED", "GetSystemMenu(h, true)", "RemoveMenu", "SC_MOVE", "locked"):
+        assert needle in src, needle
+    assert "RemoveMenu(m, SC_MINIMIZE" not in src   # the fallback minimize must keep working
+    assert "RemoveMenu(m, SC_MAXIMIZE" not in src and "| WS_MAXIMIZEBOX" in src   # CFG-1409: maximize stays, AFOS makes it its own
+
+
+def test_cfg1389_the_windows_helper_hides_and_shows_only_afos_s_docked_window_and_never_touches_the_system_wide_arrangement():
+    src = open(os.path.join(TOOLS, "office-dock.ps1"), encoding="utf-8").read()
+    for needle in ('"dockhide"', '"dockshow"', '"docked"', "SW_SHOWNOACTIVATE", "IsDocked", "WS_THICKFRAME", "Chrome_WidgetWin_1",
+                   "GWLP_HWNDPARENT"):
+        assert needle in src, needle
+    # a hide comes when another tab of the AFOS window is in front — its title is then that tab's, so none is asked for
+    body = src[src.index("public static bool IsDocked"):]
+    assert "Read(o, false)" not in body[:body.index("\n    }")]
+    for name in os.listdir(TOOLS):   # the DEV: never change the system-wide minimized-window arrangement
+        if name.endswith(".ps1"):
+            text = open(os.path.join(TOOLS, name), encoding="utf-8").read()
+            assert "SystemParametersInfo" not in text and "MINIMIZEDMETRICS" not in text, name
+
+
+def test_cfg1399_a_window_put_back_is_one_dock_snap_line_numbers_only(tmp_path):
+    d, h = _dock(tmp_path)
+    _mirror(h, TABS)
+    box = {"left": 1701, "top": 250, "width": 1700, "height": 900}
+    h.on_dock({"type": "event", "event": "dock.snap", "from": {"left": 40, "top": 30, "width": 1700, "height": 900, "url": "https://x/"},
+               "state": "maximized", "to": box, "title": "Inbox (3)"})
+    h.on_dock({"type": "event", "event": "dock.snap", "from": box, "state": "normal", "gaveUp": True})
+    h.on_dock({"type": "event", "event": "dock.snap", "from": "x", "state": "<script>"})
+    print(h.logged)
+    assert h.logged == [{"kind": "dock-snap", "from": {"left": 40, "top": 30, "width": 1700, "height": 900}, "state": "maximized", "to": box},
+                        {"kind": "dock-snap", "from": box, "state": "normal", "gave_up": True}]
+    assert len(d.view()["tabs"]) == 3   # the mirror is untouched
+
+
+def test_the_browser_and_the_documents_share_one_windows_helper(tmp_path, monkeypatch):
+    """CFG-1389: one persistent powershell.exe for every docked window (the LibreOffice helper), never a second one."""
+    made = server.window_helpers(True)
+    assert isinstance(made["driver"], office.Driver) and made["driver"].script.endswith("office-dock.ps1")
+    assert made["owner"].script.endswith("dock-owner.ps1") and made["measurer"].script.endswith("afos-content.ps1")
+    assert server.window_helpers(False) == {"owner": None, "measurer": None, "driver": None}
+    drv = FakeWindows()
+    monkeypatch.setattr(server, "window_helpers", lambda win, pc=None: {"owner": None, "measurer": None, "driver": drv})   # pc: CFG-1302 S1
+    fleet = tmp_path / "fleet"
+    (fleet / "cross-project").mkdir(parents=True)
+    (fleet / "setup" / "config").mkdir(parents=True)
+    (fleet / "registry.md").write_text("## Projects\n\n| Project | Priority | Parent | Path |\n|---|---|---|---|\n")
+    (fleet / "cross-project" / "contacts.md").write_text("## Personal\n")
+    cfg = server.Config(fleet_root=str(fleet), home=str(tmp_path), state_dir=str(tmp_path / "state"), port=0,
+                        model_url="http://127.0.0.1:9", brain="openai", fleet_session=str(tmp_path / "nope.sh"))
+    httpd = server.make_server(cfg)
+    app = httpd.RequestHandlerClass.app
+    assert app.dock.windows is drv and app.office.driver is drv
+    httpd.server_close()
+
+
+def test_the_docked_windows_visible_frame_from_dwm_or_from_its_own_page_whichever_is_thicker():
+    """Live test 3: the frame [7,0,7,7] measured at the window's birth left the visible window 6/2/6/5 px inside the slot.
+    The helper reports the docked window's rect, DWM's visible frame and its page child; the frame is DWM's, unless the
+    page child shows a thicker right/bottom border (then the left mirrors the right) — physical px / scale → DIPs."""
+    w = {"left": 799, "top": 233, "width": 1566, "height": 1050}
+    assert dock.visible_insets(w, {"left": 812, "top": 235, "width": 1540, "height": 1036}, None, 1) == [13, 2, 13, 12]
+    # DWM claims the thin frame, the page child sits 14 px from the right and 13 px from the bottom (1 px visible border)
+    thin = {"left": 806, "top": 233, "width": 1552, "height": 1043}
+    page = {"left": 1053, "top": 330, "width": 1298, "height": 940}   # a vertical tab strip on its left: the left mirrors the right
+    assert dock.visible_insets(w, thin, page, 1) == [13, 0, 13, 12]
+    assert dock.visible_insets(w, thin, {"left": 1053, "top": 330, "width": 1305, "height": 945}, 1) == [7, 0, 7, 7]
+    big = {k: v * 1.25 for k, v in w.items()}   # 125 %: physical px back to DIPs
+    assert dock.visible_insets(big, {"left": 812 * 1.25, "top": 235 * 1.25, "width": 1540 * 1.25, "height": 1036 * 1.25}, None, 1.25) == [13, 2, 13, 12]
+    for bad in ((None, thin, None, 1), (w, None, None, 1), (w, {"left": 700, "top": 233, "width": 9999, "height": 1}, None, 1), (w, thin, None, 0)):
+        assert dock.visible_insets(*bad) is None, bad
+
+
+def test_after_the_window_settles_its_frame_is_measured_again_and_it_is_placed_by_that(tmp_path):
+    owner = FakeOwner({"ok": True, "owner": "0x1", "popup": "0x3c4d", "insets": [7, 0, 7, 7]})
+    m = FakeMeasurer([{"ok": True, "dx": 248, "dy": 84, "width": 3427, "height": 1399, "rect": {"left": 241, "top": 84, "width": 3171, "height": 1307}, "scale": 1},
+                      {"ok": True, "dx": 248, "dy": 84, "width": 3427, "height": 1399, "rect": {"left": 241, "top": 84, "width": 3171, "height": 1307}, "scale": 1,
+                       "insets": [13, 2, 13, 12]}])
+    d, h = _dock(tmp_path, FakeHands([{"ok": True, "created": True, "tab": 41}]), owner=owner, measurer=m)
+    d.open("https://example.org/", GEO, owner_title=TITLE)
+    print(m.calls, h.sent[1:])
+    assert m.calls[1] == (TITLE, {"width": 5120, "height": 1310}, "0x3c4d")   # the settled window, by the handle the owner step found
+    assert d.insets == [13, 2, 13, 12]
+    assert h.sent[1] == {"cmd": "dock.go", "tab": 41, "url": "https://example.org/"}
+    assert h.sent[2]["cmd"] == "dock.show" and h.sent[2]["insets"] == [13, 2, 13, 12] and "open" not in h.sent[2], h.sent[2]   # placed again
+    n = len(h.sent)
+    d.op({"op": "show", **GEO, "inner": {"width": 4800, "height": 1310}})   # a size change: the page and the frame measured again
+    assert m.calls[-1][2] == "0x3c4d" and len(h.sent) == n + 1
+
+
+def test_the_owner_step_switches_the_minimize_animation_off_and_the_helper_measures_the_docked_window():
+    """The DEV: 'changing tab and reopening it shows the useless windows animation … if that is easy to hide or switch off, do
+    it' — DWMWA_TRANSITIONS_FORCEDISABLED on the docked window, once, with the owner step (proven live only)."""
+    src = open(os.path.join(os.path.dirname(dock.__file__), "..", "tools", "dock-owner.ps1"), encoding="utf-8").read()
+    for needle in ("DwmSetWindowAttribute", "DWMWA_TRANSITIONS_FORCEDISABLED", "transitions"):
+        assert needle in src, needle
+    src2 = open(os.path.join(os.path.dirname(dock.__file__), "..", "tools", "afos-content.ps1"), encoding="utf-8").read()
+    for needle in ("$Dock", "DwmGetWindowAttribute", "IsWindow"):
+        assert needle in src2, needle
+    seen = []
+
+    def runner(argv, cwd, timeout):
+        seen.append(argv)
+        return 0, ('{"ok":true,"window":{"left":-7,"top":0,"width":3427,"height":1399},"content":{"left":241,"top":84,"width":3171,"height":1307},'
+                   '"scale":1,"dock":{"window":{"left":799,"top":233,"width":1566,"height":1050},'
+                   '"frame":{"left":812,"top":235,"width":1540,"height":1036},"content":null}}'), ""
+    r = dock.Measurer("/x.ps1", runner=runner, winpath=lambda p: "C:\\x.ps1").measure(TITLE, {"width": 3171, "height": 1307}, dock="0x3c4d")
+    assert seen[0][-2:] == ["-Dock", "0x3c4d"] and r["insets"] == [13, 2, 13, 12], (seen, r)
+    r2 = dock.Measurer("/x.ps1", runner=runner, winpath=lambda p: "C:\\x.ps1").measure(TITLE, None, dock="; rm -rf /")
+    assert "-Dock" not in seen[-1]   # only a handle the owner step returned (hex) reaches PowerShell
+
+
+def _mirror(h, tabs, window=3):   # as the one-window extension (before 0.10) reported its window
+    h.on_dock({"type": "event", "event": "dock.tabs", "window": window, "tabs": tabs})
+
+
+def _wins(h, wins, current=None):   # CFG-1401 part 2: every docked window, as the extension reports them
+    h.on_dock({"type": "event", "event": "dock.tabs", "current": current, "windows": wins})
+
+
+AREA = {"left": 0, "top": 44, "width": 5120, "height": 1218}   # CFG-1409: AFOS between its top bar and its bottom bar
+
+
+def test_cfg1401_part2_every_website_is_a_window_of_its_own_and_the_one_shown_steps_aside_hidden_by_windows(tmp_path):
+    """The DEV Q-1401-WINDOWS "One window per AFOS tab" (his words: "the plus website in the top row of the coordinator menu should
+    open a new tab, not merge websites into the same chrome pseudo tab. the favorites also. chrome has its own control for
+    sub-tabs"): every open is a new docked window, owned through its own marker page; the website shown before is hidden by
+    Windows first (CFG-1389: no minimize, no caption stub) and the extension told so (minimize: false). A show naming another
+    website's window hides the one shown, the extension places the named one, Windows shows it."""
+    owner = FakeOwner({"ok": True, "owner": "0x1", "popup": "0xa1", "insets": [7, 0, 7, 7], "transitions": "off", "locked": LOCKED})
+    win = FakeWindows()
+    d, h = _dock(tmp_path, FakeHands([{"ok": True, "created": True, "tab": 41, "window": 3}]), owner=owner, windows=win)
+    assert d.open("https://www.youtube.com/", GEO, owner_title=TITLE) == {"ok": True, "created": True, "tab": 41, "window": 3}
+    assert d.hwnds == {3: "0xa1"} and d.view()["current"] == 3
+    owner.answer = {"ok": True, "owner": "0x1", "popup": "0xb2", "insets": [7, 0, 7, 7], "transitions": "off", "locked": LOCKED}
+    h.answers.append({"ok": True, "created": True, "tab": 51, "window": 4})
+    n = len(win.calls)
+    assert d.open("https://www.youtube.com/watch?v=b", GEO, owner_title=TITLE)["window"] == 4   # a favourite of the same site: its own
+    assert win.calls[n] == {"cmd": "dockhide", "hwnd": "0xa1"}, win.calls[n:]   # first the one shown steps aside, hidden by Windows
+    show = [m for m in h.sent if m.get("cmd") == "dock.show"][-1]
+    assert show["minimize"] is False and show["marker"].startswith(dock.MARK) and show["open"] == "https://www.youtube.com/watch?v=b"
+    assert d.hwnds == {3: "0xa1", 4: "0xb2"} and d.view()["current"] == 4
+    _wins(h, [{"id": 3, "tabs": [TABS[0]]}, {"id": 4, "tabs": [TABS[1]]}], current=4)
+    h.answers.append({"ok": True, "window": 3})
+    k = len(win.calls)
+    assert d.op({"op": "show", **GEO, "win": 3}) == (200, {"ok": True})   # his click on the first website's AFOS tab
+    print(win.calls[k:], h.sent[-1])
+    assert win.calls[k:] == [{"cmd": "dockhide", "hwnd": "0xb2"}, {"cmd": "dockshow", "hwnd": "0xa1"}]
+    assert h.sent[-1] == {"cmd": "dock.show", **GEO, "win": 3, "minimize": False, "insets": [7, 0, 7, 7]}
+    assert d.view()["current"] == 3
+    assert d.op({"op": "hide"}) == (200, {"ok": True}) and win.calls[-1] == {"cmd": "dockhide", "hwnd": "0xa1"}   # only the one shown
+    j = len(win.calls)
+    h.answers.append({"ok": True, "window": 3})
+    d.op({"op": "show", **GEO})   # no window named: the one AFOS shows — nothing else stepped aside
+    assert win.calls[j:] == [{"cmd": "dockshow", "hwnd": "0xa1"}]
+    e, h2 = _dock(tmp_path / "x", FakeHands([{"ok": True, "created": True, "tab": 1, "window": 3}, {"ok": True, "created": True, "tab": 2, "window": 4}]))
+    e.open("https://a.example/", GEO)
+    e.open("https://b.example/", GEO)   # no Windows helper (Linux, a test copy): the extension minimizes the one shown
+    assert "minimize" not in h2.sent[-1] and e.view()["current"] == 4
+
+
+def test_cfg1401_part2_the_mirror_is_one_entry_per_docked_window(tmp_path):
+    d, h = _dock(tmp_path)
+    _wins(h, [{"id": 3, "tabs": TABS[:2]}, {"id": 4, "tabs": [TABS[2]], "max": True, "relinked": "x"}, {"id": "5", "tabs": []},
+              {"id": 6, "tabs": "x"}, {"id": True, "tabs": []}, "junk"], current=4)
+    v = d.view()
+    print(v)
+    assert [(w["id"], [t["id"] for t in w["tabs"]], w["max"]) for w in v["windows"]] == [(3, [5, 6], False), (4, [7], True)]
+    assert set(v["windows"][0]) == {"id", "tabs", "max"}
+    assert v["windows"][0]["tabs"][0]["url"] == "https://www.youtube.com/watch?v=a"   # no #fragment, as before
+    assert v["current"] == 4 and v["window"] is True and [t["id"] for t in v["tabs"]] == [5, 6, 7]   # every docked tab, flat
+    _wins(h, [{"id": 3, "tabs": TABS[:1]}], current=99)   # a current that is none of them: none
+    assert d.view()["current"] is None
+    _mirror(h, TABS, window=7)   # an extension before 0.10: its one window
+    assert [(w["id"], len(w["tabs"])) for w in d.view()["windows"]] == [(7, 3)] and d.view()["current"] == 7
+    _wins(h, [], current=None)
+    assert d.view()["windows"] == [] and d.view()["tabs"] == [] and d.view()["window"] is False
+
+
+def test_cfg1401_part2_a_closed_website_window_takes_only_its_own_button(tmp_path):
+    d, h = _dock(tmp_path, FakeHands([{"ok": False, "gone": True, "error": "the docked window is closed"}]))
+    _wins(h, [{"id": 3, "tabs": [TABS[0]]}, {"id": 4, "tabs": [TABS[1]]}], current=4)
+    st, r = d.op({"op": "show", **GEO, "win": 4})   # he closed it while nothing was listening: gone, never a new window
+    assert (st, r["ok"], r.get("gone")) == (200, False, True), r
+    assert [w["id"] for w in d.view()["windows"]] == [3] and d.view()["current"] is None
+
+
+def test_cfg1401_part2_windows_found_again_after_a_browser_restart_are_each_owned_again_and_those_not_shown_hidden(tmp_path):
+    """CFG-1388 with several windows: Chrome restores them all on the screen with new, unowned handles. Each is owned again
+    through a marker page in that very window; the ones AFOS does not show are hidden by Windows at once."""
+    popups = iter(["0xc1", "0xc2"])
+
+    class Owner2(FakeOwner):
+        def adopt(self, marker, owner_title):
+            self.calls.append((marker, owner_title))
+            return {"ok": True, "owner": "0x1", "popup": next(popups), "insets": [7, 0, 7, 7]}
+    owner, win = Owner2(), FakeWindows()
+    d, h = _dock(tmp_path, FakeHands([{"ok": True, "tab": 90}, {"ok": True}, {"ok": True, "tab": 91}, {"ok": True}]), owner=owner, windows=win)
+    _wins(h, [{"id": 30, "tabs": TABS[:1], "relinked": True}, {"id": 31, "tabs": TABS[1:2], "relinked": True}], current=31)
+    marks = [m for m in h.sent if m["cmd"] == "dock.mark"]
+    print(h.sent, win.calls)
+    assert [m["win"] for m in marks] == [30, 31] and [o[0] for o in owner.calls] == [m["marker"] for m in marks]
+    assert d.hwnds == {30: "0xc1", 31: "0xc2"}
+    assert {"cmd": "dockhide", "hwnd": "0xc1"} in win.calls and {"cmd": "dockhide", "hwnd": "0xc2"} not in win.calls
+
+
+def test_cfg1401_part2_after_an_afos_restart_with_several_windows_each_handle_is_found_by_its_marker_page(tmp_path):
+    """CFG-1389's lookup after a server restart took the one docked browser window Windows knows — with several, which handle
+    is which window cannot be told that way: the window's own marker page tells it (the owner step finds it even hidden)."""
+    popups = iter(["0xd3", "0xd4"])
+
+    class Owner2(FakeOwner):
+        def adopt(self, marker, owner_title):
+            self.calls.append((marker, owner_title))
+            return {"ok": True, "owner": "0x1", "popup": next(popups)}
+    owner, win = Owner2(), FakeWindows({"docked": {"ok": True, "windows": ["0xd3", "0xd4"]}})
+    d, h = _dock(tmp_path, FakeHands([{"ok": True, "tab": 92}, {"ok": True}, {"ok": True, "window": 4}, {"ok": True, "tab": 93}, {"ok": True}]),
+                 owner=owner, windows=win)
+    _wins(h, [{"id": 3, "tabs": TABS[:1]}, {"id": 4, "tabs": TABS[1:2]}], current=3)
+    assert d.op({"op": "show", **GEO, "win": 4}) == (200, {"ok": True})
+    print(h.sent, win.calls)
+    assert [m["win"] for m in h.sent if m["cmd"] == "dock.mark"] == [3, 4]
+    assert "docked" not in win.verbs()
+    assert [c for c in win.calls if c["cmd"] in ("dockhide", "dockshow")] == [{"cmd": "dockhide", "hwnd": "0xd3"}, {"cmd": "dockshow", "hwnd": "0xd4"}]
+    assert d.hwnds == {3: "0xd3", 4: "0xd4"}
+
+
+def test_cfg1409_the_area_between_afos_bars_travels_with_every_placement_and_a_toggle_is_one_dock_snap_line(tmp_path):
+    """The DEV: "also maximizing (p3) should pseudo maximize the chrome tab (or later also other applications) within afos, so that
+    only top and bottom bar remain visible. restoring the window sends it back within the chat widget." The page sends AFOS's
+    area between its bars (CSS px) beside the slot; the extension places a maximized window there and the next maximize back.
+    Its "dock-snap" line says which way it went (max: true / false), numbers only."""
+    assert dock.valid_geo({**GEO, "area": AREA}) == {**GEO, "area": AREA}
+    assert dock.valid_geo(GEO) == GEO   # without it (an older page): as before
+    for bad in ({"left": 0, "top": 44}, {**AREA, "width": "x"}, {**AREA, "height": 5}, "x"):
+        assert dock.valid_geo({**GEO, "area": bad}) is None, bad
+    d, h = _dock(tmp_path, FakeHands([{"ok": True, "created": True, "tab": 41, "window": 3}, {"ok": True, "window": 3}]))
+    d.open("https://orf.at/", {**GEO, "area": AREA})
+    assert h.sent[-1]["area"] == AREA
+    d.op({"op": "show", **GEO, "area": AREA})
+    assert h.sent[-1] == {"cmd": "dock.show", **GEO, "area": AREA}
+    box = {"left": 0, "top": 134, "width": 5120, "height": 1218}
+    h.on_dock({"type": "event", "event": "dock.snap", "from": {"left": -8, "top": -8, "width": 5136, "height": 1416}, "state": "maximized", "to": box, "max": True})
+    h.on_dock({"type": "event", "event": "dock.snap", "from": box, "state": "maximized", "to": {"left": 1, "top": 2, "width": 3, "height": 4}, "max": "no"})
+    assert [x.get("max") for x in h.logged if x["kind"] == "dock-snap"] == [True, None]
+
+
+def test_the_first_builds_per_site_record_is_retired_its_closed_sites_never_come_back(tmp_path):
+    with open(os.path.join(str(tmp_path), "dock.json"), "w", encoding="utf-8") as fh:   # as the live state/dock.json is today
+        json.dump({"next": 4, "sites": {"site-1": {"url": "https://www.meteoswiss.admin.ch/", "title": "MeteoSwiss"},
+                                        "site-2": {"url": "https://www.youtube.com/"}, "site-3": {"url": "https://www.linkedin.com/"}}}, fh)
+    d, _ = _dock(tmp_path)
+    assert not os.path.exists(os.path.join(str(tmp_path), "dock.json"))
+    assert d.view() == {"tabs": [], "windows": [], "current": None, "window": False, "paired": True, "insets": None}
+
+
+def test_open_adds_a_tab_to_the_one_window_or_creates_it_placed_over_the_slot(tmp_path):
+    # CFG-1401: the answer names the new Chrome tab, so the page makes it a chat tab of its own (static/dock.js buttons)
+    d, h = _dock(tmp_path, FakeHands([{"ok": True, "created": True, "tab": 41}, {"ok": True, "created": False, "tab": 42}]))
+    assert d.open("https://www.youtube.com/", GEO) == {"ok": True, "created": True, "tab": 41}
+    assert h.sent[-1] == {"cmd": "dock.show", "open": "https://www.youtube.com/", **GEO}   # no marker without the Windows helper
+    _mirror(h, [{"id": 41, "url": "https://www.youtube.com/", "title": "YouTube", "active": True}])
+    assert d.open("", GEO) == {"ok": True, "created": False, "tab": 42}                     # "+" › Website: his new-tab page
+    assert h.sent[-1] == {"cmd": "dock.show", "open": "", **GEO}
+    for bad in ("javascript:alert(1)", "file:///etc/passwd", None, "ftp://x"):
+        assert d.open(bad, GEO)["ok"] is False, bad
+    assert d.open("https://x.example/", {**GEO, "slot": {"left": 1}})["ok"] is False
+    assert len(h.sent) == 2
+    for odd in ({"ok": True, "created": False}, {"ok": True, "created": False, "tab": "43"}, {"ok": True, "created": False, "tab": True}):
+        h.answers.append(odd)   # an older extension, or an odd answer: no tab named, nothing else changes
+        assert d.open("https://orf.at/", GEO) == {"ok": True, "created": False}, odd
+
+
+def test_on_windows_a_new_window_opens_on_the_marker_page_the_helper_adopts_it_then_the_site_loads(tmp_path):
+    owner = FakeOwner()
+    d, h = _dock(tmp_path, FakeHands([{"ok": True, "created": True, "tab": 41}]), owner=owner)
+    r = d.open("https://www.youtube.com/", GEO, owner_title=TITLE)
+    assert r["ok"] is True
+    show = h.sent[0]
+    assert show["marker"].startswith("AFOS dock ") and len(show["marker"]) == len("AFOS dock ") + 12
+    assert owner.calls == [(show["marker"], TITLE)]
+    assert h.sent[1] == {"cmd": "dock.go", "tab": 41, "url": "https://www.youtube.com/"}   # after the helper, never before
+    assert d.view()["insets"] == [7, 0, 7, 7]
+    _mirror(h, [{"id": 41, "url": "https://www.youtube.com/", "title": "YouTube", "active": True}])
+    # CFG-1401 part 2: the next website is a window of its own — on its own marker page, owned through the helper too
+    h.answers.append({"ok": True, "created": True, "tab": 43, "window": 4})
+    d.open("", GEO, owner_title=TITLE)
+    second = [m for m in h.sent if m.get("cmd") == "dock.show"][-1]
+    assert second["marker"] != show["marker"] and second["insets"] == [7, 0, 7, 7] and len(owner.calls) == 2
+    assert owner.calls[1] == (second["marker"], TITLE) and h.sent[-1] == {"cmd": "dock.go", "tab": 43, "url": ""}
+    h.answers.append({"ok": True, "created": False, "tab": 44, "window": 4})   # an extension before 0.10: a tab in its one window
+    d.open("https://orf.at/", GEO, owner_title=TITLE)
+    assert len(owner.calls) == 2 and h.sent[-1]["cmd"] == "dock.show"   # nothing to own
+    odd = FakeOwner({"ok": False, "error": "no AFOS window"})
+    e, h2 = _dock(tmp_path / "x", FakeHands([{"ok": True, "created": True, "tab": 9}]), owner=odd)
+    e.open("", GEO, owner_title="AFOS\" ; Remove-Item C:\\ -Recurse")
+    assert odd.calls[0][1] == TITLE and h2.sent[-1] == {"cmd": "dock.go", "tab": 9, "url": ""}   # loads also when it failed
+
+
+def test_show_places_and_activates_hide_and_close_relay(tmp_path):
+    d, h = _dock(tmp_path, FakeHands([{"ok": True, "created": False}, {"ok": True, "created": False}]))
+    _mirror(h, TABS)
+    assert d.op({"op": "show", **GEO}) == (200, {"ok": True})
+    assert h.sent[-1] == {"cmd": "dock.show", **GEO}
+    d.op({"op": "show", **GEO, "tab": 5})   # a click on a website button: that Chrome tab comes to the front
+    assert h.sent[-1] == {"cmd": "dock.show", **GEO, "tab": 5}
+    assert d.op({"op": "hide"}) == (200, {"ok": True}) and h.sent[-1] == {"cmd": "dock.hide"}
+    assert d.op({"op": "close", "tabs": [5, 6]}) == (200, {"ok": True}) and h.sent[-1] == {"cmd": "dock.close", "tabs": [5, 6]}
+    n = len(h.sent)
+    for bad in ({"op": "show", **GEO, "slot": {**SLOT, "width": "900"}}, {"op": "show", **GEO, "slot": {**SLOT, "left": float("nan")}},
+                {"op": "show", **GEO, "slot": {"left": 1, "top": 2, "width": 3}}, {"op": "show", **GEO, "slot": {**SLOT, "height": 99999}},
+                {"op": "show", **GEO, "slot": {**SLOT, "left": True}}, {"op": "show", **GEO, "inner": {"width": 5120}},
+                {"op": "show", **GEO, "at": {"x": "0", "y": 0}}, {"op": "show", "slot": SLOT, "inner": INNER},
+                {"op": "show", **GEO, "tab": "5"}, {"op": "show", **GEO, "win": "3"}, {"op": "show", **GEO, "win": True},
+                {"op": "show", **GEO, "area": {"left": 0, "top": 44}}, {"op": "close", "tabs": ["x"]}, {"op": "close", "tabs": 5},
+                {"op": "nope"}, "x"):
+        assert d.op(bad)[0] == 400, bad
+    assert len(h.sent) == n   # nothing odd went to the browser
+
+
+def test_a_closed_window_takes_every_website_button_along(tmp_path):
+    d, h = _dock(tmp_path, FakeHands([{"ok": False, "gone": True, "error": "the docked window is closed"}]))
+    _mirror(h, TABS)
+    assert len(d.view()["tabs"]) == 3 and d.view()["window"] is True
+    _mirror(h, [], window=None)   # he closed the window (or its last tab)
+    assert d.view()["tabs"] == [] and d.view()["window"] is False
+    _mirror(h, TABS)
+    st, r = d.op({"op": "show", **GEO})   # gone while nothing was listening: told so, never a new window
+    assert (st, r["ok"], r.get("gone")) == (200, False, True), r
+    assert d.view()["tabs"] == []
+
+
+def test_the_mirror_keeps_what_the_buttons_need_and_nothing_odd(tmp_path):
+    d, h = _dock(tmp_path)
+    _mirror(h, TABS + [{"id": "8", "url": "https://x.example/", "title": "x", "active": False},
+                       {"id": 9, "url": "chrome-extension://abc/dock.html#AFOS%20dock%20x", "title": "AFOS dock x", "active": False},
+                       {"id": 10, "url": "https://y.example/", "title": 5, "active": False}, "junk"])
+    v = d.view()["tabs"]
+    print(v)
+    assert v == [{"id": 5, "url": "https://www.youtube.com/watch?v=a", "title": "A – YouTube", "active": False},   # no #fragment
+                 {"id": 6, "url": "https://www.youtube.com/watch?v=b", "title": "B – YouTube", "active": True},
+                 {"id": 7, "url": "", "title": "New Tab", "active": False},        # his new-tab page: no address
+                 {"id": 9, "url": "", "title": "", "active": False},               # the marker page: neither
+                 {"id": 10, "url": "https://y.example/", "title": "", "active": False}]
+    for junk in ({"event": "dock.tabs", "window": 3, "tabs": "x"}, {"event": "dock.nope"}, "x", None):
+        h.on_dock(junk)
+    assert len(d.view()["tabs"]) == 5
+
+
+def test_every_placement_is_one_dock_geom_line_numbers_only(tmp_path):
+    junk = dict(GEOM, url="https://secret.example/?code=1", title="Inbox (3) – private", zoom=0.8,
+                inner={"width": 6400, "height": 1637.5, "url": "x"}, actual={**GEOM["actual"], "title": "t"})
+    d, h = _dock(tmp_path, FakeHands([{"ok": True, "created": True, "tab": 1, "geom": junk}, {"ok": True}]))
+    d.open("https://secret.example/?code=1", GEO)
+    d.op({"op": "show", **GEO})   # nothing moved (no geom): no line
+    assert len(h.logged) == 1
+    line = h.logged[0]
+    print(line)
+    assert line["kind"] == "dock-geom" and line["zoom"] == 0.8 and line["afos"] == GEOM["afos"]
+    assert line["target"] == GEOM["target"] and line["actual"] == GEOM["target"] and line["slot"] == SLOT
+    assert line["inner"] == {"width": 6400, "height": 1637.5}
+    text = json.dumps(line)
+    assert "secret" not in text and "Inbox" not in text and "http" not in text and "title" not in text
+
+
+def test_where_the_page_starts_is_measured_on_windows_and_measured_again_only_when_a_size_changes(tmp_path):
+    """The DEV's live test 2: the inferred frame put the window ~100 px left and ~90 px high. On Windows the helper measures where
+    the AFOS page itself starts in its window; the extension places from that. Measured again when the page's inner size
+    changes, or when the extension finds the AFOS window's size changed since (stale) — never on a pure move."""
+    m = FakeMeasurer()
+    d, h = _dock(tmp_path, FakeHands([{"ok": True, "created": True, "tab": 1, "geom": GEOM}, {"ok": True}, {"ok": True},
+                                      {"ok": True, "geom": {**GEOM, "stale": True}}, {"ok": True, "geom": GEOM}]), measurer=m)
+    d.open("https://example.org/", GEO, owner_title=TITLE)
+    assert m.calls == [(TITLE, {"width": 5120, "height": 1310})]   # the page's inner size × zoom (1 until known)
+    assert h.sent[0]["content"] == {"dx": 7, "dy": 85, "width": 2574, "height": 1399}
+    line = h.logged[0]
+    assert line["content"] == {"dx": 7, "dy": 85, "rect": {"left": 1280, "top": 85, "width": 2318, "height": 1307}, "scale": 1}, line
+    moved = {**GEO, "at": {"x": 100, "y": 0}}   # a pure move: the same inner size
+    d.op({"op": "show", **moved})
+    assert len(m.calls) == 1 and h.sent[-1]["content"]["dx"] == 7
+    d.op({"op": "show", **GEO, "inner": {"width": 4800, "height": 1310}})   # a side panel opened: the page got narrower
+    assert len(m.calls) == 2 and m.calls[-1][1] == {"width": 4800, "height": 1310}
+    n = len(h.sent)
+    d.op({"op": "show", **GEO, "inner": {"width": 4800, "height": 1310}})   # the extension finds the window resized since
+    assert len(m.calls) == 3 and len(h.sent) == n + 2 and "open" not in h.sent[-1], h.sent[n:]   # measured again, shown again
+
+
+def test_a_failed_measurement_leaves_the_inference_and_the_helper_reads_child_windows(tmp_path):
+    m = FakeMeasurer([{"ok": False, "error": "no AFOS window"}])
+    d, h = _dock(tmp_path, FakeHands([{"ok": True, "created": True, "tab": 1}]), measurer=m)
+    d.open("https://example.org/", GEO)
+    assert "content" not in h.sent[0]
+    seen = []
+
+    def runner(argv, cwd, timeout):   # 125 %: the helper answers in physical pixels; the server turns them into DIPs
+        seen.append((argv, cwd))
+        return 0, '{"ok":true,"window":{"left":1591,"top":0,"width":3218,"height":1749},"content":{"left":1600,"top":106,"width":2898,"height":1634},"scale":1.25,"candidates":2}\r\n', ""
+    r = dock.Measurer("/x/tools/afos-content.ps1", runner=runner, winpath=lambda p: "C:\\x\\tools\\afos-content.ps1").measure(TITLE, {"width": 2318, "height": 1307})
+    print(r)
+    assert seen[0][0] == ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+                          "C:\\x\\tools\\afos-content.ps1", "-Owner", TITLE, "-Width", "2318", "-Height", "1307"] and seen[0][1] == "/mnt/c"
+    assert r == {"ok": True, "dx": 7.2, "dy": 84.8, "width": 2574.4, "height": 1399.2,
+                 "rect": {"left": 1280.0, "top": 84.8, "width": 2318.4, "height": 1307.2}, "scale": 1.25}
+    bad = dock.Measurer("/x.ps1", runner=lambda a, cwd, timeout: (0, '{"ok": false, "error": "no AFOS window"}', ""), winpath=lambda p: "C:\\x.ps1")
+    assert bad.measure(TITLE, None)["ok"] is False
+    src = open(os.path.join(os.path.dirname(dock.__file__), "..", "tools", "afos-content.ps1"), encoding="utf-8").read()
+    for needle in ("Chrome_RenderWidgetHostHWND", "EnumChildWindows", "GetWindowRect", "GetDpiForWindow", "IsWindowVisible",
+                   "ConvertTo-Json", "param(", "$Owner", "$Width"):
+        assert needle in src, needle
+
+
+def test_without_a_paired_browser_open_and_show_say_so_and_hide_is_quiet(tmp_path):
+    h = FakeHands(connected=False)
+    d, _ = _dock(tmp_path, h)
+    assert "AFOS hands" in d.open("https://example.org/", GEO)["error"]
+    st, r = d.op({"op": "show", **GEO})
+    assert st == 200 and r["ok"] is False and "AFOS hands" in r["error"]
+    assert d.op({"op": "hide"}) == (200, {"ok": True}) and h.sent == []
+    assert d.view()["paired"] is False
+
+
+def test_the_owner_helper_runs_powershell_from_a_windows_cwd_and_reads_its_json(tmp_path):
+    seen = []
+
+    def runner(argv, cwd, timeout):
+        seen.append((argv, cwd, timeout))
+        return 0, 'Add-Type noise\r\n{"ok":true,"owner":"0x1a2b","popup":"0x3c4d","insets":[7,0,7,7]}\r\n', ""
+    o = dock.Owner("/x/tools/dock-owner.ps1", runner=runner, winpath=lambda p: "C:\\x\\tools\\dock-owner.ps1")
+    assert o.adopt("AFOS dock 0123456789ab", TITLE) == {"ok": True, "owner": "0x1a2b", "popup": "0x3c4d", "insets": [7, 0, 7, 7]}
+    argv, cwd, timeout = seen[0]
+    assert argv == ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+                    "C:\\x\\tools\\dock-owner.ps1", "-Popup", "AFOS dock 0123456789ab", "-Owner", TITLE]
+    assert cwd == "/mnt/c" and 5 <= timeout <= 60   # never a \\wsl.localhost cwd
+    for out in ((1, "", "boom"), (0, "not json", ""), (0, '{"ok": false, "error": "no AFOS window"}', "")):
+        o2 = dock.Owner("/x.ps1", runner=lambda a, cwd, timeout, out=out: out, winpath=lambda p: "C:\\x.ps1")
+        r2 = o2.adopt("AFOS dock 0123456789ab", TITLE)
+        assert r2["ok"] is False and isinstance(r2.get("error"), str), r2
+
+    def broken(argv, cwd, timeout):
+        raise OSError("powershell.exe not found")
+    assert dock.Owner("/x.ps1", runner=broken, winpath=lambda p: "C:\\x.ps1").adopt("AFOS dock 0123456789ab", TITLE)["ok"] is False
+
+
+def test_the_helper_script_finds_windows_by_title_and_sets_the_owner():
+    src = open(os.path.join(os.path.dirname(dock.__file__), "..", "tools", "dock-owner.ps1"), encoding="utf-8").read()
+    for needle in ("EnumWindows", "GetWindowText", "SetWindowLongPtr", "-8", "DwmGetWindowAttribute", "GetDpiForWindow",
+                   "ConvertTo-Json", "param(", "$Popup", "$Owner"):
+        assert needle in src, needle
+
+
+# ---- the server's door: POST /api/dock, GET /api/dock, the state the page reads, the log ----------------------------------
+@pytest.fixture
+def afos(tmp_path):
+    fleet = tmp_path / "fleet"
+    (fleet / "cross-project").mkdir(parents=True)
+    (fleet / "setup" / "config").mkdir(parents=True)
+    (fleet / "registry.md").write_text("## Projects\n\n| Project | Priority | Parent | Path |\n|---|---|---|---|\n")
+    (fleet / "cross-project" / "contacts.md").write_text("## Personal\n")
+    state = tmp_path / "state"
+    cfg = server.Config(fleet_root=str(fleet), home=str(tmp_path), state_dir=str(state), port=0,
+                        model_url="http://127.0.0.1:9", brain="openai", fleet_session=str(tmp_path / "nope.sh"))
+    httpd = server.make_server(cfg)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    app = httpd.RequestHandlerClass.app
+    app.hands.timeout = 3.0
+    yield httpd.server_address[1], app, str(state / "hands")
+    httpd.shutdown()
+
+
+def _post(port, path, body):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+def _get(port, path):
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=10) as r:
+        return json.loads(r.read())
+
+
+def test_the_page_opens_websites_into_the_one_window_and_reads_its_tabs(afos):
+    port, app, hands_dir = afos
+    assert app.dock.owner is None   # a test copy never runs the Windows helper
+    st, r = _post(port, "/api/dock", {"op": "open", "text": "youtube.com", **GEO})
+    assert st == 200 and r["ok"] is False and "AFOS hands" in r["error"]   # no browser paired yet
+    pairing = open(os.path.join(hands_dir, "pairing.token")).read().strip()
+    ext = FakeExtension(port, pairing)
+    ext.pair()
+
+    def extension_side():
+        m = ext.next()
+        assert m == {"id": m["id"], "cmd": "dock.show", "open": "https://youtube.com", **GEO}, m
+        ext.reply(m, ok=True, created=True, tab=4, geom=GEOM)
+        m = ext.next()
+        assert m == {"id": m["id"], "cmd": "dock.show", "open": "", **GEO}, m   # "+" › Website
+        ext.reply(m, ok=True, created=False, tab=5)
+        ext.ws.send_text(json.dumps({"type": "event", "event": "dock.tabs", "window": 3, "tabs": [
+            {"id": 4, "url": "https://www.youtube.com/", "title": "YouTube", "active": False},
+            {"id": 5, "url": "chrome://newtab/", "title": "New Tab", "active": True}]}))
+    t = threading.Thread(target=extension_side)
+    t.start()
+    assert _post(port, "/api/dock", {"op": "open", "text": "youtube.com", **GEO, "owner": TITLE}) == (200, {"ok": True, "created": True, "tab": 4})
+    assert _post(port, "/api/dock", {"op": "open", "blank": True, **GEO}) == (200, {"ok": True, "created": False, "tab": 5})
+    t.join()
+    for _ in range(50):
+        if len(_get(port, "/api/dock")["tabs"]) == 2:
+            break
+        threading.Event().wait(0.05)
+    v = _get(port, "/api/dock")
+    assert [(x["id"], x["url"], x["active"]) for x in v["tabs"]] == [(4, "https://www.youtube.com/", False), (5, "", True)]
+    assert v == _get(port, "/api/state")["dock"]
+    events = open(app._dp("events.jsonl"), encoding="utf-8").read()
+    assert '"how": "docked"' in events and "youtube.com" in events   # logged like a Website widget's address (UN-110)
+    geo = [json.loads(x) for x in open(os.path.join(hands_dir, "log.jsonl"), encoding="utf-8") if '"dock-geom"' in x]
+    assert len(geo) == 1 and geo[0]["target"] == GEOM["target"] and "youtube" not in json.dumps(geo)
+    ext.ws.send_text(json.dumps({"type": "event", "event": "dock.tabs", "window": None, "tabs": []}))   # he closed the window
+    for _ in range(50):
+        if not _get(port, "/api/dock")["tabs"]:
+            break
+        threading.Event().wait(0.05)
+    assert _get(port, "/api/dock")["tabs"] == [] and _get(port, "/api/dock")["window"] is False
+
+
+def test_a_line_typed_on_the_browser_tab_tells_the_coordinator_which_page_he_is_viewing(afos):
+    """The DEV: "there is no chat control below, so how would i tell you in afos that you should fill out a form on the page i am
+    viewing right now?" — the chat input stays below the docked browser; its line goes to the Coordinator session as usual,
+    with the docked Chrome tab he is viewing (its id — the hands broker's tab id — and its host), so "fill the rest of this
+    form" has its target. The tab must be one of the docked window's; the host comes from the mirror, not from the page."""
+    port, app, hands_dir = afos
+    lines = []
+    app.cfg.brain = "fleet"
+    app.fleet_client = type("F", (), {"read": lambda self: "", "deliver": lambda self, t, **kw: lines.append(t) or {"ok": True}})()
+    app.dock.event({"event": "dock.tabs", "window": 3, "tabs": [
+        {"id": 5, "url": "https://www.example.org/form?step=2", "title": "Order – Example", "active": True},
+        {"id": 6, "url": "https://orf.at/", "title": "ORF", "active": False}]})
+    st, r = _post(port, "/api/chat", {"text": "fill the rest of this form", "page": {"tab": 5}})
+    assert st == 200 and r.get("pending") is True, r
+    print(lines[-1])
+    assert lines[-1].startswith("fill the rest of this form [AFOS: ")
+    assert "docked browser's tab 5 (www.example.org)" in lines[-1] and "tools/hands.py read 5" in lines[-1]
+    assert "step=2" not in lines[-1] and "Order" not in lines[-1]   # the host only: no path, no query, no title
+    for page in ({"tab": 99}, {"tab": "5"}, {"tab": True}, "x", None):   # not a tab of the docked window: no context
+        _post(port, "/api/chat", {"text": "hello", "page": page})
+        assert lines[-1] == "hello", (page, lines[-1])
+
+
+def test_the_callers_door_cannot_drive_the_dock(afos):
+    port, app, hands_dir = afos
+    caller = open(os.path.join(hands_dir, "caller.token")).read().strip()
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/api/hands/call", data=json.dumps({"cmd": "dock.show"}).encode(),
+                                 headers={"Content-Type": "application/json", "X-Hands-Key": caller})
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req, timeout=10)
+    assert e.value.code == 400
+    assert app.hands.relay({"cmd": "form.fill", "tab": 1})["ok"] is False   # relay carries dock.* only
+    assert hands.COMMANDS == ("tabs", "open", "form.read", "form.fill", "highlight", "release")

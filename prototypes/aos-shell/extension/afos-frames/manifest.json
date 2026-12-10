@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "AFOS frames",
+  "version": "0.1",
+  "description": "Lets websites embed inside AFOS (127.0.0.1:8431-8439) only: removes their frame-blocking headers for frames in AFOS tabs. Everywhere else Chrome is unchanged.",
+  "permissions": ["declarativeNetRequest", "tabs"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "declarative_net_request": {
+    "rule_resources": [{ "id": "afos-initiator", "enabled": true, "path": "rules.json" }]
+  }
+}

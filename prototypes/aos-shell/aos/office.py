@@ -1,0 +1,206 @@
+"""LibreOffice docked like the browser (CFG-1348). The DEV, 2026-12-07: "also make my libreoffice integrate the same way as chrome
+does now, whenever i open a office document from the documents widget".
+
+An office document opened from the Documents widget opens in his Windows LibreOffice — his normal profile, his file (he edits
+there) — and its window is docked like the browser (aos/dock.py): a button in the chat's tab row, the window placed exactly
+over the chat area between the tab row and the input, owned by AFOS (above it, never above other apps), its minimize/restore
+animation off, hidden on a tab switch, following moves; closing the window — or the document, which leaves LibreOffice's Start
+Center in it — removes its button (a window he still has is let go: unowned, where it is); several documents, several buttons.
+
+LibreOffice is no Chrome window, so Windows does the window work: a persistent helper (tools/office-dock.ps1, one JSON line in,
+one out, compiled once) finds a window by its title ("<file> - LibreOffice Writer"), owns it, measures the AFOS page's own window
+and the LibreOffice window's frame, places it with SetWindowPos (no activation, asynchronous: a busy LibreOffice cannot stall
+AFOS), hides it, asks it to close (WM_CLOSE: LibreOffice asks about unsaved changes itself). Where: the AFOS page's own window
+(physical px) + the slot × devicePixelRatio (CSS px → physical px, exactly: the page zoom × the monitor's scale), the window's
+invisible frame added around. Every placement is one "office-geom" line of numbers in the hands log. Only the live Windows
+shell has a driver; a test copy never starts LibreOffice."""
+import json
+import math
+import subprocess
+import threading
+import time
+
+from .version import TITLE
+
+OFFICE_EXT = (".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".doc", ".xls", ".ppt", ".rtf", ".csv")
+SOFFICE = "/mnt/c/Program Files/LibreOffice/program/soffice.exe"
+OWNER = TITLE
+FIND_TRIES, FIND_EVERY, REFRESH_S = 120, 0.25, 2.0   # LibreOffice gets 30 s to show a window; its windows are checked every 2 s
+RECT = ("left", "top", "width", "height")
+
+
+def is_office(name):
+    return isinstance(name, str) and name.lower().endswith(OFFICE_EXT)
+
+
+def _num(v, lo, hi):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and lo <= v <= hi
+
+
+def _rect(r, lo=-1e6):
+    return {k: r[k] for k in RECT} if isinstance(r, dict) and all(_num(r.get(k), lo, 1e6) for k in RECT) else None
+
+
+def frame_insets(window, frame):
+    """A window's invisible frame [l, t, r, b] (physical px): its rect against DWM's visible frame of it; none unknown."""
+    w, f = _rect(window), _rect(frame)
+    if not w or not f:
+        return [0, 0, 0, 0]
+    ins = [f["left"] - w["left"], f["top"] - w["top"], w["left"] + w["width"] - f["left"] - f["width"],
+           w["top"] + w["height"] - f["top"] - f["height"]]
+    return ins if all(0 <= v <= 60 for v in ins) else [0, 0, 0, 0]
+
+
+def target(page, slot, dpr, insets):
+    """Where the LibreOffice window goes (physical px): the AFOS page's own window + the slot × devicePixelRatio, its frame around."""
+    i = insets
+    return {"left": round(page["left"] + slot["left"] * dpr - i[0]), "top": round(page["top"] + slot["top"] * dpr - i[1]),
+            "width": round(slot["width"] * dpr + i[0] + i[2]), "height": round(slot["height"] * dpr + i[1] + i[3])}
+
+
+def _name(path):
+    return path.replace("/", "\\").rsplit("\\", 1)[-1]
+
+
+def _launch(path):
+    """His LibreOffice opens his file (from a /mnt/c cwd; his normal profile: no -env:UserInstallation)."""
+    try:
+        subprocess.Popen([SOFFICE, path], cwd="/mnt/c", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
+    except OSError:
+        return False
+
+
+def _popen(argv, cwd):
+    return subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            text=True, encoding="utf-8", bufsize=1)
+
+
+def _winpath(path):
+    return subprocess.run(["wslpath", "-w", path], capture_output=True, text=True, timeout=10).stdout.strip()
+
+
+class Driver:
+    """tools/office-dock.ps1 as ONE persistent powershell.exe (from a /mnt/c cwd): a JSON line per command, a JSON line back.
+    The docked browser's hide and show ride the same process (aos/dock.py, CFG-1389: server.window_helpers)."""
+
+    def __init__(self, script, popen=_popen, winpath=_winpath):
+        self.script, self.popen, self.winpath = script, popen, winpath
+        self.proc, self.lock = None, threading.Lock()
+
+    def call(self, cmd):
+        with self.lock:
+            try:
+                if self.proc is None or self.proc.poll() is not None:
+                    self.proc = self.popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+                                            self.winpath(self.script)], "/mnt/c")
+                self.proc.stdin.write(json.dumps(cmd) + "\n")
+                self.proc.stdin.flush()
+                line = self.proc.stdout.readline()
+            except (OSError, ValueError, subprocess.SubprocessError) as e:
+                self.proc = None
+                return {"ok": False, "error": f"the office helper failed: {type(e).__name__}"}
+        try:
+            r = json.loads(line) if line else None
+        except ValueError:
+            r = None
+        return r if isinstance(r, dict) else {"ok": False, "error": "the office helper said nothing"}
+
+
+class Office:
+    def __init__(self, driver, launcher=_launch, owner_title=OWNER, spawn=None, sleep=time.sleep):
+        self.driver, self.launcher, self.owner_title, self.sleep = driver, launcher, owner_title, sleep
+        self.spawn = spawn or (lambda f: threading.Thread(target=f, daemon=True).start())
+        self.docs, self.next, self.lock, self.checked, self.log = {}, 1, threading.Lock(), 0.0, None
+
+    def view(self):
+        self.refresh()
+        with self.lock:
+            return [{"key": k, "name": d["name"], "ready": d["hwnd"] is not None} for k, d in self.docs.items()]
+
+    def open(self, path):
+        """His document in his LibreOffice; its window is looked for (by its title) and adopted in the background."""
+        if not self.driver or not is_office(path):
+            return {"ok": False, "error": "not an office document"}
+        with self.lock:
+            same = next((k for k, d in self.docs.items() if d["path"] == path), None)
+        if same:   # already docked: its button (LibreOffice would only bring the window forward)
+            return {"ok": True, "key": same}
+        if not self.launcher(path):
+            return {"ok": False, "error": "LibreOffice could not be started"}
+        with self.lock:
+            key = f"lo-{self.next}"
+            self.next += 1
+            self.docs[key] = {"name": _name(path), "path": path, "hwnd": None}
+        self.spawn(lambda: self._find(key))
+        return {"ok": True, "key": key}
+
+    def _find(self, key):
+        name = self.docs[key]["name"]
+        for _ in range(FIND_TRIES):
+            r = self.driver.call({"cmd": "find", "prefix": name})
+            with self.lock:
+                taken = {d["hwnd"] for d in self.docs.values()}
+            w = next((x for x in r.get("windows") or [] if isinstance(x, dict) and x.get("hwnd") not in taken), None)
+            if w:
+                self.driver.call({"cmd": "adopt", "hwnd": w["hwnd"], "owner": self.owner_title})
+                with self.lock:
+                    if key in self.docs:
+                        self.docs[key]["hwnd"] = w["hwnd"]
+                return
+            self.sleep(FIND_EVERY)
+        with self.lock:   # no window came: no button stays
+            self.docs.pop(key, None)
+
+    def refresh(self, force=False):
+        """A window he closed takes its button; one that shows something else now (the Start Center) is let go."""
+        if not self.driver or (not force and time.time() - self.checked < REFRESH_S):
+            return
+        self.checked = time.time()
+        with self.lock:
+            live = {k: d for k, d in self.docs.items() if d["hwnd"]}
+        if not live:
+            return
+        titles = (self.driver.call({"cmd": "alive", "hwnds": [d["hwnd"] for d in live.values()]}).get("windows") or {})
+        for k, d in live.items():
+            t = titles.get(d["hwnd"], "?")
+            if t is None or (isinstance(t, str) and t != "?" and not t.startswith(d["name"])):
+                if t is not None:
+                    self.driver.call({"cmd": "release", "hwnd": d["hwnd"]})
+                with self.lock:
+                    self.docs.pop(k, None)
+
+    def op(self, body):
+        """POST /api/office {op: show|hide|close, key, …} → (status, answer); open is App.office_open's (the document's id)."""
+        op = body.get("op") if isinstance(body, dict) else None
+        with self.lock:
+            d = self.docs.get(body.get("key")) if isinstance(body, dict) and isinstance(body.get("key"), str) else None
+        if op not in ("show", "hide", "close") or not d or not d["hwnd"] or not self.driver:
+            return 400, {"ok": False, "error": "unknown document or action"}
+        if op != "show":
+            self.driver.call({"cmd": op, "hwnd": d["hwnd"]})   # close: WM_CLOSE — LibreOffice asks about unsaved changes
+            return 200, {"ok": True}
+        slot, inner, dpr = _rect(body.get("slot"), -2000), body.get("inner"), body.get("dpr")
+        if not slot or not _num(dpr, 0.25, 10) or not isinstance(inner, dict) or not all(_num(inner.get(k), 50, 40000) for k in ("width", "height")):
+            return 400, {"ok": False, "error": "the slot in CSS pixels and the devicePixelRatio, please"}
+        return 200, self._place(d["hwnd"], slot, inner, dpr)
+
+    def _place(self, hwnd, slot, inner, dpr):
+        m = self.driver.call({"cmd": "measure", "hwnd": hwnd, "owner": self.owner_title, "inner": inner, "dpr": dpr})
+        page = _rect(m.get("page"))
+        if m.get("ok") is not True or not page:
+            return {"ok": False, "error": str(m.get("error") or "the AFOS page was not found")[:200]}
+        ins = frame_insets(m.get("window"), m.get("frame"))
+        t = target(page, slot, dpr, ins)
+        s = self.driver.call({"cmd": "setpos", "hwnd": hwnd, **t})
+        if self.log:   # numbers only: no name, no path
+            self.log({"kind": "office-geom", "slot": slot, "dpr": dpr, "inner": {k: inner[k] for k in ("width", "height")},
+                      "page": page, "insets": ins, "target": t, **({"actual": _rect(s.get("actual"))} if _rect(s.get("actual")) else {})})
+        return {"ok": True} if s.get("ok") is True else {"ok": False, "error": str(s.get("error") or "not placed")[:200]}
+
+    def page_line(self, page):
+        """The context of a chat line typed below a docked document: which document he is looking at, where it is."""
+        key = page.get("doc") if isinstance(page, dict) else None
+        with self.lock:
+            d = self.docs.get(key) if isinstance(key, str) else None
+        return f"[AFOS: he is looking at the document {d['name']} in LibreOffice ({d['path']})]" if d else None

@@ -1,0 +1,2 @@
+# Chrome writes its compiled rule index here when the extension is loaded unpacked (tests do that).
+_metadata/

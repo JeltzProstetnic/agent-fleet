@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- A docked website's first page (CFG-1328 Q-1328-9): its title carries the AFOS server's one-time marker, by which the
+     Windows owner helper (tools/dock-owner.ps1) finds this window and makes the AFOS window its owner; then the site loads
+     in its place. dock.js sets the title from the address's #marker. -->
+<title>AFOS dock</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0e1116; color: #9aa6b8; font: 14px system-ui, sans-serif; }
+  body { display: grid; place-items: center; }
+</style>
+</head>
+<body>
+<p id="what">Opening the website …</p>
+<script src="dock.js"></script>
+</body>
+</html>

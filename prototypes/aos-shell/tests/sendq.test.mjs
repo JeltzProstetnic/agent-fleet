@@ -1,0 +1,158 @@
+// CFG-1366 (the DEV 2026-12-08: "a visible sent messages queue between the inputbox and the console because the delay between
+// messages disappearing here and turning up in the console which can be quite long feel like a bug otherwise"): static/sendq.js
+// is the pure half of the queue above the input box — a sent line is "sending…" until the server took it, "queued (session
+// busy)" while the session works, gone once its transcript shows it (a copy sent earlier does not count), and a refused line
+// keeps its reason until it is sent again or dismissed.
+// node --test prototypes/aos-shell/tests/sendq.test.mjs (tests/test_sendq_js.py runs it inside the pytest suite).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const Q = createRequire(import.meta.url)("../static/sendq.js");
+
+test("a new line is sending until the server took it, then queued while the session is busy", () => {
+  const q = [], it = Q.add(q, "  hello   Coordinator ", []);
+  assert.deepEqual(q.map((x) => [x.text, x.state]), [["hello Coordinator", "sending"]]);
+  assert.equal(Q.label(it, false), "sending…");
+  assert.equal(Q.label(it, true), "sending…", "not yet taken: busy or not, it is still on its way");
+  Q.took(q, it.id, "hello Coordinator", []);
+  assert.equal(it.state, "sent");
+  assert.equal(Q.label(it, true), "queued (session busy)");
+  assert.equal(Q.label(it, false), "sending…", "taken, the session idle: it is on its way to the console");
+});
+
+test("it goes once the transcript shows it — whitespace aside — and stays while it does not", () => {
+  let q = [];
+  const it = Q.add(q, "fix the box", ["something else"]);
+  Q.took(q, it.id, "fix the box", ["something else"]);
+  q = Q.confirm(q, ["something else"]);
+  assert.equal(q.length, 1);
+  q = Q.confirm(q, ["something else", "fix  the\nbox"]);
+  assert.deepEqual(q, []);
+});
+
+test("a line sent before with the same words does not count as this one arriving", () => {
+  let q = [];
+  const it = Q.add(q, "yes", ["yes"]);
+  Q.took(q, it.id, "yes", ["yes"]);
+  q = Q.confirm(q, ["yes"]);
+  assert.equal(q.length, 1, "the earlier 'yes' is not this one");
+  q = Q.confirm(q, ["yes", "ok", "yes"]);
+  assert.deepEqual(q, []);
+});
+
+test("the line the session got (with attachment paths) is what is matched; one that arrived before the POST answered goes too", () => {
+  let q = [];
+  const a = Q.add(q, "look at this", []);
+  Q.took(q, a.id, "look at this [attached: `/tmp/x.png`]", []);
+  q = Q.confirm(q, ["look at this"]);
+  assert.equal(q.length, 1, "the bare words are not the line the session got");
+  q = Q.confirm(q, ["look at this [attached: `/tmp/x.png`]"]);
+  assert.deepEqual(q, []);
+  const b = Q.add(q, "fast one", []);
+  q = Q.confirm(q, ["fast one"]);   // the transcript showed it before the POST came back
+  assert.deepEqual(q, []);
+  assert.equal(Q.took(q, b.id, "fast one", ["fast one"]), null, "taken after it arrived: nothing to queue");
+});
+
+test("a refused line keeps its reason, survives the transcript poll, and goes back to sending when sent again", () => {
+  let q = [];
+  const it = Q.add(q, "second line", []);
+  Q.refuse(q, it.id, "waits for your answer", "The Coordinator is waiting for your answer to a question");
+  assert.equal(Q.label(it, true), "waits for your answer");
+  assert.equal(it.detail, "The Coordinator is waiting for your answer to a question");
+  q = Q.confirm(q, ["second line"]);   // even the same words in the transcript (sent at the console) do not drop it
+  assert.equal(q.length, 1);
+  const again = Q.retry(q, it.id, ["second line"]);
+  assert.equal(again, it);
+  assert.deepEqual([it.state, it.why, it.detail], ["sending", null, null]);
+  Q.took(q, it.id, "second line", ["second line"]);
+  q = Q.confirm(q, ["second line"]);
+  assert.equal(q.length, 1, "the console's copy from before does not count");
+  q = Q.confirm(q, ["second line", "second line"]);
+  assert.deepEqual(q, []);
+});
+
+// CFG-1375: the input empties the same moment the entry appears in the queue; a failed send leaves the full text in
+// the queue entry and "send again" works from there — the input is NOT restored on failure
+test("the queue entry owns the text from the moment add() returns: a failed send leaves it in the entry", () => {
+  const q = [];
+  const it = Q.add(q, "my important line", []);
+  // the moment it enters the queue, the caller empties the input (the DOM half does this)
+  assert.equal(it.text, "my important line");
+  assert.equal(it.state, "sending");
+  // a refusal: the entry keeps the text, its full reason, and "send again" (retry) works
+  Q.refuse(q, it.id, "waits for your answer", "The session waits");
+  assert.equal(it.text, "my important line");
+  assert.equal(it.state, "refused");
+  assert.equal(it.why, "waits for your answer");
+  // retry from the queue entry, not from the input box
+  const again = Q.retry(q, it.id, []);
+  assert.equal(again.state, "sending");
+  assert.equal(again.text, "my important line");
+  Q.took(q, it.id, "my important line");
+  assert.equal(it.state, "sent");
+});
+
+// CFG-1379 (the DEV 2026-12-08 23:31 "ok what i tried to send didnt get sent": a 1.9 KB paste the session DID get was shown as
+// refused — the driver outlived AFOS's 30-s wait): a send whose driver is still at work is "unknown, checking…", never refused.
+// The transcript (confirm) or the driver's late verdict (settle, from the view's `sends`) decides; "send again" is offered
+// only once the typing finished without the line in the transcript.
+test("a timed-out send is unknown, checking — not refused — and leaves once the transcript shows the line", () => {
+  let q = [];
+  const it = Q.add(q, "a long paste", ["a long paste"]);   // the same words sent earlier do not count for it
+  assert.equal(Q.unknown(q, it.id, 7, "a long paste"), it);
+  assert.deepEqual([it.state, it.send, it.sent], ["unknown", 7, "a long paste"]);
+  assert.equal(Q.label(it, true), "unknown, checking…");
+  assert.equal(Q.label(it, false), "unknown, checking…");
+  q = Q.confirm(q, ["a long paste", "something else"]);
+  assert.equal(q.length, 1, "the earlier copy is not this one");
+  q = Q.confirm(q, ["a long paste", "something else", "a  long\npaste"]);
+  assert.deepEqual(q, [], "the transcript shows it: it is in, whatever the driver says later");
+  assert.equal(Q.unknown(q, it.id, 7, "a long paste"), null, "gone already: nothing to mark");
+});
+
+test("settle: the driver's late verdict — typing keeps it, delivered makes it sent, refused offers send again with the reason", () => {
+  const q = [], a = Q.add(q, "one", []), b = Q.add(q, "two", []), c = Q.add(q, "three", []), d = Q.add(q, "four", []), e = Q.add(q, "five", []);
+  let n = 0;
+  for (const it of [a, b, c, d, e]) Q.unknown(q, it.id, ++n, it.text);
+  const before = q.map((x) => x.state);
+  assert.equal(Q.settle(q, undefined), q, "a server without `sends` (older) changes nothing");
+  assert.deepEqual(q.map((x) => x.state), before);
+  Q.settle(q, [{ id: 1, state: "typing", why: null, detail: null }, { id: 2, state: "delivered", why: null, detail: null },
+    { id: 3, state: "refused", why: "dialog", detail: "pid 14 shows a dialog — nothing typed" },
+    { id: 4, state: "refused", why: "other", detail: "typed but NOT submitted into pid 14: no user prompt equal to the text" }]);
+  assert.equal(a.state, "unknown", "still typing: nothing to say yet");
+  assert.equal(b.state, "sent");
+  assert.equal(Q.label(b, true), "queued (session busy)", "delivered: it waits for the console like any sent line");
+  assert.deepEqual([c.state, c.why, c.detail], ["refused", "waits for your answer", "pid 14 shows a dialog — nothing typed"]);
+  assert.deepEqual([d.state, d.why, d.detail], ["refused", "not delivered", "typed but NOT submitted into pid 14: no user prompt equal to the text"]);
+  assert.equal(e.state, "refused", "the server does not know it any more (restarted): his call, with the console to check");
+  assert.match(e.why, /not confirmed/);
+  assert.match(e.detail, /console/);
+  const again = Q.retry(q, d.id, []);
+  assert.deepEqual([again.state, again.send, again.why], ["sending", null, null], "send again starts over, the old verdict forgotten");
+  assert.equal(Q.settle(q, [{ id: 4, state: "refused", why: "other", detail: "stale" }]), q);
+  assert.equal(again.state, "sending", "a verdict for a send that was retried is stale and changes nothing");
+});
+
+test("settle maps a late not-running to the running question; a refused or sent line is never touched by settle", () => {
+  const q = [], a = Q.add(q, "one", []), b = Q.add(q, "two", []), c = Q.add(q, "three", []);
+  Q.unknown(q, a.id, 1, "one");
+  Q.refuse(q, b.id, "waits for your answer", "x");
+  Q.took(q, c.id, "three");
+  Q.settle(q, [{ id: 1, state: "refused", why: "not-running", detail: "no live claude session has project 'waity'" },
+    { id: 2, state: "delivered" }, { id: 3, state: "refused", why: "other", detail: "y" }]);
+  assert.deepEqual([a.state, a.why], ["refused", "not delivered — is the session running?"]);
+  assert.deepEqual([b.state, b.why, c.state], ["refused", "waits for your answer", "sent"]);
+});
+
+test("dismiss drops one line; unknown ids change nothing", () => {
+  const q = [];
+  const a = Q.add(q, "a", []), b = Q.add(q, "b", []);
+  Q.refuse(q, a.id, "not delivered");
+  assert.deepEqual(Q.dismiss(q, a.id).map((x) => x.text), ["b"]);
+  assert.equal(Q.retry(q, 999, []), null);
+  assert.equal(Q.refuse(q, 999, "x"), null);
+  assert.ok(b.id > a.id);
+});

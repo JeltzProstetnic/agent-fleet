@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AFOS hands — pairing</title>
+<style>
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 16px; width: 420px; color: #1d1d1f; }
+  label { display: block; margin-top: 12px; font-weight: 600; }
+  input { width: 100%; box-sizing: border-box; padding: 6px 8px; font: inherit; margin-top: 4px; }
+  button { margin-top: 14px; padding: 6px 16px; font: inherit; font-weight: 600; background: #ffb000; border: 0; border-radius: 4px; cursor: pointer; }
+  #state { margin-top: 14px; padding: 8px 10px; border-radius: 4px; background: #f2f2f2; }
+  #state.connected { background: #e3f6e3; } #state.refused, #state.disconnected { background: #fbe3e3; }
+  p.hint { color: #555; margin: 6px 0 0; }
+</style>
+</head>
+<body>
+<h2 style="margin:0">AFOS hands</h2>
+<p class="hint">Pair this extension with your AFOS server. The pairing token is in the server's state directory,
+<code>state/hands/pairing.token</code> (run <code>tools/hands.py pair</code> to see the path); paste its one line here.
+It stays in this browser and is never sent.</p>
+<label for="server">AFOS server</label>
+<input id="server" placeholder="ws://127.0.0.1:8431/api/hands" autocomplete="off" spellcheck="false">
+<label for="token">Pairing token</label>
+<input id="token" type="password" autocomplete="off" spellcheck="false">
+<button id="save" type="button">Save and pair</button>
+<div id="state">…</div>
+<script src="options.js"></script>
+</body>
+</html>

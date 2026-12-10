@@ -1,0 +1,21 @@
+{
+  "_about": "The hands' policy (CFG-1328, Q-1328-4), read by the extension's worker AND by the AFOS broker (aos/handspolicy.py): one file, two readers. The broker merges never_stored with the user's own list in <state>/hands/never-stored.json (his banks and brokers, flatex excepted - not listed yet, 2026-12-07) and pushes the merged list to the extension when it pairs. secret_tokens match whole words of the name, id, label, placeholder and aria label (camelCase, digits, hyphens and underscores split words; a hyphenated pair also counts joined, so Bestaetigungs-Code is bestaetigungscode); secret_phrases match word sequences; secret_autocomplete matches any token of the autocomplete attribute (so 'billing cc-number' counts); secret_substrings match anywhere; secret_endings match the end of a word (German compounds: Authentifizierungscode, Kartenpruefnummer, Kartenpruefziffer, RSA-Token) except a code word whose stem is in code_excludes (Gutscheincode, zip code); a word ending in pin/tan counts with a pin_tan_prefixes start (chipTAN, Karten-PIN; not zeppelin); a word ending in nummer/number counts only beside a card_words word (Kreditkartennummer; not Telefonnummer); a bare 'code' word counts when the field is numeric or at most 8 characters long and no code_excludes word is near. Values and structure count too (review 2026-12-07): a Luhn-valid 13-19 digit value, also joined from neighbouring all-digit fields, four or more one-character boxes on a page, a run of three or more fields four to six characters long (a split card number), text masked by -webkit-text-security. Since review round 3 a secret field is one the fleet never FILLS: no form.read reply carries any field value at all.",
+  "never_stored": ["paypal.com", "oesterreich.gv.at", "a-trust.at", "handy-signatur.at"],
+  "secret_autocomplete": ["current-password", "new-password", "one-time-code", "cc-number", "cc-csc"],
+  "secret_tokens": ["pin", "tan", "otp", "cvc", "cvv", "csc", "mtan", "itan", "smstan", "pushtan", "chiptan", "phototan", "apptan", "passwort", "password",
+                    "kennwort", "passwd", "pwd", "passcode", "passphrase", "cardnumber", "kartennummer", "sicherheitscode", "prüfnummer", "pruefnummer",
+                    "bestätigungscode", "bestaetigungscode", "securitycode", "verificationcode", "einmalcode", "geheimzahl", "geheimnummer", "kartenpin", "token"],
+  "secret_phrases": ["security code", "verification code", "card number", "one time code", "one time password", "card verification", "sms code",
+                     "auth code", "authentication code", "login code", "access code", "confirmation code", "verification number", "pin code",
+                     "tan code", "mfa code", "2fa code", "one time pin", "einmal code", "karten pin", "karten nummer", "kredit karten nummer"],
+  "secret_substrings": ["passwor", "kennwort", "passwd", "passphrase", "passcode"],
+  "secret_endings": ["kennwort", "passwort", "password", "passcode", "passphrase", "code", "prüfnummer", "pruefnummer", "pin", "tan", "nummer", "number", "token", "ziffer"],
+  "pin_tan_prefixes": ["karten", "karte", "card", "chip", "sms", "push", "photo", "foto", "app", "m", "i", "e", "geheim", "bank", "online", "mobile", "handy",
+                       "sicherheits", "login", "zugangs", "transaktions", "freischalt"],
+  "card_words": ["card", "karte", "karten", "kreditkarte", "kreditkarten", "creditcard", "debit", "debitkarte", "visa", "mastercard", "amex", "maestro", "cc"],
+  "code_excludes": ["zip", "postal", "post", "plz", "postleitzahl", "voucher", "gutschein", "coupon", "promo", "rabatt", "discount", "country", "currency",
+                    "iso", "product", "produkt", "article", "artikel", "item", "sku", "bar", "qr", "source", "uni", "dial", "area", "language",
+                    "sprach", "color", "colour", "farb", "hex", "referral", "invite", "tracking", "short", "embed", "error", "fehler", "status", "http",
+                    "tax", "steuer", "vat", "swift", "bic", "iban", "branch", "bank", "company", "firmen", "customer", "kunden", "member", "mitglieds",
+                    "order", "bestell", "booking", "buchungs", "ticket", "flight", "flug", "reservation", "event", "conduct"]
+}

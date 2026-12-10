@@ -1,0 +1,98 @@
+"use strict";
+// The docked browser on the page (CFG-1328, the DEV Q-1328-9; fix round 2026-12-07) — the pure half; static/dock-ui.js draws it,
+// aos/dock.py relays, the afos-hands extension places the windows. A normal Chrome window — tab strip, address bar, bookmarks
+// bar — docked over the chat's content area; in AFOS the browser is one chat tab (TAB), and the docked windows are mirrored
+// as website buttons in the chat's tab row: since CFG-1401 one per website AFOS opened, never merged by site, and since its
+// part 2 (the DEV Q-1401-WINDOWS "One window per AFOS tab") each a Chrome window of its own whose tab strip holds the pages that
+// site opened (buttons()); as many as fit, the rest under an overflow ▾ ("open tabs show up to a certain number"). Where a
+// window goes is the extension's business (extension/afos-hands/geom.js): the page sends CSS pixels — the slot, and AFOS's
+// area between its bars where a pseudo-maximized one goes (CFG-1409, area()).
+// Loaded as a classic script (global `Dock`) and required by node for tests/dock.test.mjs.
+const Dock = (() => {
+  const TAB = "web:dock";
+  const MIN = 80;   // a slot narrower or lower than this is no place for a browser
+  const isDock = (k) => k === TAB;
+  const isLegacy = (k) => typeof k === "string" && /^site-\d+$/.test(k);   // the first build's one-window-per-site tabs
+  const overlap = (a, b) => a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+    a.left < b.left + b.width && b.left < a.left + a.width && a.top < b.top + b.height && b.top < a.top + a.height;
+  const covered = (slot, rects) => (rects || []).some((r) => overlap(slot, r));
+  // → { show: the window must be on the screen (placed, restored); hide: take it off (minimize) }
+  const room = (visible, over, slot) => !!visible && !over && !!slot && slot.width >= MIN && slot.height >= MIN;
+  function plan({ active, visible, slot, covered: over, shown }) {
+    const show = isDock(active) && room(visible, over, slot);
+    return { show, hide: !show && !!shown };
+  }
+  // docked LibreOffice documents (CFG-1348): each its own window, its own chat tab "office:<key>" → { show: key | null, hide }
+  const isDoc = (k) => typeof k === "string" && /^office:lo-\d+$/.test(k);
+  const docKey = (k) => (isDoc(k) ? k.slice(7) : null);
+  function planDoc({ active, visible, slot, covered: over, shown }) {
+    const show = isDoc(active) && room(visible, over, slot) ? docKey(active) : null;
+    return { show, hide: shown && shown !== show ? [shown] : [] };
+  }
+  // the registrable domain: the last two labels, three under a second-level registry (co.uk, gv.at, com.au …); IPs and
+  // single-label hosts (localhost) whole; nothing for his new-tab page or any non-web address
+  const SLD = new Set(["co", "com", "net", "org", "ac", "gv", "gov", "edu", "or", "ne", "go"]);
+  function site(url) {
+    let h;
+    try { const u = new URL(url); if (!/^https?:$/.test(u.protocol)) return ""; h = u.hostname.toLowerCase(); } catch { return ""; }
+    if (/^[\d.]+$/.test(h) || h.includes(":") || !h.includes(".")) return h;
+    const p = h.split(".");
+    const n = p.length >= 3 && p[p.length - 1].length === 2 && SLD.has(p[p.length - 2]) ? 3 : 2;
+    return p.slice(-n).join(".");
+  }
+  // CFG-1401 (the DEV 2026-12-09: "the plus website in the top row of the coordinator menu should open a new tab, not merge websites
+  // into the same chrome pseudo tab. the favorites also. chrome has its own control for sub-tabs"; part 2, Q-1401-WINDOWS "One
+  // window per AFOS tab"): every website AFOS opens ("+" › Website, a bookmark, the YouTube button) is a docked Chrome window of
+  // its own, and each docked window is one chat tab — never merged by site. What a site opened itself, or he opened there with
+  // Chrome's own "+", is a tab of that window: Chrome's tab strip is its control, so it has no button of its own. key = the
+  // window; label = the site of its first tab (the page AFOS opened); pick = its active tab (Chrome's strip decides which
+  // sub-tab is in front); active = it is the window AFOS shows; max = it is pseudo-maximized (CFG-1409).
+  const isWin = (w) => !!w && (w.id === null || Number.isInteger(w.id)) && Array.isArray(w.tabs) && w.tabs.length > 0;
+  function buttons(wins, current) {
+    return (Array.isArray(wins) ? wins : []).filter(isWin).map((w) => {
+      const s = site(w.tabs[0].url), act = w.tabs.find((t) => t.active) || w.tabs[0];
+      return { key: w.id, site: s, label: s || "New tab", tabs: w.tabs, pick: act.id, active: current != null && w.id === current, max: w.max === true };
+    });
+  }
+  // the docked windows of the server's mirror (GET /api/dock); a mirror of the one-window extension (before 0.10, no `windows`):
+  // its tabs are one window
+  function windows(v) {
+    if (v && Array.isArray(v.windows)) return v.windows.filter(isWin);
+    const tabs = v && Array.isArray(v.tabs) ? v.tabs : [];
+    return tabs.length ? [{ id: null, tabs }] : [];
+  }
+  const winOf = (wins, current) => (Array.isArray(wins) ? wins : []).find((w) => w && w.id === current) || null;
+  // the page he looks at: the active tab of the window AFOS shows (a chat line typed below it names it); the one-window mirror:
+  // its active tab
+  function activeOf(wins, current) {
+    const w = winOf(wins, current);
+    return w && Array.isArray(w.tabs) ? w.tabs.find((t) => t.active) || null : null;
+  }
+  const maxed = (wins, current) => current != null && winOf(wins, current)?.max === true;
+  // CFG-1409 (the DEV: "maximizing (p3) should pseudo maximize the chrome tab (or later also other applications) within afos, so
+  // that only top and bottom bar remain visible"): AFOS's area between its top bar (bar: its rect, or null when not shown) and
+  // its bottom bar (foot), the page's full width, in CSS px — where a pseudo-maximized docked window goes; null when no room
+  function area(bar, foot, inner) {
+    if (!inner || !Number.isFinite(inner.width) || !Number.isFinite(inner.height)) return null;
+    const top = bar && Number.isFinite(bar.bottom) ? Math.max(0, bar.bottom) : 0;
+    const bottom = foot && Number.isFinite(foot.top) ? Math.min(inner.height, foot.top) : inner.height;
+    return bottom - top >= MIN && inner.width >= MIN ? { left: 0, top, width: inner.width, height: bottom - top } : null;
+  }
+  // Q-1328-11: the tab of a website button the fleet's hands are stopped in (the server's list of tab ids) — the one he looks
+  // at first — or null: its button carries the red "stopped" mark and the Resume for that tab
+  function stoppedTab(g, stopped) {
+    if (!g || !Array.isArray(stopped)) return null;
+    const hit = g.tabs.filter((t) => stopped.includes(t.id));
+    return hit.length ? (hit.find((t) => t.active) || hit[0]).id : null;
+  }
+  // how many buttons of these widths fit into avail px; when not all do, the overflow ▾ (more px) needs its room too
+  function fit(widths, avail, more = 0) {
+    const all = widths.reduce((a, w) => a + w, 0);
+    if (all <= avail) return widths.length;
+    let n = 0, used = 0;
+    while (n < widths.length && used + widths[n] <= avail - more) used += widths[n++];
+    return n;
+  }
+  return { TAB, isDock, isLegacy, covered, plan, site, buttons, windows, activeOf, maxed, area, fit, isDoc, docKey, planDoc, stoppedTab };
+})();
+if (typeof module !== "undefined") module.exports = Dock;

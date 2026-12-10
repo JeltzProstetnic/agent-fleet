@@ -1,0 +1,1649 @@
+[
+ {
+  "name": "monitor-stretch",
+  "source": "f742d38a rows 3313-3333 (2026-12-09 12:01-12:14 UTC); screen: session-20261204-104812.log frames at offsets 171324186-171336665, and the DEV's own paste of the same stretch 2026-12-09 ~13:2x",
+  "rows": [
+   {
+    "isSidechain": false,
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": "<task-notification>\n<task-id>adb69a7f9d54924d9</task-id>\n<tool-use-id>toolu_01SYQDHu4xqekPJE1HxExYTn</tool-use-id>\n<output-file>/tmp/claude-1000/-home-alice-cfg-agent-fleet/2c9a75f7-3a9d-433a-b255-3aefd8899a7a/tasks/adb69a7f9d54924d9.output</output-file>\n<status>completed</status>\n<summary>Agent \"CFG-1395 question hook channel\" finished</summary>\n<note>This agent stopped with background work of its own still running. It may resume on its own when that work completes or reports, and the same task-id notifies again if it does; the result below may be interim.</note>\n<result>This agent has not reported yet: it is waiting on its own background work and wi …</result>\n<usage><subagent_tokens>593287</subagent_tokens><tool_uses>37</tool_uses><duration_ms>899499</duration_ms></usage>\n<worktree><worktreePath>/home/alice/cfg-agent-fleet/.claude/worktrees/agent-adb69a7f9d54924d9</worktreePath><worktreeBranch>worktree-agent-adb69a7f9d54924d9</worktreeBranch></worktree>\n</task-notification>"
+    },
+    "uuid": "83293ec2-0bde-4ae8-b905-1ff603c9e3c0",
+    "timestamp": "2026-12-09T12:01:22.494Z",
+    "origin": {
+     "kind": "task-notification"
+    },
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "message": {
+     "model": "claude-opus-5-5",
+     "id": "msg_011Chr7hwffYhhHXwWmqbPGR",
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "The CFG-1395 switch builder is running its tests and hasn't reported yet."
+      }
+     ],
+     "container": null,
+     "stop_reason": "end_turn",
+     "stop_sequence": null,
+     "stop_details": null,
+     "usage": {
+      "input_tokens": 2,
+      "cache_creation_input_tokens": 767,
+      "cache_read_input_tokens": 714948,
+      "output_tokens": 29,
+      "output_tokens_details": {
+       "thinking_tokens": 0
+      },
+      "server_tool_use": {
+       "web_search_requests": 0,
+       "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+       "ephemeral_1h_input_tokens": 767,
+       "ephemeral_5m_input_tokens": 0
+      },
+      "inference_geo": "global",
+      "iterations": [
+       {
+        "input_tokens": 2,
+        "output_tokens": 29,
+        "cache_read_input_tokens": 714948,
+        "cache_creation_input_tokens": 767,
+        "cache_creation": {
+         "ephemeral_5m_input_tokens": 0,
+         "ephemeral_1h_input_tokens": 767
+        },
+        "type": "message"
+       }
+      ],
+      "speed": "standard"
+     },
+     "input_transformations": [],
+     "diagnostics": null,
+     "context_management": null
+    },
+    "type": "assistant",
+    "uuid": "3b0844aa-fef7-4566-b8a3-ea86686093ba",
+    "timestamp": "2026-12-09T12:01:24.561Z",
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "type": "system",
+    "subtype": "turn_duration",
+    "durationMs": 2131,
+    "messageCount": 2256,
+    "pendingBackgroundAgentCount": 1,
+    "timestamp": "2026-12-09T12:01:24.617Z",
+    "uuid": "4236cff7-34c2-4b3d-b156-2c981503311f",
+    "isMeta": false,
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": "<task-notification>\n<task-id>bq5065lcm</task-id>\n<summary>Monitor event: \"care watch\"</summary>\n<event>[Monitor expired after 30m with no events delivered. Re-arm it if you still need the watch — and widen the filter if silence was unexpected.]</event>\n</task-notification>"
+    },
+    "uuid": "ee94e01d-1c28-4c2d-ab17-e7e7ff209cd4",
+    "timestamp": "2026-12-09T12:14:40.348Z",
+    "origin": {
+     "kind": "task-notification"
+    },
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "message": {
+     "model": "claude-opus-5-5",
+     "id": "msg_011Chr8inhoZqvx4Drrd3LtH",
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_01DR3XHjJmhwcPNNKVqyAVNf",
+       "name": "Monitor",
+       "input": {
+        "command": "afx care-watch",
+        "description": "care watch",
+        "timeout_ms": 1800000
+       },
+       "caller": {
+        "type": "direct"
+       }
+      }
+     ],
+     "container": null,
+     "stop_reason": "tool_use",
+     "stop_sequence": null,
+     "stop_details": null,
+     "usage": {
+      "input_tokens": 2,
+      "cache_creation_input_tokens": 468,
+      "cache_read_input_tokens": 715715,
+      "output_tokens": 312,
+      "output_tokens_details": {
+       "thinking_tokens": 0
+      },
+      "server_tool_use": {
+       "web_search_requests": 0,
+       "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+       "ephemeral_1h_input_tokens": 468,
+       "ephemeral_5m_input_tokens": 0
+      },
+      "inference_geo": "global",
+      "iterations": [
+       {
+        "input_tokens": 2,
+        "output_tokens": 312,
+        "cache_read_input_tokens": 715715,
+        "cache_creation_input_tokens": 468,
+        "cache_creation": {
+         "ephemeral_5m_input_tokens": 0,
+         "ephemeral_1h_input_tokens": 468
+        },
+        "type": "message"
+       }
+      ],
+      "speed": "standard"
+     },
+     "input_transformations": [],
+     "diagnostics": null,
+     "context_management": null
+    },
+    "type": "assistant",
+    "uuid": "1ed65a30-159e-4589-8e44-3cabe2d4a681",
+    "timestamp": "2026-12-09T12:14:43.399Z",
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "tool_use_id": "toolu_01DR3XHjJmhwcPNNKVqyAVNf",
+       "type": "tool_result",
+       "content": "Monitor started (task bkr0rrjgd, expires in 30m unless the source ends first; you get one notice at expiry — re-arm if you still need the watch). You will be notified on each event. Keep working — do not poll or sleep. Events may arrive while you are waiting for the user — an event is not their reply."
+      }
+     ]
+    },
+    "uuid": "143d62e2-c95d-42ce-aa9f-fdadf3850fae",
+    "timestamp": "2026-12-09T12:14:43.424Z",
+    "toolUseResult": {
+     "taskId": "bkr0rrjgd",
+     "timeoutMs": 1800000,
+     "persistent": false
+    },
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "message": {
+     "model": "claude-opus-5-5",
+     "id": "msg_011Chr8inhoZqvx4Drrd3LtH",
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_014mf5jbUzQ5cuEE381ZS4fC",
+       "name": "Bash",
+       "input": {
+        "command": "grep '^EXIT_CODE' /tmp/afosm8.log; sed 's/\\x1b\\[[0-9;]*m//g' /tmp/afosm8.log | grep -E 'passed|failed' | tail -1; sed 's/\\x1b\\[[0-9;]*m//g' /tmp/afosm8.log | grep '^FAILED' | cut -c1-200",
+        "description": "Read the CFG-1392 AFOS suite result"
+       },
+       "caller": {
+        "type": "direct"
+       }
+      }
+     ],
+     "container": null,
+     "stop_reason": "tool_use",
+     "stop_sequence": null,
+     "stop_details": null,
+     "usage": {
+      "input_tokens": 2,
+      "cache_creation_input_tokens": 468,
+      "cache_read_input_tokens": 715715,
+      "output_tokens": 312,
+      "output_tokens_details": {
+       "thinking_tokens": 0
+      },
+      "server_tool_use": {
+       "web_search_requests": 0,
+       "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+       "ephemeral_1h_input_tokens": 468,
+       "ephemeral_5m_input_tokens": 0
+      },
+      "inference_geo": "global",
+      "iterations": [
+       {
+        "input_tokens": 2,
+        "output_tokens": 312,
+        "cache_read_input_tokens": 715715,
+        "cache_creation_input_tokens": 468,
+        "cache_creation": {
+         "ephemeral_5m_input_tokens": 0,
+         "ephemeral_1h_input_tokens": 468
+        },
+        "type": "message"
+       }
+      ],
+      "speed": "standard"
+     },
+     "input_transformations": [],
+     "diagnostics": null,
+     "context_management": null
+    },
+    "type": "assistant",
+    "uuid": "a8401f5e-0965-4315-8cbe-807df66999b0",
+    "timestamp": "2026-12-09T12:14:44.603Z",
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "tool_use_id": "toolu_014mf5jbUzQ5cuEE381ZS4fC",
+       "type": "tool_result",
+       "content": "EXIT_CODE: 0\n1436 passed, 1 warning in 1113.25s (0:18:33)",
+       "is_error": false
+      }
+     ]
+    },
+    "uuid": "b70139b1-8116-4af3-87df-30968fb61005",
+    "timestamp": "2026-12-09T12:14:44.938Z",
+    "toolUseResult": {
+     "stdout": "EXIT_CODE: 0\n1436 passed, 1 warning in 1113.25s (0:18:33)",
+     "stderr": "",
+     "interrupted": false,
+     "isImage": false,
+     "noOutputExpected": false
+    },
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "message": {
+     "model": "claude-opus-5-5",
+     "id": "msg_011Chr8jBF8PpxXAcqkUZytc",
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "The care watch is re-armed, and the AFOS suite on main with CFG-1392 merged is green: 1436/1436. CFG-1392 is ready to ship once CFG-1395's off-switch lands."
+      }
+     ],
+     "container": null,
+     "stop_reason": "end_turn",
+     "stop_sequence": null,
+     "stop_details": null,
+     "usage": {
+      "input_tokens": 2,
+      "cache_creation_input_tokens": 506,
+      "cache_read_input_tokens": 716183,
+      "output_tokens": 70,
+      "output_tokens_details": {
+       "thinking_tokens": 0
+      },
+      "server_tool_use": {
+       "web_search_requests": 0,
+       "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+       "ephemeral_1h_input_tokens": 506,
+       "ephemeral_5m_input_tokens": 0
+      },
+      "inference_geo": "global",
+      "iterations": [
+       {
+        "input_tokens": 2,
+        "output_tokens": 70,
+        "cache_read_input_tokens": 716183,
+        "cache_creation_input_tokens": 506,
+        "cache_creation": {
+         "ephemeral_5m_input_tokens": 0,
+         "ephemeral_1h_input_tokens": 506
+        },
+        "type": "message"
+       }
+      ],
+      "speed": "standard"
+     },
+     "input_transformations": [],
+     "diagnostics": null,
+     "context_management": null
+    },
+    "type": "assistant",
+    "uuid": "751baf03-90cf-48fc-b167-8560d2a5543f",
+    "timestamp": "2026-12-09T12:14:48.359Z",
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "type": "system",
+    "subtype": "turn_duration",
+    "durationMs": 8065,
+    "messageCount": 2266,
+    "pendingBackgroundAgentCount": 1,
+    "timestamp": "2026-12-09T12:14:48.404Z",
+    "uuid": "945293b9-02eb-448a-8fd0-652a7ad26dd6",
+    "isMeta": false,
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   }
+  ],
+  "cc": [
+   "● Agent \"CFG-1395 question hook channel\" finished · 14m 59s",
+   "● The CFG-1395 switch builder is running its tests and hasn't reported yet.",
+   "✻ Waiting for 1 background agent to finish",
+   "● Monitor event: \"care watch\"",
+   "● Monitor(care watch)",
+   "  ⎿  Monitor started · task bkr0rrjgd · timeout 1800s",
+   "  Ran 1 shell command",
+   "● The care watch is re-armed, and the AFOS suite on main with CFG-1392 merged is green: 1436/1436. CFG-1392 is ready to ship once CFG-1395's off-switch lands.",
+   "✻ Waiting for 1 background agent to finish"
+  ]
+ },
+ {
+  "name": "agent-background",
+  "source": "f742d38a rows 3365,3366; screen: scroll line '● fable(CFG-1380 rest: collapse like CC)' + '⎿ Backgrounded agent (↓ to manage · ctrl+o to expand)' — AFOS leaves out the terminal's key hint",
+  "rows": [
+   {
+    "isSidechain": false,
+    "message": {
+     "model": "claude-opus-5-5",
+     "id": "msg_011Chr9sGduqQsuPnYMkayZH",
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_015AWa6UofiiUQKwyqiPLTBA",
+       "name": "Agent",
+       "input": {
+        "description": "CFG-1380 rest: collapse like CC",
+        "subagent_type": "fable",
+        "isolation": "worktree",
+        "run_in_background": "true",
+        "prompt": "Finish CFG-1380 (AFOS console view at parity with the Claude Code console) in the cfg-agent-fleet repo. You are in an is …"
+       },
+       "caller": {
+        "type": "direct"
+       }
+      }
+     ],
+     "container": null,
+     "stop_reason": "tool_use",
+     "stop_sequence": null,
+     "stop_details": null,
+     "usage": {
+      "input_tokens": 2,
+      "cache_creation_input_tokens": 1546,
+      "cache_read_input_tokens": 720536,
+      "output_tokens": 2422,
+      "output_tokens_details": {
+       "thinking_tokens": 572
+      },
+      "server_tool_use": {
+       "web_search_requests": 0,
+       "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+       "ephemeral_1h_input_tokens": 1546,
+       "ephemeral_5m_input_tokens": 0
+      },
+      "inference_geo": "global",
+      "iterations": [
+       {
+        "input_tokens": 2,
+        "output_tokens": 2422,
+        "cache_read_input_tokens": 720536,
+        "cache_creation_input_tokens": 1546,
+        "cache_creation": {
+         "ephemeral_5m_input_tokens": 0,
+         "ephemeral_1h_input_tokens": 1546
+        },
+        "type": "message"
+       }
+      ],
+      "speed": "standard"
+     },
+     "input_transformations": [],
+     "diagnostics": null,
+     "context_management": null
+    },
+    "type": "assistant",
+    "uuid": "57faae97-b35f-4a7c-9d33-55e0faa8c84a",
+    "timestamp": "2026-12-09T12:30:04.394Z",
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "tool_use_id": "toolu_015AWa6UofiiUQKwyqiPLTBA",
+       "type": "tool_result",
+       "content": [
+        {
+         "type": "text",
+         "text": "Async agent launched successfully. (This tool result is internal metadata — never quote or paste any part of it, including the agentId below, into a user-facing reply.)\nagentId: af6c9d9d3b20fb2ab (int …"
+        }
+       ]
+      }
+     ]
+    },
+    "uuid": "4eb8cc8f-327f-4e48-a908-2ca8bd718cf2",
+    "timestamp": "2026-12-09T12:30:04.654Z",
+    "toolUseResult": {
+     "isAsync": true,
+     "status": "async_launched",
+     "agentId": "af6c9d9d3b20fb2ab",
+     "description": "CFG-1380 rest: collapse like CC",
+     "resolvedModel": "claude-fable-5-1",
+     "prompt": "Finish CFG-1380 (AFOS console view at parity with the Claude Code console) in the cfg-agent-fleet repo. You are in an isolated git worktree of ~/cfg-agent-fleet — work ONLY inside your worktree (never …",
+     "outputFile": "/tmp/claude-1000/-home-alice-cfg-agent-fleet/2c9a75f7-3a9d-433a-b255-3aefd8899a7a/tasks/af6c9d9d3b20fb2ab.output",
+     "canReadOutputFile": true
+    },
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   }
+  ],
+  "cc": [
+   "● fable(CFG-1380 rest: collapse like CC)",
+   "  ⎿  Backgrounded agent"
+  ]
+ },
+ {
+  "name": "sendmessage",
+  "source": "f742d38a rows 3376,3378; screen: '⎿ Message queued for delivery to … at its next tool round.' directly under the reply, no ● line (frame at log offset 142377575 shows the same for a session-to-session message: its `display` text)",
+  "rows": [
+   {
+    "isSidechain": false,
+    "message": {
+     "model": "claude-opus-5-5",
+     "id": "msg_011Chr9twGtkUM37tD74Qp6Q",
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_01JDpNQYwLfhjtjopjCfqUAV",
+       "name": "SendMessage",
+       "input": {
+        "to": "af6c9d9d3b20fb2ab",
+        "summary": "Ground truth from the user: CC's real view",
+        "message": "Ground truth from the user (2026-12-09, verbatim) — what the ORIGINAL Claude Code console shows for the same stretch of  …",
+        "type": "message",
+        "recipient": "af6c9d9d3b20fb2ab",
+        "content": "Ground truth from the user (2026-12-09, verbatim)…"
+       },
+       "caller": {
+        "type": "direct"
+       }
+      }
+     ],
+     "container": null,
+     "stop_reason": "tool_use",
+     "stop_sequence": null,
+     "stop_details": null,
+     "usage": {
+      "input_tokens": 2,
+      "cache_creation_input_tokens": 3113,
+      "cache_read_input_tokens": 722082,
+      "output_tokens": 1515,
+      "output_tokens_details": {
+       "thinking_tokens": 174
+      },
+      "server_tool_use": {
+       "web_search_requests": 0,
+       "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+       "ephemeral_1h_input_tokens": 3113,
+       "ephemeral_5m_input_tokens": 0
+      },
+      "inference_geo": "global",
+      "iterations": [
+       {
+        "input_tokens": 2,
+        "output_tokens": 1515,
+        "cache_read_input_tokens": 722082,
+        "cache_creation_input_tokens": 3113,
+        "cache_creation": {
+         "ephemeral_5m_input_tokens": 0,
+         "ephemeral_1h_input_tokens": 3113
+        },
+        "type": "message"
+       }
+      ],
+      "speed": "standard"
+     },
+     "input_transformations": [],
+     "diagnostics": null,
+     "context_management": null
+    },
+    "type": "assistant",
+    "uuid": "3d683184-fd52-4d60-a707-9a6172d1fa0a",
+    "timestamp": "2026-12-09T12:30:14.059Z",
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "tool_use_id": "toolu_01JDpNQYwLfhjtjopjCfqUAV",
+       "type": "tool_result",
+       "content": [
+        {
+         "type": "text",
+         "text": "{\"success\":true,\"message\":\"Message queued for delivery to af6c9d9d3b20fb2ab at its next tool round.\",\"pin\":{\"id\":\"af6c9d9d3b20fb2ab\",\"name\":\"af6c9d9d3b20fb2ab\",\"ref\":\"6fd0cc\"}}"
+        }
+       ]
+      }
+     ]
+    },
+    "uuid": "00638285-82e1-4407-81c1-f450432adba4",
+    "timestamp": "2026-12-09T12:30:18.395Z",
+    "toolUseResult": {
+     "success": true,
+     "message": "Message queued for delivery to af6c9d9d3b20fb2ab at its next tool round.",
+     "pin": {
+      "id": "af6c9d9d3b20fb2ab",
+      "name": "af6c9d9d3b20fb2ab",
+      "ref": "6fd0cc"
+     }
+    },
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   }
+  ],
+  "cc": [
+   "  ⎿  Message queued for delivery to af6c9d9d3b20fb2ab at its next tool round."
+  ]
+ },
+ {
+  "name": "ask-answered",
+  "source": "f742d38a rows 2085,2087; screen: '● User answered Claude's questions:' + one '· question → answer' line per question (scroll lines 180624, 185578 show the form)",
+  "rows": [
+   {
+    "isSidechain": false,
+    "message": {
+     "model": "claude-opus-5-5",
+     "id": "msg_011Chqo42AP5irRbjfW7ssqV",
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_018Mk2QagXWbQjq9JgM5uHAR",
+       "name": "AskUserQuestion",
+       "input": {
+        "questions": [
+         {
+          "question": "CFG-1393: can a pulled-out chat tab (its own chat widget now) be put back into the main chat's tab row?",
+          "header": "Put back",
+          "multiSelect": false,
+          "options": [
+           {
+            "label": "Yes, Ctrl-drag it back (Recommended)",
+            "description": "Ctrl-drag the widget (or its tab) onto the main chat's tab row and it is a tab there again; its own input box goes away."
+           },
+           {
+            "label": "Yes, drag + a button",
+            "description": "Drag back, plus a small 'back to chat' button in the widget's header."
+           },
+           {
+            "label": "No",
+            "description": "Closing the widget is the only way; the tab can be reopened in the main chat as usual."
+           }
+          ]
+         },
+         {
+          "question": "CFG-1393: can a pulled-out chat widget hold several tabs (you drag more tabs into it), or exactly one?",
+          "header": "Tabs in it",
+          "multiSelect": false,
+          "options": [
+           {
+            "label": "Several tabs (Recommended)",
+            "description": "It is a full second chat with its own tab row; more tabs can be dragged in (fits CFG-1262 'several chat widgets')."
+           },
+           {
+            "label": "Exactly one",
+            "description": "One tab per pulled widget; dragging another tab out makes another widget."
+           }
+          ]
+         }
+        ]
+       },
+       "caller": {
+        "type": "direct"
+       }
+      }
+     ],
+     "container": null,
+     "stop_reason": "tool_use",
+     "stop_sequence": null,
+     "stop_details": null,
+     "usage": {
+      "input_tokens": 2,
+      "cache_creation_input_tokens": 242,
+      "cache_read_input_tokens": 524481,
+      "output_tokens": 1444,
+      "output_tokens_details": {
+       "thinking_tokens": 273
+      },
+      "server_tool_use": {
+       "web_search_requests": 0,
+       "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+       "ephemeral_1h_input_tokens": 242,
+       "ephemeral_5m_input_tokens": 0
+      },
+      "inference_geo": "global",
+      "iterations": [
+       {
+        "input_tokens": 2,
+        "output_tokens": 1444,
+        "cache_read_input_tokens": 524481,
+        "cache_creation_input_tokens": 242,
+        "cache_creation": {
+         "ephemeral_5m_input_tokens": 0,
+         "ephemeral_1h_input_tokens": 242
+        },
+        "type": "message"
+       }
+      ],
+      "speed": "standard"
+     },
+     "input_transformations": [],
+     "diagnostics": null,
+     "context_management": null
+    },
+    "type": "assistant",
+    "uuid": "5aa34dde-14a2-41c1-afe9-02ca0d9023e8",
+    "timestamp": "2026-12-09T07:56:59.141Z",
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "content": "Your questions have been answered: \"CFG-1393: can a pulled-out chat tab (its own chat widget now) be put back into the main chat's tab row?\"=\"Yes, Ctrl-drag it back (Recommended)\", \"CFG-1393: can a pulled-out chat widget hold several tabs (you drag more tabs into it), or exactly one?\"=\"Several tabs (Recommended)\". You can now continue with these answers in mind.",
+       "tool_use_id": "toolu_018Mk2QagXWbQjq9JgM5uHAR"
+      }
+     ]
+    },
+    "uuid": "1e9dee98-bae6-44b2-a2bb-0b30457e1017",
+    "timestamp": "2026-12-09T07:57:16.951Z",
+    "toolUseResult": {
+     "questions": [
+      {
+       "question": "CFG-1393: can a pulled-out chat tab (its own chat widget now) be put back into the main chat's tab row?",
+       "header": "Put back",
+       "options": [
+        {
+         "label": "Yes, Ctrl-drag it back (Recommended)",
+         "description": "Ctrl-drag the widget (or its tab) onto the main chat's tab row and it is a tab there again; its own input box goes away."
+        },
+        {
+         "label": "Yes, drag + a button",
+         "description": "Drag back, plus a small 'back to chat' button in the widget's header."
+        },
+        {
+         "label": "No",
+         "description": "Closing the widget is the only way; the tab can be reopened in the main chat as usual."
+        }
+       ],
+       "multiSelect": false
+      },
+      {
+       "question": "CFG-1393: can a pulled-out chat widget hold several tabs (you drag more tabs into it), or exactly one?",
+       "header": "Tabs in it",
+       "options": [
+        {
+         "label": "Several tabs (Recommended)",
+         "description": "It is a full second chat with its own tab row; more tabs can be dragged in (fits CFG-1262 'several chat widgets')."
+        },
+        {
+         "label": "Exactly one",
+         "description": "One tab per pulled widget; dragging another tab out makes another widget."
+        }
+       ],
+       "multiSelect": false
+      }
+     ],
+     "answers": {
+      "CFG-1393: can a pulled-out chat tab (its own chat widget now) be put back into the main chat's tab row?": "Yes, Ctrl-drag it back (Recommended)",
+      "CFG-1393: can a pulled-out chat widget hold several tabs (you drag more tabs into it), or exactly one?": "Several tabs (Recommended)"
+     },
+     "annotations": {}
+    },
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   }
+  ],
+  "cc": [
+   "● User answered Claude's questions:",
+   "  ⎿  · CFG-1393: can a pulled-out chat tab (its own chat widget now) be put back into the main chat's tab row? → Yes, Ctrl-drag it back (Recommended)",
+   "     · CFG-1393: can a pulled-out chat widget hold several tabs (you drag more tabs into it), or exactly one? → Several tabs (Recommended)"
+  ]
+ },
+ {
+  "name": "edit-update",
+  "source": "f742d38a rows 1258,1259; screen: scroll line 106678 '● Update(prototypes/aos-shell/static/style.css)' + '⎿ Added 4 lines' + the numbered diff (long lines unwrapped here)",
+  "rows": [
+   {
+    "isSidechain": false,
+    "message": {
+     "model": "claude-opus-5-5",
+     "id": "msg_011Chqgri3DSoBubGWbDVcCL",
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_014eG2syFF3LGKzENHY6HsA6",
+       "name": "Edit",
+       "input": {
+        "replace_all": false,
+        "file_path": "/home/alice/cfg-agent-fleet/prototypes/aos-shell/static/style.css",
+        "old_string": "   (the title's row is 20 px), so the chat below never moves */\n.area.chat > h2 { --bmbar-h: 24px; min-height: var(--bmbar-h); }",
+        "new_string": "   (the title's row is 20 px), so the chat below never moves. 25 px, not the bar's 24: at Chrome's 80 % zoom of the AFOS tab\n   24 px is 19.2 device px, and that fraction put the docked browser window 1 px short of its slot (test_dock_chrome);\n   25 px is a whole 20 */\n.area.chat > h2 { --bmbar-h: 24px; min-height: 25px; }"
+       },
+       "caller": {
+        "type": "direct"
+       }
+      }
+     ],
+     "container": null,
+     "stop_reason": "tool_use",
+     "stop_sequence": null,
+     "stop_details": null,
+     "usage": {
+      "input_tokens": 2,
+      "cache_creation_input_tokens": 282,
+      "cache_read_input_tokens": 407047,
+      "output_tokens": 557,
+      "output_tokens_details": {
+       "thinking_tokens": 0
+      },
+      "server_tool_use": {
+       "web_search_requests": 0,
+       "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+       "ephemeral_1h_input_tokens": 282,
+       "ephemeral_5m_input_tokens": 0
+      },
+      "inference_geo": "global",
+      "iterations": [
+       {
+        "input_tokens": 2,
+        "output_tokens": 557,
+        "cache_read_input_tokens": 407047,
+        "cache_creation_input_tokens": 282,
+        "cache_creation": {
+         "ephemeral_5m_input_tokens": 0,
+         "ephemeral_1h_input_tokens": 282
+        },
+        "type": "message"
+       }
+      ],
+      "speed": "standard"
+     },
+     "input_transformations": [],
+     "diagnostics": null,
+     "context_management": null
+    },
+    "type": "assistant",
+    "uuid": "1602066e-88ec-4336-93c6-35e17d699823",
+    "timestamp": "2026-12-09T06:35:35.094Z",
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "tool_use_id": "toolu_014eG2syFF3LGKzENHY6HsA6",
+       "type": "tool_result",
+       "content": "The file /home/alice/cfg-agent-fleet/prototypes/aos-shell/static/style.css has been updated successfully. (file state is current in your context — no need to Read it back)"
+      }
+     ]
+    },
+    "uuid": "a4df7edc-47be-4578-ad48-6dbcf7bdf45b",
+    "timestamp": "2026-12-09T06:35:35.187Z",
+    "toolUseResult": {
+     "filePath": "/home/alice/cfg-agent-fleet/prototypes/aos-shell/static/style.css",
+     "oldString": "   (the title's row is 20 px), so the chat below never moves */\n.area.chat > h2 { --bmbar-h: 24px; min-height: var(--bmbar-h); }",
+     "newString": "   (the title's row is 20 px), so the chat below never moves. 25 px, not the bar's 24: at Chrome's 80 % zoom of the AFOS tab\n   24 px is 19.2 device px, and that fraction put the docked browser window 1 px short of its slot (test_dock_chrome);\n   25 px is a whole 20 */\n.area.chat > h2 { --bmbar-h: 24px; min-height: 25px; }",
+     "originalFile": null,
+     "structuredPatch": [
+      {
+       "oldStart": 573,
+       "oldLines": 8,
+       "newStart": 573,
+       "newLines": 10,
+       "lines": [
+        "   height: var(--bmbar-h); overflow: hidden; text-transform: none; letter-spacing: 0; font-weight: 400; }",
+        " /* CFG-1372 (the DEV: \"hovering over the coordinator title area uncovering the favorites link makes the chat ui jump due to a few",
+        "    pixels height difference. use the upper of the two values\"): the header always holds the bar's height, the taller of the two",
+        "-   (the title's row is 20 px), so the chat below never moves */",
+        "-.area.chat > h2 { --bmbar-h: 24px; min-height: var(--bmbar-h); }",
+        "+   (the title's row is 20 px), so the chat below never moves. 25 px, not the bar's 24: at Chrome's 80 % zoom of the AFOS tab",
+        "+   24 px is 19.2 device px, and that fraction put the docked browser window 1 px short of its slot (test_dock_chrome);",
+        "+   25 px is a whole 20 */",
+        "+.area.chat > h2 { --bmbar-h: 24px; min-height: 25px; }",
+        " .area.chat > h2:hover .ctitle, .area.chat > h2:hover .why, .area.chat > h2.bm-open .ctitle, .area.chat > h2.bm-open .why { display: none; }",
+        " .area.chat > h2:hover .bmbar, .area.chat > h2.bm-open .bmbar { display: flex; }",
+        " .bmbar .bmitem, .bmbar .bmmore { display: grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border-radius: 6px;"
+       ]
+      }
+     ],
+     "userModified": false,
+     "replaceAll": false
+    },
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   }
+  ],
+  "cc": [
+   "● Update(prototypes/aos-shell/static/style.css)",
+   "  ⎿  Added 4 lines, removed 2 lines",
+   "      573    height: var(--bmbar-h); overflow: hidden; text-transform: none; letter-spacing: 0; font-weight: 400; }",
+   "      574  /* CFG-1372 (the DEV: \"hovering over the coordinator title area uncovering the favorites link makes the chat ui jump due to a few",
+   "      575     pixels height difference. use the upper of the two values\"): the header always holds the bar's height, the taller of the two",
+   "      576 -   (the title's row is 20 px), so the chat below never moves */",
+   "      577 -.area.chat > h2 { --bmbar-h: 24px; min-height: var(--bmbar-h); }",
+   "      576 +   (the title's row is 20 px), so the chat below never moves. 25 px, not the bar's 24: at Chrome's 80 % zoom of the AFOS tab",
+   "      577 +   24 px is 19.2 device px, and that fraction put the docked browser window 1 px short of its slot (test_dock_chrome);",
+   "      578 +   25 px is a whole 20 */",
+   "      579 +.area.chat > h2 { --bmbar-h: 24px; min-height: 25px; }",
+   "      580  .area.chat > h2:hover .ctitle, .area.chat > h2:hover .why, .area.chat > h2.bm-open .ctitle, .area.chat > h2.bm-open .why { display: none; }",
+   "      581  .area.chat > h2:hover .bmbar, .area.chat > h2.bm-open .bmbar { display: flex; }",
+   "      582  .bmbar .bmitem, .bmbar .bmmore { display: grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border-radius: 6px;"
+  ]
+ },
+ {
+  "name": "write-create",
+  "source": "f742d38a rows 237,238; screen: scroll line 616057 '● Write(docs/research/…)' + '⎿ Wrote 80 lines to …' + lines 1-10 numbered + '… +70 lines'",
+  "rows": [
+   {
+    "isSidechain": false,
+    "message": {
+     "model": "claude-opus-5-5",
+     "id": "msg_011ChqD9ihcZRtWFEbxBdC9D",
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_01QjXSMKaW5Xo9JxuMEmwoDE",
+       "name": "Write",
+       "input": {
+        "file_path": "/home/alice/cfg-agent-fleet/docs/research/cc-2.1.340-cswap-1.5.0-review-2026-12-09.md",
+        "content": "# Claude Code 2.1.335–2.1.340 + claude-swap 1.1.0 → 1.5.0 — review (CFG-1280, 2026-12-09)\n\nContinues `docs/research/cc-2.1.334-changelog-review-2026-12-02.md` (2.1.281–2.1.334). Research by a subagent on\n2026-12-09 ~01:4x (WSL, cfg loop round 3) from the raw CHANGELOG.md, the npm registry, Claude Code issues #113656 and\n#115029, PyPI + GitHub releases v1.2.0–v1.5.0 and the v1.1.0/v1.5.0 source tarballs of claude-swap. Treat findings as\nhypotheses until the post-update checks below run. **Spot-checked here:** npm dist-tags (`stable` 2.1.332, `latest`\n2.1.337, `next` 2.1.340); `setup/scripts/lib-rs-screen.py` hardcodes `Type something` and `Chat about this` (lines 24,\n196, 232); WSL `ulimit -s` 8192, `overcommit_memory` 0; live settings env carries `CLAUDE_CODE_AUTO_COMPACT_WINDOW`.\n\n## Claude Code — risks for this fleet\n1. **2.1.339 questions:** option previews and the \"Chat about this\" row removed; typing on an option writes free text,\n   Esc moves it to the prompt. Open #115029: `AskUserQuestion` calls WITH previews fail with InputValidationError.\n   → `lib-rs-screen.py` (remote-session `answer` / `answer-all` / `dialog`) breaks on questions; the global CLAUDE.md\n   \"User decisions as selectable options\" sentence names \"a preview\" (rule change → Meta-Rules consent).\n2. **2.1.339 unsent text:** permission prompts and questions wait while the prompt box holds unsent text → keystroke\n   injection (submit-lib, shutdown-follow, injected Telegram text).\n3. **Account dialog (since 2.1.333, unannounced; #113656):** a running session stops with \"This session belongs to\n   another account\" when the login changes. 2.1.339 adds \"don't ask again\", `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` and a\n   prompt before a conversation continues on another account → `swap global`, `cswap confirm`, the hot-swap and\n   `swap <acct>` (`--continue` on another account). cswap README says the switch exists from 2.1.337, the CC changelog\n   says 2.1.339 — unverified. The 2026-12-02 review missed this.\n4. **2.1.339 Remote Control:** asks in the terminal before turning on by default; 2.1.340 fixes typed startup text\n   being taken as the answer → check a fresh `af` start shows no question (`hasRemoteEnvironment=true` live).\n5. **2.1.336 statusline:** `used_percentage` now against the auto-compact window → CONTEXT_BUDGET sidecar + care's\n   threshold; with `CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000` nothing should change.\n6. **2.1.339 binaries:** ahead-of-time compiled, need stack ≥ 540 KB; Linux starts can fail with `overcommit_memory=2`\n   or `ulimit -d` < 7 GB. WSL fine; check Decks, NUC, Z8, VPS. Layout unchanged (`bin/claude.exe`), linux-x64 297 MB.\n7. **2.1.340 browser:** auto mode blocks flagged MCP browser actions (Playwright clicks) even under allow rules.\n8. **2.1.339 auto-mode warnings:** hooks that edit tool input will change → `lib-afd-ask.sh` `updatedInput`; 2.1.340\n   fixes auto mode refusing hook-changed actions → run the AFK round trip.\n9. **2.1.335 `Interrupt` hook event:** do not register until every machine runs ≥ 2.1.335.\n10. **2.1.337 screen text:** dialogs shorter, key hints reworded, notices start with \"∷\"; pasted digits no longer\n    trigger number shortcuts; ← after emptying the prompt opens agent view → re-capture trust/permission fixtures.\n\n## Claude Code — fixes that help\nStop hooks no longer get an earlier turn's `last_assistant_message` (2.1.339; shutdown-follow-stop relies on it) ·\nconversations not lost at exit in a terminal another session opened (2.1.337) · background subagent waiting on a\nMonitor wakes (2.1.337) · `/exit` leaves no empty conversation for `--continue` (2.1.335) · git `color.*=always` fixed ·\nkilled grep/diff no longer reported as \"No matches\"/\"Files differ\" (2.1.340) · `pkill`/`kill` no longer end the session\nthat ran them (2.1.340) · git hangs on quit/resume/worktrees fixed (2.1.340).\n\n**Skip:** 2.1.335 (sessions could silently stop answering; fixed 2.1.336), 2.1.339 (plugins turned off; fixed 2.1.340).\n2.1.338 was never published.\n\n## Verdict (subagent, to be decided by the DEV)\nNot safe with the 2026-12-02 precautions alone. **Target 2.1.340** after: (a) `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in\nthe template `env`; (b) `lib-rs-screen.py` question fixtures re-captured, `answer`/`answer-all` disabled until then;\n(c) the preview wording in the global rule changed (the DEV's consent). **2.1.337 (`latest`)** avoids the question changes\nbut likely carries the account-change abort without the off switch — on it, no cswap switching while sessions run.\n\n## Added post-update checks (on top of the 19-step checklist)\n1. Switch accounts under a running session; `swap <acct>` opens without a blocking dialog. 2. A fresh start shows no\nRemote Control question. 3. `remote-session answer` on single-select, multi-select and free-text questions. 4. Unsent\ntext in the box plus a dialog: the answer still lands. 5. Statusline % = `total_input_tokens / context_window_size`.\n6. ulimit + overcommit on every machine. 7. A Playwright click in auto mode. 8. `last_assistant_message` arming in\nshutdown-follow-stop.\n\n## claude-swap 1.1.0 → 1.5.0 (latest, 2026-12-05)\n- `paths.py` and `json_output.py` byte-identical: default profile `Path.home()/\".claude\"`, schema v1, every key the\n  fleet reads unchanged (`sevenDay`/`fiveHour` `pct`, `resetsAt`, `usageStatus`, `loginExpiresAt`, `plan`).\n- Flags: additions only; `switch`, `--switch-to`, `--force`, `auto --once --dry-run --json` event fields unchanged.\n- Same-account fast path `_switch_noop` identical, BUT 1.4.0 (#641/#642) finds the current slot from the live login,\n  not the `.claude.json` email → check `swap global <current account>` still does nothing.\n- Display only: 1.3.0 #625 shows a past-reset window as `?` (JSON still \"unavailable\"); 1.4.0 bars only on a tty;\n  1.3.0 #494 `settings.local.json` is cswap's own opt-in file.\n- Login fixes: #597, #638/#640, #644, #650; 1.4.0 #634 drops `CLAUDE_SECURESTORAGE_CONFIG_DIR` in launches (matches\n  the fleet's own unset).\n- **#574 (configurable profile dir) NOT landed** (open, no PR, last update 2026-11-12); related #654 / PR #655\n  (`CSWAP_DATA_DIR`) open, unmerged.\n- **Verdict:** safe to move the pin to 1.5.0 — `uv tool install 'claude-swap==1.5.0'` from a plain shell; then the stub\n  suites, live `cswap-fleet.sh list --json` real percentages, `status.json` refresh, the same-account no-op.\n\n## Decisions for the DEV (parked under care, asked when he is back)\n- **Q-CC-340:** CC target — (1, rec.) 2.1.340 after (a)–(c); (2) 2.1.337 now with no cswap switching while sessions\n  run; (3) stay on 2.1.280 for now.\n- **Q-CSWAP-150:** move the cswap pin 1.1.0 → 1.5.0 (rec. yes, WSL first, other machines after a day).\n- **Q-CC-340-RULE:** the preview wording in global CLAUDE.md \"User decisions as selectable options\" (Meta-Rules step 1\n  analysis first) — only if Q-CC-340 = 1.\n</content>\n</invoke>\n"
+       },
+       "caller": {
+        "type": "direct"
+       }
+      }
+     ],
+     "container": null,
+     "stop_reason": "tool_use",
+     "stop_sequence": null,
+     "stop_details": null,
+     "usage": {
+      "input_tokens": 2,
+      "cache_creation_input_tokens": 518,
+      "cache_read_input_tokens": 200909,
+      "output_tokens": 3415,
+      "output_tokens_details": {
+       "thinking_tokens": 153
+      },
+      "server_tool_use": {
+       "web_search_requests": 0,
+       "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+       "ephemeral_1h_input_tokens": 518,
+       "ephemeral_5m_input_tokens": 0
+      },
+      "inference_geo": "global",
+      "iterations": [
+       {
+        "input_tokens": 2,
+        "output_tokens": 3415,
+        "cache_read_input_tokens": 200909,
+        "cache_creation_input_tokens": 518,
+        "cache_creation": {
+         "ephemeral_5m_input_tokens": 0,
+         "ephemeral_1h_input_tokens": 518
+        },
+        "type": "message"
+       }
+      ],
+      "speed": "standard"
+     },
+     "input_transformations": [],
+     "diagnostics": null,
+     "context_management": null
+    },
+    "type": "assistant",
+    "uuid": "426cecfa-2813-420b-9feb-64f29e933714",
+    "timestamp": "2026-12-09T00:32:38.117Z",
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "tool_use_id": "toolu_01QjXSMKaW5Xo9JxuMEmwoDE",
+       "type": "tool_result",
+       "content": "File created successfully at: /home/alice/cfg-agent-fleet/docs/research/cc-2.1.340-cswap-1.5.0-review-2026-12-09.md (file state is current in your context — no need to Read it back)"
+      }
+     ]
+    },
+    "uuid": "fbbe4807-6836-4483-8b07-d9ff755ce979",
+    "timestamp": "2026-12-09T00:32:38.212Z",
+    "toolUseResult": {
+     "type": "create",
+     "filePath": "/home/alice/cfg-agent-fleet/docs/research/cc-2.1.340-cswap-1.5.0-review-2026-12-09.md",
+     "content": "# Claude Code 2.1.335–2.1.340 + claude-swap 1.1.0 → 1.5.0 — review (CFG-1280, 2026-12-09)\n\nContinues `docs/research/cc-2.1.334-changelog-review-2026-12-02.md` (2.1.281–2.1.334). Research by a subagent on\n2026-12-09 ~01:4x (WSL, cfg loop round 3) from the raw CHANGELOG.md, the npm registry, Claude Code issues #113656 and\n#115029, PyPI + GitHub releases v1.2.0–v1.5.0 and the v1.1.0/v1.5.0 source tarballs of claude-swap. Treat findings as\nhypotheses until the post-update checks below run. **Spot-checked here:** npm dist-tags (`stable` 2.1.332, `latest`\n2.1.337, `next` 2.1.340); `setup/scripts/lib-rs-screen.py` hardcodes `Type something` and `Chat about this` (lines 24,\n196, 232); WSL `ulimit -s` 8192, `overcommit_memory` 0; live settings env carries `CLAUDE_CODE_AUTO_COMPACT_WINDOW`.\n\n## Claude Code — risks for this fleet\n1. **2.1.339 questions:** option previews and the \"Chat about this\" row removed; typing on an option writes free text,\n   Esc moves it to the prompt. Open #115029: `AskUserQuestion` calls WITH previews fail with InputValidationError.\n   → `lib-rs-screen.py` (remote-session `answer` / `answer-all` / `dialog`) breaks on questions; the global CLAUDE.md\n   \"User decisions as selectable options\" sentence names \"a preview\" (rule change → Meta-Rules consent).\n2. **2.1.339 unsent text:** permission prompts and questions wait while the prompt box holds unsent text → keystroke\n   injection (submit-lib, shutdown-follow, injected Telegram text).\n3. **Account dialog (since 2.1.333, unannounced; #113656):** a running session stops with \"This session belongs to\n   another account\" when the login changes. 2.1.339 adds \"don't ask again\", `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` and a\n   prompt before a conversation continues on another account → `swap global`, `cswap confirm`, the hot-swap and\n   `swap <acct>` (`--continue` on another account). cswap README says the switch exists from 2.1.337, the CC changelog\n   says 2.1.339 — unverified. The 2026-12-02 review missed this.\n4. **2.1.339 Remote Control:** asks in the terminal before turning on by default; 2.1.340 fixes typed startup text\n   being taken as the answer → check a fresh `af` start shows no question (`hasRemoteEnvironment=true` live).\n5. **2.1.336 statusline:** `used_percentage` now against the auto-compact window → CONTEXT_BUDGET sidecar + care's\n   threshold; with `CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000` nothing should change.\n6. **2.1.339 binaries:** ahead-of-time compiled, need stack ≥ 540 KB; Linux starts can fail with `overcommit_memory=2`\n   or `ulimit -d` < 7 GB. WSL fine; check Decks, NUC, Z8, VPS. Layout unchanged (`bin/claude.exe`), linux-x64 297 MB.\n7. **2.1.340 browser:** auto mode blocks flagged MCP browser actions (Playwright clicks) even under allow rules.\n8. **2.1.339 auto-mode warnings:** hooks that edit tool input will change → `lib-afd-ask.sh` `updatedInput`; 2.1.340\n   fixes auto mode refusing hook-changed actions → run the AFK round trip.\n9. **2.1.335 `Interrupt` hook event:** do not register until every machine runs ≥ 2.1.335.\n10. **2.1.337 screen text:** dialogs shorter, key hints reworded, notices start with \"∷\"; pasted digits no longer\n    trigger number shortcuts; ← after emptying the prompt opens agent view → re-capture trust/permission fixtures.\n\n## Claude Code — fixes that help\nStop hooks no longer get an earlier turn's `last_assistant_message` (2.1.339; shutdown-follow-stop relies on it) ·\nconversations not lost at exit in a terminal another session opened (2.1.337) · background subagent waiting on a\nMonitor wakes (2.1.337) · `/exit` leaves no empty conversation for `--continue` (2.1.335) · git `color.*=always` fixed ·\nkilled grep/diff no longer reported as \"No matches\"/\"Files differ\" (2.1.340) · `pkill`/`kill` no longer end the session\nthat ran them (2.1.340) · git hangs on quit/resume/worktrees fixed (2.1.340).\n\n**Skip:** 2.1.335 (sessions could silently stop answering; fixed 2.1.336), 2.1.339 (plugins turned off; fixed 2.1.340).\n2.1.338 was never published.\n\n## Verdict (subagent, to be decided by the DEV)\nNot safe with the 2026-12-02 precautions alone. **Target 2.1.340** after: (a) `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in\nthe template `env`; (b) `lib-rs-screen.py` question fixtures re-captured, `answer`/`answer-all` disabled until then;\n(c) the preview wording in the global rule changed (the DEV's consent). **2.1.337 (`latest`)** avoids the question changes\nbut likely carries the account-change abort without the off switch — on it, no cswap switching while sessions run.\n\n## Added post-update checks (on top of the 19-step checklist)\n1. Switch accounts under a running session; `swap <acct>` opens without a blocking dialog. 2. A fresh start shows no\nRemote Control question. 3. `remote-session answer` on single-select, multi-select and free-text questions. 4. Unsent\ntext in the box plus a dialog: the answer still lands. 5. Statusline % = `total_input_tokens / context_window_size`.\n6. ulimit + overcommit on every machine. 7. A Playwright click in auto mode. 8. `last_assistant_message` arming in\nshutdown-follow-stop.\n\n## claude-swap 1.1.0 → 1.5.0 (latest, 2026-12-05)\n- `paths.py` and `json_output.py` byte-identical: default profile `Path.home()/\".claude\"`, schema v1, every key the\n  fleet reads unchanged (`sevenDay`/`fiveHour` `pct`, `resetsAt`, `usageStatus`, `loginExpiresAt`, `plan`).\n- Flags: additions only; `switch`, `--switch-to`, `--force`, `auto --once --dry-run --json` event fields unchanged.\n- Same-account fast path `_switch_noop` identical, BUT 1.4.0 (#641/#642) finds the current slot from the live login,\n  not the `.claude.json` email → check `swap global <current account>` still does nothing.\n- Display only: 1.3.0 #625 shows a past-reset window as `?` (JSON still \"unavailable\"); 1.4.0 bars only on a tty;\n  1.3.0 #494 `settings.local.json` is cswap's own opt-in file.\n- Login fixes: #597, #638/#640, #644, #650; 1.4.0 #634 drops `CLAUDE_SECURESTORAGE_CONFIG_DIR` in launches (matches\n  the fleet's own unset).\n- **#574 (configurable profile dir) NOT landed** (open, no PR, last update 2026-11-12); related #654 / PR #655\n  (`CSWAP_DATA_DIR`) open, unmerged.\n- **Verdict:** safe to move the pin to 1.5.0 — `uv tool install 'claude-swap==1.5.0'` from a plain shell; then the stub\n  suites, live `cswap-fleet.sh list --json` real percentages, `status.json` refresh, the same-account no-op.\n\n## Decisions for the DEV (parked under care, asked when he is back)\n- **Q-CC-340:** CC target — (1, rec.) 2.1.340 after (a)–(c); (2) 2.1.337 now with no cswap switching while sessions\n  run; (3) stay on 2.1.280 for now.\n- **Q-CSWAP-150:** move the cswap pin 1.1.0 → 1.5.0 (rec. yes, WSL first, other machines after a day).\n- **Q-CC-340-RULE:** the preview wording in global CLAUDE.md \"User decisions as selectable options\" (Meta-Rules step 1\n  analysis first) — only if Q-CC-340 = 1.\n</content>\n</invoke>\n",
+     "structuredPatch": [],
+     "originalFile": null,
+     "userModified": false
+    },
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   }
+  ],
+  "cc": [
+   "● Write(docs/research/cc-2.1.340-cswap-1.5.0-review-2026-12-09.md)",
+   "  ⎿  Wrote 80 lines to docs/research/cc-2.1.340-cswap-1.5.0-review-2026-12-09.md",
+   "       1 # Claude Code 2.1.335–2.1.340 + claude-swap 1.1.0 → 1.5.0 — review (CFG-1280, 2026-12-09)",
+   "       2 ",
+   "       3 Continues `docs/research/cc-2.1.334-changelog-review-2026-12-02.md` (2.1.281–2.1.334). Research by a subagent on",
+   "       4 2026-12-09 ~01:4x (WSL, cfg loop round 3) from the raw CHANGELOG.md, the npm registry, Claude Code issues #113656 and",
+   "       5 #115029, PyPI + GitHub releases v1.2.0–v1.5.0 and the v1.1.0/v1.5.0 source tarballs of claude-swap. Treat findings as",
+   "       6 hypotheses until the post-update checks below run. **Spot-checked here:** npm dist-tags (`stable` 2.1.332, `latest`",
+   "       7 2.1.337, `next` 2.1.340); `setup/scripts/lib-rs-screen.py` hardcodes `Type something` and `Chat about this` (lines 24,",
+   "       8 196, 232); WSL `ulimit -s` 8192, `overcommit_memory` 0; live settings env carries `CLAUDE_CODE_AUTO_COMPACT_WINDOW`.",
+   "       9 ",
+   "      10 ## Claude Code — risks for this fleet",
+   "     … +70 lines"
+  ]
+ },
+ {
+  "name": "bash-edit",
+  "source": "f742d38a rows 3619,3620; screen: '● Bash(cmd)' + '⎿ <stdout>' + '⎿ Updated <file> (+a -r)' + the numbered diff (scroll lines 17709, 216775, 380270 show the form); the command is cut after its first two lines, which is all the header shows; this command printed nothing, so no output line (Claude Code's Bash result renderer, read from the binary 2026-12-09: the output block only when stdout is not empty)",
+  "rows": [
+   {
+    "isSidechain": false,
+    "message": {
+     "model": "claude-opus-5-5",
+     "id": "msg_011ChrD4iLeaoQLtUFj2gHwK",
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_01BRHK76ZERSUxV57cxRqApb",
+       "name": "Bash",
+       "input": {
+        "command": "python3 - <<'EOF'\np='/home/alice/cfg-agent-fleet/backlog.md'\ns=open(p).read()\nold=\"Existing HA bits: aos/infra.py, static/glance-ui.js. Ask the DEV the tiles/entities before briefing.\"\nnew=\"+the DEV ~14:2x verb …",
+        "description": "Add the cameras split to CFG-1403"
+       },
+       "caller": {
+        "type": "direct"
+       }
+      }
+     ],
+     "container": null,
+     "stop_reason": "tool_use",
+     "stop_sequence": null,
+     "stop_details": null,
+     "usage": {
+      "input_tokens": 2,
+      "cache_creation_input_tokens": 199,
+      "cache_read_input_tokens": 761176,
+      "output_tokens": 470,
+      "output_tokens_details": {
+       "thinking_tokens": 0
+      },
+      "server_tool_use": {
+       "web_search_requests": 0,
+       "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+       "ephemeral_1h_input_tokens": 199,
+       "ephemeral_5m_input_tokens": 0
+      },
+      "inference_geo": "global",
+      "iterations": [
+       {
+        "input_tokens": 2,
+        "output_tokens": 470,
+        "cache_read_input_tokens": 761176,
+        "cache_creation_input_tokens": 199,
+        "cache_creation": {
+         "ephemeral_5m_input_tokens": 0,
+         "ephemeral_1h_input_tokens": 199
+        },
+        "type": "message"
+       }
+      ],
+      "speed": "standard"
+     },
+     "input_transformations": [],
+     "diagnostics": null,
+     "context_management": null
+    },
+    "type": "assistant",
+    "uuid": "2bf20591-d580-4380-83bb-b82e75898c59",
+    "timestamp": "2026-12-09T13:11:43.392Z",
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "tool_use_id": "toolu_01BRHK76ZERSUxV57cxRqApb",
+       "type": "tool_result",
+       "content": "(Bash completed with no output)",
+       "is_error": false
+      }
+     ]
+    },
+    "uuid": "16bfb54f-6d0f-44df-ac92-7c352b8ea6bd",
+    "timestamp": "2026-12-09T13:11:43.926Z",
+    "toolUseResult": {
+     "stdout": "",
+     "stderr": "",
+     "interrupted": false,
+     "isImage": false,
+     "noOutputExpected": false,
+     "bashEditDiff": {
+      "files": [
+       {
+        "filePath": "/home/alice/cfg-agent-fleet/backlog.md",
+        "hunks": [
+         {
+          "oldStart": 4,
+          "oldLines": 7,
+          "newStart": 4,
+          "newLines": 7,
+          "lines": [
+           " ",
+           " ### Infrastructure / Fleet",
+           " ",
+           "-- [ ] [P2] `CFG-1403` (P2 proposed; the DEV 2026-12-09 ~14:2x verbatim: \"and home should show the smart home stuff with an option to also have it as a widget in the normal layout\" + Q-1403-VIEW: \"we need afos native tiles and the option to show HA dashboards, and we need to at some point clean up the different HA dashboards i made and define which one should be the default.\" — more in his next message) **AFOS 'Home' = smart home**: the top bar's Home opens AFOS-native Home Assistant tiles plus the option to show HA dashboards; the same view can be added as a widget in the normal layout. Existing HA bits: aos/infra.py, static/glance-ui.js. Ask the DEV the tiles/entities before briefing.",
+           "+- [ ] [P2] `CFG-1403` (P2 proposed; the DEV 2026-12-09 ~14:2x verbatim: \"and home should show the smart home stuff with an option to also have it as a widget in the normal layout\" + Q-1403-VIEW: \"we need afos native tiles and the option to show HA dashboards, and we need to at some point clean up the different HA dashboards i made and define which one should be the default.\" — more in his next message) **AFOS 'Home' = smart home**: the top bar's Home opens AFOS-native Home Assistant tiles plus the option to show HA dashboards; the same view can be added as a widget in the normal layout. +the DEV ~14:2x verbatim: \"i will want cameras always visible on certain layouts, but all controls except cameras under home\" → cameras are a separate widget a layout can show permanently; every other smart-home control lives under Home. Existing HA bits: aos/infra.py, static/glance-ui.js. Ask the DEV the tiles/entities before briefing.",
+           " - [ ] [P3] `CFG-1404` (P3 proposed; the DEV 2026-12-09 ~14:2x, same answer as CFG-1403: \"we need to at some point clean up the different HA dashboards i made and define which one should be the default\") **Clean up the DEV's Home Assistant dashboards and define the default one** (with infrastructure, which owns HA) — feeds CFG-1403's 'show HA dashboards' option.",
+           " - [>] [P2] `CFG-1402` (P2 proposed; the DEV 2026-12-09 ~14:1x verbatim: \"to save space and sensory overload in the top afos bar, queued jobs besides the first one should be in a dropdown, the first one should end with +n with n being the number of further queued or running jobs\") **Top bar jobs: one pill '+n', the rest in a dropdown** (static/night-ui.js renderTasks) — CORRECTED by the DEV ~14:1x verbatim: \"correction: they should appear right of infrastructure under the title Jobs, with up to three bars below, and the dropdown show the details. afos update stays where it is.\" +the DEV: \"infrastructure and performance should switch places so that performance and jobs are then next to each other\". +the DEV (final order): \"home should be first, then infrastructure, then performance, then jobs and then settings\". Opus builder in a worktree.",
+           " - [ ] [P2] `CFG-1401` (P2 proposed; the DEV 2026-12-09 ~14:0x verbatim: \"the plus website in the top row of the coordinator menu should open a new tab, not merge websites into the same chrome pseudo tab. the favorites also. chrome has its own control for sub-tabs\") **'+ website' and the favourites open a NEW AFOS tab each time**: today they load into the current website pseudo-tab (merging sites into one AFOS tab); each must become its own AFOS tab (its own docked Chrome tab), while pages a site opens itself stay Chrome's own sub-tabs. Build after the dock bundle (CFG-1388/1389/1399, same dock-ui.js/extension code) merges; ties in with CFG-1393 (pull chat tabs incl. Chrome tabs)."
+          ]
+         }
+        ]
+       }
+      ],
+      "moreFiles": 0,
+      "changedFiles": [
+       "/home/alice/cfg-agent-fleet/backlog.md"
+      ]
+     }
+    },
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   }
+  ],
+  "cc": [
+   "● Bash(python3 - <<'EOF'",
+   "      p='/home/alice/cfg-agent-fleet/backlog.md'…)",
+   "  ⎿  Updated backlog.md (+1 -1)",
+   "       4  ",
+   "       5  ### Infrastructure / Fleet",
+   "       6  ",
+   "       7 -- [ ] [P2] `CFG-1403` (P2 proposed; the DEV 2026-12-09 ~14:2x verbatim: \"and home should show the smart home stuff with an option to also have it as a widget in the normal layout\" + Q-1403-VIEW: \"we need afos native tiles and the option to show HA dashboards, and we need to at some point clean up the different HA dashboards i made and define which one should be the default.\" — more in his next message) **AFOS 'Home' = smart home**: the top bar's Home opens AFOS-native Home Assistant tiles plus the option to show HA dashboards; the same view can be added as a widget in the normal layout. Existing HA bits: aos/infra.py, static/glance-ui.js. Ask the DEV the tiles/entities before briefing.",
+   "       7 +- [ ] [P2] `CFG-1403` (P2 proposed; the DEV 2026-12-09 ~14:2x verbatim: \"and home should show the smart home stuff with an option to also have it as a widget in the normal layout\" + Q-1403-VIEW: \"we need afos native tiles and the option to show HA dashboards, and we need to at some point clean up the different HA dashboards i made and define which one should be the default.\" — more in his next message) **AFOS 'Home' = smart home**: the top bar's Home opens AFOS-native Home Assistant tiles plus the option to show HA dashboards; the same view can be added as a widget in the normal layout. +the DEV ~14:2x verbatim: \"i will want cameras always visible on certain layouts, but all controls except cameras under home\" → cameras are a separate widget a layout can show permanently; every other smart-home control lives under Home. Existing HA bits: aos/infra.py, static/glance-ui.js. Ask the DEV the tiles/entities before briefing.",
+   "       8  - [ ] [P3] `CFG-1404` (P3 proposed; the DEV 2026-12-09 ~14:2x, same answer as CFG-1403: \"we need to at some point clean up the different HA dashboards i made and define which one should be the default\") **Clean up the DEV's Home Assistant dashboards and define the default one** (with infrastructure, which owns HA) — feeds CFG-1403's 'show HA dashboards' option.",
+   "       9  - [>] [P2] `CFG-1402` (P2 proposed; the DEV 2026-12-09 ~14:1x verbatim: \"to save space and sensory overload in the top afos bar, queued jobs besides the first one should be in a dropdown, the first one should end with +n with n being the number of further queued or running jobs\") **Top bar jobs: one pill '+n', the rest in a dropdown** (static/night-ui.js renderTasks) — CORRECTED by the DEV ~14:1x verbatim: \"correction: they should appear right of infrastructure under the title Jobs, with up to three bars below, and the dropdown show the details. afos update stays where it is.\" +the DEV: \"infrastructure and performance should switch places so that performance and jobs are then next to each other\". +the DEV (final order): \"home should be first, then infrastructure, then performance, then jobs and then settings\". Opus builder in a worktree.",
+   "      10  - [ ] [P2] `CFG-1401` (P2 proposed; the DEV 2026-12-09 ~14:0x verbatim: \"the plus website in the top row of the coordinator menu should open a new tab, not merge websites into the same chrome pseudo tab. the favorites also. chrome has its own control for sub-tabs\") **'+ website' and the favourites open a NEW AFOS tab each time**: today they load into the current website pseudo-tab (merging sites into one AFOS tab); each must become its own AFOS tab (its own docked Chrome tab), while pages a site opens itself stay Chrome's own sub-tabs. Build after the dock bundle (CFG-1388/1389/1399, same dock-ui.js/extension code) merges; ties in with CFG-1393 (pull chat tabs incl. Chrome tabs)."
+  ]
+ },
+ {
+  "name": "read-bash-group",
+  "source": "f742d38a rows 2150-2153; screen: '  Read 1 file, ran 1 shell command' (49 such lines in the log)",
+  "rows": [
+   {
+    "isSidechain": false,
+    "message": {
+     "model": "claude-opus-5-5",
+     "id": "msg_011ChqoCXSVF3fm5YsCtg4j2",
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_01KKaWqwjHUimFGBk651kGuG",
+       "name": "Read",
+       "input": {
+        "file_path": "/home/alice/.claude/reference/persona-companion.md"
+       },
+       "caller": {
+        "type": "direct"
+       }
+      }
+     ],
+     "container": null,
+     "stop_reason": "tool_use",
+     "stop_sequence": null,
+     "stop_details": null,
+     "usage": {
+      "input_tokens": 2,
+      "cache_creation_input_tokens": 159,
+      "cache_read_input_tokens": 535450,
+      "output_tokens": 2077,
+      "output_tokens_details": {
+       "thinking_tokens": 1824
+      },
+      "server_tool_use": {
+       "web_search_requests": 0,
+       "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+       "ephemeral_1h_input_tokens": 159,
+       "ephemeral_5m_input_tokens": 0
+      },
+      "inference_geo": "global",
+      "iterations": [
+       {
+        "input_tokens": 2,
+        "output_tokens": 2077,
+        "cache_read_input_tokens": 535450,
+        "cache_creation_input_tokens": 159,
+        "cache_creation": {
+         "ephemeral_5m_input_tokens": 0,
+         "ephemeral_1h_input_tokens": 159
+        },
+        "type": "message"
+       }
+      ],
+      "speed": "standard"
+     },
+     "input_transformations": [],
+     "diagnostics": null,
+     "context_management": null
+    },
+    "type": "assistant",
+    "uuid": "fe5aee56-242c-487f-bca5-caa8ee55a6e7",
+    "timestamp": "2026-12-09T07:59:00.999Z",
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "tool_use_id": "toolu_01KKaWqwjHUimFGBk651kGuG",
+       "type": "tool_result",
+       "content": "1\t# Companion — Full Persona Profile\n2\t\n3\t**Load on activation on …"
+      }
+     ]
+    },
+    "uuid": "fe6fddb6-4f8d-4043-8a0f-b58921e63ff6",
+    "timestamp": "2026-12-09T07:59:01.104Z",
+    "toolUseResult": {
+     "type": "text",
+     "file": {
+      "filePath": "/home/alice/.claude/reference/persona-companion.md",
+      "content": "# Companion — Full Persona Profile\n\n**Load on activation only.** (the rest of the file is cut for this fixture: the console never draws a Read's content)\n",
+      "numLines": 24,
+      "startLine": 1,
+      "totalLines": 24
+     }
+    },
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "message": {
+     "model": "claude-opus-5-5",
+     "id": "msg_011ChqoCXSVF3fm5YsCtg4j2",
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_018oBrUwquPQcuf7ot1XDzxp",
+       "name": "Bash",
+       "input": {
+        "command": "H=/home/alice/cfg-agent-fleet/global/hooks; grep -n 'permissionDecision\\|updatedInput\\|\"answers\"\\|deny' $H/afd-relay.sh $H/lib-afd-ask.sh 2>/dev/null | head -12 | cut -c1-220",
+        "description": "See how the AFK relay returns answers through the hook"
+       },
+       "caller": {
+        "type": "direct"
+       }
+      }
+     ],
+     "container": null,
+     "stop_reason": "tool_use",
+     "stop_sequence": null,
+     "stop_details": null,
+     "usage": {
+      "input_tokens": 2,
+      "cache_creation_input_tokens": 159,
+      "cache_read_input_tokens": 535450,
+      "output_tokens": 2077,
+      "output_tokens_details": {
+       "thinking_tokens": 1824
+      },
+      "server_tool_use": {
+       "web_search_requests": 0,
+       "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+       "ephemeral_1h_input_tokens": 159,
+       "ephemeral_5m_input_tokens": 0
+      },
+      "inference_geo": "global",
+      "iterations": [
+       {
+        "input_tokens": 2,
+        "output_tokens": 2077,
+        "cache_read_input_tokens": 535450,
+        "cache_creation_input_tokens": 159,
+        "cache_creation": {
+         "ephemeral_5m_input_tokens": 0,
+         "ephemeral_1h_input_tokens": 159
+        },
+        "type": "message"
+       }
+      ],
+      "speed": "standard"
+     },
+     "input_transformations": [],
+     "diagnostics": null,
+     "context_management": null
+    },
+    "type": "assistant",
+    "uuid": "80746888-ab06-4977-91bb-e5d14687ce16",
+    "timestamp": "2026-12-09T07:59:02.151Z",
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "tool_use_id": "toolu_018oBrUwquPQcuf7ot1XDzxp",
+       "type": "tool_result",
+       "content": "/home/alice/cfg-agent-fleet/global/hooks/lib-afd-ask.sh:38:# …",
+       "is_error": false
+      }
+     ]
+    },
+    "uuid": "d88ffc17-3676-423c-a5fe-bd0ad9ed5222",
+    "timestamp": "2026-12-09T07:59:02.470Z",
+    "toolUseResult": {
+     "stdout": "/home/alice/cfg-agent-fleet/global/hooks/lib-afd-ask.sh:38:# afd_ask_map <hook input json> <answer> [note] — CFG-773: the allow decision with updatedInput.answers,\n/home/alice/cfg-agent-fleet/global/hooks/lib-afd-ask.sh:67:hso = {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"allow\",\n/home/alice/cfg-agent-fleet/global/hooks/lib-afd-ask.sh:68:       \"permissionDecisionReason\": \"Answered via Telegram (AFK)\" + (\", \" + note if note else \"\"),\n/home/alice/cfg-agent-fleet/global/hooks/lib-afd-ask.sh:69:       \"updatedInput\": out}\n/home/alice/cfg-agent-fleet/global/hooks/afd-relay.sh:16:#    then BLOCKS gets the line on stderr too (deny), because Claude Code ignores stdout on exit 2.\n/home/alice/cfg-agent-fleet/global/hooks/afd-relay.sh:18:# Protocol: exit 0 with empty stdout = allow; exit 2 with stderr = deny\n/home/alice/cfg-agent-fleet/global/hooks/afd-relay.sh:166:    # CFG-773: answer the tool itself — updatedInput.answers + allow — so CC shows the\n/home/alice/cfg-agent-fleet/global/hooks/afd-relay.sh:218:deny() {\n/home/alice/cfg-agent-fleet/global/hooks/afd-relay.sh:260:  deny \"DND is on: this command needs the user's approval on Telegram (AFK), which cannot be asked until dnd off. Write it into your handover with a stable ID and\n/home/alice/cfg-agent-fleet/global/hooks/afd-relay.sh:266:  deny \"AFK mode active but afd CLI not found — blocking dangerous command\"\n/home/alice/cfg-agent-fleet/global/hooks/afd-relay.sh:286:  deny \"Failed to send notification\"\n/home/alice/cfg-agent-fleet/global/hooks/afd-relay.sh:301:  deny \"denied\"",
+     "stderr": "",
+     "interrupted": false,
+     "isImage": false,
+     "noOutputExpected": false
+    },
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   }
+  ],
+  "cc": [
+   "  Read 1 file, ran 1 shell command"
+  ]
+ },
+ {
+  "name": "notifications",
+  "source": "f742d38a rows 336, 506, 2745; screen: scroll lines 150673/200853 '● Stop hook feedback', 1121343, 1240995 — the <summary> as a ● line, nothing under it",
+  "rows": [
+   {
+    "isSidechain": false,
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": "<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command \"Stop\": === Telegram message(s) for this project (woke this idle session, CFG-777) ===\n[2026-12-09 00:48] (persona: Coordinator) @cfg afos status and progress?\nReply via: afd notify all \"[cfg-agent-fleet] your reply\" --channel telegram --reply-to 2615\n===\n\n</system-reminder>"
+    },
+    "uuid": "74d7bdc5-9b0f-49e2-94e9-23833beec012",
+    "timestamp": "2026-12-09T00:48:23.508Z",
+    "origin": {
+     "kind": "task-notification"
+    },
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": "<task-notification>\n<task-id>btxo1btjp</task-id>\n<tool-use-id>toolu_01CJVvWTtTGfh5wZqLkZPVGC</tool-use-id>\n<output-file>/tmp/claude-1000/-home-alice-cfg-agent-fleet/2c9a75f7-3a9d-433a-b255-3aefd8899a7a/tasks/btxo1btjp.output</output-file>\n<status>completed</status>\n<summary>Monitor \"AFOS suite rerun finishing\" stream ended</summary>\n<event>afos1321b EXIT_CODE: 0 1365 passed, 1 warning in 889.10s (0:14:49) …</event>\nIf this event is something the user would act on now, send a PushNotification. Routine or benign output doesn't need one.\n</task-notification>"
+    },
+    "uuid": "25a1918d-b51e-42a7-830d-3743df2e05ce",
+    "timestamp": "2026-12-09T00:57:40.220Z",
+    "origin": {
+     "kind": "task-notification"
+    },
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": "<task-notification>\n<task-id>bb1mjiysp</task-id>\n<tool-use-id>toolu_014LLVfCYArwQUNz6CZ6TC6M</tool-use-id>\n<output-file>/tmp/claude-1000/-home-alice-cfg-agent-fleet/2c9a75f7-3a9d-433a-b255-3aefd8899a7a/tasks/bb1mjiysp.output</output-file>\n<status>completed</status>\n<summary>Background command \"Check fixture for personal data, commit, rerun the test\" completed (exit code 0)</summary>\n</task-notification>"
+    },
+    "uuid": "61767e4c-4d09-4bd3-ac94-eae556d93ec1",
+    "timestamp": "2026-12-09T10:04:02.478Z",
+    "origin": {
+     "kind": "task-notification"
+    },
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   }
+  ],
+  "cc": [
+   "● Stop hook feedback",
+   "● Monitor \"AFOS suite rerun finishing\" stream ended",
+   "● Background command \"Check fixture for personal data, commit, rerun the test\" completed (exit code 0)"
+  ]
+ },
+ {
+  "name": "toolsearch-hidden",
+  "source": "f742d38a rows 41,42; screen: no trace of the 3 ToolSearch calls (the query text never appears in the log)",
+  "rows": [
+   {
+    "isSidechain": false,
+    "message": {
+     "model": "claude-opus-5-5",
+     "id": "msg_011ChqCW1T7iZPxEMDr7ZLHM",
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_01LbD4qTGW8H4rs1rtDZicaZ",
+       "name": "ToolSearch",
+       "input": {
+        "query": "select:Monitor,SendMessage,TaskStop",
+        "max_results": 3
+       },
+       "caller": {
+        "type": "direct"
+       }
+      }
+     ],
+     "container": null,
+     "stop_reason": "tool_use",
+     "stop_sequence": null,
+     "stop_details": null,
+     "usage": {
+      "input_tokens": 2,
+      "cache_creation_input_tokens": 18285,
+      "cache_read_input_tokens": 96907,
+      "output_tokens": 120,
+      "output_tokens_details": {
+       "thinking_tokens": 29
+      },
+      "server_tool_use": {
+       "web_search_requests": 0,
+       "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+       "ephemeral_1h_input_tokens": 18285,
+       "ephemeral_5m_input_tokens": 0
+      },
+      "inference_geo": "global",
+      "iterations": [
+       {
+        "input_tokens": 2,
+        "output_tokens": 120,
+        "cache_read_input_tokens": 96907,
+        "cache_creation_input_tokens": 18285,
+        "cache_creation": {
+         "ephemeral_5m_input_tokens": 0,
+         "ephemeral_1h_input_tokens": 18285
+        },
+        "type": "message"
+       }
+      ],
+      "speed": "standard"
+     },
+     "input_transformations": [],
+     "diagnostics": null,
+     "context_management": null
+    },
+    "type": "assistant",
+    "uuid": "44f69cb8-55f1-469c-9a63-df305d88b7c1",
+    "timestamp": "2026-12-09T00:23:41.797Z",
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_01LbD4qTGW8H4rs1rtDZicaZ",
+       "content": [
+        {
+         "type": "tool_reference",
+         "tool_name": "Monitor"
+        },
+        {
+         "type": "tool_reference",
+         "tool_name": "SendMessage"
+        },
+        {
+         "type": "tool_reference",
+         "tool_name": "TaskStop"
+        }
+       ]
+      }
+     ]
+    },
+    "uuid": "7b51119d-de05-403c-95aa-7ad4ba1d3b1e",
+    "timestamp": "2026-12-09T00:23:41.804Z",
+    "toolUseResult": {
+     "matches": [
+      "Monitor",
+      "SendMessage",
+      "TaskStop"
+     ],
+     "query": "select:Monitor,SendMessage,TaskStop",
+     "total_deferred_tools": 284
+    },
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   }
+  ],
+  "cc": []
+ },
+ {
+  "name": "taskstop",
+  "source": "2565c65d rows 1863,1864; screen: '● Stop Task' + '⎿ afx care-watch · stopped' (scroll lines 129801, 180675)",
+  "rows": [
+   {
+    "isSidechain": false,
+    "message": {
+     "model": "claude-opus-5-5",
+     "id": "msg_011ChovnthRhEK6Pz34vE5sS",
+     "type": "message",
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_016ki5RJkas7LbLfuXTNoYhF",
+       "name": "TaskStop",
+       "input": {
+        "task_id": "blpwtjowb"
+       },
+       "caller": {
+        "type": "direct"
+       }
+      }
+     ],
+     "container": null,
+     "stop_reason": "tool_use",
+     "stop_sequence": null,
+     "stop_details": null,
+     "usage": {
+      "input_tokens": 2,
+      "cache_creation_input_tokens": 754,
+      "cache_read_input_tokens": 507121,
+      "output_tokens": 219,
+      "output_tokens_details": {
+       "thinking_tokens": 131
+      },
+      "server_tool_use": {
+       "web_search_requests": 0,
+       "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+       "ephemeral_1h_input_tokens": 754,
+       "ephemeral_5m_input_tokens": 0
+      },
+      "inference_geo": "global",
+      "iterations": [
+       {
+        "input_tokens": 2,
+        "output_tokens": 219,
+        "cache_read_input_tokens": 507121,
+        "cache_creation_input_tokens": 754,
+        "cache_creation": {
+         "ephemeral_5m_input_tokens": 0,
+         "ephemeral_1h_input_tokens": 754
+        },
+        "type": "message"
+       }
+      ],
+      "speed": "standard"
+     },
+     "input_transformations": [],
+     "diagnostics": null,
+     "context_management": null
+    },
+    "type": "assistant",
+    "uuid": "d6c0b31a-077d-4e31-8821-372eef8d430d",
+    "timestamp": "2026-12-08T08:17:07.098Z",
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   },
+   {
+    "isSidechain": false,
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "tool_use_id": "toolu_016ki5RJkas7LbLfuXTNoYhF",
+       "type": "tool_result",
+       "content": "{\"message\":\"Successfully stopped task: blpwtjowb (afx care-watch)\",\"task_id\":\"blpwtjowb\",\"task_type\":\"local_bash\",\"command\":\"afx care-watch\"}"
+      }
+     ]
+    },
+    "uuid": "cbb7877c-5fae-42b4-9a58-14e237ac8f2a",
+    "timestamp": "2026-12-08T08:17:07.142Z",
+    "toolUseResult": {
+     "message": "Successfully stopped task: blpwtjowb (afx care-watch)",
+     "task_id": "blpwtjowb",
+     "task_type": "local_bash",
+     "command": "afx care-watch"
+    },
+    "cwd": "/home/alice/cfg-agent-fleet",
+    "sessionId": "s-real"
+   }
+  ],
+  "cc": [
+   "● Stop Task",
+   "  ⎿  afx care-watch · stopped"
+  ]
+ }
+]

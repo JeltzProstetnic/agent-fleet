@@ -1,0 +1,364 @@
+"""Sessions from several machines (CFG-1321, UN-129 — the DEV: "the afos must be able to show sessions from multiple machines, when
+during the transition sessions run here on the wsl machine and other sessions on the z8 simultaneously").
+
+The ONE seam to another machine: a runner that does `ssh -i <dedicated key> <host> <verb>` with ONE JSON object on stdin
+against that machine's setup/scripts/afos-remote.sh (the forced command of that key, CFG-1302 S0) and gets ONE JSON object back
+— {"ok": true, "rc", "out", "err"} when the verb ran there, so the inner exit code and stderr are read exactly as a local
+fleet-session.sh's are (fleet.refusal), {"ok": false, "error"} when the dispatcher refused. ssh's own 255 means the machine
+did not answer. Tests replace the runner with a fake; nothing here is reached in single-machine mode.
+
+Config (~/.config/afos/machines.json on the live shell, AOS_MACHINES / --machines elsewhere; absent = single-machine mode,
+exactly as before): {"this": "wsl", "start_default": "wsl", "machines": [{"id": "wsl", "label": "WSL"}, {"id": "z8",
+"label": "Z8", "host": "z8", "user": "user", "key": "~/.ssh/afos_z8_ed25519"}]}. When AFOS moves to the Z8 only this file
+flips (design §2). The DEV's decisions (design §0): a chip on EVERY session, two tabs for the same project on two machines (the
+key `project@machine`; a local session keeps its bare project key), an unreachable machine's sessions stay grey until it
+answers (input off), typing as local (the gate on the target decides and logs), files copied to the target's inbox (`put`),
+Start it offers both machines (default by config), a session outside tmux is read-only, the 3–5 warning counts both.
+"""
+import base64
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from types import SimpleNamespace
+
+from . import fleet
+from .dialog import DialogClient
+
+DEFAULT_CONFIG = "~/.config/afos/machines.json"
+SNAP_TTL = 4          # s between two snapshot reads of one machine (off the request thread)
+VIEW_TTL = 3          # s a remote transcript view is kept
+CALL_TIMEOUT = 20     # s for one hop (a send waits for the submit confirmation; a round has its own timeout)
+ROUND_TIMEOUT = 250   # s for a whole answer round through the hop (dialog.ROUND_TIMEOUT + the hop)
+V = 1
+_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,15}$")
+
+
+class Unreachable(Exception):
+    pass
+
+
+class PutError(Exception):
+    pass
+
+
+def split_key(key):
+    """("alpha", "z8") for "alpha@z8"; ("alpha", None) for a bare project (this machine)."""
+    if "@" not in (key or ""):
+        return key, None
+    p, _, m = key.rpartition("@")
+    return p, m
+
+
+def load_config(path):
+    """The validated machines config, or None (single-machine mode): no file, unreadable, or not the shape above."""
+    if not path:
+        return None
+    try:
+        with open(os.path.expanduser(path), encoding="utf-8") as fh:
+            c = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(c, dict) or not isinstance(c.get("machines"), list) or not isinstance(c.get("this"), str):
+        return None
+    ms = []
+    for m in c["machines"]:
+        if not isinstance(m, dict) or not isinstance(m.get("id"), str) or not _ID.fullmatch(m["id"]) or not isinstance(m.get("label"), str) or not m["label"].strip():
+            return None
+        if m["id"] != c["this"] and not isinstance(m.get("host"), str):
+            return None
+        ms.append({k: m[k] for k in ("id", "label", "host", "user", "key") if isinstance(m.get(k), str)})
+        if m.get("pc") is True:   # CFG-1302 S1: the Windows PC whose helpers AFOS on another machine calls over the key
+            ms[-1]["pc"] = True
+    ids = [m["id"] for m in ms]
+    if c["this"] not in ids or len(set(ids)) != len(ids):
+        return None
+    start = c.get("start_default")
+    return {"this": c["this"], "start_default": start if start in ids else c["this"], "machines": ms}
+
+
+def pc_of(cfg):
+    """The id of the OTHER machine flagged `"pc": true` — the Windows PC whose helpers the remote-windows platform calls over
+    the key (CFG-1302 S1) — or None (no config, no flag, or the flag on this machine itself)."""
+    if not cfg:
+        return None
+    return next((m["id"] for m in cfg["machines"] if m.get("pc") is True and m["id"] != cfg["this"]), None)
+
+
+def ssh_argv(m, verb):
+    """The hop: BatchMode (no prompt ever), 3 s connect, only the dedicated key, the verb as the whole remote command."""
+    argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-o", "IdentitiesOnly=yes"]
+    if m.get("key"):
+        argv += ["-i", os.path.expanduser(m["key"])]
+    return argv + [f"{m['user']}@{m['host']}" if m.get("user") else m["host"], verb]
+
+
+def hop_timeout(verb, payload):
+    """How long one hop may take: a round through the driver has its own waits, a put grows with the file, the rest is short."""
+    if verb == "answer":
+        return ROUND_TIMEOUT
+    if verb == "put":
+        return max(CALL_TIMEOUT, len(str(payload.get("data", ""))) // 200_000 + 10)
+    if verb == "win.apps":   # apps.ps1 reads every shortcut and icon: up to 90 s (aos/apps.py)
+        return 100
+    if verb == "win.recent":   # recent.ps1: up to 40 s
+        return 45
+    if verb.startswith("win."):   # a helper with its own PowerShell start (dock-owner, afos-content, office-dock compiles C#)
+        return 30
+    return CALL_TIMEOUT
+
+
+def ssh_runner():
+    def run(m, verb, payload):
+        timeout = hop_timeout(verb, payload)
+        try:
+            r = subprocess.run(ssh_argv(m, verb), input=json.dumps(payload), capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return None, "", f"{m['label']} did not answer within {timeout} s"
+        except OSError as e:
+            return None, "", f"ssh could not run ({e})"
+        return r.returncode, r.stdout, r.stderr
+    return run
+
+
+class Machines:
+    def __init__(self, config, runner=None, now=time.time):
+        self.cfg, self.run, self.now = config, runner or (lambda m, v, p: (None, "", "no runner")), now
+        self.enabled = bool(config)
+        self.this = config["this"] if config else None
+        self._snap = {}   # machine id → {"data": the last good snapshot | None, "up": True | False | None, "since": epoch down | None, "why"}
+        self._lock = threading.Lock()
+
+    # ---- the config ----
+    @property
+    def remote(self):
+        return [m for m in (self.cfg or {}).get("machines", []) if m["id"] != self.this]
+
+    def machine(self, mid):
+        return next((m for m in (self.cfg or {}).get("machines", []) if m["id"] == mid), None)
+
+    def label(self, mid):
+        m = self.machine(mid)
+        return m["label"] if m else (mid or "")
+
+    def is_remote(self, key):
+        mid = split_key(key)[1]
+        return bool(self.enabled and mid and mid != self.this and self.machine(mid))
+
+    def key(self, project, mid):
+        return project if mid in (None, self.this) or not self.enabled else f"{project}@{mid}"
+
+    def start_target(self, want):
+        """The machine a Start it goes to: the page's pick when it is one of ours, else the config's default."""
+        return want if want and self.machine(want) else (self.cfg or {}).get("start_default", self.this)
+
+    # ---- the hop ----
+    def call(self, mid, verb, payload):
+        """The dispatcher's answer as a dict. Unreachable when the machine does not answer (ssh 255, a timeout, no ssh);
+        RuntimeError when it answered something that is not the dispatcher's JSON."""
+        m = self.machine(mid)
+        if not m:
+            raise RuntimeError(f"no machine {mid!r} in the config")
+        rc, out, err = self.run(m, verb, payload)
+        if rc is None or rc == 255:
+            raise Unreachable((err or "").strip().splitlines()[-1] if (err or "").strip() else f"{m['label']} did not answer")
+        try:
+            j = json.loads(out)
+        except ValueError:
+            raise RuntimeError(f"{m['label']} answered something that is not afos-remote.sh's JSON (rc {rc}): {(err or out).strip()[:120]}")
+        if not isinstance(j, dict) or "ok" not in j:
+            raise RuntimeError(f"{m['label']}: malformed answer")
+        return j
+
+    def result(self, mid, verb, payload):
+        """(rc, stdout, stderr) of the implementation on the other machine, as a local subprocess would give them: 255 when
+        unreachable, 1 with the dispatcher's reason when it refused the call."""
+        try:
+            j = self.call(mid, verb, payload)
+        except Unreachable as e:
+            return 255, "", f"{self.label(mid)} is unreachable ({e})"
+        except RuntimeError as e:
+            return 1, "", str(e)
+        if not j.get("ok"):
+            return 1, "", f"{self.label(mid)} refused the call: {j.get('error')}"
+        return int(j.get("rc", 1)), str(j.get("out") or ""), str(j.get("err") or "")
+
+    # ---- the snapshot ----
+    def refresh(self, mid, names):
+        """One snapshot read of a machine, recorded: up (and its sessions) or down since when (the last sessions kept)."""
+        rec = self._snap.setdefault(mid, {"data": None, "up": None, "since": None, "why": None})
+        try:
+            j = self.call(mid, "snapshot", {"names": names or {}})
+            if not j.get("ok") or int(j.get("rc", 1)) != 0:
+                raise RuntimeError(j.get("error") or f"snapshot exited {j.get('rc')}: {(j.get('err') or '')[-120:]}")
+            data = json.loads(j["out"])
+            if not isinstance(data, dict) or not isinstance(data.get("sessions"), list):
+                raise RuntimeError("snapshot is not the envelope")
+            if data.get("v") != V:
+                raise RuntimeError(f"{self.label(mid)}: update cfg-agent-fleet there (snapshot v{data.get('v')}, this AFOS reads v{V})")
+        except (Unreachable, RuntimeError, ValueError) as e:
+            with self._lock:
+                if rec["up"] is not False:
+                    rec["since"] = self.now()
+                rec.update(up=False, why=str(e))
+            return rec
+        with self._lock:
+            rec.update(data=data, up=True, since=None, why=None)
+        return rec
+
+    def snapshot(self, mid):
+        return self._snap.get(mid) or {"data": None, "up": None, "since": None, "why": None}
+
+    def session(self, mid, project):
+        """The last snapshot's entry of that project on that machine, or None."""
+        data = self.snapshot(mid)["data"] or {}
+        return next((s for s in data.get("sessions", []) if s.get("project") == project), None)
+
+    def question_now(self, mid, project):
+        """The open AskUserQuestion of that session read AGAIN now (one hop), so an answer is typed only to the round that is up."""
+        try:
+            j = self.call(mid, "snapshot", {"names": {}})
+            data = json.loads(j["out"]) if j.get("ok") and int(j.get("rc", 1)) == 0 else {}
+        except (Unreachable, RuntimeError, ValueError, KeyError):
+            return None
+        s = next((s for s in (data.get("sessions") or []) if s.get("project") == project), None)
+        return (s or {}).get("dialog") or None
+
+    def remote_sessions(self, names, background, default_persona="persona:coordinator"):
+        """{project@machine: entry} for every session of every other machine, each entry shaped like a local one in
+        fleet_state (plus machine, reachable, drivable and the snapshot's own fields). `background` is App._background: the
+        read runs off the request thread, the page gets the last answer."""
+        out = {}
+        for m in self.remote:
+            background(f"snap-{m['id']}", SNAP_TTL, lambda mid=m["id"]: self.refresh(mid, names))
+            rec = self.snapshot(m["id"])
+            for s in (rec["data"] or {}).get("sessions", []):
+                out[f"{s['project']}@{m['id']}"] = self._entry(m["id"], s, rec["up"] is True, default_persona)
+        return out
+
+    @staticmethod
+    def _entry(mid, s, up, default_persona):
+        return {"live": True, "loop": None, "care": False, "caretaker": False, "ctx": s.get("ctx"), "parked": [], "autocls": None,
+                "idle_s": s.get("idle_s"), "question": bool(s.get("question")),
+                "persona": f"persona:{s['persona']}" if s.get("persona") else default_persona, "state": "off", "asked_at": s.get("asked_at"),
+                "sid": s.get("sid"), "_status": s.get("status"), "machine": mid, "reachable": up, "drivable": bool(s.get("drivable")),
+                "project": s.get("project"), "pid": s.get("pid"), "status": s.get("status"), "context": s.get("context"),
+                "confidential": bool(s.get("confidential")), "dialog": s.get("dialog"), "statusline": s.get("statusline")}
+
+    @staticmethod
+    def remote_live(entries):
+        """{key: {status, pid, context}} — the remote entries as the session list has local ones."""
+        return {k: {"status": e["status"], "pid": e["pid"], "context": e["context"]} for k, e in entries.items() if e.get("machine")}
+
+    def live_counts(self, sessions):
+        """(live sessions on every machine together, {machine: its count}) — the 3–5 warning counts both (Q-1321-10)."""
+        live = [s for s in sessions.values() if s.get("live")]
+        by = {}
+        if self.enabled:
+            for s in live:
+                mid = s.get("machine") or self.this
+                by[mid] = by.get(mid, 0) + 1
+        return len(live), by
+
+    def view(self):
+        if not self.enabled:
+            return {"multi": False}
+        rows = []
+        for m in self.cfg["machines"]:
+            if m["id"] == self.this:
+                rows.append({"id": m["id"], "label": m["label"], "up": True, "since": None})
+                continue
+            rec = self.snapshot(m["id"])
+            row = {"id": m["id"], "label": m["label"], "up": rec["up"], "since": rec["since"]}
+            if rec.get("why") and rec["up"] is False:
+                row["why"] = rec["why"]
+            rows.append(row)
+        return {"multi": True, "this": self.this, "start_default": self.cfg["start_default"], "list": rows}
+
+    # ---- views and files ----
+    def transcript_view(self, mid, project, pid, kind):
+        """The messages of a remote session (the `view` verb), [] when the machine has none to give."""
+        rc, out, _ = self.result(mid, "view", {"project": project, **({"pid": pid} if pid else {}), "kind": kind})
+        if rc != 0:
+            return None
+        try:
+            j = json.loads(out)
+        except ValueError:
+            return None
+        return j.get("messages") if isinstance(j, dict) and isinstance(j.get("messages"), list) else None
+
+    def put(self, mid, name, path):
+        """Copy one local file into that machine's AFOS inbox (the `put` verb); the path there. PutError says why not."""
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except OSError as e:
+            raise PutError(f"{name} could not be read here ({e.strerror or e})")
+        try:
+            j = self.call(mid, "put", {"name": name, "data": base64.b64encode(data).decode("ascii")})
+        except Unreachable as e:
+            raise PutError(f"{self.label(mid)} is unreachable — {name} was not copied ({e})")
+        except RuntimeError as e:
+            raise PutError(str(e))
+        if not j.get("ok") or not isinstance(j.get("path"), str):
+            raise PutError(f"{self.label(mid)} did not take {name}: {j.get('error') or 'no path given'}")
+        return j["path"]
+
+    def remote_files(self, mid, files):
+        """The message's attachments as the remote session will find them: every file copied to that machine's inbox (its path
+        there), a link as it is. None when the machine is unreachable (nothing copied); PutError for a folder or a refusal."""
+        out = []
+        for f in files or []:
+            if f.get("url") and not f.get("path"):
+                out.append(f)
+                continue
+            if f.get("kind") == "folder":
+                raise PutError(f"a folder ({f.get('name')}) cannot be copied to {self.label(mid)} — attach its files")
+            try:
+                out.append({**f, "path": self.put(mid, f.get("name") or os.path.basename(f["path"]), f["path"])})
+            except PutError as e:
+                if "unreachable" in str(e):
+                    return None
+                raise
+        return out
+
+
+class RemoteFleetClient(fleet.FleetClient):
+    """fleet.FleetClient over the hop: the same deliver() / start() contract, the inner rc and stderr from the other machine;
+    ssh 255 → why "unreachable" (design §4.6), never "not-running"."""
+    def __init__(self, machines, mid, project):
+        super().__init__("", project)
+        self.m, self.mid = machines, mid
+
+    def _call(self, *args, late=None):   # late: the hop has its own timeout (CALL_TIMEOUT → "unreachable"), no late verdict yet
+        if args[:1] == ("send",) and len(args) == 5 and args[3] == "--ordered":
+            return self.m.result(self.mid, "send", {"project": args[1], "text": args[2], "ordered": args[4]})
+        if args[:1] == ("start",) and len(args) == 4 and args[2] == "--ordered":
+            return self.m.result(self.mid, "start", {"project": args[1], "ordered": args[3]})
+        if args[:1] == ("stop",) and len(args) == 4 and args[2] == "--ordered":
+            return self.m.result(self.mid, "stop", {"project": args[1], "ordered": args[3]})
+        return None, "", f"{args[0] if args else '?'} is not done over the hop (the snapshot carries it)"
+
+    def deliver(self, text, ordered=None):
+        r = super().deliver(text, ordered)
+        if r["rc"] == 255:
+            r["why"] = "unreachable"
+        return r
+
+
+class RemoteDialogClient(DialogClient):
+    """dialog.DialogClient over the hop: every driver call (`<pid> dialog`, `answer`, `answer-all`, `decline`, `chat-about`,
+    `answer-dialog`) goes as the `answer` verb; the words stay pinned to their question as locally."""
+    def __init__(self, machines, mid):
+        super().__init__("")
+        self.m, self.mid = machines, mid
+
+    def _run(self, *args, timeout=None):
+        if len(args) < 2:
+            return None
+        rc, out, err = self.m.result(self.mid, "answer", {"pid": int(args[0]), "action": str(args[1]), "args": [str(a) for a in args[2:]]})
+        if rc == 255:
+            return None
+        return SimpleNamespace(returncode=rc, stdout=out, stderr=err)

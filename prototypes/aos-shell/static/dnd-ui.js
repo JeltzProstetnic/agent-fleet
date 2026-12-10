@@ -1,0 +1,155 @@
+"use strict";
+// Layout by drag and drop (CFG-1373, UN-138) — the DOM half of every drag on the desk; static/grid.js is the model. The DEV
+// 2026-12-08, verbatim: "when dragging widgets or tabs, placeholders should appear that when dragged into and released,
+// spawn new columns or rows, and also drop targets on the hover panels should appear so widgets and tabs can be put into
+// these." What is dragged: a widget by its header under Ctrl (UN-073, app.js startDrag); a chat tab — a session's, a persona
+// chat's, a website button of the docked browser — pressed and moved 6 px, no Ctrl needed; a pane by its header. While it
+// is dragged: a thin bar inside the first and the last column and on every gap between columns (released there: a new
+// column), and inside the top and bottom of every column's widgets and on every gap between them (a new row); the column
+// under the pointer, anywhere else on it (its bottom); every edge of the desk (edges-ui.js edgeTargets, one panel per edge);
+// for a pane, the chat's tab row (back to being a tab). Esc or letting go anywhere else cancels. Loads before app.js and
+// touches its globals (S, el, api, load, toast, dragging, DRAG, mosaicMode, …) only when called.
+const DND = { on: false, kind: null, key: null, ph: [], edges: [], strip: null, over: null, layer: null, lit: null };
+const COLS_OPTS = { prefix: "c", keep: Grid.BASE, solid: ["center"] };   // the chat's column holds the chat: never "empty"
+const MOS_OPTS = { prefix: "m", keep: [] };
+const inRect = (r, x, y) => !!r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+const rectOf = (n) => { const r = n.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; };
+
+// the desk's columns as drawn, for Grid.placeholders: one desk row on the Columns desk, one per row of tiles in the mosaic
+function dndRows(kind, key) {
+  const into = !(kind === "widget" && key === "chat");   // the chat moves its whole column, never into another one
+  if (mosaicMode()) {   // packed afresh with the kept columns: the pixels drawn, with every column's id (mosaic.js packs columns as drawn)
+    const box = mosaicEl(), b = box.getBoundingClientRect();
+    if (!box.clientWidth || !box.clientHeight) return [];
+    const out = Mosaic.pack(mosaicItems(), box.clientWidth, box.clientHeight, mosaicCaps(), mosaicCols());
+    const at = (k) => out.cells.find((c) => c.key === k);
+    const rows = out.rows.map((r) => (r.cols || []).filter((c) => c.id));
+    return rows.map((cols, i) => ({ next: rows[i + 1]?.[0]?.id ?? null, cols: cols.map((c) => ({ id: c.id, x: b.x + c.x, y: b.y + c.y, w: c.w, h: c.h,
+      into: into && !c.keys.includes("chat"), items: c.slots.map((s) => {
+        const cs = s.map(at).filter(Boolean), x = Math.min(...cs.map((q) => q.x)), y = Math.min(...cs.map((q) => q.y));
+        return { key: s[0], x: b.x + x, y: b.y + y, w: Math.max(...cs.map((q) => q.x + q.w)) - x, h: Math.max(...cs.map((q) => q.y + q.h)) - y };
+      }) })) }));
+  }
+  const cols = colKeys().map(colEl).filter((c) => c && !c.hidden).map((c) => ({ c, r: rectOf(c) })).sort((a, b) => a.r.x - b.r.x);
+  return [{ next: null, cols: cols.map(({ c, r }) => ({ id: c.dataset.col, ...r, into,
+    items: movableIn(c).filter((s) => s.dataset.w !== "chat").map((s) => ({ key: s.dataset.w, ...rectOf(s) })) })) }];
+}
+function dndBegin(kind, key) {
+  dndEnd();
+  Object.assign(DND, { on: true, kind, key, over: null, lit: null });
+  DND.ph = Grid.placeholders(dndRows(kind, key), { band: 12 });
+  DND.edges = (kind === "widget" && (key === "chat" || isEmptyW(key))) || phoneOn() ? [] : edgeTargets(true, key);   // the chat never leaves the desk
+  const s = kind === "pane" ? document.querySelector(".area.chat .tabs") : null;
+  DND.strip = s && s.getClientRects().length ? rectOf(s) : null;
+  DND.layer = el("div", { id: "dndlayer" }, DND.ph.map((p, i) => el("div", { class: "dph " + p.kind, "data-i": String(i), "data-before": p.before ?? "",
+    "data-col": p.col ?? "", style: px4(p) },
+    el("span", { text: p.kind === "col" ? "new column" : "new row" }))));
+  document.body.append(DND.layer);
+  document.body.classList.add("dnd");
+  dockSync();   // the docked browser steps aside while the placeholders are up
+}
+// a placeholder, an edge target or (a pane) the tab row under the pointer — the strong targets, before a map's zone
+function dndHit(x, y) {
+  if (!DND.on) return null;
+  const e = DND.edges.find((t) => inRect(t.rect, x, y));
+  if (e) return e.ok ? { kind: "edge", edge: e.edge } : { kind: "none", edge: e.edge };
+  if (inRect(DND.strip, x, y)) return { kind: "strip" };
+  const p = Grid.hit(DND.ph, x, y, 10);
+  return p ? { ...p, i: DND.ph.indexOf(p) } : null;
+}
+function dndOnto(x, y) {   // the column under the pointer: at its bottom (in the mosaic never the chat's own column)
+  if (!DND.on || (DND.kind === "widget" && DND.key === "chat")) return null;
+  const box = document.elementFromPoint(x, y)?.closest?.(mosaicMode() ? "#mosaic > .mcol[data-col]" : "#desk > .col[data-col]");
+  if (!box || (mosaicMode() && box.querySelector(".area.chat"))) return null;
+  return { kind: "row", col: box.dataset.col, before: null, onto: true, box };
+}
+function dndShow(t) {   // the target lit: a placeholder grows, an edge target or the tab row fills, a column is outlined
+  DND.over = t && t.kind !== "none" ? t : null;
+  const sig = t ? `${t.kind}|${t.i ?? ""}|${t.edge || ""}|${t.col || ""}` : "";
+  if (sig === DND.lit) return;
+  DND.lit = sig;
+  document.querySelectorAll("#dndlayer .dph.over, #edges .edrop.over, .dnd-onto, .area.chat .tabs.dnd-over").forEach((n) => n.classList.remove("over", "dnd-onto", "dnd-over"));
+  if (!t) return;
+  if (t.i != null) DND.layer?.querySelector(`.dph[data-i='${t.i}']`)?.classList.add("over");
+  else if (t.kind === "edge" || t.kind === "none") document.querySelector(`#edges .edrop[data-edge='${t.edge}']`)?.classList.add("over");
+  else if (t.kind === "strip") document.querySelector(".area.chat .tabs")?.classList.add("dnd-over");
+  else if (t.onto) t.box.classList.add("dnd-onto");
+}
+function dndEnd() {   // → the target it was let go over, or null
+  const t = DND.over;
+  if (DND.on) dndShow(null);
+  DND.layer?.remove();
+  Object.assign(DND, { on: false, kind: null, key: null, ph: [], edges: [], strip: null, over: null, layer: null, lit: null });
+  edgeTargets(false);
+  document.body.classList.remove("dnd");
+  if (typeof S !== "undefined" && S) dockSync();
+  return t;
+}
+
+// ---- what a drop does ----
+// the arrangement after `key` went to the target, as the server takes it: { layout } on the Columns desk, { mosaic } in the
+// mosaic; "pane:new" is the pane the server is about to make (layout.pane_add)
+function dndPlace(key, target) {
+  if (mosaicMode()) {
+    const m = Grid.fromMosaic(mosaicCols());
+    return { mosaic: mosaicBody(Grid.place(m, key, target, MOS_OPTS) || m) };
+  }
+  if (key === "chat") {   // the chat's column moves into that gap (UN-069: the chat takes its whole column along)
+    const cols = S.layout.cols.filter((c) => c !== "center"), i = target.before == null ? -1 : cols.indexOf(target.before);
+    cols.splice(i < 0 ? cols.length : i, 0, "center");
+    return { layout: { cols } };
+  }
+  const m = Grid.fromColumns(colKeys(), columnPlan()), next = Grid.place(m, key, target, COLS_OPTS) || m, st = Grid.toColumns(next, m);
+  return { layout: { cols: st.cols, order: st.order, ...(Object.keys(st.sides).length ? { sides: st.sides } : {}) } };
+}
+async function dndApply(key, target) {   // a widget or a pane to a placeholder or onto a column
+  const b = dndPlace(key, target);
+  if (onEdge(key)) await api("/api/edges", { op: "back", key });   // out of its edge panel, into the place it was dropped
+  const r = b.layout ? await post("/api/layout", b.layout)
+    : await post("/api/mosaic", { ...b.mosaic, ...(S.layout.mosaic.hover[key] ? { hover: { [key]: null } } : {}) });
+  await load();
+  toast(r.ok ? `${titleOf(key)} ${target.kind === "col" ? "has a column of its own now" : "moved"} — I'll remember that` : `${titleOf(key)} could not go there`);
+}
+async function dndDropWidget(key, t) {   // a widget dragged under Ctrl, let go over one of these targets
+  if (t.kind === "edge") return edgePut(key, t.edge);
+  if (t.kind === "col" || t.kind === "row") return dndApply(key, t);
+}
+
+// ---- a chat tab: press, move 6 px, and it is dragged (no Ctrl needed); a click stays a click ----
+function dndPress(e, start) {   // calls start(ev) once the pointer moved 6 px with the button down
+  const x0 = e.clientX, y0 = e.clientY;
+  const mv = (ev) => { if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return; off(); start(ev); };
+  const off = () => { removeEventListener("mousemove", mv); removeEventListener("mouseup", off); };
+  addEventListener("mousemove", mv); addEventListener("mouseup", off);
+}
+function dndGhost(text) { const g = el("div", { class: "snap-ghost dnd-ghost", text }); document.body.append(g); return g; }
+function dndRun(kind, key, label, ev, drop) {   // the drag itself: the ghost, the targets, the drop
+  const ghost = dndGhost(label);
+  const at = (m) => { ghost.style.left = m.clientX + 14 + "px"; ghost.style.top = m.clientY + 10 + "px"; dndShow(dndHit(m.clientX, m.clientY) || dndOnto(m.clientX, m.clientY)); };
+  dndBegin(kind, key);
+  dragging(at, () => { ghost.remove(); const t = dndEnd(); if (t) drop(t); }, () => { ghost.remove(); dndEnd(); });
+  at(ev);
+}
+document.addEventListener("mousedown", (e) => {
+  if (typeof S === "undefined" || !S || e.button !== 0 || ctrlHeld() || phoneOn()) return;   // app.js (S, ctrlHeld) has run first
+  const t = e.target.closest?.(".area.chat .tabs > .tab[data-tab], .area.chat .tabs > .site-tab");
+  if (!t || e.target.closest("button")) return;   // its ×, ▾, Resume stay buttons
+  const site = t.classList.contains("site-tab"), tab = site ? Dock.TAB : t.dataset.tab;
+  if (tab === S.coordinator) return;   // the Coordinator's tab is the chat's own
+  const g = site ? dockGroupOf(t) : null;   // the website button's own tab (CFG-1401, dock-ui.js)
+  const label = site ? (g?.label || "Browser") : t.querySelector(".tname, span:not(.dot)")?.textContent || tab;
+  if (e.target.tagName === "IMG") e.preventDefault();   // a press on the tab's picture would start the browser's own image drag, which swallows the mouse moves
+  dndPress(e, (ev) => dndRun("tab", tab, "⇱ " + label, ev, (tg) => { if (tg.kind !== "strip") paneOut(tab, tg, g ? g.key : null); }));   // that website's window in the pane
+}, true);
+// a pane by its header: anywhere a widget goes, or back onto the chat's tab row; under Ctrl it is a widget like any other
+function paneGrab(e, key) {
+  if (e.button !== 0 || e.target.closest("button, input, select")) return;
+  if (ctrlHeld()) { startDrag(e, key); return; }
+  e.preventDefault();
+  dndPress(e, (ev) => dndRun("pane", key, "⇱ " + aliased(paneTitle(key)), ev, (t) => {
+    if (t.kind === "strip") paneBack(key);
+    else if (t.kind === "edge") edgePut(key, t.edge);
+    else dndApply(key, t);
+  }));
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && DND.on && DRAG) { DRAG.cancel(); render(); } });   // Esc: the drag is off
