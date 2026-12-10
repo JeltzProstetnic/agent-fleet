@@ -38,29 +38,22 @@ Read `global/foundation/user-profile.md`. The auto-generated version is minimal.
 **Flow:**
 
 1. **Name** — "What's your name?"
-2. **After getting the name**, present ALL options in one structured message. Do NOT ask one thing at a time from here — show the full menu:
+2. **After getting the name**, go through three short steps — one message each, each fitting one console screen; wait for the answer before the next step, because people do not scroll up to a long menu:
 
-```
-Nice to meet you, [name].
+   **Step A — persona and working hours.** "Nice to meet you, [name]. First, how I should work with you:" — then the persona patterns table (step 2b) and one line asking about working hours. "Pick a number, or skip."
 
-Next I recommend setting up a persona pattern and working hours for your own good:
+   **Step B — projects (optional).** "Already have projects? Then there is nothing to pick here — tell me where they are and I will bring them in. To start a NEW project, pick a kind:" — then the project types table below. "Or skip."
 
-[Persona patterns table — see step 2b below, labeled with letters]
+   **Step C — your machine and services.**
+   ```
+   X. Scan your machine and infrastructure to discover my environment (recommended*)
+   Y. Connect with services like email, calendar, social media and so on
+   Z. Both
+   * so I can help with your IT infrastructure: sorting files, fixing network issues, system problems
+   ```
+   "Pick X, Y or Z, or skip."
 
-Optional — new projects. Already have projects? Then you need nothing from this list: tell me where they are (or pick X below) and I will bring them in. Pick a number only to start a NEW project of that kind:
-
-[Project types table — see below, labeled with numbers]
-
-Finally I would recommend you to let me:
-
-X. Scan your machine and infrastructure to discover my environment (recommended*)
-Y. Connect with services like email, calendar, social media and so on
-Z. Both
-
-* so I can help with your IT infrastructure like sorting files, fixing network issues, system problems etc.
-
-Pick whatever you like — letters for persona, numbers only for new projects (none needed), X/Y/Z for setup. You can also just tell me more about yourself (job, education, interests) — it helps me work better for you. Or skip anything you're not interested in right now.
-```
+   At any step the user may tell more about themselves (job, education, interests) — take it, it helps.
 
 **Project types (labeled with numbers):**
 
@@ -77,7 +70,7 @@ Pick whatever you like — letters for persona, numbers only for new projects (n
 | 9 | **Tooling** | Integration tooling — connecting systems, automation |
 | 10 | **Custom** | Describe what you need — I'll figure it out |
 
-**Do NOT ask vague questions.** Present concrete choices. The user picks letters/numbers/X/Y/Z. Process whatever they choose, skip what they don't mention.
+**Do NOT ask vague questions.** Present concrete choices in each step; process what the user picks and skip what they skip.
 
 Update `user-profile.md` with name and whatever you learn. Adapt vocabulary to match theirs.
 
