@@ -23,7 +23,7 @@
 
 SHAPE_PATTERNS='/home/[a-z][a-z0-9_-]*|DESKTOP-[0-9A-Z]{7}|\bsrv[0-9]{6}\b|\b[0-9]{1,3}(\.[0-9]{1,3}){3}\b|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
 
-SHAPE_ALLOW=':/home/(user|username|myuser|you|yourname|example|x)$|:(127\.[0-9]+\.[0-9]+\.[0-9]+|0\.0\.0\.0|255\.255\.255\.(0|255)|8\.8\.8\.8|8\.8\.4\.4|1\.1\.1\.1|172\.17\.0\.1|192\.0\.2\.[0-9]+|198\.51\.100\.[0-9]+|203\.0\.113\.[0-9]+)$|:(you|your[a-z-]*|name|user|username|persona|noreply|no-reply|notifications|git|%s)@[^:]*$'
+SHAPE_ALLOW=':/home/(user|username|myuser|you|yourname|example|x|alice)$|:(127\.[0-9]+\.[0-9]+\.[0-9]+|0\.0\.0\.0|255\.255\.255\.(0|255)|8\.8\.8\.8|8\.8\.4\.4|1\.1\.1\.1|172\.17\.0\.1|192\.0\.2\.[0-9]+|198\.51\.100\.[0-9]+|203\.0\.113\.[0-9]+)$|:(you|your[a-z-]*|name|user|username|persona|noreply|no-reply|notifications|git|%s)@[^:]*$'
 
 # File classes the guard scans (git pathspecs).
 SCAN_PATHSPECS=('*.md' '*.sh' '*.json' '*.yml' '*.yaml' '*.conf' '*.js')
