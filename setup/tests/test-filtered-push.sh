@@ -247,6 +247,28 @@ EOF
 }
 run_test "successful full push to private remote" test_push_to_private
 
+# CFG-1417: the template ships .push-filter.conf with private_remote=origin, and in a fresh clone
+# origin IS the public template — the full, unfiltered tree must never be pushed there.
+test_private_remote_never_the_template() {
+    local slug tpl out rc=0 before_t before_p
+    slug=$(source "$REPO_ROOT/global/hooks/lib-template-remote.sh" && printf '%s' "${TEMPLATE_PUBLIC_URL#https://}")
+    tpl="$TEST_TMPDIR/$slug.git"; mkdir -p "$(dirname "$tpl")"
+    setup_dual_remote_repo "$TEST_TMPDIR"
+    create_bare_repo "$tpl"
+    git -C "$TEST_TMPDIR/repo" remote set-url private "$tpl"
+    git -C "$TEST_TMPDIR/repo" push -q private main 2>/dev/null
+    printf 'private_remote=private\npublic_remote=public\nbranch=main\n' > "$TEST_TMPDIR/repo/.push-filter.conf"
+    add_commit "$TEST_TMPDIR/repo" "my private config"
+    before_t=$(git -C "$tpl" rev-parse main); before_p=$(git -C "$TEST_TMPDIR/public.git" rev-parse main)
+    out=$(cd "$TEST_TMPDIR/repo" && bash "$SCRIPT" 2>&1) || rc=$?
+    echo "    rc=$rc | template moved: $([ "$before_t" = "$(git -C "$tpl" rev-parse main)" ] && echo no || echo YES) | public moved: $([ "$before_p" = "$(git -C "$TEST_TMPDIR/public.git" rev-parse main)" ] && echo no || echo YES) | $(grep -m1 'ERROR' <<< "$out" | cut -c1-120)"
+    assert_eq "1" "$rc" "refused"
+    assert_contains "$out" "public agent-fleet template" "one clear line says why"
+    assert_eq "$before_t" "$(git -C "$tpl" rev-parse main)" "nothing reached the template"
+    assert_eq "$before_p" "$(git -C "$TEST_TMPDIR/public.git" rev-parse main)" "nor the public remote"
+}
+run_test "CFG-1417: a private remote that is the public template is refused before any push" test_private_remote_never_the_template
+
 # ── 10b. This repo's OWN .push-filter.conf is effective (CFG-869) ───────────
 # Every exclude= / exclude_glob= line of the shipped conf gets a fixture file at a
 # matching path; after filtering none may survive and an ordinary doc must. On top

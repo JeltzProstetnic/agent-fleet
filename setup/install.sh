@@ -55,41 +55,17 @@ fi
 # ============================================================================
 # ORIGIN REMOTE SAFETY
 # ============================================================================
-# If origin points to the template repo, rename it to 'upstream' and remove
-# origin. This prevents accidental pushes back to the template. The user's
-# own repo will be set as origin during first-run refinement (or manually).
-
-_origin_url=$(git -C "${CONFIG_REPO_ROOT}" remote get-url origin 2>/dev/null || echo "")
-
-# Template origin patterns — used to detect when origin points to the upstream
-# template (not a user's fork). Resolution order:
-#   1. .template-orgs file in repo root (one pattern per line, gitignored)
-#   2. TEMPLATE_ORGS environment variable (pipe-separated patterns)
-#   3. Generic default: matches any repo named "agent-fleet" (not a fork name)
-_template_patterns=""
-if [[ -f "${CONFIG_REPO_ROOT}/.template-orgs" ]]; then
-    # Read patterns from file, join with | for grep -E
-    _template_patterns=$(grep -v '^#' "${CONFIG_REPO_ROOT}/.template-orgs" | grep -v '^\s*$' | tr '\n' '|' | sed 's/|$//')
-fi
-if [[ -z "${_template_patterns}" && -n "${TEMPLATE_ORGS:-}" ]]; then
-    _template_patterns="${TEMPLATE_ORGS}"
-fi
-# Fallback: match the canonical template repo pattern
-: "${_template_patterns:=agent-fleet-template/agent-fleet}"
-
-if [[ -n "${_origin_url}" ]] && echo "${_origin_url}" | grep -qE "${_template_patterns}"; then
-    echo "Origin points to the template repo — renaming to 'upstream'..."
-    # Only add upstream if it doesn't already exist
-    if ! git -C "${CONFIG_REPO_ROOT}" remote get-url upstream &>/dev/null; then
-        git -C "${CONFIG_REPO_ROOT}" remote rename origin upstream
-    else
-        # upstream already exists, just remove origin
-        git -C "${CONFIG_REPO_ROOT}" remote remove origin
-    fi
-    echo "  Done. 'upstream' now tracks the template for updates."
-    echo "  Your own repo will be set as 'origin' during first-run setup."
-fi
-unset _origin_url _template_patterns
+# This clone becomes the user's config repo — their profile, personas and session log get committed
+# into it — so it must never push to the public template it came from (CFG-1417). An origin that
+# points at the template becomes 'upstream' (updates still come from it: setup/upgrade.sh), and
+# every remote pointing at the template gets a push URL nothing can be pushed to. A private repo of
+# the user's own can be added as 'origin'. "The template" (the public one always, plus
+# .template-orgs / TEMPLATE_ORGS for forks) is defined once, in lib-template-remote.sh; the inline
+# default this block carried was a placeholder that never matched the real template URL, so a
+# one-line install kept origin = the template for fetch and push.
+# shellcheck source=../global/hooks/lib-template-remote.sh
+source "${CONFIG_REPO_ROOT}/global/hooks/lib-template-remote.sh"
+protect_template_remote "${CONFIG_REPO_ROOT}"
 
 # ============================================================================
 # NON-INTERACTIVE DETECTION

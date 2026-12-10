@@ -217,6 +217,10 @@ _commit_push() {
     git -C "$dir" commit -q "${args[@]}" >/dev/null 2>&1 || { printf 'commit failed (see git status in %s)' "$dir"; return 0; }
     sha=$(git -C "$dir" rev-parse --short HEAD)
     up=$(git -C "$dir" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null) || { printf 'committed %s, not pushed (no upstream)' "$sha"; return 0; }
+    # CFG-1417: a clone of the public agent-fleet template is a user's config repo — never pushed there
+    # (without the library nothing is pushed: fail closed).
+    t=$( { source "$SCRIPT_DIR/../../global/hooks/lib-template-remote.sh" || { echo "lib-template-remote.sh missing"; exit 0; }
+           config_push_refusal "$dir" "${up%%/*}" || exit 1; } 2>/dev/null ) && { printf 'committed %s, not pushed (%s)' "$sha" "$t"; return 0; }
     if git -C "$dir" push -q 2>/dev/null; then printf 'committed %s, pushed to %s' "$sha" "$up"
     else printf 'committed %s, push to %s FAILED' "$sha" "$up"; fi
 }

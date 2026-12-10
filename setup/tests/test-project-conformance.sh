@@ -155,6 +155,23 @@ t_sweep_commit_push() {
 }
 run_test "--sweep --fix --commit-push: one commit per repo with trailers, pushed where an upstream exists" t_sweep_commit_push
 
+# CFG-1417: a registered clone of the public agent-fleet template whose marker setup removed is a
+# user's config repo — its backfill commit stays local, never pushed to the template.
+t_sweep_commit_push_never_to_the_template() {
+    pcf_cfg
+    pcf_project cfgclone --legacy-inbox
+    local slug bare before out
+    slug=$(source "$REPO_ROOT/global/hooks/lib-template-remote.sh" && printf '%s' "${TEMPLATE_PUBLIC_URL#https://}")
+    bare="$TEST_TMPDIR/$slug.git"; mkdir -p "$(dirname "$bare")"; git init -q --bare -b main "$bare"
+    git -C "$P" remote add origin "$bare"; git -C "$P" push -q -u origin main >/dev/null 2>&1
+    before=$(git -C "$bare" rev-parse main)
+    out=$(run_pc --sweep --fix --commit-push)
+    echo "    $(grep '^cfgclone' <<< "$out" | grep -o 'committed.*' | cut -c1-150) | template moved: $([ "$before" = "$(git -C "$bare" rev-parse main)" ] && echo no || echo YES)"
+    assert_contains "$out" "committed $(git -C "$P" rev-parse --short HEAD), not pushed (refused to push" "the commit stays local, and the line says why" || return 1
+    assert_eq "$before" "$(git -C "$bare" rev-parse main)" "nothing reached the template"
+}
+run_test "--sweep --fix --commit-push: never pushes to the public template (CFG-1417)" t_sweep_commit_push_never_to_the_template
+
 t_sweep_files_p2_and_honours_opt_out() {
     pcf_cfg
     pcf_project filed --legacy-inbox --tracked-tmp 1

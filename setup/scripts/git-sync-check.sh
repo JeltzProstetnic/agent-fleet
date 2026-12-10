@@ -41,6 +41,16 @@ _deploys_here() {
   fi
   return 1
 }
+# CFG-1417: the config repo (or any repo, when the config repo is unknown) never pushes to the
+# public agent-fleet template; lib-template-remote.sh decides, a refusal is one line, other repos push.
+_push_ok() {  # <remote> → 0 = push it
+  local _why
+  [ -z "$_CFG_REPO" ] || [ "$(cd "$REPO_ROOT" && pwd -P)" = "$_CFG_REPO" ] || return 0
+  declare -F config_push_refusal >/dev/null || source "$(dirname "$_DETECT_LIB")/lib-template-remote.sh" 2>/dev/null \
+    || { echo "PUSH REFUSED: lib-template-remote.sh missing — cannot tell whether '$1' is the public agent-fleet template."; return 1; }
+  _why=$(config_push_refusal "$REPO_ROOT" "$1") || return 0
+  echo "PUSH REFUSED: $_why"; return 1
+}
 
 # ── Clone-if-missing: lookup registry and clone into empty project dir ─────
 # Returns 0 on success (repo cloned), 1 on failure (no match, no URL, clone failed)
@@ -319,7 +329,8 @@ if [ "$LOCAL" = "$REMOTE" ]; then
     # machine's push turn the next startup into a diverged one; push now while
     # the window is provably clean. Failure is non-fatal — the diverged
     # auto-sync rebase path picks the commit up next session.
-    if git -C "$REPO_ROOT" push "${SYNC_REMOTE:-origin}" "$BRANCH" --quiet 2>/dev/null; then
+    if ! _push_ok "${SYNC_REMOTE:-origin}"; then :
+    elif git -C "$REPO_ROOT" push "${SYNC_REMOTE:-origin}" "$BRANCH" --quiet 2>/dev/null; then
       echo "Recovery commit pushed."
     else
       echo "WARNING: Recovery commit push failed — will sync next session."
@@ -354,8 +365,8 @@ if [ "$BEHIND" -gt 0 ] && [ "$AHEAD" -gt 0 ]; then
       # changed since our fetch, preventing accidental overwrites)
       _PUSH_REMOTE="${SYNC_REMOTE:-origin}"
       _PUSH_BRANCH=$(git rev-parse --abbrev-ref HEAD)
-      git push "$_PUSH_REMOTE" "$_PUSH_BRANCH" --force-with-lease --quiet 2>/dev/null \
-        || echo "WARNING: Post-rebase push failed (will retry next session)."
+      _push_ok "$_PUSH_REMOTE" && { git push "$_PUSH_REMOTE" "$_PUSH_BRANCH" --force-with-lease --quiet 2>/dev/null \
+        || echo "WARNING: Post-rebase push failed (will retry next session)."; }
       # Rebase already incorporated all remote changes — done
       exit 0
     else
@@ -431,7 +442,7 @@ if [ "$BEHIND" -gt 0 ]; then
               echo "Rebased recovered rotation onto remote."
               _PUSH_REMOTE="${SYNC_REMOTE:-origin}"
               _PUSH_BRANCH=$(git rev-parse --abbrev-ref HEAD)
-              git push "$_PUSH_REMOTE" "$_PUSH_BRANCH" --force-with-lease --quiet 2>/dev/null || true
+              _push_ok "$_PUSH_REMOTE" && { git push "$_PUSH_REMOTE" "$_PUSH_BRANCH" --force-with-lease --quiet 2>/dev/null || true; }
               # Pull already happened via rebase — skip normal pull path
               echo "Pulled successfully (via rebase)."
               # Update PRE_PULL_HEAD to post-rebase state for deploy-sensitive detection

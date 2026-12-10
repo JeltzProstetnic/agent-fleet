@@ -117,77 +117,40 @@ run_test "install.sh cleanup removes .template-repo" test_install_removes_templa
 
 # ── 3. Origin Remote Safety ─────────────────────────────────────────────────
 
-# Helper: resolve template patterns using the same logic as install.sh
-# Args: $1 = repo root path
-_resolve_template_patterns() {
-    local repo_root="$1"
-    local patterns=""
-    if [[ -f "${repo_root}/.template-orgs" ]]; then
-        patterns=$(grep -v '^#' "${repo_root}/.template-orgs" | grep -v '^\s*$' | tr '\n' '|' | sed 's/|$//')
-    fi
-    if [[ -z "${patterns}" && -n "${TEMPLATE_ORGS:-}" ]]; then
-        patterns="${TEMPLATE_ORGS}"
-    fi
-    : "${patterns:=agent-fleet-template/agent-fleet}"
-    echo "$patterns"
+# These ran a COPY of install.sh's logic with a placeholder URL, so they passed while the real
+# logic never matched the real template URL and a one-line install kept origin = the template for
+# fetch and push (CFG-1417). They now run the product: lib-template-remote.sh's
+# protect_template_remote, which setup/install.sh calls, against the URL get.sh clones. Sourced
+# here, at top level — sourced inside a test, its end would fire the RETURN trap below.
+# shellcheck source=../../global/hooks/lib-template-remote.sh
+source "$REPO_ROOT/global/hooks/lib-template-remote.sh"
+
+# _protect_origin <url> [env…] → the smoke clone's origin set to <url>, then the install-time step
+_protect_origin() {
+    git -C "$SMOKE_DIR" remote set-url origin "$1" 2>/dev/null
+    protect_template_remote "$SMOKE_DIR" >/dev/null
+    echo "    origin: $(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo none) | upstream: $(git -C "$SMOKE_DIR" remote get-url upstream 2>/dev/null || echo none) | upstream push: $(git -C "$SMOKE_DIR" remote get-url --push upstream 2>/dev/null || echo none)"
 }
 
 test_origin_safety_renames_template_remote() {
     setup_smoke_clone
     trap cleanup_smoke_clone RETURN
 
-    # Set origin to default template URL
-    git -C "$SMOKE_DIR" remote set-url origin "https://github.com/agent-fleet-template/agent-fleet.git" 2>/dev/null
-
-    # Resolve patterns using same logic as install.sh (no .template-orgs, no env var → default)
-    local _origin_url _template_patterns
-    _origin_url=$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")
-    _template_patterns=$(_resolve_template_patterns "$SMOKE_DIR")
-
-    if [[ -n "${_origin_url}" ]] && echo "${_origin_url}" | grep -qE "${_template_patterns}"; then
-        if ! git -C "$SMOKE_DIR" remote get-url upstream &>/dev/null; then
-            git -C "$SMOKE_DIR" remote rename origin upstream
-        else
-            git -C "$SMOKE_DIR" remote remove origin
-        fi
-    fi
-
-    # origin should no longer exist (or point to template)
-    local new_origin
-    new_origin=$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")
-    assert_eq "" "$new_origin" "origin should be removed or renamed"
-
-    # upstream should exist and point to template
-    local upstream_url
-    upstream_url=$(git -C "$SMOKE_DIR" remote get-url upstream 2>/dev/null || echo "")
-    assert_contains "$upstream_url" "agent-fleet" "upstream should point to template"
+    # The URL the one-line install (get.sh) clones from
+    _protect_origin "$TEMPLATE_PUBLIC_URL"
+    assert_eq "" "$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")" "origin should be renamed"
+    assert_eq "$TEMPLATE_PUBLIC_URL" "$(git -C "$SMOKE_DIR" remote get-url upstream 2>/dev/null || echo "")" "upstream still fetches from the template"
+    assert_eq "$TEMPLATE_NO_PUSH_URL" "$(git -C "$SMOKE_DIR" remote get-url --push upstream 2>/dev/null || echo "")" "and can never be pushed to"
 }
-run_test "origin remote safety renames template origin to upstream" test_origin_safety_renames_template_remote
+run_test "origin remote safety renames the get.sh template origin to upstream, push disabled" test_origin_safety_renames_template_remote
 
 test_origin_safety_template_orgs_file() {
     setup_smoke_clone
     trap cleanup_smoke_clone RETURN
 
-    # Create .template-orgs file with a custom org pattern
     printf '%s\n' "# Custom template orgs" "my-company/agent-fleet" > "$SMOKE_DIR/.template-orgs"
-
-    git -C "$SMOKE_DIR" remote set-url origin "https://github.com/my-company/agent-fleet.git" 2>/dev/null
-
-    local _origin_url _template_patterns
-    _origin_url=$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")
-    _template_patterns=$(_resolve_template_patterns "$SMOKE_DIR")
-
-    if [[ -n "${_origin_url}" ]] && echo "${_origin_url}" | grep -qE "${_template_patterns}"; then
-        if ! git -C "$SMOKE_DIR" remote get-url upstream &>/dev/null; then
-            git -C "$SMOKE_DIR" remote rename origin upstream
-        else
-            git -C "$SMOKE_DIR" remote remove origin
-        fi
-    fi
-
-    local new_origin
-    new_origin=$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")
-    assert_eq "" "$new_origin" "origin should be removed when .template-orgs matches"
+    _protect_origin "https://github.com/my-company/agent-fleet.git"
+    assert_eq "" "$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")" "origin should be renamed when .template-orgs matches"
 }
 run_test "origin remote safety reads .template-orgs file" test_origin_safety_template_orgs_file
 
@@ -195,24 +158,8 @@ test_origin_safety_env_var() {
     setup_smoke_clone
     trap cleanup_smoke_clone RETURN
 
-    git -C "$SMOKE_DIR" remote set-url origin "https://github.com/env-org/agent-fleet.git" 2>/dev/null
-
-    local _origin_url _template_patterns
-    _origin_url=$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")
-    # Set env var (no .template-orgs file exists)
-    TEMPLATE_ORGS="env-org/agent-fleet" _template_patterns=$(_resolve_template_patterns "$SMOKE_DIR")
-
-    if [[ -n "${_origin_url}" ]] && echo "${_origin_url}" | grep -qE "${_template_patterns}"; then
-        if ! git -C "$SMOKE_DIR" remote get-url upstream &>/dev/null; then
-            git -C "$SMOKE_DIR" remote rename origin upstream
-        else
-            git -C "$SMOKE_DIR" remote remove origin
-        fi
-    fi
-
-    local new_origin
-    new_origin=$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")
-    assert_eq "" "$new_origin" "origin should be removed when TEMPLATE_ORGS env var matches"
+    TEMPLATE_ORGS="env-org/agent-fleet" _protect_origin "https://github.com/env-org/agent-fleet.git"
+    assert_eq "" "$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")" "origin should be renamed when TEMPLATE_ORGS matches"
 }
 run_test "origin remote safety reads TEMPLATE_ORGS env var" test_origin_safety_env_var
 
@@ -220,27 +167,11 @@ test_origin_safety_file_overrides_env() {
     setup_smoke_clone
     trap cleanup_smoke_clone RETURN
 
-    # .template-orgs has "file-org", env has "env-org"
+    # .template-orgs names file-org; TEMPLATE_ORGS names env-org, the origin — the file wins, env is ignored
     printf '%s\n' "file-org/agent-fleet" > "$SMOKE_DIR/.template-orgs"
-
-    git -C "$SMOKE_DIR" remote set-url origin "https://github.com/file-org/agent-fleet.git" 2>/dev/null
-
-    local _origin_url _template_patterns
-    _origin_url=$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")
-    TEMPLATE_ORGS="env-org/agent-fleet" _template_patterns=$(_resolve_template_patterns "$SMOKE_DIR")
-
-    # Should match file-org (from file), not env-org
-    if [[ -n "${_origin_url}" ]] && echo "${_origin_url}" | grep -qE "${_template_patterns}"; then
-        if ! git -C "$SMOKE_DIR" remote get-url upstream &>/dev/null; then
-            git -C "$SMOKE_DIR" remote rename origin upstream
-        else
-            git -C "$SMOKE_DIR" remote remove origin
-        fi
-    fi
-
-    local new_origin
-    new_origin=$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")
-    assert_eq "" "$new_origin" ".template-orgs file should take priority over env var"
+    TEMPLATE_ORGS="env-org/agent-fleet" _protect_origin "https://github.com/env-org/agent-fleet.git"
+    assert_eq "https://github.com/env-org/agent-fleet.git" "$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")" \
+        ".template-orgs file takes priority: an env-only pattern is ignored"
 }
 run_test "origin remote safety: .template-orgs file overrides TEMPLATE_ORGS env" test_origin_safety_file_overrides_env
 
@@ -248,22 +179,10 @@ test_origin_safety_preserves_user_remote() {
     setup_smoke_clone
     trap cleanup_smoke_clone RETURN
 
-    git -C "$SMOKE_DIR" remote set-url origin "https://github.com/someuser/my-fleet.git" 2>/dev/null
-
-    local _origin_url _template_patterns
-    _origin_url=$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")
-    _template_patterns=$(_resolve_template_patterns "$SMOKE_DIR")
-
-    if [[ -n "${_origin_url}" ]] && echo "${_origin_url}" | grep -qE "${_template_patterns}"; then
-        if ! git -C "$SMOKE_DIR" remote get-url upstream &>/dev/null; then
-            git -C "$SMOKE_DIR" remote rename origin upstream
-        fi
-    fi
-
-    local current_origin
-    current_origin=$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")
-    assert_contains "$current_origin" "someuser/my-fleet" \
+    _protect_origin "https://github.com/someuser/my-fleet.git"
+    assert_contains "$(git -C "$SMOKE_DIR" remote get-url origin 2>/dev/null || echo "")" "someuser/my-fleet" \
         "user's own origin should NOT be renamed"
+    assert_eq "https://github.com/someuser/my-fleet.git" "$(git -C "$SMOKE_DIR" remote get-url --push origin)" "and can still be pushed to"
 }
 run_test "origin remote safety preserves user's own remote" test_origin_safety_preserves_user_remote
 

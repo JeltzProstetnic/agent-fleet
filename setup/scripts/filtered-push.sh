@@ -120,6 +120,14 @@ if ! git remote get-url "$PUBLIC_REMOTE" &>/dev/null; then
     echo "ERROR: Remote '$PUBLIC_REMOTE' not configured. Run: git remote add $PUBLIC_REMOTE <url>" >&2
     exit 1
 fi
+# CFG-1417: the private remote receives the full, unfiltered tree, so it is never the public
+# agent-fleet template — whose own .push-filter.conf names origin, the template itself in a fresh
+# clone, as private. Under set -e a missing library aborts here, before any push (fail closed).
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../global/hooks/lib-template-remote.sh"
+if _why=$(config_push_refusal "$REPO_ROOT" "$PRIVATE_REMOTE"); then
+    echo "ERROR: $_why" >&2
+    exit 1
+fi
 
 # Verify we're on the right branch
 CURRENT_BRANCH="$(git symbolic-ref --short HEAD 2>/dev/null || echo "")"

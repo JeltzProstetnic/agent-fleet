@@ -8,7 +8,7 @@
 #   1. When GitHub's certificate fails (a TLS-inspecting proxy), it fetches setup/scripts/corporate-ca.sh through
 #      Windows' own curl.exe (which already trusts the proxy) and runs it, so WSL trusts the proxy too.
 #   2. It clones the repo into ~/agent-fleet, or updates an existing checkout there; a folder there that is not a
-#      git checkout is left alone (exit 2).
+#      git checkout is left alone (exit 2). The checkout can fetch from the repo but never push to it (CFG-1417).
 #   3. It runs setup.sh with the keyboard (/dev/tty), because under `curl | bash` standard input is this script.
 # Options after `bash -s --` and CLAUDE_CODE_VERSION reach setup.sh unchanged, e.g.
 #   curl.exe -fsSL …/get.sh | CLAUDE_CODE_VERSION=2.1.280 bash
@@ -52,6 +52,19 @@ else
     say "cloning into $DIR"
     git clone -q "$REPO" "$DIR" || die "git clone failed"
 fi
+
+# 2b. Never push to the template (CFG-1417). This checkout becomes the user's private config repo: their
+#     profile, personas and session log get committed into it. Every remote pointing at the repo cloned
+#     from keeps fetching updates but gets a push URL nothing can be pushed to; setup.sh then renames such
+#     an origin to 'upstream' (setup/install.sh). Running this line again repairs an older install.
+NO_PUSH="no-push://public-agent-fleet-template"
+_norm() { local u="${1%/}"; u="${u%.git}"; printf '%s' "${u%/}"; }
+for r in $(git -C "$DIR" remote); do
+    [ "$(_norm "$(git -C "$DIR" remote get-url "$r")")" = "$(_norm "$REPO")" ] || continue
+    [ "$(git -C "$DIR" config --get-all "remote.$r.pushurl")" = "$NO_PUSH" ] && continue
+    git -C "$DIR" config --replace-all "remote.$r.pushurl" "$NO_PUSH" \
+        && say "pushing to the template is disabled for '$r' — your config can never be published by a push; updates still arrive from it"
+done
 
 # 3. setup.sh with the keyboard.
 cd "$DIR" || die "cannot enter $DIR"

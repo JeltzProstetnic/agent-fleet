@@ -89,4 +89,53 @@ test_version_and_args_reach_setup() {
 }
 run_test "CLAUDE_CODE_VERSION and arguments reach setup.sh" test_version_and_args_reach_setup
 
+# ── CFG-1417: the checkout becomes the user's private config repo — it must never push to the template ──
+# _push_lands <checkout> <remote> → 0 when a commit pushed to <remote> reached the template ($REPO)
+_push_lands() {
+    git -C "$1" -c user.name=t -c user.email=t@t commit -q --allow-empty -m "private: my user profile"
+    git -C "$1" push -q "$2" HEAD:refs/heads/leak >/dev/null 2>&1
+    git -C "$REPO" rev-parse -q --verify refs/heads/leak >/dev/null
+}
+
+test_fresh_clone_cannot_push_to_the_template() {
+    local out rc lands=no fetch_rc=0; _world "$TEST_TMPDIR/w6"
+    out=$(_run); rc=$?
+    _push_lands "$H/agent-fleet" origin && lands=yes
+    git -C "$H/agent-fleet" fetch -q origin || fetch_rc=$?
+    echo "    rc=$rc | origin fetch: $(git -C "$H/agent-fleet" remote get-url origin) | push URL: $(git -C "$H/agent-fleet" remote get-url --push origin) | push landed: $lands | fetch rc=$fetch_rc"
+    assert_eq "0" "$rc" "exit 0" || return 1
+    assert_eq "$REPO" "$(git -C "$H/agent-fleet" remote get-url origin)" "updates still come from the template"
+    assert_eq "0" "$fetch_rc" "fetching works"
+    assert_eq "no" "$lands" "a push never reaches the template"
+    assert_contains "$out" "pushing to the template is disabled" "and get.sh says so"
+}
+run_test "a fresh clone can fetch from the template but never push to it" test_fresh_clone_cannot_push_to_the_template
+
+test_rerun_repairs_an_unprotected_checkout() {
+    local out lands=no; _world "$TEST_TMPDIR/w7"; git clone -q "$REPO" "$H/agent-fleet"   # an older install: push open
+    out=$(_run)
+    _push_lands "$H/agent-fleet" origin && lands=yes
+    echo "    push URL after re-run: $(git -C "$H/agent-fleet" remote get-url --push origin) | push landed: $lands"
+    assert_eq "no" "$lands" "re-running the install line closes the push to the template"
+}
+run_test "re-running get.sh repairs an older checkout that could push to the template" test_rerun_repairs_an_unprotected_checkout
+
+test_private_origin_is_left_alone() {
+    local out priv; _world "$TEST_TMPDIR/w8"; priv="$TEST_TMPDIR/w8/mine.git"
+    git init -q --bare "$priv"; git clone -q "$REPO" "$H/agent-fleet"; git -C "$H/agent-fleet" remote set-url origin "$priv"
+    out=$(_run)
+    echo "    origin push URL: $(git -C "$H/agent-fleet" remote get-url --push origin)"
+    assert_eq "$priv" "$(git -C "$H/agent-fleet" remote get-url --push origin)" "the user's own private origin can still be pushed to"
+}
+run_test "a checkout whose origin is the user's own repo is left alone" test_private_origin_is_left_alone
+
+test_get_and_setup_agree_on_the_template_url() {
+    local default; default=$(sed -n 's/^REPO="\${AGENT_FLEET_REPO:-\(.*\)}"$/\1/p' "$SCRIPT")
+    # shellcheck source=../../global/hooks/lib-template-remote.sh
+    local lib_url; lib_url=$(source "$REPO_ROOT/global/hooks/lib-template-remote.sh" && printf '%s' "$TEMPLATE_PUBLIC_URL")
+    echo "    get.sh clones: $default | setup treats as the template: $lib_url"
+    assert_eq "$lib_url" "$default" "what get.sh clones is what setup/install.sh protects"
+}
+run_test "get.sh's default repo is the template setup/install.sh protects" test_get_and_setup_agree_on_the_template_url
+
 suite_summary

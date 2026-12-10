@@ -230,11 +230,11 @@ test_read_only() {
 run_test "read-only: no Set-ExecutionPolicy, no elevation attempt, -NoProfile" test_read_only
 
 # ── 7. install.sh wiring: never skipped, distinct exit, no bypass hint ───────────────────────
-_stage_installer() {   # a minimal repo: install.sh sources lib.sh, lib.sh sources lib-portable
+_stage_installer() {   # a minimal repo: install.sh sources lib.sh + lib-template-remote (CFG-1417), lib.sh lib-portable
     local r="$TEST_TMPDIR/repo"
     mkdir -p "$r/setup" "$r/global/hooks"
     cp "$REPO_ROOT/setup/install.sh" "$REPO_ROOT/setup/lib.sh" "$REPO_ROOT/setup/preflight.sh" "$r/setup/"
-    cp "$REPO_ROOT/global/hooks/lib-portable.sh" "$r/global/hooks/"
+    cp "$REPO_ROOT/global/hooks/lib-portable.sh" "$REPO_ROOT/global/hooks/lib-template-remote.sh" "$r/global/hooks/"
 }
 _install() {   # <ostype> <args…> — HOME is the sandbox (run_test); stubs first on PATH; OUT / OUT_RC
     local ostype="$1"; shift

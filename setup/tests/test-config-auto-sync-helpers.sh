@@ -153,6 +153,8 @@ create_patched_hook() {
     # The hook sources lib-cfg-held.sh (CFG-965) from its own directory and FAILS
     # CLOSED without it — every suite gets the real library beside the copy.
     cp "$REPO_ROOT/global/hooks/lib-cfg-held.sh" "$TEST_TMPDIR/lib-cfg-held.sh"
+    # Phase 3 pushes nothing without lib-template-remote.sh (CFG-1417: fail closed) — same.
+    cp "$REPO_ROOT/global/hooks/lib-template-remote.sh" "$TEST_TMPDIR/lib-template-remote.sh"
 
     # The hook sources lib-detect-repo.sh from $(dirname BASH_SOURCE[0]) which
     # won't exist when running from /tmp. We prepend our own _detect_config_repo

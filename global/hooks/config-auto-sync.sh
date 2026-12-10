@@ -850,6 +850,25 @@ fi
 DEFAULT_BRANCH=$(git symbolic-ref "refs/remotes/$PUSH_REMOTE/HEAD" 2>/dev/null | sed "s|refs/remotes/$PUSH_REMOTE/||")
 [ -z "$DEFAULT_BRANCH" ] && DEFAULT_BRANCH="main"
 
+# CFG-1417: the config repo NEVER pushes to the public agent-fleet template. A one-line install
+# left origin = the template for fetch and push, and this phase committed the user's profile,
+# personas and session log and pushed them there — only a missing GitHub login stopped it.
+# lib-template-remote.sh decides (the template, a disabled push URL, or no such remote: one line,
+# no push); the line goes where a failed push goes (.sync-failed, read at the next SessionStart).
+# Without the library the hook cannot tell, so it pushes nothing (fail closed).
+source "$(dirname "${BASH_SOURCE[0]}")/lib-template-remote.sh" 2>/dev/null || true
+_cfg_push() {  # [what failed, for the git error] — push $DEFAULT_BRANCH to $PUSH_REMOTE, or record why not
+    local why
+    if ! declare -F config_push_refusal >/dev/null 2>&1; then
+        sync_fail_continue "push" "not pushed: lib-template-remote.sh is missing beside the hook, so whether '$PUSH_REMOTE' is the public agent-fleet template cannot be checked (fail closed) — redeploy the hooks (sync.sh deploy)"
+    elif why=$(config_push_refusal "$CONFIG_REPO" "$PUSH_REMOTE"); then
+        sync_fail_continue "push" "$why"
+    else
+        _PUSH_ERR="$(git push "$PUSH_REMOTE" "$DEFAULT_BRANCH" 2>&1 >/dev/null)" \
+            || sync_fail_continue "push" "git push failed${1:-}: ${_PUSH_ERR:-no stderr}"
+    fi
+}
+
 # CFG-634: no path through here may EXIT before Phase 4 and Phase 5. This block
 # used to end in `sync_success`, which is `exit 0`, whenever the repo was held
 # or nothing new was staged — and a session that follows session-shutdown.md
@@ -869,8 +888,7 @@ if [[ "$_CFG_HELD_BY_OTHER" -eq 1 ]] || git diff --cached --quiet 2>/dev/null; t
     _PHASE3_COMMIT=0
     UNPUSHED=$(git log "$PUSH_REMOTE/$DEFAULT_BRANCH..HEAD" --oneline 2>/dev/null)
     if [ -n "$UNPUSHED" ]; then
-        _PUSH_ERR="$(git push "$PUSH_REMOTE" "$DEFAULT_BRANCH" 2>&1 >/dev/null)" \
-            || sync_fail_continue "push" "git push failed (unpushed commits exist): ${_PUSH_ERR:-no stderr}"
+        _cfg_push " (unpushed commits exist)"
     fi
 fi
 
@@ -922,8 +940,7 @@ $(printf '%s\n' "$_SWEPT" | sed 's/^/  - /')" 2>/dev/null; then
         # Capture stderr rather than discarding it: this push can be refused by the repo's
         # pre-push leak guard, and "git push failed (network? auth?)" actively misdirects
         # when the real answer is "personal data was found and publication was prevented".
-        _PUSH_ERR="$(git push "$PUSH_REMOTE" "$DEFAULT_BRANCH" 2>&1 >/dev/null)" \
-            || sync_fail_continue "push" "git push failed: ${_PUSH_ERR:-no stderr}"
+        _cfg_push
     else
         sync_fail_continue "commit" "git commit failed"
     fi
