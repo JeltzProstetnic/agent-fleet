@@ -351,6 +351,16 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.claude/hooks/safe-run.sh artifact-consent-record.sh",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "Stop": [
