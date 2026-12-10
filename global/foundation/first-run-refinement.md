@@ -47,7 +47,7 @@ Next I recommend setting up a persona pattern and working hours for your own goo
 
 [Persona patterns table — see step 2b below, labeled with letters]
 
-Also we can set up one or several new projects:
+Optional — new projects. Already have projects? Then you need nothing from this list: tell me where they are (or pick X below) and I will bring them in. Pick a number only to start a NEW project of that kind:
 
 [Project types table — see below, labeled with numbers]
 
@@ -59,7 +59,7 @@ Z. Both
 
 * so I can help with your IT infrastructure like sorting files, fixing network issues, system problems etc.
 
-Pick whatever you like — letters for persona, numbers for projects, X/Y/Z for setup. You can also just tell me more about yourself (job, education, interests) — it helps me work better for you. Or skip anything you're not interested in right now.
+Pick whatever you like — letters for persona, numbers only for new projects (none needed), X/Y/Z for setup. You can also just tell me more about yourself (job, education, interests) — it helps me work better for you. Or skip anything you're not interested in right now.
 ```
 
 **Project types (labeled with numbers):**
