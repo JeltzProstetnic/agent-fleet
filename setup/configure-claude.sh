@@ -379,7 +379,7 @@ __cc_enable_mcp() {
   for settings_dir in "$config_dir" "$project_dir"; do
     local settings_file="${settings_dir}/settings.local.json"
     mkdir -p "$settings_dir" 2>/dev/null || true
-    python3 -c "
+    python3 -I -c "
 import json, os
 f_path = '$settings_file'
 try:
