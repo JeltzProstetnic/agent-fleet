@@ -212,7 +212,7 @@ run_provisioning_checks() {
         local cc_version
         local _py_cc_pkg
         _py_cc_pkg=$(_to_native_path "$cc_pkg")
-        cc_version=$(_python3 -c "import json; print(json.load(open('$_py_cc_pkg'))['version'])" 2>/dev/null || echo "unknown")
+        cc_version=$(_python3 -I -c "import json; print(json.load(open('$_py_cc_pkg'))['version'])" 2>/dev/null || echo "unknown")
         log_info "Claude Code version: $cc_version"
     else
         log_warn "Claude Code: not found at $cc_pkg"

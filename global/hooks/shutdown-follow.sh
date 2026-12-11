@@ -61,7 +61,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib-portable.sh" 2>/dev/null || true
 type _python3 >/dev/null 2>&1 || _python3() { python3 "$@"; }
 
 # The payload's fields, one python call: session id, transcript path, then the prompt (may span lines).
-FIELDS=$(printf '%s' "$INPUT" | _python3 -c '
+FIELDS=$(printf '%s' "$INPUT" | _python3 -I -c '
 import json, sys
 try: d = json.load(sys.stdin)
 except Exception: d = {}

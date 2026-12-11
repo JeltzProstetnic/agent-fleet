@@ -181,7 +181,7 @@ deploy_settings() {
     # Validate: valid JSON + no test-path contamination in env vars
     local _py_live_tmp
     _py_live_tmp=$(_to_native_path "${live}.tmp")
-    if _python3 -c "import json; json.load(open('$_py_live_tmp'))" 2>/dev/null; then
+    if _python3 -I -c "import json; json.load(open('$_py_live_tmp'))" 2>/dev/null; then
         if grep -qE '/tmp/cfgtest|/tmp/pytest|/tmp/bats' "${live}.tmp" 2>/dev/null; then
             rm -f "${live}.tmp"
             log_warn "Settings merge contains test paths — aborting deploy to prevent env contamination"
@@ -550,7 +550,7 @@ apply_project_icons() {
 
     # Generate icons if they don't exist yet
     if [ ! -f "$SCRIPT_DIR/setup/icons/p1.ico" ]; then
-        if _python3 -c "from PIL import Image" 2>/dev/null; then
+        if _python3 -c "import sys; sys.path = [x for x in sys.path if x]; from PIL import Image" 2>/dev/null; then
             log_info "Generating project badge icons..."
             bash "$icon_script" generate 2>/dev/null || log_warn "Icon generation failed (Pillow missing?)"
         else

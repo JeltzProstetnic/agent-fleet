@@ -74,7 +74,7 @@ fi
 [ -n "$_fi_json" ] || return 0 2>/dev/null || true
 
 # Which open issues (not PRs) have comments, and on which page their last one sits.
-_fi_pages=$(printf '%s' "$_fi_json" | _python3 -c "
+_fi_pages=$(printf '%s' "$_fi_json" | _python3 -I -c "
 import json, sys
 try: items = json.load(sys.stdin)
 except Exception: sys.exit()
@@ -91,7 +91,7 @@ done <<< "$_fi_pages"
 
 # stdin: the issues on line 1 (newlines stripped), then one '<number>TAB<comments json>' line per
 # commented issue. stdout: the summary, then a state line — flagged | answered | unknown (unreadable).
-_fi_out=$(printf '%s\n%s' "${_fi_json//$'\n'/}" "$_fi_last" | _FI_OWNER="${_FI_REPO%%/*}" _python3 -c "
+_fi_out=$(printf '%s\n%s' "${_fi_json//$'\n'/}" "$_fi_last" | _FI_OWNER="${_FI_REPO%%/*}" _python3 -I -c "
 import json, sys, os, datetime
 lines = sys.stdin.read().split('\n')
 try: items = json.loads(lines[0])

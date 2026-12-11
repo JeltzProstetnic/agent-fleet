@@ -27,7 +27,7 @@ type _python3 >/dev/null 2>&1 || _python3() { python3 "$@"; }
 INPUT=$(cat)
 CONSENT="${CLAUDE_PROJECT_DIR:-$PWD}/.claude/.cloud-routine-consent"
 
-VERDICT=$(printf '%s' "$INPUT" | CONSENT="$CONSENT" LOOP_KW_DIR="${LOOP_STATE_DIR:-$HOME/.afd-loop.d}" _python3 -c '
+VERDICT=$(printf '%s' "$INPUT" | CONSENT="$CONSENT" LOOP_KW_DIR="${LOOP_STATE_DIR:-$HOME/.afd-loop.d}" _python3 -I -c '
 import json, os, re, sys
 d = json.load(sys.stdin)
 tool, inp = d.get("tool_name"), d.get("tool_input") or {}

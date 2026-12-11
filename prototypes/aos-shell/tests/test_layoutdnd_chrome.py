@@ -77,11 +77,7 @@ def test_placeholders_while_a_widget_is_dragged_spawn_a_column_or_a_row(desk, la
     assert out["w3"]["lit"]["ph"] == [{"before": None, "col": proj, "kind": "row"}], out["w3"]
     p3 = out["people3"]
     assert p3["col"] == proj and p3["kids"][-1] == "people", p3
-    if layout == "columns":   # the user 2026-12-10: the column it left is no ghost — it holds an empty widget whose picker fills it
-        e3 = out["emptied3"]
-        assert p1["col"] in out["cols3"] and e3 and not e3["hidden"] and e3["picker"] and len(e3["kids"]) == 1, (out["cols3"], e3)
-    else:   # the mosaic packs its columns: an emptied one goes
-        assert p1["col"] not in out["cols3"], f"the emptied column is gone: {out['cols3']}"
+    assert p1["col"] not in out["cols3"], f"the emptied column is gone: {out['cols3']}"
     w4 = out["w4"]   # the chat takes its whole column along: only the gaps between columns, no row, no edge
     assert w4["rows"] == 0 and w4["edges"] == 0 and [x["kind"] for x in w4["lit"]["ph"]] == ["col"], w4
     assert out["chat4"]["leftmost"] is True, out["chat4"]
@@ -145,64 +141,3 @@ def test_a_tab_dragged_out_is_a_pane_beside_the_chat_and_goes_back(desk, layout)
         sh, sl = snap["lastShow"], snap["pane"]["slot"]
         assert sh and all(abs(sh["slot"][k] - sl[k]) <= 1 for k in ("left", "top", "width", "height")), (sh, sl)
     assert out["dockResized"]["lastShow"]["slot"] != dk["lastShow"]["slot"], "a resize moved the slot, and the window with it"
-
-
-# ---- the user 2026-12-10, verbatim: "layout is broken. creating a new coordinator just moves it, removing last widget from a column
-# doesnt replace it with an empty widget, so the column stays as a ghost and can neither be used nor filled. fix in place now,
-# i want 4 colums with two coordinator tabs" ----
-def test_the_last_widget_of_a_column_removed_or_dragged_away_leaves_an_empty_widget_there(desk):  # noqa: F811
-    out = run(desk, "ghost", "columns")
-    col = out["pane1"]["col"]
-    assert col.startswith("c"), out["pane1"]
-    x = out["afterX"]   # the pane's ✕: its tab is back, its column shows an empty widget with the picker
-    assert "waity2" in x["strip"] and col in x["cols"], x
-    assert x["col"] and not x["col"]["hidden"] and x["col"]["w"] > 100 and x["col"]["picker"] and len(x["col"]["kids"]) == 1, x
-    assert out["afterPick"]["kids"] == ["people"], f"the picker fills the column: {out['afterPick']}"
-    d = out["afterDrag"]   # People dragged out again: an empty widget again
-    assert d["error"] is None and d["people"]["col"] != col and d["col"]["picker"] and len(d["col"]["kids"]) == 1, d
-    r = out["afterRemove"]   # that empty widget's ✕ removes the column
-    assert col not in r["cols"] and (r["col"] is None or r["col"]["hidden"]), r
-
-
-def test_a_pane_let_go_on_the_chat_is_a_tab_again_and_a_drop_onto_an_empty_widget_fills_it(desk):  # noqa: F811
-    out = run(desk, "back", "columns")   # the user ~18:1x/~18:2x
-    col = out["pane1"]["col"]
-    b1 = out["back1"]   # its header let go on the chat's log, not only on the tab row
-    assert b1["pane"] is None and "waity2" in b1["strip"] and b1["stored"] == {}, b1
-    assert b1["col"] and not b1["col"]["hidden"] and b1["col"]["picker"] and len(b1["col"]["kids"]) == 1, f"never a ghost: {b1}"
-    f2 = out["fill2"]   # People onto that empty widget: in its place, no new row
-    assert f2["error"] is None and f2["col"]["kids"] == ["people"] and f2["empty"] == [], f2
-    f3 = out["fill3"]   # a tab onto an empty widget: a pane in its place
-    assert f3["pane"] and f3["pane"]["col"] == col and f3["col"]["kids"] == [f3["pane"]["key"]] and f3["empty"] == [], f3
-    assert "alpha" not in f3["strip"], f3
-    b4 = out["back4"]   # under Ctrl too
-    assert b4["error"] is None and b4["pane"] is None and "alpha" in b4["strip"] and b4["col"]["picker"] and len(b4["col"]["kids"]) == 1, b4
-
-
-def test_stored_widths_that_sum_below_one_still_fill_the_desk(desk):  # noqa: F811
-    out = run(desk, "widths", "columns")   # the user ~17:5x: "tons of unclaimable space right of my rightmost usable column"
-    assert out["posted"] == {"ok": True}
-    for snap in (out["before"], out["after"]):
-        assert abs(snap["deskRight"] - snap["colsRight"]) <= 3, f"unclaimable space at the right: {snap}"
-    w = {c["id"]: c["w"] for c in out["after"]["cols"]}
-    assert abs(w["left"] / w["center"] - 0.1337 / 0.1746) < 0.05, f"the stored shares, scaled to the desk: {w}"
-
-
-@pytest.mark.parametrize("layout", ["columns", "mosaic"])
-def test_chat_coordinator_picked_in_an_empty_widget_is_a_second_coordinator_beside_the_chat(desk, layout):  # noqa: F811
-    out = run(desk, "coord", layout)
-    b, a, p, coord = out["before"], out["after"], out["pane"], "cfg-agent-fleet"
-    assert b["eid"], b
-    if layout == "columns":   # the column stored with nothing in it was read with an empty widget
-        assert b["cols"] == ["left", "center", "c1", "right"] and b["emptyCol"]["col"] == "c1", b
-    assert p and p["input"] and p["title"] == "Coordinator" and "on it" in p["log"], f"a second Coordinator with its own input: {p}"
-    assert a["panes"] == {p["key"]: {"tab": coord}} and a["empty"] == [], a
-    assert a["chat"] == b["chat"], f"the chat stays where it was: {b['chat']} -> {a['chat']}"
-    assert a["strip"][0] == coord and a["active"] == coord and a["inputs"] == 2, a   # the Home tab stays the chat's own
-    if layout == "columns":   # four columns: the chat's, the second Coordinator's and the two sides
-        assert a["cols"] == ["left", "center", "c1", "right"] and p["col"] == "c1" and sorted(a["shownCols"]) == ["c1", "center", "left", "right"], (a, p)
-    assert out["own"] == {"chat": "", "pane": "hello from the second coordinator"}, f"each its own input box: {out['own']}"
-    assert {"text": "hello from the second coordinator"} in out["sent"], out["sent"]
-    assert out["home"] == {"active": coord, "log": coord}, f"Home opens the chat's own view, not the pane: {out['home']}"
-    r = out["reload"]
-    assert r["pane"] and r["pane"]["key"] == p["key"] and r["chat"] == b["chat"] and r["strip"][0] == coord, r

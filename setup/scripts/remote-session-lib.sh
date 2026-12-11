@@ -143,7 +143,7 @@ rs_script_log() {
 # A claude records itself in ITS OWN config dir (rs_cc_dir_of): the mclaude mirror's sessions in the mirror, an
 # `af --account` session's in its claude-swap profile. So a pid's record is read from that dir, never the caller's.
 rs_session_field() {  # <pid> <field> [config-dir, default: the pid's own, rs_cc_dir_of]
-    python3 -c 'import json,sys
+    python3 -I -c 'import json,sys
 try: print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))
 except Exception: pass' "${3:-$(rs_cc_dir_of "$1")}/sessions/$1.json" "$2" 2>/dev/null
 }
@@ -437,7 +437,7 @@ rs_transcript_of() {
 # RS_SHUTDOWN_PY (remote-session-follow-lib.sh), shared with the shutdown-follow watcher's rs_shutdown_turn.
 rs_shutdown_reported() {
     [[ -f "$1" ]] || return 1
-    tail -c +"$(( $2 + 1 ))" "$1" 2>/dev/null | RS_SHUTDOWN_MODE=last python3 -c "$RS_SHUTDOWN_PY"
+    tail -c +"$(( $2 + 1 ))" "$1" 2>/dev/null | RS_SHUTDOWN_MODE=last python3 -I -c "$RS_SHUTDOWN_PY"
 }
 
 # rs_wait_shutdown <pid> <transcript> <offset> <seconds> — wait until rs_shutdown_reported and

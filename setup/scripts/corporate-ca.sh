@@ -112,7 +112,7 @@ public_bundle() {
         security find-certificate -a -p "$kc" > "$1" 2>/dev/null && [[ -s "$1" ]] && return 0
     fi
     local p sys
-    p=$(python3 -c 'import certifi; print(certifi.where())' 2>/dev/null)
+    p=$(python3 -c 'import sys; sys.path = [x for x in sys.path if x]; import certifi; print(certifi.where())' 2>/dev/null)
     sys=$(system_bundle) || sys=""
     if [[ -s "$p" ]] && [[ "$(readlink -f "$p")" != "$(readlink -f "$sys" 2>/dev/null)" ]]; then
         cp "$p" "$1"; return 0
@@ -260,7 +260,7 @@ persist_settings() {
     local failed=0
     for f in "$@"; do
         [[ -f "$f" ]] || continue
-        python3 - "$f" "$ROOT_PEM" "$BUNDLE_PEM" <<'PY' || { say "could not update $f (left unchanged)"; failed=1; }
+        python3 -I - "$f" "$ROOT_PEM" "$BUNDLE_PEM" <<'PY' || { say "could not update $f (left unchanged)"; failed=1; }
 import json, os, sys
 path, root, bundle = sys.argv[1:4]
 real = os.path.realpath(path)

@@ -1002,11 +1002,11 @@ launch_mclaude() {
             all)
                 if [[ -f "$_srcmcp" ]]; then
                     cp -f "$_srcmcp" "$_lean/.mcp.json" && \
-                    echo "  MCP: ALL ($(_python3 -c "import json;print(len(json.load(open('$_lean/.mcp.json')).get('mcpServers',{})))" 2>/dev/null || echo '?') servers) — tool definitions may not fit this context"
+                    echo "  MCP: ALL ($(_python3 -I -c "import json;print(len(json.load(open('$_lean/.mcp.json')).get('mcpServers',{})))" 2>/dev/null || echo '?') servers) — tool definitions may not fit this context"
                 else echo "  ! MCP: source .mcp.json not found, staying with none" >&2; fi ;;
             minimal)
                 if [[ -f "$_srcmcp" ]]; then
-                    _python3 - "$_srcmcp" "$_lean/.mcp.json" "${ALM_MCP_MINIMAL:-serena context7}" <<'PYMCP'
+                    _python3 -I - "$_srcmcp" "$_lean/.mcp.json" "${ALM_MCP_MINIMAL:-serena context7}" <<'PYMCP'
 import json, sys
 src, dst, keep = sys.argv[1], sys.argv[2], sys.argv[3].split()
 d = json.load(open(src)); srv = d.get('mcpServers', {})

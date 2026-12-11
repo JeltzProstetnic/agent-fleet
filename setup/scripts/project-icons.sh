@@ -45,6 +45,7 @@ generate_icons() {
     mkdir -p "$ICON_DIR"
 
     python3 << 'PYEOF'
+import sys; sys.path = [x for x in sys.path if x]  # CFG-1431: drop the cwd entry only; -I would hide a --user Pillow
 import os
 from PIL import Image, ImageDraw
 

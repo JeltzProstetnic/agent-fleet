@@ -42,7 +42,7 @@ read_cc_session_id() {
 
     local _id=""
     if _have_python3; then
-        _id="$(printf '%s' "$_raw" | _python3 -c '
+        _id="$(printf '%s' "$_raw" | _python3 -I -c '
 import json, sys
 try:
     d = json.load(sys.stdin)
@@ -120,7 +120,7 @@ _session_crons_dir() { printf '%s' "${SESSION_CRONS_DIR:-$HOME/.claude/.session-
 # `session_crons` (older Claude Code) changes nothing. Records idle 8+ days are pruned.
 record_session_crons() {
     [[ -n "${1-}" ]] || return 0
-    printf '%s' "$1" | _python3 -c '
+    printf '%s' "$1" | _python3 -I -c '
 import json, os, re, sys, time
 try:
     d = json.load(sys.stdin)
@@ -158,7 +158,7 @@ os.replace(path + ".tmp", path)' "$(_session_crons_dir)" 2>/dev/null || true
 _hook_prompt_parse() {
     local out nl=$'\n'
     _HOOK_PROMPT=""; _HOOK_PROMPT_SOURCE=""
-    out=$(printf '%s' "${1-}" | _python3 -c '
+    out=$(printf '%s' "${1-}" | _python3 -I -c '
 import json, os, re, sys
 try:
     d = json.load(sys.stdin)

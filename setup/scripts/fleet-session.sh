@@ -133,7 +133,7 @@ pass_through() {
 fs_sessions() {
     local p f
     for p in $(rs_live_claudes); do
-        f=$(python3 -c 'import json,sys
+        f=$(python3 -I -c 'import json,sys
 d = json.load(open(sys.argv[1]))
 if not str(d.get("entrypoint", "")).startswith("sdk"):
     print("|".join(str(d.get(k, "")) for k in ("cwd", "status", "sessionId")))' "$(rs_cc_dir_of "$p")/sessions/$p.json" 2>/dev/null) || continue
@@ -297,7 +297,7 @@ do_read() {
     if [[ "$status" == busy ]]; then
         echo "$label: ${WAIT:+still }busy${WAIT:+ after $WAIT s}, no finished reply yet"; return 0
     fi
-    tr=$(rs_transcript_of "$FS_PID") && text=$(FS_MAX="$FS_MAX" python3 -c "$FS_READ_PY" "$tr" 2>/dev/null) || text=""
+    tr=$(rs_transcript_of "$FS_PID") && text=$(FS_MAX="$FS_MAX" python3 -I -c "$FS_READ_PY" "$tr" 2>/dev/null) || text=""
     [[ "$status" != waiting ]] || echo "$label: waiting at a dialog (a question or a permission prompt is up); its last finished reply:"
     if [[ -n "$text" ]]; then echo "$text"; else echo "$label: $status, no reply yet"; fi
 }

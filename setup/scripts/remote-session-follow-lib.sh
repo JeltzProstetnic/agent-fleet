@@ -178,7 +178,7 @@ print(start, h)'
 # the first turn after byte <offset> that completed the shutdown; 1 when there is none (or no transcript).
 rs_shutdown_turn() {
     [[ -f "$1" ]] || return 1
-    tail -c +"$(( $2 + 1 ))" "$1" 2>/dev/null | RS_SHUTDOWN_MODE=first python3 -c "$RS_SHUTDOWN_PY"
+    tail -c +"$(( $2 + 1 ))" "$1" 2>/dev/null | RS_SHUTDOWN_MODE=first python3 -I -c "$RS_SHUTDOWN_PY"
 }
 
 # rs_shutdown_stop_turn <transcript> [window] [text] — the Stop hook's judge (CFG-1201): 0 and "<offset> <hint>" when
@@ -196,7 +196,7 @@ rs_shutdown_stop_turn() {
     [[ -f "$1" && "$w" =~ ^[0-9]+$ ]] || return 1
     size=$(stat -c %s "$1" 2>/dev/null) || return 1
     base=$(( size > w ? size - w : 0 ))
-    out=$(tail -c +"$(( base + 1 ))" "$1" 2>/dev/null | RS_SHUTDOWN_MODE=stop RS_SHUTDOWN_TEXT_FD="${3:+3}" python3 -c "$RS_SHUTDOWN_PY" 3<<<"${3:-}") || return 1
+    out=$(tail -c +"$(( base + 1 ))" "$1" 2>/dev/null | RS_SHUTDOWN_MODE=stop RS_SHUTDOWN_TEXT_FD="${3:+3}" python3 -I -c "$RS_SHUTDOWN_PY" 3<<<"${3:-}") || return 1
     echo "$(( base + ${out%% *} )) ${out##* }"
 }
 

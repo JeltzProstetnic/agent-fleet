@@ -65,7 +65,7 @@ _strip_permissions() {
 }
 
 _strip_permissions_py() {
-    python3 - "$1" "$2" <<'PY' 2>/dev/null
+    python3 -I - "$1" "$2" <<'PY' 2>/dev/null
 import json, sys
 src, backup = sys.argv[1], sys.argv[2]
 try:

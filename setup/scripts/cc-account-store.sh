@@ -48,7 +48,7 @@ envof() { tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null | sed -n "s/^$2=//p" | h
 
 sidecar_put() {  # id key value [key value]...
     local f="$STATE/sess-$1.json"; shift
-    python3 - "$f" "$@" <<'PY'
+    python3 -I - "$f" "$@" <<'PY'
 import json, os, sys, time
 f, kv = sys.argv[1], sys.argv[2:]
 try: d = json.load(open(f))
@@ -58,7 +58,7 @@ tmp = f + ".tmp"; json.dump(d, open(tmp, "w")); os.chmod(tmp, 0o600); os.replace
 PY
 }
 sidecar_get() {  # id key
-    python3 -c 'import json,sys
+    python3 -I -c 'import json,sys
 try: print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))
 except Exception: print("")' "$STATE/sess-$1.json" "$2"
 }
@@ -67,7 +67,7 @@ except Exception: print("")' "$STATE/sess-$1.json" "$2"
 # is. Sets R_NUM R_EMAIL R_ALIAS R_DIR (profile dir name, cswap's slug) R_DEFAULT (slot of the mirror login)
 # R_REG (cswap's recorded activeAccountNumber). Empty R_NUM = unknown account.
 resolve_account() {
-    eval "$(python3 - "$DATA/sequence.json" "$MIRROR/.claude.json" "${1:-}" <<'PY'
+    eval "$(python3 -I - "$DATA/sequence.json" "$MIRROR/.claude.json" "${1:-}" <<'PY'
 import json, shlex, sys, unicodedata
 seq_p, cfg_p, ident = sys.argv[1:4]
 try: seq = json.load(open(seq_p))
@@ -96,7 +96,7 @@ check_default() {  # the mirror's login and cswap's registry must name the same 
 
 # ── leases: cswap's live-session protocol (process_detection.scan_sessions) ──
 profile_live_except() {  # dir [pid] — 0 when a live session record other than <pid> exists
-    python3 - "$1" "${2:-0}" <<'PY'
+    python3 -I - "$1" "${2:-0}" <<'PY'
 import glob, json, os, sys
 def ticks(p):
     try: return open(f"/proc/{p}/stat").read().rpartition(")")[2].split()[19]
@@ -112,7 +112,7 @@ PY
 }
 lease_write() {  # profile id pid — atomic, 0600; fleetLease marks it as ours
     mkdir -p "$1/sessions"
-    python3 - "$1/sessions/$3.json" "$2" "$3" "$PWD" <<'PY'
+    python3 -I - "$1/sessions/$3.json" "$2" "$3" "$PWD" <<'PY'
 import json, os, sys, time
 f, sid, pid, cwd = sys.argv[1:5]
 try: ps = open(f"/proc/{pid}/stat").read().rpartition(")")[2].split()[19]
@@ -123,7 +123,7 @@ tmp = f + ".tmp"; json.dump(rec, open(tmp, "w")); os.chmod(tmp, 0o600); os.repla
 PY
 }
 lease_drop() {  # profile id — only records carrying our fleetLease tag; CC's own records are never touched
-    python3 - "$1" "$2" <<'PY'
+    python3 -I - "$1" "$2" <<'PY'
 import glob, json, os, sys
 for f in glob.glob(os.path.join(sys.argv[1], "sessions", "*.json")):
     try:

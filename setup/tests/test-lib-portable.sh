@@ -322,6 +322,7 @@ for _f in global/hooks/config-check.sh global/hooks/checks/04-auto-fix.sh sync-l
           setup/scripts/cc-install-invariants.sh setup/scripts/cc-update.sh \
           setup/scripts/install-voltagent.sh setup/scripts/install-skill-collections.sh \
           global/hooks/afd-idle-wake.sh global/hooks/afd-relay.sh global/hooks/afk-deactivate.sh \
+          global/hooks/agent-budget-gate.sh \
           global/hooks/auto-lint.sh global/hooks/checks/06b-lock-knowledge.sh global/hooks/checks/07-environment.sh \
           global/hooks/checks/07b-platform-env.sh global/hooks/checks/21-fleet-issues.sh \
           global/hooks/checks/27-unscoped-kill.sh global/hooks/checks/28-azure-ai.sh global/hooks/checks/29-life-awaiting.sh \

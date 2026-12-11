@@ -110,7 +110,7 @@ check_settings_json() {
         return 1
     fi
     local _py_settings; _py_settings=$(_to_native_path "$settings")
-    if ! _python3 -c "import json; json.load(open('$_py_settings'))" 2>/dev/null; then
+    if ! _python3 -I -c "import json; json.load(open('$_py_settings'))" 2>/dev/null; then
         CHECK_MSG="Settings file is not valid JSON: $settings"
         return 1
     fi
@@ -129,7 +129,7 @@ check_mcp_servers() {
     local failed=0 checked=0 details=""
     # Parse servers using the fleet Python for reliability
     local servers
-    servers=$(_python3 -c "
+    servers=$(_python3 -I -c "
 import json, sys
 try:
     with open('$mcp_file') as f:
@@ -222,9 +222,9 @@ check_session_locks() {
 
     local lock_pid lock_machine lock_ts
     local _py_lock; _py_lock=$(_to_native_path "$lock_file")
-    lock_pid=$(_python3 -c "import json; d=json.load(open('$_py_lock')); print(d.get('pid','?'))" 2>/dev/null || echo "?")
-    lock_machine=$(_python3 -c "import json; d=json.load(open('$_py_lock')); print(d.get('machine','?'))" 2>/dev/null || echo "?")
-    lock_ts=$(_python3 -c "import json; d=json.load(open('$_py_lock')); print(d.get('timestamp','?'))" 2>/dev/null || echo "?")
+    lock_pid=$(_python3 -I -c "import json; d=json.load(open('$_py_lock')); print(d.get('pid','?'))" 2>/dev/null || echo "?")
+    lock_machine=$(_python3 -I -c "import json; d=json.load(open('$_py_lock')); print(d.get('machine','?'))" 2>/dev/null || echo "?")
+    lock_ts=$(_python3 -I -c "import json; d=json.load(open('$_py_lock')); print(d.get('timestamp','?'))" 2>/dev/null || echo "?")
 
     # Check if PID is still alive (same machine only)
     local hostname

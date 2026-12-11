@@ -47,7 +47,7 @@ if [ "$STATUS_ONLY" = 1 ]; then
     exit 0
 fi
 
-proposal=$("${CSWAP[@]}" auto --once --dry-run --json 2>/dev/null | python3 -c '
+proposal=$("${CSWAP[@]}" auto --once --dry-run --json 2>/dev/null | python3 -I -c '
 import json, sys
 for line in sys.stdin:
     try:
@@ -66,13 +66,13 @@ if [ -z "$proposal" ]; then
     exit 0
 fi
 
-new_to=$(printf '%s' "$proposal" | python3 -c 'import json,sys;print(json.load(sys.stdin)["number"])')
+new_to=$(printf '%s' "$proposal" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["number"])')
 old_to=""
-[ -f "$STATE/pending.json" ] && old_to=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("number",""))' "$STATE/pending.json" 2>/dev/null)
+[ -f "$STATE/pending.json" ] && old_to=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1])).get("number",""))' "$STATE/pending.json" 2>/dev/null)
 printf '%s\n' "$proposal" > "$STATE/pending.json"
 [ "$new_to" = "$old_to" ] && exit 0
 
-email=$(printf '%s' "$proposal" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("email") or "?")')
+email=$(printf '%s' "$proposal" | python3 -I -c 'import json,sys;print(json.load(sys.stdin).get("email") or "?")')
 msg="cswap: the active Claude account is past its switch line — proposed: account $new_to ($email). Confirm with 'cswap confirm' (or tell any session); ignore it to keep using the active account — past its limit that may draw on paid extra usage."
 echo "$msg"
 [ -x "$AFD" ] && "$AFD" notify all "$msg" --channel telegram >/dev/null 2>&1

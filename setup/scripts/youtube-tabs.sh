@@ -104,7 +104,7 @@ extract_youtube_tabs() {
 
     # Chrome SNSS format stores titles + URLs as UTF-16LE strings
     # Pattern: "Title - YouTube" followed by the watch URL
-    (strings -el "$target_file" 2>/dev/null || true) | python3 -c "
+    (strings -el "$target_file" 2>/dev/null || true) | python3 -I -c "
 import sys, re
 
 title_pattern = re.compile(r'^(.+) - YouTube$')
@@ -158,7 +158,7 @@ cmd_save() {
 
     # Build new JSON, merging with existing file (keep other machines' tabs)
     YT_TABS_FILE="$TABS_FILE" YT_MACHINE="$MACHINE" YT_NOW="$now" \
-    python3 -c '
+    python3 -I -c '
 import json, sys, os
 
 tabs_file = os.environ["YT_TABS_FILE"]
@@ -216,7 +216,7 @@ cmd_list() {
     fi
 
     YT_QUERY="$query" YT_TABS_FILE="$TABS_FILE" \
-    python3 -c '
+    python3 -I -c '
 import json, sys, os
 
 query = os.environ.get("YT_QUERY", "").lower()
@@ -272,7 +272,7 @@ cmd_open() {
 
     local url
     url=$(YT_QUERY="$query" YT_TABS_FILE="$TABS_FILE" \
-    python3 -c '
+    python3 -I -c '
 import json, sys, os
 
 query = os.environ["YT_QUERY"].lower()

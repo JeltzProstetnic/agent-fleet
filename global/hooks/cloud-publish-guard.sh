@@ -50,7 +50,7 @@ INPUT=$(cat)
 CONSENT="${CLAUDE_PROJECT_DIR:-$PWD}/.claude/.artifact-consent"
 YES_LABEL="Yes, use a claude.ai artifact (vendor lock-in)"   # artifact-consent-record.sh accepts exactly this
 
-VERDICT=$(printf '%s' "$INPUT" | CONSENT="$CONSENT" _python3 -c '
+VERDICT=$(printf '%s' "$INPUT" | CONSENT="$CONSENT" _python3 -I -c '
 import json, os, sys
 d = json.load(sys.stdin)
 tool = str(d.get("tool_name") or "")

@@ -33,7 +33,7 @@ done
 
 [[ -f "$FILE" ]] || { echo "settings-view: settings file not found: $FILE" >&2; exit 1; }
 
-python3 - "$FILE" "$TEMPLATE" <<'PY'
+python3 -I - "$FILE" "$TEMPLATE" <<'PY'
 import json, sys
 live_path, tmpl_path = sys.argv[1], sys.argv[2]
 try:

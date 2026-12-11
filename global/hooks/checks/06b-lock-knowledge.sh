@@ -30,7 +30,7 @@ fi
 _project_lock="$PROJECT_DIR/.claude/.session-lock"
 if [ -f "$_project_lock" ]; then
     _lock_json=$(cat "$_project_lock" 2>/dev/null)
-    _lock_parsed=$(_python3 -c "
+    _lock_parsed=$(_python3 -I -c "
 import json,sys
 try:
     d=json.loads(sys.stdin.read())
@@ -120,7 +120,7 @@ fi
 if [ -n "$_sibling_dir" ] && [ -d "$_sibling_dir" ]; then
     _sibling_lock="$_sibling_dir/.claude/.session-lock"
     if [ -f "$_sibling_lock" ]; then
-        _sib_machine=$(_python3 -c "import json,sys; d=json.loads(sys.stdin.read()); print(d.get('machine',''))" < "$_sibling_lock" 2>/dev/null)
+        _sib_machine=$(_python3 -I -c "import json,sys; d=json.loads(sys.stdin.read()); print(d.get('machine',''))" < "$_sibling_lock" 2>/dev/null)
         INBOX_MSG="${INBOX_MSG:+$INBOX_MSG | }SIBLING_SESSION: active (${_sib_machine:-unknown})"
     else
         INBOX_MSG="${INBOX_MSG:+$INBOX_MSG | }SIBLING_SESSION: none"

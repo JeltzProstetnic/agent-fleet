@@ -856,7 +856,7 @@ run_test "cswap segment: a hot-swap store on the default lineage shows the defau
 # while every test passed, because the sandbox has no gpi on PATH and the substitution came out empty.
 test_program_has_no_shell_expansion() {
     local prog hits
-    prog=$(awk '/^python3 -c "$/{f=1;next} /^" <<< "\$input"$/{f=0} f' "$SCRIPT_PATH")
+    prog=$(awk '/^python3 -I -c "$/{f=1;next} /^" <<< "\$input"$/{f=0} f' "$SCRIPT_PATH")
     [[ -n "$prog" ]] || { echo "could not extract the embedded program" >&2; return 1; }
     hits=$(grep -nE '(^|[^\\])(`|\$[({A-Za-z_])' <<<"$prog" || true)
     assert_eq "" "$hits" "unescaped shell expansion inside the embedded Python program"

@@ -63,7 +63,7 @@ if compgen -G "${AFD_MSG_DIR:-$HOME/.afd-msgs}/*.jsonl" >/dev/null 2>&1; then
         [[ -n "$_HINT" ]] && _CTX="${_CTX:+$_CTX$'\n'}$_HINT"
     fi
 fi
-[[ -n "$_CTX" ]] && _python3 -c 'import json,sys; print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":sys.argv[1]}}))' "$_CTX"
+[[ -n "$_CTX" ]] && _python3 -I -c 'import json,sys; print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":sys.argv[1]}}))' "$_CTX"
 
 # Non-Bash tools: exit 0 (CC treats exit 0 without a decision as hook_success)
 if [[ "$INPUT" != *'"tool_name":"Bash"'* && "$INPUT" != *'"tool_name": "Bash"'* ]]; then
@@ -105,8 +105,8 @@ if [[ "$INPUT" =~ \"permission_mode\"[[:space:]]*:[[:space:]]*\"auto\" ]]; then
   allow "auto mode"
 fi
 
-COMMAND=$(echo "$INPUT" | _python3 -c "import sys,json; print(json.load(sys.stdin).get('tool_input',{}).get('command',''))" 2>/dev/null)
-DESCRIPTION=$(echo "$INPUT" | _python3 -c "import sys,json; print(json.load(sys.stdin).get('tool_input',{}).get('description',''))" 2>/dev/null)
+COMMAND=$(echo "$INPUT" | _python3 -I -c "import sys,json; print(json.load(sys.stdin).get('tool_input',{}).get('command',''))" 2>/dev/null)
+DESCRIPTION=$(echo "$INPUT" | _python3 -I -c "import sys,json; print(json.load(sys.stdin).get('tool_input',{}).get('description',''))" 2>/dev/null)
 
 # Safe commands that never need approval (even in AFK)
 SAFE_PATTERNS=(
@@ -136,7 +136,7 @@ fi
 echo "AFK mode: requesting approval for command..." >&2
 
 # Generate random 4-letter approval code
-CODE=$(_python3 -c "import random,string; print(''.join(random.choices(string.ascii_lowercase, k=4)))")
+CODE=$(_python3 -I -c "import random,string; print(''.join(random.choices(string.ascii_lowercase, k=4)))")
 
 # Send permission request
 NL=$'\n'

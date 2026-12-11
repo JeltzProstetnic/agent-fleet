@@ -18,7 +18,7 @@ INPUT=$(cat)
 [[ "$INPUT" == *'mcp__playwright__browser_evaluate'* || "$INPUT" == *'mcp__playwright__browser_run_code_unsafe'* ]] || exit 0
 
 # Every string in tool_input (code / function / anything else that carries JS).
-CODE=$(printf '%s' "$INPUT" | _python3 -c '
+CODE=$(printf '%s' "$INPUT" | _python3 -I -c '
 import json, sys
 def walk(v):
     if isinstance(v, str): yield v

@@ -37,7 +37,7 @@ type _python3 >/dev/null 2>&1 || _python3() { python3 "$@"; }
 _LIB_AFD_ASKED_LOADED="true"
 
 _afd_asked_dir() { echo "${AFD_MSG_DIR:-$HOME/.afd-msgs}"; }
-_afd_asked_py() { AFD_ASKED_FILE="$(_afd_asked_dir)/.asked.jsonl" _python3 -c "$_AFD_ASKED_PY" "$@" 2>/dev/null; }
+_afd_asked_py() { AFD_ASKED_FILE="$(_afd_asked_dir)/.asked.jsonl" _python3 -I -c "$_AFD_ASKED_PY" "$@" 2>/dev/null; }
 
 # afd_asked_wait — ASK_WAIT = seconds a relayed question waits: 900 during a care shift, else 2700.
 # AFD_AFK_TIMEOUT (tests, manual) overrides, ending 30 s early above 60 s as before.

@@ -75,7 +75,7 @@ fi
 # (afk-deactivate.sh §1e hands it over through lib-afd-console.sh).
 source "$HD/lib-afd-asked.sh" 2>/dev/null || true
 source "$HD/lib-afd-console.sh" 2>/dev/null || true
-CWD=$(echo "$INPUT" | _python3 -c "import sys,json; print(json.load(sys.stdin).get('cwd',''))" 2>/dev/null)
+CWD=$(echo "$INPUT" | _python3 -I -c "import sys,json; print(json.load(sys.stdin).get('cwd',''))" 2>/dev/null)
 ME=$(afd_project_of "${CWD:-$PWD}" 2>/dev/null || basename "${CWD:-$PWD}")
 ASK_SID=""
 [[ "$INPUT" =~ \"session_id\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] && ASK_SID="${BASH_REMATCH[1]}"

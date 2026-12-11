@@ -189,7 +189,7 @@ _log_ordered() {   # <abs-linux-path> <windows-path-or-empty>
     [ -n "$_ORDERED_WORDS" ] || return 0
     local logdir; logdir="$(dirname "$_ORDERED_LOG")"
     [ -d "$logdir" ] || return 0
-    python3 -c "
+    python3 -I -c "
 import json, sys, time
 print(json.dumps({'ts': int(time.time()), 'path': sys.argv[1],
                   'win': sys.argv[2], 'words': sys.argv[3]}))

@@ -105,7 +105,7 @@ _probe() {  # _probe <binary> → x.y.z from `--version`, bounded, empty on any 
 }
 _env_keys() {  # _env_keys <settings.json> → one env key per line (the fleet Python; empty otherwise)
     [[ -f "$1" ]] && _fleet_python >/dev/null 2>&1 || return 0
-    _python3 -c 'import json,sys
+    _python3 -I -c 'import json,sys
 try:
     d = json.load(open(sys.argv[1]))
     print("\n".join(sorted((d.get("env") or {}).keys())))

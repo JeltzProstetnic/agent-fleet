@@ -21,7 +21,7 @@ case "$INPUT" in
     *) exit 0 ;;
 esac
 
-CMD=$(printf '%s' "$INPUT" | _python3 -c 'import json,sys
+CMD=$(printf '%s' "$INPUT" | _python3 -I -c 'import json,sys
 try: print(json.load(sys.stdin).get("tool_input",{}).get("command",""))
 except Exception: pass' 2>/dev/null)
 [ -n "$CMD" ] || exit 0

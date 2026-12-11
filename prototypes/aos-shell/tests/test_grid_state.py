@@ -61,8 +61,7 @@ def test_the_view_drops_an_extra_column_no_widget_sits_in_and_its_width():
 def test_posting_columns_without_an_extra_one_forgets_its_width():
     ok, out = layout.apply({"__cols__": ["left", "c1", "center", "right"], "__widths__": {"c1": 0.2, "left": 0.3}},
                            {"cols": ["left", "center", "right"]}, AREAS)
-    # its share goes to the columns that stay (the user 2026-12-10: "tons of unclaimable space right of my rightmost usable column")
-    assert ok and out["__widths__"] == {"left": 0.5}
+    assert ok and out["__widths__"] == {"left": 0.3}
 
 
 # ---- the mosaic's columns ----

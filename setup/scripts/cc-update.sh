@@ -135,7 +135,7 @@ fi
 # Detect current version
 CURRENT_VERSION=""
 if [[ "$LAYOUT" == "npm" ]]; then
-    CURRENT_VERSION=$(_python3 -c "import json; print(json.load(open('$CC_PKG/package.json'))['version'])")
+    CURRENT_VERSION=$(_python3 -I -c "import json; print(json.load(open('$CC_PKG/package.json'))['version'])")
 else
     _bin=$(_json_field "$VARIANT_JSON" binaryPath); [[ -x "$_bin" ]] || _bin="$NATIVE_DIR/claude"
     CURRENT_VERSION=$(_probe "$_bin")
@@ -353,7 +353,7 @@ fi
 detect_entry_point
 NEW_VERSION=""
 if [[ "$LAYOUT" == "npm" && -f "$CC_PKG/package.json" ]]; then
-    NEW_VERSION=$(_python3 -c "import json; print(json.load(open('$CC_PKG/package.json'))['version'])" 2>/dev/null || true)
+    NEW_VERSION=$(_python3 -I -c "import json; print(json.load(open('$CC_PKG/package.json'))['version'])" 2>/dev/null || true)
 fi
 [[ -n "$NEW_VERSION" ]] || NEW_VERSION=$(_probe "$ENTRY_POINT")
 if [[ "$NEW_VERSION" != "$TARGET_VERSION" ]]; then
@@ -392,7 +392,7 @@ wire_update_checker
 # Phase 6: Update variant.json — binaryPath, npmVersion (npm layout), updatedAt, and the
 # claudeOrig pin: the value a re-provision would install must be the version we verified.
 printf "Phase 6: Updating variant.json (claudeOrig → %s)\n" "$NEW_VERSION"
-_python3 -c "
+_python3 -I -c "
 import json, datetime
 with open('$VARIANT_JSON') as f:
     v = json.load(f)

@@ -90,7 +90,7 @@ $INBOX_ON && INBOX_BASE=$(inbox_items_for "$INBOX_PROJECT" 2>/dev/null)
 context_pct() {
     local f="${CONTEXT_BUDGET_DIR:-$HOME/.claude}/.context-budget-${SID}.json"
     [[ -f "$f" ]] || return 0
-    _python3 -c "import json,sys; print(int(json.load(open(sys.argv[1]))['pct']))" "$f" 2>/dev/null
+    _python3 -I -c "import json,sys; print(int(json.load(open(sys.argv[1]))['pct']))" "$f" 2>/dev/null
 }
 
 # Prints the open items for this project that were not open at turn end.
@@ -179,7 +179,7 @@ while (( $(date +%s) < DEADLINE )); do
                 echo "[$ts] ${persona:+(persona: $persona) }${label:+$label }$msg"
             done <<< "$MESSAGES"
             # CFG-1080: name the user's newest message, so the reply passes DND (afd checks #N with the server)
-            reply_to=$(printf '%s\n' "$MESSAGES" | _python3 -c 'import json, sys
+            reply_to=$(printf '%s\n' "$MESSAGES" | _python3 -I -c 'import json, sys
 ids = []
 for l in sys.stdin:
     try: i = json.loads(l).get("id")

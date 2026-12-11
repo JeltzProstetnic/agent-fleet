@@ -68,7 +68,7 @@ check_hook_syntax() {
 check_settings_json() {
     local settings="$CONFIG_DIR/settings.json"
     [[ -f "$settings" ]] || { fail "settings.json not found"; return; }
-    if ! python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$settings" 2>/dev/null; then
+    if ! python3 -I -c "import json,sys; json.load(open(sys.argv[1]))" "$settings" 2>/dev/null; then
         fail "settings.json is invalid JSON"
     fi
 }
@@ -77,7 +77,7 @@ check_settings_json() {
 check_mcp_json() {
     local mcp="$CONFIG_DIR/.mcp.json"
     [[ -f "$mcp" ]] || return 0
-    if ! python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$mcp" 2>/dev/null; then
+    if ! python3 -I -c "import json,sys; json.load(open(sys.argv[1]))" "$mcp" 2>/dev/null; then
         fail ".mcp.json is invalid JSON"
     fi
 }
@@ -93,7 +93,7 @@ check_safe_run_routing() {
     # a flat {type,command} entry (no 'hooks' key) is still handled. Every command hook is
     # checked regardless of interpreter prefix (a 'sh ...'/bare-path hook bypasses too).
     local cmds
-    cmds=$(python3 -c "
+    cmds=$(python3 -I -c "
 import json, sys
 d = json.load(open(sys.argv[1]))
 hooks = d.get('hooks', {})
@@ -123,7 +123,7 @@ for event, groups in hooks.items():
 check_hooks_section() {
     local settings="$CONFIG_DIR/settings.json"
     [[ -f "$settings" ]] || return 0
-    if ! python3 -c "
+    if ! python3 -I -c "
 import json,sys
 d = json.load(open(sys.argv[1]))
 assert 'hooks' in d and d['hooks'], 'no hooks'

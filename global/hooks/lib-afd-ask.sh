@@ -46,7 +46,7 @@ _LIB_AFD_ASK_LOADED="true"
 # additionalContext instead of the note's sentence. ASK_AFK=0 in the environment (afd-ask.sh holding a
 # question for AFOS with AFK off, CFG-1395) drops the "(AFK)" label from the reason.
 afd_ask_map() {
-    printf '%s' "$1" | ANSWER="$2" NOTE="${3:-}" VIA="${4:-}" CTX="${5:-}" _python3 -c '
+    printf '%s' "$1" | ANSWER="$2" NOTE="${3:-}" VIA="${4:-}" CTX="${5:-}" _python3 -I -c '
 import json, os, sys
 t = json.load(sys.stdin).get("tool_input", {})
 qs, a = t.get("questions") or [], os.environ["ANSWER"].strip()
@@ -81,7 +81,7 @@ print(json.dumps({"hookSpecificOutput": hso}))' 2>/dev/null
 # afd_ask_question_text <hook input json> — the question(s) with numbered options, as the Telegram message
 # shows them. Current CC schema is tool_input.questions[]; the old single 'question' field is the fallback.
 afd_ask_question_text() {
-    printf '%s' "$1" | _python3 -c '
+    printf '%s' "$1" | _python3 -I -c '
 import json, sys
 t = json.load(sys.stdin).get("tool_input", {})
 out = []
@@ -119,7 +119,7 @@ _afd_ask_mark() {
 
 # afd_ask_begin — once the question is sent: count its questions, no claim pending yet.
 afd_ask_begin() {
-    ASK_QN=$(printf '%s' "$INPUT" | _python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("tool_input",{}).get("questions") or []) or 1)' 2>/dev/null || echo 1)
+    ASK_QN=$(printf '%s' "$INPUT" | _python3 -I -c 'import json,sys; print(len(json.load(sys.stdin).get("tool_input",{}).get("questions") or []) or 1)' 2>/dev/null || echo 1)
     ASK_M=""; ASK_C=""; ANSWER=""; ANSWER_ID=""; ANSWER_HOW=""; ANSWER_NOTE=""; ANSWER_FROM=""
 }
 

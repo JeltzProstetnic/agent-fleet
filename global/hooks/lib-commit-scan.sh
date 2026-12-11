@@ -299,7 +299,7 @@ _commit_scan_jobs() {  # _commit_scan_jobs COMMAND — appends to JOBS; 1 = pyth
     local f fields=()
     _have_python3 || return 1
     while IFS= read -r -d '' f; do fields+=("$f"); done \
-        < <(printf '%s' "$1" | _python3 -c "$_COMMIT_SCAN_PY" 2>/dev/null)
+        < <(printf '%s' "$1" | _python3 -I -c "$_COMMIT_SCAN_PY" 2>/dev/null)
     [ ${#fields[@]} -gt 0 ] && [ "${fields[${#fields[@]}-1]}" = "E" ] || return 1
     JOBS+=("${fields[@]:0:${#fields[@]}-1}")
     return 0

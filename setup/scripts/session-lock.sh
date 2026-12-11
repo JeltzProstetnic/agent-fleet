@@ -309,7 +309,7 @@ _read_lock() {
     local parsed
     if command -v python3 >/dev/null 2>&1; then
         # Parse JSON using python3
-        parsed=$(python3 -c "
+        parsed=$(python3 -I -c "
 import json, sys
 try:
     d = json.loads(sys.stdin.read())
@@ -397,7 +397,7 @@ _write_lock() {
     mkdir -p "$(dirname "$lockfile")"
 
     if command -v python3 >/dev/null 2>&1; then
-        python3 -c "
+        python3 -I -c "
 import json
 data = {
     'machine': '$machine',

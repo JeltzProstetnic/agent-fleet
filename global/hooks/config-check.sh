@@ -214,7 +214,7 @@ if [ -n "$SYSTEM_MSG" ]; then
     # valid. See setup/tests/test-hook-output-format.sh for the three-variant probe.
     _EMIT="none"
     if { _fleet_python >/dev/null 2>&1 &&
-           printf '%s' "$SYSTEM_MSG" | _python3 -c \
+           printf '%s' "$SYSTEM_MSG" | _python3 -I -c \
              "import json,sys; print(json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': sys.stdin.read()}}))"; }; then
         _EMIT="${_FLEET_PYTHON:-python3}"; _EMIT="${_EMIT// /}"
     elif command -v node >/dev/null 2>&1; then

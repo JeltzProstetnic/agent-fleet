@@ -62,7 +62,7 @@ source "$JUDGE" 2>/dev/null || { sf_log "cannot judge the turn: judge lib missin
 
 # The turn's final text as Claude Code reports it (empty: field absent or empty → the transcript's text is judged).
 TEXT=""
-{ TEXT=$(printf '%s' "$INPUT" | python3 -c 'import json,sys
+{ TEXT=$(printf '%s' "$INPUT" | python3 -I -c 'import json,sys
 try: t = json.load(sys.stdin).get("last_assistant_message")
 except Exception: t = None
 sys.stdout.write(t if isinstance(t, str) else "")'); } 2>/dev/null

@@ -123,7 +123,7 @@ print('fork-guard (CFG-1159): BLOCKED — subagent_type "fork" copies this whole
 PY
 )
 
-VERDICT=$(printf '%s' "$INPUT" | _python3 -c "$_PY" "$MAX" "${CONTEXT_BUDGET_PATH:-}" "${CONTEXT_BUDGET_DIR:-$HOME/.claude}" "$STATUS" 2>/dev/null) || exit 0
+VERDICT=$(printf '%s' "$INPUT" | _python3 -I -c "$_PY" "$MAX" "${CONTEXT_BUDGET_PATH:-}" "${CONTEXT_BUDGET_DIR:-$HOME/.claude}" "$STATUS" 2>/dev/null) || exit 0
 [ -n "$VERDICT" ] || exit 0
 printf '%s\n' "$VERDICT" >&2
 exit 2

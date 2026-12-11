@@ -53,7 +53,7 @@ case "${1:-}" in
     --check-staged|--replay)
         _have_python3 || { echo "rule-removal-guard: python3 missing — cannot judge" >&2; exit 0; }
         _rrg_libs || { echo "rule-removal-guard: lib-commit-scan.sh / lib-rule-removal.sh not found beside $_RRG_DIR" >&2; exit 0; }
-        _python3 -c "$_RULE_REMOVAL_PY" "$@"
+        _python3 -I -c "$_RULE_REMOVAL_PY" "$@"
         exit $? ;;
 esac
 
@@ -83,8 +83,8 @@ _rrg_libs || exit 0
 # The lexer's records go through a file: they are NUL-separated and a bash variable cannot
 # hold NUL. ${TMPDIR:-/tmp} — the CC sandbox mounts /tmp read-only and points TMPDIR elsewhere.
 _tmp=$(mktemp "${TMPDIR:-/tmp}/rrg-jobs.XXXXXX" 2>/dev/null) || _tmp=$(mktemp /tmp/rrg-jobs.XXXXXX 2>/dev/null) || exit 0
-printf '%s' "$CMD" | _python3 -c "$_COMMIT_SCAN_PY" --with-messages > "$_tmp" 2>/dev/null || { rm -f "$_tmp"; exit 0; }
-_report=$(_python3 -c "$_RULE_REMOVAL_PY" --jobs "$_tmp" 2>&1); _rc=$?
+printf '%s' "$CMD" | _python3 -I -c "$_COMMIT_SCAN_PY" --with-messages > "$_tmp" 2>/dev/null || { rm -f "$_tmp"; exit 0; }
+_report=$(_python3 -I -c "$_RULE_REMOVAL_PY" --jobs "$_tmp" 2>&1); _rc=$?
 rm -f "$_tmp"
 case "$_rc" in
     0) exit 0 ;;

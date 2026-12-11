@@ -145,7 +145,7 @@ _secret_fp_paths() {  # <repo-root> → sets _SECRET_FP_FILE and _SECRET_SALT_FI
 secret_value_status() {  # <repo-root>
     _secret_fp_paths "$1"
     if [ -s "$_SECRET_FP_FILE" ] && [ -s "$_SECRET_SALT_FILE" ]; then
-        if _python3 -c 'import hashlib, re, sys' >/dev/null 2>&1; then echo armed; else echo no-python; fi
+        if _python3 -I -c 'import hashlib, re, sys' >/dev/null 2>&1; then echo armed; else echo no-python; fi
     else
         echo unconfigured
     fi
@@ -189,7 +189,7 @@ secret_detect() {  # <repo-root>; added lines on stdin
     # ── Detector 2: value fingerprints ────────────────────────────────────────
     _secret_fp_paths "$root"
     if [ -s "$_SECRET_FP_FILE" ] && [ -s "$_SECRET_SALT_FILE" ] && _have_python3; then
-        if printf '%s' "$added" | _python3 -c "$_SECRET_FP_PY" "$_SECRET_SALT_FILE" "$_SECRET_FP_FILE" 2>/dev/null; then
+        if printf '%s' "$added" | _python3 -I -c "$_SECRET_FP_PY" "$_SECRET_SALT_FILE" "$_SECRET_FP_FILE" 2>/dev/null; then
             hits="${hits:+$hits+}value"
         fi
     fi

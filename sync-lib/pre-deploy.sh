@@ -68,7 +68,7 @@ pre_deploy_checks() {
                     _fail=1
                 fi
             elif _fleet_python >/dev/null 2>&1; then
-                if ! _python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$(_to_native_path "$_json")" 2>/dev/null; then
+                if ! _python3 -I -c "import json,sys; json.load(open(sys.argv[1]))" "$(_to_native_path "$_json")" 2>/dev/null; then
                     log_error "Pre-deploy: invalid JSON in $_json"
                     _fail=1
                 fi
@@ -89,7 +89,7 @@ pre_deploy_checks() {
             # Same traversal as the jq path. A blind grep for "command" also matches
             # statusLine.command (legitimately not a hook) and would false-positive
             # this check into blocking every deploy on jq-less machines.
-            _hook_cmds=$(_python3 -c '
+            _hook_cmds=$(_python3 -I -c '
 import json, sys
 with open(sys.argv[1]) as fh:
     data = json.load(fh)

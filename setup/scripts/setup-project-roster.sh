@@ -137,7 +137,7 @@ lookup_registry_roster() {
         return
     fi
 
-    python3 - "$REGISTRY" "$project_name" << 'PYEOF'
+    python3 -I - "$REGISTRY" "$project_name" << 'PYEOF'
 import sys
 
 registry_path = sys.argv[1]
@@ -199,7 +199,7 @@ list_registry_projects() {
         return
     fi
 
-    python3 - "$REGISTRY" << 'PYEOF'
+    python3 -I - "$REGISTRY" << 'PYEOF'
 import sys, os
 
 registry_path = sys.argv[1]
@@ -279,7 +279,7 @@ detect_project_type() {
 
     local project_type=""
 
-    project_type=$(python3 - "$REGISTRY" "$project_name" "$project_path" << 'PYEOF'
+    project_type=$(python3 -I - "$REGISTRY" "$project_name" "$project_path" << 'PYEOF'
 import sys, re
 
 registry_path = sys.argv[1]
@@ -378,7 +378,7 @@ write_settings() {
     if [[ "$dry_run" == "true" ]]; then
         echo "[DRY RUN] Would write to: $settings_file"
         echo "[DRY RUN] enabledPlugins:"
-        python3 - "$bundles" << 'PYEOF'
+        python3 -I - "$bundles" << 'PYEOF'
 import sys
 bundles = sys.argv[1].split()
 for b in bundles:
@@ -391,7 +391,7 @@ PYEOF
     # Write enabledPlugins — REPLACE (not merge) for registry-authoritative behavior.
     # Other settings keys are preserved.
     if [[ -f "$settings_file" ]]; then
-        python3 - "$settings_file" "$bundles" << 'PYEOF'
+        python3 -I - "$settings_file" "$bundles" << 'PYEOF'
 import sys, json
 
 settings_path = sys.argv[1]
@@ -414,7 +414,7 @@ with open(settings_path, 'w') as f:
     f.write('\n')
 PYEOF
     else
-        python3 - "$settings_file" "$bundles" << 'PYEOF'
+        python3 -I - "$settings_file" "$bundles" << 'PYEOF'
 import sys, json
 
 settings_path = sys.argv[1]

@@ -13,14 +13,9 @@ const paneTab = (k) => S?.panes?.[k]?.tab || null;
 const paneOfTab = (t) => Grid.paneOf(S?.panes, t);
 const dockPaned = () => !!paneOfTab(Dock.TAB);
 const PANE_POS = {};   // per tab: where its pane's log was read ({ top, stick }), kept across the desk's redraws
-// a second Coordinator (the user 2026-12-10: "i want 4 colums with two coordinator tabs"): "Chat (Coordinator)" picked in an empty
-// widget while the chat is on the desk is the Coordinator's tab as a pane there; its Home tab stays in the chat's tab row
-const isCoordPane = (t) => typeof S !== "undefined" && !!S && t === S.coordinator;
-const paneDraft = (t) => (isCoordPane(t) ? "pane:" + t : t);   // its own input box: never the chat's draft of the same tab
 function paneTitle(k) {
   const t = paneTab(k);
   if (!t) return "Pane";
-  if (isCoordPane(t)) return "Coordinator";
   if (Dock.isDock(t)) return "Browser";
   if (isPersonaTab(t)) { const who = byId(PChat.personaOf(t)); return who ? PChat.tabName(who.name, t) : t; }
   return t;
@@ -46,15 +41,15 @@ function paneArea(key) {
 }
 function paneInput(tab, place, go) {   // its own input box: the draft survives redraws as the chat's does
   const input = el("input", { class: "pane-in", "data-tab": tab, autocomplete: "off", placeholder: place,
-    oninput: () => { drafts[paneDraft(tab)] = input.value; }, onkeydown: (e) => { if (e.key === "Enter") go(); } });
-  input.value = drafts[paneDraft(tab)] || "";
+    oninput: () => { drafts[tab] = input.value; }, onkeydown: (e) => { if (e.key === "Enter") go(); } });
+  input.value = drafts[tab] || "";
   return input;
 }
 function paneChatBody(tab) {
   const log = el("div", { class: "log pane-log", "data-tab": tab, onscroll: () => { PANE_POS[tab] = { top: log.scrollTop, stick: log.scrollHeight - log.scrollTop - log.clientHeight < 80 }; } });
   const persona = isPersonaTab(tab), who = persona ? byId(PChat.personaOf(tab)) : null;
   const sq = conQueue(el("div", { class: "sendq" + (expert && !persona ? " con" : ""), "data-tab": tab, hidden: true }));   // CFG-1405, as the chat's
-  const input = paneInput(tab, persona ? `Write to ${who?.name || "her"}` : isCoordPane(tab) ? "Write to the Coordinator" : `Write to the ${tab} session`, () => paneSend(input, tab, sq));
+  const input = paneInput(tab, persona ? `Write to ${who?.name || "her"}` : `Write to the ${tab} session`, () => paneSend(input, tab, sq));
   fillPaneLog(log, tab);
   renderSendQ(sq);
   if (!views[tab]) paneFetch(tab);
@@ -68,7 +63,7 @@ function paneDockBody() {   // the slot its Chrome window covers (dock-ui.js pla
 }
 function fillPaneLog(log, p) {   // the tab's log as the chat draws it: its lines, its work, its question card
   const v = views[p], pos = log.isConnected ? { top: log.scrollTop, stick: log.scrollHeight - log.scrollTop - log.clientHeight < 80 } : PANE_POS[p] || { top: 0, stick: true };
-  const pr = isCoordPane(p) ? null : S.items.projects.find((x) => x.name === p), face = pr ? art(pr.id) : art(COORD), kids = [];   // the Coordinator's face, as in the chat
+  const pr = S.items.projects.find((x) => x.name === p), face = pr ? art(pr.id) : art(COORD), kids = [];
   if (v && SENDQ[p]) SENDQ[p] = SendQ.settle(SendQ.confirm(SENDQ[p], (v.messages || []).filter(isUser).map(msgText)), v.sends);   // a sent line the transcript shows leaves the queue; an unknown one takes the driver's late verdict (CFG-1379)
   if (!v) kids.push(el("div", { class: "sys", text: "Loading " + paneTitle(paneOfTab(p) || "") + " …" }));
   else if (isPersonaTab(p)) kids.push(...personaLog(p, v, log));
@@ -121,7 +116,7 @@ async function paneSend(input, p, sq) {   // Enter / Send in a pane: to its sess
     if (sq) renderSendQ(sq);
   }
   if (!ok) return;
-  if ((drafts[paneDraft(p)] || "").trim() === t) drafts[paneDraft(p)] = "";
+  if ((drafts[p] || "").trim() === t) drafts[p] = "";
   if (input.value.trim() === t) input.value = "";
   setTimeout(() => paneFetch(p), 1200);
 }
@@ -136,8 +131,7 @@ function paneFocus(key) {   // a paned tab opened from elsewhere (a tile, a ques
 
 // ---- out of the tab row, back into it ----
 async function paneOut(tab, target, want) {   // the tab as a pane where it was dropped (target: dnd-ui.js); want: the website (its window) shown there
-  const body = { op: "add", tab, ...(target.kind === "edge" ? { edge: target.edge }
-    : target.kind === "fill" ? { fill: { id: target.id, ...placed(target.id) } } : dndPlace("pane:new", target)) };   // onto an empty widget: its place (the user 2026-12-10)
+  const body = { op: "add", tab, ...(target.kind === "edge" ? { edge: target.edge } : dndPlace("pane:new", target)) };
   const r = await post("/api/panes", body);
   if (!r.ok) { toast(r.error || "That tab could not go there"); return; }
   tabs = tabs.filter((t) => t !== tab);

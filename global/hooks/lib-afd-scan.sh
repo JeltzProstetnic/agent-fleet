@@ -166,5 +166,5 @@ elif r: print(r[0][0], r[0][1] or "-", r[1])
 _afd_ask_scan() {
     POOL="$(_afd_pool_file)" MSGDIR="$(_afd_msg_dir)" ME="$ME" MYPID="$$" Q="$NOTIF_ID" \
     C="${ASK_C:-0}" M="${ASK_M:-0}" GRACE="${AFD_ASK_GRACE:-20}" QN="${ASK_QN:-1}" \
-    KNOWN="$(_afd_known_projects)" _python3 -c "$_AFD_ASK_SCAN_PY" "$1" 2>/dev/null
+    KNOWN="$(_afd_known_projects)" _python3 -I -c "$_AFD_ASK_SCAN_PY" "$1" 2>/dev/null
 }

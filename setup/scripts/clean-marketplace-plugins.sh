@@ -135,7 +135,7 @@ SETTINGS_FILE="${CONFIG_DIR}/settings.json"
 KNOWN_MARKETPLACE="claude-plugins-official"
 
 if [[ -f "$SETTINGS_FILE" ]] && command -v python3 >/dev/null 2>&1; then
-    stale_count=$(python3 -c "
+    stale_count=$(python3 -I -c "
 import json, sys
 settings = json.load(open('$SETTINGS_FILE'))
 ep = settings.get('enabledPlugins', {})
@@ -147,7 +147,7 @@ print(len(stale))
         if [[ "$DRY_RUN" == "true" ]]; then
             echo "[DRY RUN] Would remove $stale_count stale enabledPlugins entries from settings.json"
         else
-            python3 -c "
+            python3 -I -c "
 import json
 settings = json.load(open('$SETTINGS_FILE'))
 ep = settings.get('enabledPlugins', {})

@@ -7,8 +7,7 @@
 // is dragged: a thin bar inside the first and the last column and on every gap between columns (released there: a new
 // column), and inside the top and bottom of every column's widgets and on every gap between them (a new row); the column
 // under the pointer, anywhere else on it (its bottom); every edge of the desk (edges-ui.js edgeTargets, one panel per edge);
-// for a pane, the chat widget (back to being a tab); an empty widget (the dragged one takes its place, the user 2026-12-10). Esc or
-// letting go anywhere else cancels. Loads before app.js and
+// for a pane, the chat's tab row (back to being a tab). Esc or letting go anywhere else cancels. Loads before app.js and
 // touches its globals (S, el, api, load, toast, dragging, DRAG, mosaicMode, …) only when called.
 const DND = { on: false, kind: null, key: null, ph: [], edges: [], strip: null, over: null, layer: null, lit: null };
 const COLS_OPTS = { prefix: "c", keep: Grid.BASE, solid: ["center"] };   // the chat's column holds the chat: never "empty"
@@ -40,9 +39,7 @@ function dndBegin(kind, key) {
   Object.assign(DND, { on: true, kind, key, over: null, lit: null });
   DND.ph = Grid.placeholders(dndRows(kind, key), { band: 12 });
   DND.edges = (kind === "widget" && (key === "chat" || isEmptyW(key))) || phoneOn() ? [] : edgeTargets(true, key);   // the chat never leaves the desk
-  // a pane, by its header or under Ctrl, goes back into the tab row when let go anywhere on the chat widget — not only on its
-  // thin tab row (the user 2026-12-10: "dragging the session tab back INTO the original coordinator chat widget didnt work")
-  const s = kind === "pane" || (kind === "widget" && isPaneW(key)) ? document.querySelector(".area.chat") : null;
+  const s = kind === "pane" ? document.querySelector(".area.chat .tabs") : null;
   DND.strip = s && s.getClientRects().length ? rectOf(s) : null;
   DND.layer = el("div", { id: "dndlayer" }, DND.ph.map((p, i) => el("div", { class: "dph " + p.kind, "data-i": String(i), "data-before": p.before ?? "",
     "data-col": p.col ?? "", style: px4(p) },
@@ -56,23 +53,19 @@ function dndHit(x, y) {
   if (!DND.on) return null;
   const e = DND.edges.find((t) => inRect(t.rect, x, y));
   if (e) return e.ok ? { kind: "edge", edge: e.edge } : { kind: "none", edge: e.edge };
-  const p = Grid.hit(DND.ph, x, y, 10);   // the thin bars first: the chat widget, a pane's way back, is a large target
-  if (p) return { ...p, i: DND.ph.indexOf(p) };
-  return inRect(DND.strip, x, y) ? { kind: "strip" } : null;
+  if (inRect(DND.strip, x, y)) return { kind: "strip" };
+  const p = Grid.hit(DND.ph, x, y, 10);
+  return p ? { ...p, i: DND.ph.indexOf(p) } : null;
 }
-function dndOnto(x, y) {   // an empty widget under the pointer: its place; else the column: at its bottom (in the mosaic never the chat's own column)
+function dndOnto(x, y) {   // the column under the pointer: at its bottom (in the mosaic never the chat's own column)
   if (!DND.on || (DND.kind === "widget" && DND.key === "chat")) return null;
-  const under = document.elementFromPoint(x, y);
-  // the user 2026-12-10, of a widget let go on an empty area: "it went into an additional new row in the layout" — it fills it
-  const empty = isEmptyW(DND.key) ? null : under?.closest?.("#desk .area.empty[data-w]");
-  if (empty) return { kind: "fill", id: empty.dataset.w, onto: true, box: empty };
-  const box = under?.closest?.(mosaicMode() ? "#mosaic > .mcol[data-col]" : "#desk > .col[data-col]");
+  const box = document.elementFromPoint(x, y)?.closest?.(mosaicMode() ? "#mosaic > .mcol[data-col]" : "#desk > .col[data-col]");
   if (!box || (mosaicMode() && box.querySelector(".area.chat"))) return null;
   return { kind: "row", col: box.dataset.col, before: null, onto: true, box };
 }
-function dndShow(t) {   // the target lit: a placeholder grows, an edge target or the tab row fills, a column or an empty widget is outlined
+function dndShow(t) {   // the target lit: a placeholder grows, an edge target or the tab row fills, a column is outlined
   DND.over = t && t.kind !== "none" ? t : null;
-  const sig = t ? `${t.kind}|${t.i ?? ""}|${t.edge || ""}|${t.col || ""}|${t.id || ""}` : "";
+  const sig = t ? `${t.kind}|${t.i ?? ""}|${t.edge || ""}|${t.col || ""}` : "";
   if (sig === DND.lit) return;
   DND.lit = sig;
   document.querySelectorAll("#dndlayer .dph.over, #edges .edrop.over, .dnd-onto, .area.chat .tabs.dnd-over").forEach((n) => n.classList.remove("over", "dnd-onto", "dnd-over"));
@@ -106,18 +99,10 @@ function dndPlace(key, target) {
     cols.splice(i < 0 ? cols.length : i, 0, "center");
     return { layout: { cols } };
   }
-  // every column stays: one a widget leaves empty holds an empty widget (the server's read gives it one; the user 2026-12-10:
-  // "removing last widget from a column doesnt replace it with an empty widget, so the column stays as a ghost")
-  const m = Grid.fromColumns(colKeys(), columnPlan()), next = Grid.place(m, key, target, { ...COLS_OPTS, keep: colKeys() }) || m, st = Grid.toColumns(next, m);
+  const m = Grid.fromColumns(colKeys(), columnPlan()), next = Grid.place(m, key, target, COLS_OPTS) || m, st = Grid.toColumns(next, m);
   return { layout: { cols: st.cols, order: st.order, ...(Object.keys(st.sides).length ? { sides: st.sides } : {}) } };
 }
-async function dndFill(key, eid) {   // let go on an empty widget: it takes that widget's place, as its picker puts one there
-  const r = await post("/api/widget", { op: "fill", id: eid, key, ...placed(eid) });
-  await load();
-  toast(r.ok ? `${titleOf(key)} is in that place now — I'll remember that` : `${titleOf(key)} could not go there`);
-}
-async function dndApply(key, target) {   // a widget or a pane to a placeholder, onto a column or onto an empty widget
-  if (target.kind === "fill") return dndFill(key, target.id);
+async function dndApply(key, target) {   // a widget or a pane to a placeholder or onto a column
   const b = dndPlace(key, target);
   if (onEdge(key)) await api("/api/edges", { op: "back", key });   // out of its edge panel, into the place it was dropped
   const r = b.layout ? await post("/api/layout", b.layout)
@@ -127,8 +112,7 @@ async function dndApply(key, target) {   // a widget or a pane to a placeholder,
 }
 async function dndDropWidget(key, t) {   // a widget dragged under Ctrl, let go over one of these targets
   if (t.kind === "edge") return edgePut(key, t.edge);
-  if (t.kind === "strip" && isPaneW(key)) return paneBack(key);   // a pane on the chat: a tab again
-  if (t.kind === "col" || t.kind === "row" || t.kind === "fill") return dndApply(key, t);
+  if (t.kind === "col" || t.kind === "row") return dndApply(key, t);
 }
 
 // ---- a chat tab: press, move 6 px, and it is dragged (no Ctrl needed); a click stays a click ----

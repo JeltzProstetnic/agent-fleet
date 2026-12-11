@@ -37,7 +37,7 @@ if [ -f "$SETTINGS_FILE" ]; then
         if ! grep -q 'Bash(bash:\*)' "$SETTINGS_FILE" 2>/dev/null; then
             _bp_tmp="$(mktemp)"
             printf '%s\n' 'import json,sys,os' 'f=sys.argv[1]' 'd=json.load(open(f))' 'a=d.get("permissions",{}).get("allow")' 'if a is not None: a.append("Bash(bash:*)")' 'if a is not None:' '  t=f+".tmp"' '  open(t,"w").write(json.dumps(d,indent=2)+"\n")' '  os.rename(t,f)' > "$_bp_tmp"
-            _python3 "$_bp_tmp" "$SETTINGS_FILE" 2>/dev/null || true
+            _python3 -I "$_bp_tmp" "$SETTINGS_FILE" 2>/dev/null || true
             rm -f "$_bp_tmp"
         fi
     fi

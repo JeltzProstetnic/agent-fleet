@@ -47,7 +47,7 @@ rs_held_answer() {
         decline|chat-about) groups=("${ANS_QUESTION:-}" "" "" 0) ;;
         *) RS_REASON="rs_held_answer: $verb is not an answer verb"; return 3 ;;
     esac
-    out=$(RS_HELD_VERB="$verb" python3 - "$RS_HELD_SLOT" "${groups[@]}" <<'PY'
+    out=$(RS_HELD_VERB="$verb" python3 -I - "$RS_HELD_SLOT" "${groups[@]}" <<'PY'
 import json, os, sys
 slot = json.load(open(sys.argv[1]))
 qs = (slot.get("tool_input") or {}).get("questions") or []
@@ -119,7 +119,7 @@ PY
 # `answer-all` line and every question's text (`  q <k>: …`), which the screen could never show. 0 printed; 1 no live hold.
 rs_held_report() {
     rs_held_slot "$1" || return 1
-    RS_HELD_PID="$1" RS_HELD_SCREEN_PY="${RS_SCREEN_PY:-${RS_LIB_DIR:-$(dirname "${BASH_SOURCE[0]}")}/lib-rs-screen.py}" python3 - "$RS_HELD_SLOT" <<'PY'
+    RS_HELD_PID="$1" RS_HELD_SCREEN_PY="${RS_SCREEN_PY:-${RS_LIB_DIR:-$(dirname "${BASH_SOURCE[0]}")}/lib-rs-screen.py}" python3 -I - "$RS_HELD_SLOT" <<'PY'
 import json, os, shlex, subprocess, sys
 slot = json.load(open(sys.argv[1])); pid = os.environ["RS_HELD_PID"]
 qs = (slot.get("tool_input") or {}).get("questions") or []

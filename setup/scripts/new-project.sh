@@ -137,7 +137,7 @@ scaffold_gitignore() {
 seed_knowledge() {
   local md="$PROJ/CLAUDE.md"
   [[ -f "$md" && -f "$KNOWLEDGE" ]] || return 0
-  python3 - "$md" "$KNOWLEDGE" "$TYPE" <<'PY' || fail "could not seed knowledge rows into $md"
+  python3 -I - "$md" "$KNOWLEDGE" "$TYPE" <<'PY' || fail "could not seed knowledge rows into $md"
 import sys
 md, conf, typ = sys.argv[1:4]
 types = [t.strip().lower() for t in typ.split('+') if t.strip()]

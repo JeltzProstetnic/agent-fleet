@@ -6,7 +6,7 @@
 # 5h / 7d / cswap segments: green <50%, cyan 50-59%, orange 60-69%, yellow 70-79%, red 80%+
 # Persona indicator reads from ~/.claude/.active-persona (written by Claude)
 input=$(cat)
-python3 -c "
+python3 -I -c "
 import json, sys, os
 
 # Persona colors (ANSI), read from the Color field of each '### <Name>' block in

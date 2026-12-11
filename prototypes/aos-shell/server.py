@@ -704,14 +704,6 @@ class App:
     def learned(self):
         return load_json(self._dp("learned.json"), {})
 
-    def settle_layout(self):
-        """No ghost columns (the user 2026-12-10): a spawned column whose last widget went gets an empty widget, kept (layout.unghost)."""
-        with self.lock:
-            learned = self.learned()
-            out = layout.unghost(learned, AREA_BASE, self.desks.active())
-            if out != learned:
-                save_json(self._dp("learned.json"), out)
-
     def events(self):
         out = []
         try:
@@ -2506,8 +2498,8 @@ class App:
                 learned, wid = websites.add(learned, preset, s=self.web_settings())
                 if wid:
                     ok, learned = layout.fill_widget(learned, dict(body, key=wid), AREA_BASE, did)
-            elif op == "fill":   # "Chat (Coordinator)" while the chat is on the desk: a second Coordinator there (the user 2026-12-10)
-                ok, learned = layout.fill_widget(learned, body, AREA_BASE, did, coordinator=self.cfg.coordinator)
+            elif op == "fill":
+                ok, learned = layout.fill_widget(learned, body, AREA_BASE, did)
             if ok:
                 save_json(self._dp("learned.json"), learned)
         if op == "close" and ok:
@@ -2844,7 +2836,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(401, {"error": "hands key required"})
             return self._send(200, self.app.hands.status())
         if path == "/api/state":
-            self.app.settle_layout()
             return self._send(200, self.app.build_state())
         if path == "/api/firstrun":   # the first run's step (CFG-1327 S2, UN-091): the page asks every 4 s while it waits
             return self._send(200, self.app.firstrun_view())
@@ -3110,7 +3101,7 @@ class Handler(BaseHTTPRequestHandler):
             with app.lock:
                 learned, op = app.learned(), body.get("op")
                 if op == "add":
-                    ok, learned, pid, why = layout.pane_add(learned, body, AREA_BASE, app.cfg.coordinator, app.desks.active())
+                    ok, learned, pid, why = layout.pane_add(learned, body, AREA_BASE, app.cfg.coordinator)
                     out = {"ok": True, "id": pid}
                 elif op == "remove":
                     ok, learned, tab = layout.pane_remove(learned, body.get("id"))

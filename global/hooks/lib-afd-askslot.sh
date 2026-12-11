@@ -78,7 +78,7 @@ afd_askslot_open() {
     [[ -n "${1:-}" ]] || return 1
     mkdir -p "$d" 2>/dev/null || return 1
     rm -f "$d/$1.answer" "$d/$1.partial"   # a dead hook's leftover is never this question's answer, nor its first picks
-    printf '%s' "$2" | SID="$1" PROJECT="${3:-}" MODE="${4:-afos}" QID="${5:-}" HOOKPID="$$" _python3 -c '
+    printf '%s' "$2" | SID="$1" PROJECT="${3:-}" MODE="${4:-afos}" QID="${5:-}" HOOKPID="$$" _python3 -I -c '
 import json, os, sys, time
 d = json.load(sys.stdin)
 slot = {"pid": int(os.environ["HOOKPID"]), "sid": os.environ["SID"], "project": os.environ["PROJECT"], "cwd": d.get("cwd", ""),
@@ -123,10 +123,10 @@ afd_askslot_take() {
 # for answers, deny + Claude Code's own wording for decline / chat. Prints nothing and fails (reason on stderr) when the
 # answer does not fit the question. Reads ASK_AFK (0 drops the "(AFK)" label of a console answer, as afd_ask_map) and CTX
 # (the additionalContext of a console answer, afd_console_context's text — CFG-1406) from the environment.
-afd_askslot_output() { printf '%s' "$1" | ANSWER="$2" ASK_AFK="${ASK_AFK:-1}" CTX="${CTX:-}" _python3 -c "$_AFD_ASKSLOT_PY" output; }
+afd_askslot_output() { printf '%s' "$1" | ANSWER="$2" ASK_AFK="${ASK_AFK:-1}" CTX="${CTX:-}" _python3 -I -c "$_AFD_ASKSLOT_PY" output; }
 
 # afd_askslot_summary <hook input json> <answer json> — one line for the record: "Q1 → label; Q2 → a, b" / "declined" / "chat: …".
-afd_askslot_summary() { printf '%s' "$1" | ANSWER="$2" _python3 -c "$_AFD_ASKSLOT_PY" summary 2>/dev/null; }
+afd_askslot_summary() { printf '%s' "$1" | ANSWER="$2" _python3 -I -c "$_AFD_ASKSLOT_PY" summary 2>/dev/null; }
 
 # afd_askslot_kind <answer json> — answers | decline | chat (empty when unreadable). Pure bash.
 afd_askslot_kind() { [[ "$1" =~ \"kind\":[[:space:]]*\"(answers|decline|chat)\" ]] && echo "${BASH_REMATCH[1]}"; }
@@ -145,7 +145,7 @@ afd_askslot_console() {
     local d s; d=$(_afd_ask_dir); s="$d/${1:-}.json"
     [[ -n "${1:-}" && -f "$s" ]] || return 1
     [[ -e "$d/$1.answer" ]] && return 1
-    LINE="${2:-}" PARTIAL="$d/$1.partial" ANSWER_FILE="$d/$1.answer" _python3 -c "$_AFD_ASKSLOT_PY" console < "$s"
+    LINE="${2:-}" PARTIAL="$d/$1.partial" ANSWER_FILE="$d/$1.answer" _python3 -I -c "$_AFD_ASKSLOT_PY" console < "$s"
 }
 
 # afd_askslot_printed <sid> <hook input json> — CFG-1406 (Q-1406-PRINT): 0 when this question was already sent back to this
@@ -154,7 +154,7 @@ afd_askslot_console() {
 afd_askslot_printed() {
     local d f h now win t s hh keep=()
     d=$(_afd_ask_dir); f="$d/.sent-back"; win="${AFD_ASK_PRINT_WINDOW:-900}"; [[ "$win" =~ ^[0-9]+$ ]] || win=900
-    h=$(printf '%s' "${2:-}" | _python3 -c '
+    h=$(printf '%s' "${2:-}" | _python3 -I -c '
 import hashlib, json, sys
 t = json.load(sys.stdin).get("tool_input") or {}
 key = [[q.get("question", ""), [o.get("label", "") for o in (q.get("options") or []) if isinstance(o, dict)], bool(q.get("multiSelect"))]

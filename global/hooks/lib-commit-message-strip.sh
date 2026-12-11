@@ -197,5 +197,5 @@ PY
 
 strip_commit_messages() {
     _have_python3 || return 1
-    printf '%s' "$1" | _python3 -c "$_CMS_PROGRAM" 2>/dev/null
+    printf '%s' "$1" | _python3 -I -c "$_CMS_PROGRAM" 2>/dev/null
 }

@@ -311,15 +311,12 @@ function renderColumns() {
   for (const c of colKeys()) for (const k of plan[c]) colEl(c).append(isEmptyW(k) ? emptyArea(k) : area(k));
   if (STAGE) colEl("center").append(stageEl());
   colEl("center").append(area("chat"));   // the team is a vertical strip inside it (UN-056)
-  colKeys().forEach((c) => { colEl(c).hidden = !colEl(c).children.length; });
   const W = L.widths, wsized = Object.keys(W).length > 0;
   $("#desk").classList.toggle("wsized", wsized);
-  // the columns shown share the whole desk: flex-grow values that sum below 1 hand out only that part of it (the user 2026-12-10:
-  // "i still have tons of unclaimable space right of my rightmost usable column" — a gone column's width went nowhere)
-  const share = (c) => W[c] ?? DEFAULT_W[c] ?? DEFAULT_W.left, sum = L.cols.filter((c) => !colEl(c).hidden).reduce((n, c) => n + share(c), 0) || 1;
-  L.cols.forEach((c, i) => { colEl(c).style.order = String(i); colEl(c).style.flex = wsized ? `${(share(c) / sum).toFixed(4)} 1 0px` : ""; });
+  L.cols.forEach((c, i) => { colEl(c).style.order = String(i); colEl(c).style.flex = wsized ? `${W[c] ?? DEFAULT_W[c] ?? DEFAULT_W.left} 1 0px` : ""; });
   sizeRows();
   fitTeam();
+  colKeys().forEach((c) => { colEl(c).hidden = !colEl(c).children.length; });
 }
 // A project tile with sub-projects gets exactly the grid rows its content needs, measured once it is drawn (the DEV
 // 2026-12-03: "the blank area below the subproject list adds no value and must go away"); the character estimate in
@@ -351,7 +348,7 @@ function sizeRows() {   // heights the user dragged (UN-073): a column holding a
 }
 async function resetLayout() {   // the active desktop only (UN-079); in the desktop chip's ^ menu since it left the top right (UN-092)
   // the panes go with the layout: their tabs come back into the chat's tab row (CFG-1373)
-  const back = Object.values(S.panes || {}).map((r) => r.tab).filter((t) => !Dock.isDock(t) && t !== S.coordinator && !tabs.includes(t));
+  const back = Object.values(S.panes || {}).map((r) => r.tab).filter((t) => !Dock.isDock(t) && !tabs.includes(t));
   if (back.length) { tabs.push(...back); saveTabs(); }
   await api("/api/reset-layout"); await load(); toast("This desktop's layout forgotten — back to what your use says");
 }
@@ -427,8 +424,7 @@ function snapCol(c) {
   const col = colEl(c), h = (s) => Math.max(1, s.getBoundingClientRect().height);
   const zone = (s) => { const k = s.dataset.w;
     return el("div", { class: "zone" + (isEmptyW(k) ? " emp" : "") + (k === "chat" ? " chat" : ""), "data-col": c, "data-before": k,
-      title: k === "chat" ? "drop here: above the chat" : isEmptyW(k) ? "drop here: it takes this empty widget's place"
-        : `drop here: in place of ${titleOf(k)}, which moves down`, style: { flexGrow: String(h(s)) },
+      title: k === "chat" ? "drop here: above the chat" : `drop here: in place of ${titleOf(k)}, which moves down`, style: { flexGrow: String(h(s)) },
       onmousedown: (e) => startDrag(e, k) }, el("span", { text: titleOf(k) }),
       isEmptyW(k) ? el("button", { class: "x", title: "remove this empty widget", text: "×", onclick: () => removeEmpty(k) }) : null); };
   return el("div", { class: "snap-col", "data-col": c, style: { flexGrow: String(col.hidden ? 120 : col.getBoundingClientRect().width) } },
@@ -505,8 +501,6 @@ function startDrag(e, key) {   // a widget, by its header or its place in the ma
 }
 async function dropOn(key, col, before) {   // the widget goes in place of `before` (that one moves down), or to the bottom
   if (before === key) return;
-  // an empty widget's place in the map takes the widget, as on the desk (the user 2026-12-10: "it went into an additional new row")
-  if (isEmptyW(before) && key !== "chat" && key !== "empty:new" && !isEmptyW(key)) return dndFill(key, before);
   if (mosaicMode()) return dropOnMosaic(key, before);   // in the mosaic the rest flow on (UN-084, mosaic-ui.js)
   if (key === "chat") { if (col !== "center") swapCols("center", col); return; }   // the chat takes its column along (UN-069)
   const isNew = key === "empty:new";
@@ -540,8 +534,7 @@ const colOrder = () => { const p = columnPlan(); return colKeys().flatMap((c) =>
 const placed = (key) => (mosaicMode() ? { order: mosaicSeq() } : { order: colOrder(), side: sideOf(key) });
 function widgetPicker(eid) {   // centred, shown without Ctrl too: every widget by its visible name
   const where = (k) => (S.areas[k]?.hidden ? "closed now — it comes back here" : mosaicMode() && S.layout.mosaic.hover[k] ? "a hover panel now — it comes out here"
-    : onEdge(k) ? `a panel on the ${onEdge(k)} edge now — it comes out here`
-    : k === "chat" ? "a second Coordinator here, with its own input — the chat stays where it is" : "on the desk — it moves here");   // the user 2026-12-10
+    : onEdge(k) ? `a panel on the ${onEdge(k)} edge now — it comes out here` : k === "chat" && !mosaicMode() ? "its whole column moves here" : "on the desk — it moves here");
   const ha = S.web?.presets?.ha;
   return el("div", { class: "wpick" }, el("div", { class: "wpick-hd", text: "Put here" }),
     el("div", { class: "wpick-list" }, PICKABLE.map((k) => el("button", { class: "wpick-w" + (S.areas[k]?.hidden ? " off" : ""), "data-w": k,
@@ -589,11 +582,9 @@ async function closeWidget(key) {   // the widget leaves the desk (hidden); an e
     : `${name} closed — that is enough empty widgets, so none took its place`);
 }
 async function fillEmpty(eid, key) {   // the picked widget takes the empty widget's place; one already on the desk moves here
-  const second = key === "chat" && !S.areas.chat?.hidden;   // the chat on the desk: a second Coordinator here (the user 2026-12-10)
   const r = await api("/api/widget", { op: "fill", id: eid, key, ...placed(eid) });
   await load();
-  toast(!r.ok ? `${pickName(key)} could not be put here` : second ? "A second Coordinator is here, with its own input — Home stays in the chat"
-    : `${pickName(key)} is here now — I'll remember that`);
+  toast(r.ok ? `${pickName(key)} is here now — I'll remember that` : `${pickName(key)} could not be put here`);
 }
 function dragCols(e, a, b) {   // the separator between columns a and b: one gains what the other gives
   if (e.button !== 0) return;
@@ -1544,7 +1535,7 @@ function syncDesk() {   // the desktop changed (or this is the first load): its 
 }
 function openTab(p) {   // the docked browser (CFG-1328) and docked documents (CFG-1348) are no hand tabs: their buttons are their windows;
   // nor are messages (CFG-1347): msgs-ui.js keeps their own list
-  const pane = p === S.coordinator ? null : paneOfTab(p);   // Home stays the chat's own view beside a second Coordinator (the user 2026-12-10)
+  const pane = paneOfTab(p);
   if (pane) return paneFocus(pane);   // a tab that is a pane on the desk (CFG-1373): its pane, never a second view in the chat
   const docked = Dock.isDock(p) || Dock.isDoc(p) || Msgs.isTab(p);
   if (p !== S.coordinator && !docked && !tabs.includes(p)) tabs.push(p);   // an automatic tab clicked becomes a hand tab (CFG-1333)

@@ -13,11 +13,11 @@ type _python3 >/dev/null 2>&1 || _python3() { python3 "$@"; }
 INPUT=$(cat)
 
 # Only process Bash
-TOOL_NAME=$(echo "$INPUT" | _python3 -c "import sys,json; print(json.load(sys.stdin).get('tool_name',''))" 2>/dev/null) || exit 0
+TOOL_NAME=$(echo "$INPUT" | _python3 -I -c "import sys,json; print(json.load(sys.stdin).get('tool_name',''))" 2>/dev/null) || exit 0
 [ "$TOOL_NAME" = "Bash" ] || exit 0
 
 # Extract command
-COMMAND=$(echo "$INPUT" | _python3 -c "import sys,json; print(json.load(sys.stdin).get('tool_input',{}).get('command',''))" 2>/dev/null) || exit 0
+COMMAND=$(echo "$INPUT" | _python3 -I -c "import sys,json; print(json.load(sys.stdin).get('tool_input',{}).get('command',''))" 2>/dev/null) || exit 0
 
 # Check for install patterns
 DETECTED=""
@@ -34,7 +34,7 @@ case "$COMMAND" in
 esac
 
 # Output reminder
-_python3 -c "
+_python3 -I -c "
 import json, sys
 msg = f'TOOL_INSTALLED ({sys.argv[1]}): Update the machine file Installed Tooling table now. If cross-project boundary blocks the edit, create an inbox item.'
 print(json.dumps({'continue': True, 'additionalContext': msg}))

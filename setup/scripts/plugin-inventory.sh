@@ -108,7 +108,7 @@ declare -a enabled_plugins=()
 global_status="CLEAN"
 
 if [[ -f "$SETTINGS_FILE" ]] && command -v python3 >/dev/null 2>&1; then
-    enabled_info=$(python3 -c "
+    enabled_info=$(python3 -I -c "
 import json, sys
 try:
     settings = json.load(open('$SETTINGS_FILE'))

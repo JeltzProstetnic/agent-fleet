@@ -21,7 +21,7 @@ type _python3 >/dev/null 2>&1 || _python3() { python3 "$@"; }
 
 YES_LABEL="Yes, use a claude.ai artifact (vendor lock-in)"   # cloud-publish-guard.sh prints exactly this
 
-SID=$(_python3 -c '
+SID=$(_python3 -I -c '
 import json, sys
 label = sys.argv[1]
 try:

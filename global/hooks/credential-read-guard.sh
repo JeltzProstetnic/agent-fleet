@@ -49,7 +49,7 @@ _fields_jq() {
         | map(if type == "string" then . else "" end) | join("\u001f")' 2>/dev/null
 }
 _fields_py() {
-    printf '%s' "$INPUT" | _python3 -c '
+    printf '%s' "$INPUT" | _python3 -I -c '
 import json, sys
 try: d = json.load(sys.stdin)
 except Exception: d = {}

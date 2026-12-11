@@ -97,7 +97,7 @@ rs_afk_relay_holds() {
 # question (localva 2026-11-30: tool_use 20:01:10Z, tool_result 20:48:58Z). Unreadable or unparsable: 1.
 rs_ask_pending() {
     [[ -r "$1" ]] || return 1
-    tail -c "${RS_ASK_TAIL:-262144}" "$1" 2>/dev/null | python3 -c 'import json, sys
+    tail -c "${RS_ASK_TAIL:-262144}" "$1" 2>/dev/null | python3 -I -c 'import json, sys
 asked, answered = [], set()
 for line in sys.stdin:
     try: d = json.loads(line)
@@ -160,7 +160,7 @@ rs_key_bytes() { local k s=""; for k; do if [[ "$k" == C-k ]]; then s+=$'\x0b'; 
 # confirmed). "none" otherwise, and without a transcript. Lines before <offset> never count.
 rs_prompt_state() {
     [[ -f "$1" ]] || { echo none; return 0; }
-    tail -c +"$(( $2 + 1 ))" "$1" 2>/dev/null | python3 -c 'import json,sys
+    tail -c +"$(( $2 + 1 ))" "$1" 2>/dev/null | python3 -I -c 'import json,sys
 want = sys.argv[1].strip()
 cmd = "<command-name>%s</command-name>" % want.split()[0] if want.startswith("/") else None
 def exact(t):
@@ -404,7 +404,7 @@ rs_giveup_clear() {
 # the text). No transcript: quiet.
 rs_exit_acted() {
     [[ -f "$1" ]] || { echo quiet; return 0; }
-    tail -c +"$(( $2 + 1 ))" "$1" 2>/dev/null | python3 -c 'import json,sys
+    tail -c +"$(( $2 + 1 ))" "$1" 2>/dev/null | python3 -I -c 'import json,sys
 acted = False
 for line in sys.stdin:
     try: d = json.loads(line)

@@ -20,7 +20,7 @@ type _have_python3 >/dev/null 2>&1 || _have_python3() { command -v python3 >/dev
 
 _uk_dir="${PROJECT_DIR:-$PWD}"
 if _have_python3 && git -C "$_uk_dir" rev-parse --git-dir >/dev/null 2>&1; then
-    _uk_out=$(git -C "$_uk_dir" ls-files -z -- '*.sh' '*.bash' '*.py' 2>/dev/null | UK_DIR="$_uk_dir" _python3 -c '
+    _uk_out=$(git -C "$_uk_dir" ls-files -z -- '*.sh' '*.bash' '*.py' 2>/dev/null | UK_DIR="$_uk_dir" _python3 -I -c '
 import os, re, sys
 root = os.environ["UK_DIR"]
 files = [f for f in sys.stdin.read().split("\0") if f]

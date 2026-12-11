@@ -64,7 +64,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-msg.sh" || return 1
 _LIB_AFD_FORWARD_LOADED="true"
 
 # _afd_fwd_py <route|show|line|answer|deliver> — the program below, with the env the caller set.
-_afd_fwd_py() { AFD_FWD_ASKED="$(_afd_msg_dir)/.asked.jsonl" _python3 -c "$_AFD_FWD_PY" "$1" 2>/dev/null; }
+_afd_fwd_py() { AFD_FWD_ASKED="$(_afd_msg_dir)/.asked.jsonl" _python3 -I -c "$_AFD_FWD_PY" "$1" 2>/dev/null; }
 
 # _afd_waiting_q <project> — the question id <project>'s LIVE relay waits on, or nothing.
 _afd_waiting_q() {

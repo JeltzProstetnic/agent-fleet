@@ -153,7 +153,7 @@ esac
 case "${1:-}" in
     confirm)  # [--force] — accept the poller's proposal; --force applies only to the proposal that was refused (held)
         [ -f "$STATE/pending.json" ] || { echo "cswap confirm: no switch proposed" >&2; exit 1; }
-        to=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["number"])' "$STATE/pending.json") || exit 1
+        to=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["number"])' "$STATE/pending.json") || exit 1
         force=""
         if [ "${2:-}" = --force ]; then
             [ "$(cat "$STATE/confirm-refused" 2>/dev/null)" = "$to" ] || { echo "cswap confirm --force: the proposal is slot $to now, not the one that was refused — run 'swap confirm' first" >&2; exit 1; }

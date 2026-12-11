@@ -34,7 +34,7 @@ _LIB_PROSE_STRIP_LOADED="true"
 
 strip_prose_from_command() {
     _have_python3 || return 1
-    printf '%s' "$1" | _python3 -c '
+    printf '%s' "$1" | _python3 -I -c '
 import re, sys
 s = sys.stdin.read()
 lines, out, i = s.split("\n"), [], 0

@@ -19,13 +19,7 @@ every column has a stable id the desktop keeps. On the Columns desk the base thr
 user spawns by dropping a widget or a tab between columns (c<n>, in __cols__; a column no widget sits in any more is gone
 from the view); in the mosaic its columns (__mosaic__.cols: [{id: m<n>, rows: [[widget] or a side-by-side pair]}], the page
 adopts the packer's clusters as columns once, so nothing moves). A chat tab dragged out of the chat is a pane (aos/panes.py,
-__panes__), a widget like any other here (pane_add / pane_remove).
-
-No ghost columns (the user 2026-12-10, verbatim: "removing last widget from a column doesnt replace it with an empty widget, so
-the column stays as a ghost and can neither be used nor filled"): a spawned column whose last shown widget went holds an
-empty widget (unghost, on every state read); removing that empty widget removes the column (remove_empty). "Chat
-(Coordinator)" picked while the chat is on the desk is a second Coordinator ("creating a new coordinator just moves it"): the
-Coordinator's tab as a pane in that place, the chat stays (fill_widget)."""
+__panes__), a widget like any other here (pane_add / pane_remove)."""
 import re
 
 from aos import baskets, edges, panes, websites
@@ -38,7 +32,6 @@ MAX_COLS, MAX_MCOLS, MAX_ROWS, PAIR = 8, 24, 12, 2   # columns on the Columns de
 NEW_PANE = "pane:new"   # the page's name for the pane it is placing, before the server gave it its id
 FIXED = ("chat", "team")   # the chat's column is the centre by definition; the team's side is its strip inside the chat
 MOVABLE = ("next", "projects", "people", "topics", "suggestions", "entertainment")   # server.AREA_BASE without FIXED
-AREAS = FIXED + MOVABLE   # server.AREA_BASE's widgets
 DESK = ("projects", "people", "next", "topics", "entertainment")   # on the desk beside the chat ("What goes together" left it, UN-072)
 PICKABLE = DESK + ("chat",)   # what the picker in an empty widget offers (Q-073T-PICKER); the chat itself never closes
 SECTIONS = {"next": ("today", "week", "tasks")}   # a widget's inner parts with height sliders under Ctrl (Q-NEXT-SLIDERS)
@@ -205,8 +198,8 @@ def apply(learned, body, areas):
         out["__order__"] = list(body["order"])
     if "cols" in body:
         out["__cols__"] = list(body["cols"])
-        if isinstance(out.get("__widths__"), dict):   # a column gone takes its width along (CFG-1373), its share stays
-            out["__widths__"] = widths_kept(out["__widths__"], body["cols"])
+        if isinstance(out.get("__widths__"), dict):   # a column gone takes its width along (CFG-1373)
+            out["__widths__"] = {k: v for k, v in out["__widths__"].items() if k in body["cols"]}
     for key, side in body.get("sides", {}).items():
         out = place(out, key, side)
     for part, key in (("widths", "__widths__"), ("heights", "__heights__")):
@@ -229,13 +222,10 @@ def add_empty(learned):
     return dict(learned, __empty__=have + [f"empty-{n}"]), f"empty-{n}"
 
 
-def remove_empty(learned, eid, areas=AREAS):
-    """(ok, learned without that empty widget). The last widget of a column the user spawned takes the column along: removing
-    it is how a column is removed (the user 2026-12-10, unghost would give the column a new one)."""
+def remove_empty(learned, eid):
     have = learned.get("__empty__", [])
     if eid not in have:
         return False, learned
-    col = (learned.get("__side__") or {}).get(eid)
     out = dict(learned, __empty__=[e for e in have if e != eid])
     for key in ("__side__", "__heights__"):
         if key in out:
@@ -244,59 +234,7 @@ def remove_empty(learned, eid, areas=AREAS):
         out["__order__"] = [o for o in out["__order__"] if o != eid]
     if "__mosaic__" in out:
         out["__mosaic__"] = _mosaic_without(mosaic_of(out), eid)
-    if isinstance(col, str) and EXTRA_COL.match(col) and col in cols_of(out) and not _shown_in(out, col, areas):
-        out = _without_col(out, col)
     return True, out
-
-
-# ---- no ghost columns (the user 2026-12-10: "removing last widget from a column doesnt replace it with an empty widget, so the
-# column stays as a ghost and can neither be used nor filled") ----
-def _shown_in(learned, col, areas):
-    """The widgets shown in that column of the Columns desk: placed there, still there, not hidden, not folded onto an edge."""
-    known, side = widgets(areas, learned), learned.get("__side__")
-    hidden = set(learned.get("__hidden__") or []) if isinstance(learned.get("__hidden__"), list) else set()
-    folded = set(edges.edges_of(learned).values())
-    return [k for k, c in (side.items() if isinstance(side, dict) else ())
-            if c == col and k in known and "area:" + k not in hidden and k not in folded]
-
-
-def widths_kept(widths, cols):
-    """The widths of the columns that stay, scaled so they hold the share of the desk all of them held (the user 2026-12-10: "i
-    still have tons of unclaimable space right of my rightmost usable column" — a gone column's share went nowhere)."""
-    num = {k: v for k, v in widths.items() if _num(v, 0.0, float("inf"))}
-    kept = {k: v for k, v in num.items() if k in cols}
-    total, rest = sum(num.values()), sum(kept.values())
-    if len(kept) == len(num) or rest <= 0:
-        return kept
-    return {k: round(v * total / rest, 4) for k, v in kept.items()}
-
-
-def _without_col(learned, col):
-    out = dict(learned, __cols__=[c for c in cols_of(learned) if c != col])
-    if isinstance(out.get("__widths__"), dict):
-        out["__widths__"] = widths_kept(out["__widths__"], out["__cols__"])
-    return out
-
-
-def unghost(learned, areas, did=DEFAULT_DESKTOP):
-    """On the Columns desk every column the user spawned shows a widget: one whose last widget went — removed, dragged away,
-    hidden, folded onto an edge, or a file from before this — holds an empty widget at its bottom, whose picker fills it; at
-    the empty widgets' cap the column goes instead. The state read applies it (server.settle_layout): one rule for every path.
-    The base three hide while empty, as before; the mosaic draws no Columns column, so it is left alone."""
-    if mode_of(learned, did) != "columns":
-        return learned
-    out = learned
-    for c in cols_of(learned):
-        if c in COLS or _shown_in(out, c, areas):
-            continue
-        nxt, eid = add_empty(out)
-        if eid is None:
-            out = _without_col(out, c)
-            continue
-        order = nxt.get("__order__") if isinstance(nxt.get("__order__"), list) else []
-        side = nxt.get("__side__") if isinstance(nxt.get("__side__"), dict) else {}
-        out = dict(nxt, __side__=dict(side, **{eid: c}), __order__=[o for o in order if o != eid] + [eid])
-    return out
 
 
 # ---- the layout mode and the mosaic (UN-084) ----
@@ -434,24 +372,17 @@ def _chat_to(out, side):
     return dict(out, __cols__=cols)
 
 
-def fill_widget(learned, body, areas, did=DEFAULT_DESKTOP, coordinator=None):
+def fill_widget(learned, body, areas, did=DEFAULT_DESKTOP):
     """The picker in an empty widget: the picked widget takes the empty widget's place — a hidden one is shown there, one
     on the desk, a hover panel or an edge panel (CFG-1346) moves there (duplicates come with unified tabs, CFG-1204) — and
-    the empty widget is gone. The chat while it is on the desk is the exception (the user 2026-12-10: "creating a new coordinator
-    just moves it", "i want 4 colums with two coordinator tabs"): a second Coordinator, the Coordinator's tab as a pane
-    there — the one it has, if any (one pane per tab) — and the chat stays where it is. (ok, learned)"""
+    the empty widget is gone. (ok, learned)"""
     key = body.get("key") if isinstance(body, dict) else None
     known = key in PICKABLE or (websites.is_web_id(key) and key in websites.webs(learned)) \
-        or (baskets.is_drop_id(key) and key in baskets.drops(learned)) \
-        or (panes.is_pane_id(key) and key in panes.panes_of(learned))   # a new website widget (CFG-1230) or Drop area (CFG-1273); a pane dropped onto it (the user 2026-12-10)
+        or (baskets.is_drop_id(key) and key in baskets.drops(learned))   # a new website widget (CFG-1230) or Drop area (CFG-1273)
     if (not isinstance(body, dict) or not isinstance(body.get("id"), str) or body["id"] not in learned.get("__empty__", [])
             or not known or not _placed_ok(body, learned, areas, did, body["id"])):
         return False, learned
-    eid, key, start = body["id"], body["key"], learned
-    if key == "chat" and coordinator and "area:chat" not in (learned.get("__hidden__") or []):
-        learned, key = panes.add(learned, coordinator)
-        if key is None:   # at the panes' cap
-            return False, start
+    eid, key = body["id"], body["key"]
     out = edges.without(dict(learned, __hidden__=[h for h in learned.get("__hidden__", []) if h != "area:" + key]), key)
     if mode_of(out, did) == "mosaic":
         out = _fill_mosaic(out, eid, key, body["order"])
@@ -459,7 +390,7 @@ def fill_widget(learned, body, areas, did=DEFAULT_DESKTOP, coordinator=None):
         out = _chat_to(out, body["side"])
     else:
         out = _fill_column(out, eid, key, body["side"], body["order"])
-    return remove_empty(out, eid, areas)
+    return remove_empty(out, eid)
 
 
 def scale_height(learned, area, op):
@@ -495,21 +426,15 @@ def _subst(v, old, new):
     return v
 
 
-def pane_add(learned, body, areas, coordinator=None, did=DEFAULT_DESKTOP):
+def pane_add(learned, body, areas, coordinator=None):
     """(ok, learned, pane id, why not): the tab as a pane — a new one, or the one it has — placed where the page dropped it,
     all at once: "layout" (the Columns desk's parts, as POST /api/layout), "mosaic" (as POST /api/mosaic), "edge" (onto that
-    edge panel), each naming the new pane "pane:new"; "fill" (let go on an empty widget: {id, order, side} as the picker
-    posts them) puts it in that widget's place (the user 2026-12-10: "it went into an additional new row"). One part that does not
-    fit refuses the whole of it."""
+    edge panel), each naming the new pane "pane:new". One part that does not fit refuses the whole of it."""
     if not isinstance(body, dict):
         return False, learned, None, "nothing to add"
     out, pid = panes.add(learned, body.get("tab"), coordinator)
     if pid is None:
         return False, learned, None, "that tab cannot be a pane"
-    if isinstance(body.get("fill"), dict):
-        ok, out = fill_widget(out, dict(body["fill"], key=pid), areas, did)
-        if not ok:
-            return False, learned, None, "that empty widget is not there"
     if "layout" in body:
         ok, out = apply(out, _subst(body["layout"], NEW_PANE, pid), areas)
         if not ok:

@@ -60,7 +60,7 @@ esac
 # names a shell (bash/sh/zsh/dash/ssh/eval — also `cat <<EOF | bash`) is kept: it runs.
 # No python3 → scan the raw command (fail safe: over-block rather than under-block).
 if _have_python3; then
-    _stripped=$(printf '%s' "$CMD" | _python3 -c '
+    _stripped=$(printf '%s' "$CMD" | _python3 -I -c '
 import re, sys
 s = sys.stdin.read()
 lines, out, i = s.split("\n"), [], 0

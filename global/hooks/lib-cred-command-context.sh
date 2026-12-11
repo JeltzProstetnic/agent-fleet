@@ -35,7 +35,7 @@ sha256sum sha512sum b2sum cksum stat date sleep true false test [ cd pwd exit ch
 cred_cmd_strip_data_heredocs() {   # <cmd> → the command with data heredoc bodies removed; unchanged without python3
     command -v python3 >/dev/null 2>&1 || { printf '%s' "$1"; return 0; }
     local out
-    out=$(printf '%s' "$1" | CRED_CTX_SAFE="$CRED_CTX_SAFE" python3 -c '
+    out=$(printf '%s' "$1" | CRED_CTX_SAFE="$CRED_CTX_SAFE" python3 -I -c '
 import os, re, sys
 s = sys.stdin.read()
 SAFE = set(os.environ["CRED_CTX_SAFE"].split())
