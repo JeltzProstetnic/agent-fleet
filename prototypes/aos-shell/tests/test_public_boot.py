@@ -47,6 +47,8 @@ def public(tmp_path, monkeypatch):
     # /api/infra and /api/performance list this host's tmux sessions and disks even on a test copy: what this machine runs
     # is not what AFOS ships, so the host's commands answer nothing here
     monkeypatch.setattr(infra, "_run", lambda *a, **k: "")
+    # nor the host's AFD: its leases name the projects running on this machine (AFD_* from the caller's environment)
+    monkeypatch.setattr(infra, "_afd_get", lambda *a, **k: None)
     fleet = tmp_path / "fleet"
     for d in ("cross-project", "setup/config", "global/foundation", "dms/catalogs"):
         (fleet / d).mkdir(parents=True)
