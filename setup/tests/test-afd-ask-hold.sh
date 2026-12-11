@@ -86,7 +86,8 @@ longq = [{"question": longq, "header": "Long", "multiSelect": False,
           "options": [{"label": "Keep the keys", "description": "fix each failure"}, {"label": "Hand to AFOS", "description": "data, not keys"}]}]
 multi = [round3[1]]   # one multiSelect question (Descriptions / Previews / Nothing extra)
 qs = {"single": single, "round3": round3, "long": longq, "multi": multi}[shape]
-print(json.dumps({"session_id": sid, "transcript_path": "/tmp/x/" + sid + ".jsonl", "cwd": cwd, "permission_mode": "auto",
+import os   # TP: a real transcript fixture (CFG-1438), else a path that does not exist
+print(json.dumps({"session_id": sid, "transcript_path": os.environ.get("TP") or "/tmp/x/" + sid + ".jsonl", "cwd": cwd, "permission_mode": "auto",
                   "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": qs},
                   "tool_use_id": "toolu_" + sid}))
 PY
@@ -579,5 +580,62 @@ test_console_answer_under_afk_and_a_driver_answer() {
     assert_contains "$(hso permissionDecisionReason)" "Answered in AFOS" "and read as AFOS's, unchanged"
 }
 run_test "22: a console number under AFK answers with the AFK label and the afk-off proposal, recorded via console; a driver-written slot answer is unchanged" test_console_answer_under_afk_and_a_driver_answer
+
+# ── CFG-1438: the calling message's own print is not in the transcript at PreToolUse, so the gate never reads it ──
+# Measured 2026-12-11 (11 transcripts, 172 AskUserQuestion calls, Claude Code 2.1.280): an assistant message is written one
+# JSONL line per content block (thinking, text, tool_use; same message.id, its apiBlockIndex) only after its PreToolUse hook
+# has returned — 24 asking messages sit behind a queue-operation stamped later than the call, 3 of them sent back within
+# 0.1 s. 43 calls carried a print in the calling message: 11 were sent back (first calls), 32 held (retries). The gate keys on
+# its own memory (.sent-back), so a print never spares the first call — the per-turn status line says so (afd_askslot_hint).
+# write_transcript <path> <sid> — the file as a hook sees it at PreToolUse: an EARLIER message printed the question verbatim
+# (numbered exact labels) beside a Bash call; the asking message itself is not written yet.
+write_transcript() {
+    python3 -I - "$1" "$2" << 'PY'
+import json, sys
+path, sid = sys.argv[1:3]
+base = {"sessionId": sid, "session_id": sid, "cwd": "/home/u/proj-a", "version": "2.1.280", "isSidechain": False,
+        "userType": "external", "entrypoint": "cli", "gitBranch": "main"}
+printed = "Q-ASK-CHANNEL: hand questions to AFOS?\n1. Yes, hand them to AFOS (Recommended)\n2. No, keep the key presses\n3. Later"
+msg = {"id": "msg_01PRINTED", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "stop_sequence": None, "usage": {}}
+rows = [
+    dict(base, type="user", uuid="u1", parentUuid=None, promptId="p1", timestamp="2026-12-11T01:00:00.000Z",
+         message={"role": "user", "content": "which ask channel?"}),
+    dict(base, type="assistant", uuid="a1", parentUuid="u1", requestId="req_1", apiBlockIndex=0, timestamp="2026-12-11T01:00:05.000Z",
+         message=dict(msg, content=[{"type": "text", "text": printed}], stop_reason=None)),
+    dict(base, type="assistant", uuid="a2", parentUuid="a1", requestId="req_1", apiBlockIndex=1, timestamp="2026-12-11T01:00:06.000Z",
+         message=dict(msg, content=[{"type": "tool_use", "id": "toolu_bash1", "name": "Bash", "input": {"command": "true"},
+                                     "caller": {"type": "direct"}}], stop_reason="tool_use")),
+    dict(base, type="user", uuid="u2", parentUuid="a2", sourceToolAssistantUUID="a2", timestamp="2026-12-11T01:00:07.000Z",
+         message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_bash1", "content": ""}]},
+         toolUseResult={"stdout": "", "stderr": ""}),
+    {"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-12-11T01:00:08.000Z", "sessionId": sid, "content": "ok"},
+]
+with open(path, "w") as fh:
+    fh.write("".join(json.dumps(r) + "\n" for r in rows))
+PY
+}
+
+test_a_print_never_spares_the_first_call() {
+    setup_env; afos_on
+    local tp="$TEST_TMPDIR/s38.jsonl" seg reason carried
+    write_transcript "$tp" s38
+    export TP="$tp"
+    carried=$(payload single s38 | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["transcript_path"])')
+    RAW=1 ask single s38
+    reason=$(hso permissionDecisionReason)
+    assert_eq "$tp" "$carried" "the payload points the hook at the fixture transcript"
+    assert_eq "deny" "$(hso permissionDecision)" "the first call is sent back although the transcript holds a verbatim print (out: $OUT)"
+    assert_file_not_exists "$(ASK s38)" "nothing published while it was sent back"
+    afos_answer s38 '{"kind":"answers","answers":[{"picks":[1],"text":""}],"via":"afos"}'
+    RAW=1 ask single s38
+    afos_off; unset TP
+    assert_eq "allow" "$(hso permissionDecision)" "the retry is held and answered from the card (out: $OUT, err: $ERR)"
+    seg=$(source "$SLOT_LIB"; afd_askslot_hint 2>/dev/null)
+    echo "    first call: deny (${reason:0:40}…), retry: $(hso permissionDecision); status-line segment: ${seg:-<none>}"
+    assert_contains "$seg" "sent back once, printed or not" "the status line says what the hook just did"
+    assert_contains "$reason" "Then call AskUserQuestion again with exactly the same input" "the denial asks for the unchanged retry …"
+    assert_contains "$seg" "call again with the same input" "… which the status line announces before the first call"
+}
+run_test "23: a print never spares the first call — the calling message is not in the transcript at PreToolUse (measured 2026-12-11); the status line announces the send-back (CFG-1438)" test_a_print_never_spares_the_first_call
 
 suite_summary

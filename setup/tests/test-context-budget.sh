@@ -261,6 +261,59 @@ test_budget_line_shows_afk_dnd() {   # CFG-1400: the measured AFK/DND state, so 
 }
 run_test "CFG-1400: the budget line shows the measured AFK and DND state" test_budget_line_shows_afk_dnd
 
+# ── CFG-1438: while AFOS holds questions, the budget line says what the send-back needs ──
+# afd-ask.sh holds a question when DND is off, the hold switch is on (~/.config/afos/ask-hold, or AFD_ASK_HOLD=1) and an AFOS
+# page polled its server within AFD_AFOS_WINDOW s (default 150; heartbeat $AFD_MSG_DIR/.ask/.afos). It sends the FIRST call
+# of each question back once, printed or not (lib-afd-askslot.sh), so the segment comes from that lib's afd_askslot_hint.
+cb_hold() {   # cb_hold <home> [VAR=value…] — one hook run at 20 % with HOME=<home>, its output
+    local h="$1"; shift
+    printf '{"pct":20,"remaining":80,"size":1000000,"used_k":200}' > "$SIDECAR"
+    printf '{"session_id":"s-hold"}' | env -u AFD_ASK_HOLD -u AFD_AFOS_WINDOW HOME="$h" AFD_MSG_DIR="$h/.afd-msgs" \
+        CONTEXT_BUDGET_PATH="$SIDECAR" CARE_FILE="$TMPDIR_CB/no-care" "$@" bash "$HOOK_PATH" 2>/dev/null
+}
+test_afos_hold_segment_while_the_hold_is_in_force() {
+    local h="$TMPDIR_CB/home-hold" seg o_hold o_env o_nosc
+    mkdir -p "$h/.claude" "$h/.config/afos" "$h/.afd-msgs/.ask"
+    seg=$(source "$REPO_ROOT/global/hooks/lib-afd-askslot.sh"; afd_askslot_hint 2>/dev/null)
+    touch "$h/.config/afos/ask-hold" "$h/.afd-msgs/.ask/.afos"
+    o_hold=$(cb_hold "$h")
+    rm -f "$h/.config/afos/ask-hold"
+    o_env=$(cb_hold "$h" AFD_ASK_HOLD=1)
+    o_nosc=$(cb_hold "$h" AFD_ASK_HOLD=1 CONTEXT_BUDGET_PATH="$TMPDIR_CB/nonexistent.json")
+    echo "    switch file + fresh beat: $o_hold"
+    echo "    AFD_ASK_HOLD=1: $(has "$o_env" 'AFOS holds questions') | no sidecar: ${o_nosc:0:60}…"
+    assert_contains "$seg" "AFOS holds questions: " "the lib names the hold (afd_askslot_hint: '$seg')" &&
+    assert_contains "$seg" "sent back once, printed or not" "and says the first call is sent back whatever was printed" &&
+    assert_contains "$seg" "numbered 1. to N. by exact label" "what to print" &&
+    assert_contains "$seg" "call again with the same input" "and the retry, unchanged" &&
+    assert_not_contains "$seg" " | " "no segment separator inside the segment" &&
+    assert_contains "$o_hold" "CONTEXT_BUDGET: 20% used (200k/1000k) | AFK: off, DND: off | $seg" "the segment follows AFK/DND on the budget line" &&
+    assert_contains "$o_env" "| $seg" "AFD_ASK_HOLD=1 is the switch too, as in afd-ask.sh" &&
+    assert_eq "$seg" "$o_nosc" "without a sidecar the segment stands alone"
+}
+run_test "CFG-1438: while AFOS holds questions the budget line carries the send-back rule" test_afos_hold_segment_while_the_hold_is_in_force
+
+test_no_afos_hold_segment_without_the_hold() {
+    local h="$TMPDIR_CB/home-nohold" o_off o_stale o_gone o_dnd
+    mkdir -p "$h/.claude" "$h/.config/afos" "$h/.afd-msgs/.ask"
+    touch "$h/.afd-msgs/.ask/.afos"
+    o_off=$(cb_hold "$h")                                                          # a page polls, the switch is off
+    touch "$h/.config/afos/ask-hold"
+    touch -d "@$(( $(date +%s) - 200 ))" "$h/.afd-msgs/.ask/.afos"
+    o_stale=$(cb_hold "$h")                                                        # switch on, no poll for 200 s
+    rm -f "$h/.afd-msgs/.ask/.afos"
+    o_gone=$(cb_hold "$h")                                                         # switch on, the page beaconed gone
+    touch "$h/.afd-msgs/.ask/.afos" "$h/.afd-dnd"
+    o_dnd=$(cb_hold "$h")                                                          # switch on, fresh beat, DND parks questions
+    echo "    switch off: $(has "$o_off" 'AFOS holds') | stale beat: $(has "$o_stale" 'AFOS holds') | no beat: $(has "$o_gone" 'AFOS holds') | DND: $(has "$o_dnd" 'AFOS holds') — $(grep -o 'DND: [a-z]*' <<< "$o_dnd")"
+    assert_eq "CONTEXT_BUDGET: 20% used (200k/1000k) | AFK: off, DND: off" "$o_off" "switch off: the line as before" &&
+    assert_not_contains "$o_stale" "AFOS holds questions" "no page polled for 200 s (window 150): AFOS is not running" &&
+    assert_not_contains "$o_gone" "AFOS holds questions" "heartbeat gone: AFOS is not running" &&
+    assert_not_contains "$o_dnd" "AFOS holds questions" "under DND questions are parked, not held" &&
+    assert_contains "$o_dnd" "DND: on" "and the line says DND is on"
+}
+run_test "CFG-1438: no hold segment when the switch is off, AFOS is not running or DND is on" test_no_afos_hold_segment_without_the_hold
+
 # ── CFG-31b: Mid-session mobile branch check ──────────────────────────────
 
 test_mobile_check_detects_new_branches() {

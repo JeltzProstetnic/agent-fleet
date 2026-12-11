@@ -5,6 +5,7 @@
 # Reads ~/.claude/.gpi-completed.json (written by gpi done / statusline log detection)
 # Outputs plain text lines for injection (UserPromptSubmit uses stdout, not JSON)
 # CFG-1242 S2: reads AFOS's automatic-cls flag for this session (lib-autocls.sh) — AUTO_CLS_DUE / AUTO_CLS_POSTPONED
+# CFG-1438: while AFOS holds questions, the send-back rule of afd-ask.sh (lib-afd-askslot.sh afd_askslot_hint)
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib-portable.sh" 2>/dev/null || true
 # _python3 (lib-portable, CFG-1087): on native Windows a bare python3 can be the Store stub. Fallback without the lib.
@@ -43,6 +44,13 @@ except Exception:
         _dnd=off; [[ -f "$HOME/.afd-dnd" ]] && _dnd=on
         OUTPUT="CONTEXT_BUDGET: ${PCT}% used (${USED_K}k/${SIZE_K}k) | AFK: ${_afk}, DND: ${_dnd}"
     fi
+fi
+# CFG-1438: while AFOS holds questions — as afd-ask.sh decides it: DND off (DND parks them), the hold switch on, an AFOS page
+# alive — the segment says up front that each question's first call is sent back once (lib-afd-askslot.sh afd_askslot_hint).
+# Switch off: pure bash, nothing said.
+if [[ ! -f "$HOME/.afd-dnd" ]] && [[ -f "$HOME/.config/afos/ask-hold" || "${AFD_ASK_HOLD:-}" == 1 ]] \
+   && source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-askslot.sh" 2>/dev/null && declare -F afd_askslot_hint >/dev/null && afd_afos_alive; then
+    OUTPUT="${OUTPUT:+$OUTPUT | }$(afd_askslot_hint)"
 fi
 
 # One-shot nudges, banded like the statusline CRI (CFG-1242, the owner's Q-1242-HOOK "50 / 60 / 80"):

@@ -245,3 +245,5 @@ A Monitor `until grep -q "EXIT_CODE:" job.log` returned "done" 30 min early (cfg
 `setup/tests/run.sh` prints `… EXIT_CODE: 0` in its own output, so the grep matched mid-run and the suite was still
 going. Wait for the job's **tmux session to end** (`while tmux has-session -t =<name>; do sleep 10; done`), then read
 the log's LAST `^EXIT_CODE:` line — never the first match of the bare string.
+**Use `afx tmux-launch wait <name>… [--timeout <sec>]`, never a hand-written loop** (CFG-1437): one line per job
+(`pass`/`FAIL` + suite counts, `DIED`, `TIMEOUT`) once the log's final line is `EXIT_CODE: <rc>`; exit 0/1/2/124.

@@ -30,7 +30,10 @@
 #                   AFD_ASK_PRINT_WINDOW s (default 900) is never sent back twice, printed or not. Pruned on every write.
 #                   (The transcript cannot tell whether the session printed it: measured 2026-12-09 in cfg transcript
 #                   09144654, lines 373-377 — the asking message's own entries, text blocks included, are written only
-#                   when its PreToolUse hook has exited, after a queue-operation stamped two minutes later.)
+#                   when its PreToolUse hook has exited, after a queue-operation stamped two minutes later. Re-measured
+#                   2026-12-11, CFG-1438: 11 transcripts, 172 calls, 24 asking messages behind a later-stamped
+#                   queue-operation, 3 of them sent back within 0.1 s; a print in the calling message: 11 sent back, 32
+#                   held. So a print never spares the first call, and the status line says so: afd_askslot_hint.)
 # The hook maps answers as Claude Code's own picker does (read from the 2.1.280 binary): a single-select's text replaces its
 # pick; a multiSelect joins its labels and text with ", "; a question with neither is ABSENT from the answers map (its own
 # "(No answer provided)"); the answers go back as PreToolUse `allow` + `updatedInput.answers` (CFG-773). Decline and
@@ -181,6 +184,13 @@ afd_askslot_print_deny() {
     local r
     r="PRINT IT FIRST, THEN ASK AGAIN. AFOS is running, so this AskUserQuestion will be held for AFOS and Claude Code draws no picker for a held question; the console must show it before it is held. In your reply write every question of this call as plain text: its text, then its options numbered 1. to N., one option per line with the exact label (on a multiSelect question add that several numbers may be given, e.g. 1 3). Then call AskUserQuestion again with exactly the same input: that call is held and answered from the AFOS card, by an option number or exact label typed at this console, or on Telegram under AFK. This denial is not an answer and not a decline; the user has not seen the question yet."
     printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$r"
+}
+
+# afd_askslot_hint — CFG-1438: the segment context-budget.sh adds to the per-turn status line while AFOS holds questions, so
+# a session knows the send-back before its first call instead of from the denial. A print never spares that call: the
+# calling message's own text is not in the transcript at PreToolUse (header, .sent-back). No " | " (the line's separator).
+afd_askslot_hint() {
+    echo "AFOS holds questions: each question's first AskUserQuestion is sent back once, printed or not; then print it with options numbered 1. to N. by exact label and call again with the same input"
 }
 
 # Claude Code 2.1.280's own result texts (bin/claude.exe): an Esc on the picker, and its "Chat about this" line.

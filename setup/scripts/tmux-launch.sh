@@ -5,6 +5,10 @@
 # Usage: tmux-launch.sh <session-name> "<gpi-label>" [--log <path>] [--mem <SIZE>|none] [--service]
 #                       [--resource RES[=AMOUNT] [--expect DUR] [--force] [--wait-max DUR]
 #                        [--on-release CMD]] "<command>"
+#        tmux-launch.sh wait <session-name>… [--timeout <sec>]
+#
+# CFG-1437: `wait` (tmux-launch-wait.sh) blocks until each job's log ends with its `EXIT_CODE: <rc>` line and
+# prints one result line per job — never a hand-written `grep EXIT_CODE` loop. "wait" is therefore not a job name.
 #
 # CFG-1122: --on-release CMD is handed to lease-run, which runs it after the job and BEFORE the
 # release — e.g. ComfyUI's POST /free or `lms unload`, so the card is empty when the lease ends.
@@ -29,6 +33,10 @@
 #   tmux-launch.sh chaos-scan "Scanning _chaos" --log /tmp/scan.log "bash scan.sh"
 
 set -euo pipefail
+
+if [[ "${1:-}" == wait ]]; then
+    exec bash "$(dirname "${BASH_SOURCE[0]}")/tmux-launch-wait.sh" "${@:2}"
+fi
 
 if [[ $# -lt 3 ]]; then
     echo "Usage: tmux-launch.sh <session-name> <gpi-label> [--log <path>] [--mem <SIZE>|none] [--service] <command>" >&2
@@ -130,10 +138,22 @@ default_mem_cap() {
     echo "$(( cap / 1024 ))M"
 }
 
+# CFG-1437: the record `tmux-launch.sh wait <session>` resolves the session's log by, so it still finds it
+# after the session and its GPI op are gone. Dropped with the old session and written right after the launch
+# (a session that dies at once still resolves, and reads as DIED); a launch without --log leaves none, so a
+# wait never reads an earlier run's log. Best-effort. Keep the path in step with tmux-launch-wait.sh.
+JOBS_DIR="${TMUX_LAUNCH_JOBS_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/cfg-agent-fleet/tmux-jobs}"
+record_job_log() {   # <session> <log path, may be relative>
+    local log="$2"
+    [[ "$log" == /* ]] || log="$PWD/$log"
+    { mkdir -p "$JOBS_DIR" && printf '%s\n' "$log" > "$JOBS_DIR/$1.log-path"; } 2>/dev/null || true
+}
+
 # Kill existing session with same name
 # `-t=` forces EXACT match. Plain `-t` falls back to PREFIX match, so launching
 # "job" while "job2" runs would kill "job2" (measured WSL 2026-09-17). CFG-616 family.
 tmux kill-session -t="$SESSION" 2>/dev/null || true
+rm -f "$JOBS_DIR/$SESSION.log-path" 2>/dev/null || true
 
 # Pre-create log file with header (before tmux starts)
 #
@@ -283,6 +303,7 @@ else
 fi
 
 launch_session "$SESSION" "$COMMAND" "$LOG_PATH"
+[[ -n "$LOG_PATH" ]] && record_job_log "$SESSION" "$LOG_PATH"
 
 # Verify session survived (detect immediate death)
 verify_session() {
