@@ -14,3 +14,14 @@ function buildCheck(reported) {
     el("button", { class: "soft", text: Build.BUTTON, title: "load the new AFOS into this page", onclick: () => location.reload() }));
   t.hidden = false;
 }
+// CFG-1443 (the user: "... indicate also if the browser extension was included in the update and which browser extension"):
+// while the paired browser runs an older afos-hands than ships, the poll carries the server's notice (aos/extcheck.py notice,
+// e.g. "afos-hands 0.11 is loaded, 0.12 ships — reload the extension"). It goes to the notice spot above the taskbar (app.js's
+// toast) once per notice — the next polls do not say it again, a reload of the page does — and never takes the focus.
+let HANDS_SEEN = null;
+function handsCheck(h) {
+  const t = (h && h.notice) || null;
+  if (t === HANDS_SEEN) return;
+  HANDS_SEEN = t;
+  if (t) toast(t, 12000);
+}

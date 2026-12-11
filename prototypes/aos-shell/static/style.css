@@ -1331,6 +1331,7 @@ html.firstrun #firstrun .fr-dots i[data-state='done'], html.firstrun #firstrun .
 html.firstrun #firstrun .fr-dots i[data-state='skipped'] { background: var(--ink3); }
 html.firstrun #firstrun .fr-w { display: grid; grid-template-columns: auto 130px minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 4px 0; cursor: pointer; }
 html.firstrun #firstrun .fr-advice { color: var(--ink2); font-size: 13px; line-height: 1.5; margin: 12px 0 0; }
+html.firstrun #firstrun .fr-ext ol { margin: 0; padding-left: 20px; line-height: 1.5; }   /* CFG-1444: the extension steps */
 html.firstrun #firstrun .fr-actions { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
 html.firstrun.phone #firstrun { grid-template-columns: minmax(0, 1fr); padding: 12px 14px; max-height: 58%; }
 html.firstrun.phone #firstrun pre.dontpanic { font-size: 7px; margin-bottom: 8px; }

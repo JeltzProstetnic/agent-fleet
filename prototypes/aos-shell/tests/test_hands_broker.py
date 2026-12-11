@@ -58,12 +58,13 @@ def _status(port, key):
 class FakeExtension:
     """Speaks the extension's side of the pairing: hello(nonce) → welcome(proof, nonce) → auth(proof) → ready."""
 
-    def __init__(self, port, token, origin="chrome-extension://abcdefghijklmnopabcdefghijklmnop", client_proof=None):
+    def __init__(self, port, token, origin="chrome-extension://abcdefghijklmnopabcdefghijklmnop", client_proof=None, version=None):
         self.ws = wsock.connect("127.0.0.1", port, "/api/hands", origin=origin, host_header=f"127.0.0.1:{port}")
-        self.token, self.client_proof, self.ready = token, client_proof, None
+        self.token, self.client_proof, self.ready, self.version = token, client_proof, None, version
 
-    def pair(self):
-        self.ws.send_text(json.dumps({"type": "hello", "nonce": "0011" * 8, "v": 1}))
+    def pair(self):   # version: what its manifest says, in the hello since afos-hands 0.12 (CFG-1443); None sends none
+        self.ws.send_text(json.dumps({"type": "hello", "nonce": "0011" * 8, "v": 1,
+                                      **({"version": self.version} if self.version is not None else {})}))
         welcome = json.loads(self.ws.recv_text())
         assert welcome["type"] == "welcome", welcome
         assert welcome["proof"] == hands.proof(self.token, "server:" + "0011" * 8)   # the server proved it holds the token

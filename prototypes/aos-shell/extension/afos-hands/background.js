@@ -14,6 +14,8 @@
 // Chrome window per AFOS website tab (CFG-1401 part 2), pseudo-maximized within AFOS on his maximize (CFG-1409).
 const DEFAULT_SERVER = "ws://127.0.0.1:8431/api/hands";
 const KEEPALIVE_MS = 20000;
+// his new-tab page (a blank website): Edge's own in Edge, where corporate devices may have no Chrome (CFG-1444) — Edge says "Edg/"
+const NEWTAB = typeof navigator !== "undefined" && /\bEdg\//.test(navigator.userAgent || "") ? "edge://newtab/" : "chrome://newtab/";
 const USER_STOP = "the user took over this tab", LEFT = "the page navigated away during the fill — stopped";
 const SEND_STOP = "the page tried to send data while I was filling — stopped";
 const SETTLE_MS = 3000;   // round 4: longer than a usual debounced autosave (the review's 1.2 s went out at 500 ms)
@@ -118,7 +120,11 @@ async function connect() {
   attempt = sock;
   const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
   let stage = "hello";
-  sock.onopen = () => { if (gen !== generation) return; sock.send(JSON.stringify({ type: "hello", nonce, v: 1 })); setState("pairing"); };
+  // CFG-1443: the hello says which afos-hands this is (its manifest's version), so AFOS can say when it is older than ships
+  sock.onopen = () => {
+    if (gen !== generation) return;
+    sock.send(JSON.stringify({ type: "hello", nonce, v: 1, version: chrome.runtime.getManifest().version })); setState("pairing");
+  };
   sock.onmessage = async (e) => {
     if (gen !== generation) return;
     let m; try { m = JSON.parse(e.data); } catch { return; }
@@ -427,7 +433,7 @@ const place = (max) => (max && dockArea ? dockArea : dockTarget);
 async function dockGo(m) {   // after the owner helper: the site ("" = his new-tab page) loads in the marker page's tab
   if (m.url !== "" && !HTTP.test(m.url || "")) return { ok: false, error: "an http(s) address, please" };
   if (!(await inDock(m.tab))) return { ok: false, error: "not a tab of the docked window" };
-  await chrome.tabs.update(m.tab, { url: m.url || "chrome://newtab/" });
+  await chrome.tabs.update(m.tab, { url: m.url || NEWTAB });
   return { ok: true };
 }
 // minimized: chrome.windows refuses bounds that leave a window mostly off the screen (measured). On Windows AFOS's helper hides

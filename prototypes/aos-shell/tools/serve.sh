@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # serve.sh start|stop|restart [port] [state-dir] — run aos-shell as a fleet tmux service on 127.0.0.1.
-# stop ends the systemd scope tmux-launch put the server in (killing the tmux session alone leaves it running).
+# stop ends the systemd scope tmux-launch put the server in (killing the tmux session alone leaves it running). restart ends
+# with one line on the browser extensions (extensions, below); `serve.sh extensions` prints that line alone.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 CMD="${1:-start}" PORT="${2:-8431}" STATE="${3:-}"
@@ -62,7 +63,15 @@ start() {
     echo "did not come up — see /tmp/$NAME.log" >&2; return 1
 }
 
+# CFG-1443 (the user: "when afos has update, indicate also if the browser extension was included in the update and which browser
+# extension"): after a restart ONE line names each extension and whether the copy the browser loads is behind what ships
+# (aos/extcheck.py; the copies: AFOS_EXT_LOADED_DIR, else C:\AFOS on WSL). It never fails the restart.
+extensions() {
+    "$(server_python)" -I "$HERE/aos/extcheck.py" "$HERE/extension" 2>/dev/null || echo "Extensions: could not be compared"
+}
+
 case "$CMD" in
-    start) start ;; stop) stop ;; restart) stop || true; start ;; warn) warn ;; python) server_python ;;
-    *) echo "usage: serve.sh start|stop|restart|warn|python [port] [state-dir]" >&2; exit 2 ;;
+    start) start ;; stop) stop ;; restart) stop || true; rc=0; start || rc=$?; extensions; exit "$rc" ;;
+    warn) warn ;; python) server_python ;; extensions) extensions ;;
+    *) echo "usage: serve.sh start|stop|restart|warn|python|extensions [port] [state-dir]" >&2; exit 2 ;;
 esac

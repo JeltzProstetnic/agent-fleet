@@ -31,7 +31,7 @@ import threading
 import time
 import urllib.parse
 
-from . import handspolicy as hp, websites, wsock
+from . import extcheck, handspolicy as hp, websites, wsock
 
 COMMANDS = ("tabs", "open", "form.read", "form.fill", "highlight", "release")
 CALLER_FILE, PAIRING_FILE, NEVER_FILE, LOG_FILE = "caller.token", "pairing.token", "never-stored.json", "log.jsonl"
@@ -92,8 +92,9 @@ def token_file(path):
 
 
 class Link:
-    def __init__(self, ws):
+    def __init__(self, ws, version=None):
         self.ws = ws
+        self.version = version   # what the extension's manifest says, from its hello (afos-hands 0.12 on); None before
 
     def send(self, obj):
         self.ws.send_json(obj)
@@ -139,6 +140,13 @@ class Hands:
 
     def connected(self):
         return self.link is not None
+
+    def loaded_version(self):
+        """(paired, version): the paired afos-hands' own version from its hello — None from a copy older than 0.12, which
+        did not say it (CFG-1443: the page names an older copy than ships)."""
+        with self.lock:
+            link = self.link
+        return (link is not None, link.version if link is not None else None)
 
     def status(self):
         with self.lock:
@@ -391,7 +399,8 @@ class Hands:
                 return None
         except (wsock.Closed, AttributeError, OSError):
             return None
-        return Link(ws)
+        version = hello.get("version")   # CFG-1443: since afos-hands 0.12 its manifest's version; anything else counts as none
+        return Link(ws, version if extcheck.valid_version(version) else None)
 
     def _attach(self, link, port, origins=None):
         with self.lock:   # the user's stops stay (review finding 6): a reconnect or another copy must not lift his Esc
@@ -406,7 +415,7 @@ class Hands:
         link.ws.sock.settimeout(IDLE_TIMEOUT)
         never = sorted(set(self.policy["never_stored"]) | set(self.extra_never()))
         link.send({"type": "ready", "policy": {"never_stored": never, "afos_origins": afos_origins(port, origins)}})
-        self._log({"event": "paired"})
+        self._log({"event": "paired", **({"version": link.version} if link.version else {})})
 
     def _reader(self, link):
         while True:

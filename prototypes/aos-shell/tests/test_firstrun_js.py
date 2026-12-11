@@ -44,6 +44,10 @@ def test_the_page_wires_the_first_run():
     assert "onboarding(0)" not in load, "the old cards over the desk are superseded by the first run (Q-1327-6)"
     assert "onboarding(1, true)" in night
     assert "/api/firstrun" in night and "restart" in night, "Run onboarding again: the first run again"
+    # CFG-1444: the desk step draws the optional extension steps (firstrun.js card().extensions) as a numbered list
+    ui = _read("firstrun-ui.js")
+    desk = ui[ui.index("function frDesk("):]
+    assert "c.extensions" in desk and '"fr-ext"' in desk and 'el("ol"' in desk
     # the first run's rules never leak into the desk: every selector in its block starts with html.firstrun
     start = css.index("/* ---------- the first run (CFG-1327 S2")
     block = re.sub(r"/\*.*?\*/", "", css[start:css.index("/* ---------- end of the first run", start)], flags=re.S)

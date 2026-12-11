@@ -20,6 +20,19 @@ const FirstRun = (() => {
   // Q-1327-12: one desktop by default, separate desktops proposed when contexts mix
   const DESKTOPS = "One desktop to start with. When work and private things start to mix, separate desktops keep them apart — " +
     "the chips at the bottom left, or just say so in the chat.";
+  // CFG-1444: how to load AFOS's two browser extensions — optional, part of the desk step (websites docked over the chat, the
+  // fleet's form filling); in Chrome, or in Edge where a corporate device's policy removed Chrome. RELEASE-NOTES.md says the same
+  const EXTENSIONS = {
+    title: "Optional: websites inside AFOS — two browser extensions, in Chrome or Edge",
+    steps: [
+      "Copy the folders afos-hands and afos-frames from prototypes/aos-shell/extension in your fleet repository to a folder " +
+        "your browser can read — on WSL a Windows folder, e.g. C:\\AFOS\\afos-hands and C:\\AFOS\\afos-frames.",
+      "Open chrome://extensions in Chrome or edge://extensions in Edge and switch on Developer mode.",
+      "Load unpacked, and pick each of the two folders.",
+      "afos-hands only: open its options, paste the one line of the pairing token file and save — tools/hands.py pair " +
+        "says where that file is. afos-frames needs nothing more.",
+    ],
+  };
   const up = (s) => s.charAt(0).toUpperCase() + s.slice(1);   // "your Coordinator" opening a sentence
   function card(v, name) {
     const who = name && name !== "Coordinator" ? name : "your Coordinator";   // a name the user gave it, else the role
@@ -46,7 +59,7 @@ const FirstRun = (() => {
       case "desk":
         return { title: "Your desk — and what comes first",
           lead: "This is what the full desk will hold. Untick what you do not want; anything comes back when you say so in the chat.",
-          advice: ADVICE, desktops: DESKTOPS,
+          advice: ADVICE, desktops: DESKTOPS, extensions: EXTENSIONS,
           actions: [{ id: "desk", label: "Start: the full desk", kind: "solid" }] };
       default:
         return { title: "", lead: "", actions: [] };

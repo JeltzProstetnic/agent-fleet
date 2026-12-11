@@ -74,6 +74,21 @@ test("the desk proposal and the priorities: carved by use", () => {
   assert.equal(c.actions[0].kind, "solid");
 });
 
+// CFG-1444: a tester learns here how to load the two browser extensions — in Chrome, or in Edge where a corporate device's
+// policy removed Chrome. Optional: nothing to tick or skip, the desk step goes on as before
+test("the desk step tells how to load AFOS's two browser extensions — optional, in Chrome or in Edge", () => {
+  const c = FirstRun.card(view("desk"), "Coordinator"), x = c.extensions;
+  assert.match(x.title, /[Oo]ptional/);
+  assert.match(x.title, /Chrome/);
+  assert.match(x.title, /Edge/);
+  const all = x.steps.join("\n");
+  for (const w of ["afos-hands", "afos-frames", "prototypes/aos-shell/extension", "C:\\AFOS", "chrome://extensions", "edge://extensions",
+    "Developer mode", "Load unpacked", "pairing token", "tools/hands.py pair"]) assert.ok(all.includes(w), `the steps name ${w}: ${all}`);
+  assert.ok(x.steps.length <= 4, "kept short");
+  assert.deepEqual(c.actions.map((a) => a.id), ["desk"], "nothing to do to go on: it is optional");
+  for (const s of ["coordinator", "technical", "read"]) assert.equal(FirstRun.card(view(s), "Coordinator").extensions, undefined, s);
+});
+
 test("the unticked widgets are the ones to hide — never one the proposal does not hold", () => {
   const desk = [{ key: "projects" }, { key: "next" }, { key: "people" }, { key: "topics" }, { key: "entertainment" }];
   assert.deepEqual(FirstRun.hideList(desk, new Set(["projects", "next", "people", "topics"])), ["entertainment"]);

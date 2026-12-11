@@ -35,9 +35,10 @@ const GEOA = { ...GEO, area: AREA };
 // session / local: chrome.storage.session and .local as the worker finds them (an extension reload clears the first, keeps the
 // second — measured in Chromium 143); more: windows and tabs that are already there (a browser restart restores them);
 // WS: the WebSocket class (afosLink below: the AFOS server's end of a real link); slowToken: ms the FIRST read of the pairing
-// token takes longer (two connects at once, the first answered last)
+// token takes longer (two connects at once, the first answered last); ua: the browser's user agent (CFG-1444: Edge's says "Edg/")
+const MANIFEST = JSON.parse(readFileSync(join(extDir, "manifest.json"), "utf-8"));
 function worker({ session = {}, local = {}, zoom = 1, createMs = 0, tabBase = 500, winBase = 100, more = { wins: [], tabs: [] },
-  WS = class {}, slowToken = 0 } = {}) {
+  WS = class {}, slowToken = 0, ua = undefined } = {}) {
   const hooks = {}, sent = [], wins = new Map([[1, { ...AFOS_WIN }]]), tabs = new Map([[11, { id: 11, windowId: 1, url: AFOS + "/", active: true, title: "AFOS 0.2" }]]);
   for (const x of more.wins) wins.set(x.id, { ...x });
   for (const t of more.tabs) tabs.set(t.id, { ...t });
@@ -95,7 +96,7 @@ function worker({ session = {}, local = {}, zoom = 1, createMs = 0, tabBase = 50
     },
     storage: { onChanged: listener("storage"), session: area(store), local: area(disk) },
     runtime: { onStartup: listener("startup"), onInstalled: listener("installed"), onMessage: listener("message"),
-      getURL: (p) => "chrome-extension://abcdefghijklmnop/" + p, id: "abcdefghijklmnop" },
+      getURL: (p) => "chrome-extension://abcdefghijklmnop/" + p, id: "abcdefghijklmnop", getManifest: () => JSON.parse(JSON.stringify(MANIFEST)) },
     scripting: { executeScript: async () => [] },
     declarativeNetRequest: { getSessionRules: async () => [], updateSessionRules: async () => {} },
     webRequest: { onErrorOccurred: listener("netError") },
@@ -105,7 +106,8 @@ function worker({ session = {}, local = {}, zoom = 1, createMs = 0, tabBase = 50
   // the worker's own timers (a link's keepalive, its reconnect) never keep node running once a test is done
   const unref = (t) => { if (t && t.unref) t.unref(); return t; };
   const ctx = vm.createContext({ chrome, console, TextEncoder, crypto: globalThis.crypto, setTimeout: (...a) => unref(setTimeout(...a)), clearTimeout,
-    setInterval: (...a) => unref(setInterval(...a)), clearInterval, URL, fetch, WebSocket: WS, __sent: (s) => sent.push(JSON.parse(s)) });
+    setInterval: (...a) => unref(setInterval(...a)), clearInterval, URL, fetch, WebSocket: WS, __sent: (s) => sent.push(JSON.parse(s)),
+    ...(ua === undefined ? {} : { navigator: { userAgent: ua } }) });
   ctx.importScripts = (...files) => { for (const f of files) vm.runInContext(readFileSync(join(extDir, f), "utf-8"), ctx); };
   vm.runInContext(SOURCE, ctx);
   // the paired link to AFOS, and the AFOS origins it pushed — set once the worker's own connect() (no token here) has run
@@ -275,6 +277,16 @@ test("close takes the button's tabs (only the docked windows'); go loads the sit
   assert.deepEqual(await w.handle({ id: 8, cmd: "dock.close", tabs: [b.tab, 11] }), { ok: true });
   assert.deepEqual(w.calls.find((c) => c[0] === "tabs.remove"), ["tabs.remove", [b.tab]], "the AFOS tab (11) is not the dock's");
   assert.deepEqual(w.docked(), [a.window], "its last tab gone: its window with it");
+});
+
+test("CFG-1444: a blank website in Edge opens Edge's own new-tab page, in Chrome Chrome's", async () => {
+  const CHROME = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+  for (const [ua, want] of [[CHROME + " Edg/131.0.0.0", "edge://newtab/"], [CHROME, "chrome://newtab/"]]) {
+    const w = worker({ ua });
+    const a = await w.handle({ id: 1, cmd: "dock.show", open: "", ...GEO, marker: "AFOS dock 0123456789ab" });
+    assert.deepEqual(await w.handle({ id: 2, cmd: "dock.go", tab: a.tab, url: "" }), { ok: true });
+    assert.deepEqual(w.calls.at(-1), ["tabs.update", a.tab, { url: want }], ua);
+  }
 });
 
 test("refusals: odd geometry, an odd area, marker or window, an address that is no http(s) — nothing is opened", async () => {
@@ -548,7 +560,7 @@ test("CFG-1409: the pseudo-maximize is the window's own — another website open
 // with 4401). After ready it keeps the events per socket and can send commands, as the server's relay does.
 const TOKEN = "t0ken-for-the-fake-link", SERVER = "ws://127.0.0.1:8431/api/hands";
 function afosLink({ welcomeMs = 1 } = {}) {
-  const socks = [], refused = [], events = [], replies = [];
+  const socks = [], refused = [], events = [], replies = [], hellos = [];
   const hmac = (text) => createHmac("sha256", TOKEN).update(text).digest("hex");
   class FakeSocket {
     constructor(url) {
@@ -560,6 +572,7 @@ function afosLink({ welcomeMs = 1 } = {}) {
       const m = JSON.parse(s);
       if (this.stage === "hello") {
         if (m.type !== "hello") return this.refuse(m);
+        hellos.push(m);
         this.stage = "auth"; this.nonce = "afos" + String(this.n).padStart(12, "0");
         setTimeout(() => this.to({ type: "welcome", proof: hmac("server:" + m.nonce), nonce: this.nonce }), welcomeMs);
         return;
@@ -588,9 +601,20 @@ function afosLink({ welcomeMs = 1 } = {}) {
     for (let i = 0; i < 100; i++) { const r = replies.find((x) => x.id === id); if (r) return r; await sleep(10); }
     return null;
   };
-  return { FakeSocket, socks, refused, events, paired, command };
+  return { FakeSocket, socks, refused, events, paired, command, hellos };
 }
 const tabsEvents = (L) => L.events.filter((e) => e.event === "dock.tabs");
+
+test("CFG-1443: the hello tells AFOS which afos-hands runs — its manifest's version — so AFOS can say when it is older than ships", async () => {
+  const L = afosLink();
+  worker({ local: { server: SERVER, token: TOKEN }, WS: L.FakeSocket });
+  await sleep(200);
+  console.log("hellos:", JSON.stringify(L.hellos));
+  assert.equal(L.paired().length, 1, "paired");
+  assert.equal(L.hellos.length, 1);
+  assert.equal(L.hellos[0].version, MANIFEST.version);
+  assert.match(MANIFEST.version, /^\d+(\.\d+){0,3}$/);
+});
 
 test("CFG-1401: two connects at once (an install or a browser start; the token saved meanwhile) leave one paired link — every dock.tabs goes out on it", async () => {
   const L = afosLink();

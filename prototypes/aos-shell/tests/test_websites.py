@@ -300,8 +300,11 @@ def test_open_in_chrome_per_platform():
     url = "https://example.org/a?b=c&d='e'f\"g`h$(x)"
     win = websites.open_command(url, "windows")
     assert win[:3] == ["powershell.exe", "-NoProfile", "-Command"]
-    assert win[3] == "Start-Process -FilePath 'chrome.exe' -ArgumentList 'https://example.org/a?b=c&d=%27e%27f%22g%60h$(x)'"
-    assert win[3].count("'") == 4                                           # nothing breaks out of the quotes
+    # Chrome first (Q-1230); CFG-1444: a corporate device whose policy removed Chrome opens it in Edge instead of failing
+    u = "'https://example.org/a?b=c&d=%27e%27f%22g%60h$(x)'"
+    assert win[3] == (f"try {{ Start-Process -FilePath 'chrome.exe' -ArgumentList {u} -ErrorAction Stop }} "
+                      f"catch {{ Start-Process -FilePath 'msedge.exe' -ArgumentList {u} }}")
+    assert win[3].count("'") == 8                                           # nothing breaks out of the quotes
     assert websites.open_command(url, "kde") == ["xdg-open", "https://example.org/a?b=c&d=%27e%27f%22g%60h$(x)"]
     assert websites.open_command("https://a.org/x y", "windows") is None    # a raw space is no address
     assert websites.open_command(url, "linux")[0] == "xdg-open"

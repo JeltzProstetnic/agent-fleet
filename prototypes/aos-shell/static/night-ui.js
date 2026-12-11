@@ -25,6 +25,7 @@ async function loadFS() {
   const { background, glance, ...rest } = fs, sig = JSON.stringify(rest), bsig = JSON.stringify(background || {});
   FS = fs;
   buildCheck(fs.build);   // a server updated since this page loaded: "AFOS was updated — Reload" (CFG-1342, build-ui.js)
+  handsCheck(fs.hands_ext);   // the browser runs an older afos-hands than ships: the notice spot says so, once (CFG-1443, build-ui.js)
   hereCheck(fs.here);   // another machine answers at this address (the Z8 fell silent → the local AFOS, or back): reload; the fallback's note (CFG-1302 S2, here-ui.js)
   jobDone(fs.sending);
   sessWarn(fs);   // too many sessions at once, counted over every machine (CFG-1321 Q-1321-10, CFG-1326)

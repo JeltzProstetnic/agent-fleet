@@ -31,9 +31,11 @@ out.before = await page.evaluate(() => ({ meta: document.querySelector('meta[nam
 // the user types in the chat box; meanwhile the server is "updated"
 await page.click("#chat-in");
 await page.keyboard.type("hello wor");
+// CFG-1443: the same update left the browser on an older afos-hands — the server's notice rides on the poll (aos/extcheck.py)
+const HANDS = { loaded: "0.11", shipped: "0.12", notice: "afos-hands 0.11 is loaded, 0.12 ships — reload the extension" };
 await page.route("**/api/fleet-state", async (route) => {
   const r = await route.fetch(), j = await r.json();
-  await route.fulfill({ response: r, json: { ...j, build: "f00dfeedbeef" } });
+  await route.fulfill({ response: r, json: { ...j, build: "f00dfeedbeef", hands_ext: HANDS } });
 });
 await page.waitForFunction(() => { const t = document.querySelector("#buildnote"); return t && !t.hidden; }, null, { timeout: 15000 })
   .catch(() => {});
@@ -55,6 +57,14 @@ out.shown = await page.evaluate(async () => {
     position: getComputedStyle(t).position, rect: box(t), brandRight: brand.getBoundingClientRect().right,
     overlaps: others.filter(([, b]) => hit(box(t), b)).map(([s]) => s), topmost: t.contains(at),
     border: getComputedStyle(t).borderTopColor, toastBorder: getComputedStyle(document.querySelector("#toast")).borderTopColor };
+});
+// CFG-1443: the older afos-hands is named in the notice spot above the taskbar — once: the next polls do not say it again
+out.hands = await page.evaluate(async () => {
+  const o = document.querySelector("#toast");
+  const first = { text: o.textContent, hidden: o.hidden, focus: document.activeElement?.id ?? null };
+  o.textContent = "zz-marker";
+  await loadFS(); await loadFS();
+  return { first, again: o.textContent };
 });
 // more polls: the same notice stays, drawn once; an ordinary toast keeps its own place in the notice spot
 out.again = await page.evaluate(async () => {

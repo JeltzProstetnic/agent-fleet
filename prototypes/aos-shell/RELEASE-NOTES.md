@@ -23,14 +23,39 @@ afos status | afos stop | afos restart | afos version
 
 `AFOS_INSTALL=1` says yes without a terminal (scripted and corporate setups).
 
+**The browser extensions (optional; Chrome or Edge).** Two unpacked extensions ship in `prototypes/aos-shell/extension/`:
+`afos-frames` lets websites show inside AFOS's Website widgets (it removes their frame-blocking headers, for frames in AFOS
+tabs only), and `afos-hands` docks a browser window over the chat for each website AFOS opens and lets the fleet fill forms
+in the tabs AFOS opened, while you watch. Edge works like Chrome — corporate devices often have Edge only. To load them:
+
+1. Copy both folders to a folder your browser can read — on WSL a Windows folder, e.g. `C:\AFOS\afos-hands` and
+   `C:\AFOS\afos-frames` (`mkdir -p /mnt/c/AFOS && cp -r prototypes/aos-shell/extension/afos-* /mnt/c/AFOS/`).
+2. Open `chrome://extensions` in Chrome or `edge://extensions` in Edge and switch on **Developer mode**.
+3. **Load unpacked**, and pick each of the two folders.
+4. Pair `afos-hands`: open its options (Details › Extension options), paste the one line of the pairing token file and
+   **Save and pair** — `python3 prototypes/aos-shell/tools/hands.py pair` prints where that file is
+   (`<state>/hands/pairing.token`) and the server address the options want (`ws://127.0.0.1:8431/api/hands`, the
+   default). The options then say "Paired and connected". The token is never sent: both sides prove they hold it.
+   `afos-frames` needs no pairing.
+
+If your organisation's policy switches Developer mode off, the extensions cannot be loaded this way; AFOS runs without
+them (no docked websites, no form filling, sites that forbid framing open in a browser tab instead).
+
+After an update, `afos restart` ends with one line on the extensions, e.g.
+`Extensions: afos-hands 0.11 -> 0.12 changed (copy and reload it in chrome://extensions or edge://extensions); afos-frames 0.1 unchanged`
+— what ships against the copies in `C:\AFOS` (`AFOS_EXT_LOADED_DIR` names another folder; `tools/serve.sh extensions`
+prints the line alone). Copy a changed one again and press its reload button. While the browser runs an older `afos-hands`
+than ships, AFOS also says so above the taskbar: "afos-hands 0.11 is loaded, 0.12 ships — reload the extension".
+
 **The first run (UN-091, S2).** A fresh AFOS shows the chat only, with the DON'T PANIC art, and walks four steps before the
 full desk: start your Coordinator (if it is not running), the fleet's own setup in that chat (skipped when `afleet` already
 did it — no `.setup-pending` in the fleet repository), what AFOS may read (only what exists on your machine, your
 `~/.ssh/config` machines among it), and a desk proposal with what comes first. The Coordinator and the setup steps can be
-skipped. "Run onboarding again" in your account (the chip with your name) starts it over.
+skipped. The desk step also lists, as an optional part, how to load the two browser extensions (above). "Run onboarding
+again" in your account (the chip with your name) starts it over.
 
 **Platforms (Q-1327-8):** WSL2 and Linux desktops. Native Windows comes later, macOS after that.
-**Requirements:** Python 3.10+ (the server is standard library only), tmux, a Chromium-based browser. Optional: Node.js
+**Requirements:** Python 3.10+ (the server is standard library only), tmux, a Chromium-based browser (Chrome or Edge). Optional: Node.js
 (for the page's tests), `numpy` + `faster-whisper` (voice input), `icalendar` (calendar).
 
 ## What is in alpha 0.1

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-from aos import agents, art, attachments, autocls, baskets, board, brains, build, chatcolours, confidential, console, constatus, corrections, deps, desktops, dock, edges, endpoint, facets, firstrun, hands, handspolicy, here, infra, machines, office, insight, layout, learner, lmstudio, logo, messages, msgmail, nightcare, origins, overlay, personachat, places, pstate, sends, sources, transcript, voices, websites, weights, wsock  # noqa: F401
+from aos import agents, art, attachments, autocls, baskets, board, brains, build, chatcolours, confidential, console, constatus, corrections, deps, desktops, dock, edges, endpoint, extcheck, facets, firstrun, hands, handspolicy, here, infra, machines, office, insight, layout, learner, lmstudio, logo, messages, msgmail, nightcare, origins, overlay, personachat, places, pstate, sends, sources, transcript, voices, websites, weights, wsock  # noqa: F401
 # Owner modules (CFG-1327 S1, Q-1327-13): imported only where present — the public template has none. The remote-windows
 # seam (AFOS on another machine driving the PC's helpers over a key, CFG-1302 S1); the owner's voice assistant arrives
 # through the overlay (voice_assistant below).
@@ -1918,7 +1918,19 @@ class App:
                 # each persona's dots (CFG-1289) and the order the page sorts and collapses them in (Q-1289-ONEDOT)
                 "personas": self.personas_view(sessions), "urgency": list(pstate.URGENCY),
                 "build": self.build,   # the served code (CFG-1342): another one than the page's → its Reload notice
+                "hands_ext": self.hands_ext(),   # the paired afos-hands against the one that ships (CFG-1443): older → a notice
                 "here": self.here_view()}   # which machine answers, the fallback switch (CFG-1302 S2): another machine → the page reloads
+
+    def hands_ext(self):
+        """CFG-1443 (the user: "... indicate also if the browser extension was included in the update and which browser
+        extension"): None while no browser is paired, else {loaded, shipped, notice} — loaded the version the paired
+        afos-hands said in its hello (None: a copy from before 0.12, which did not say it), shipped extension/afos-hands'
+        manifest, notice the page's words while the loaded one is older (aos/extcheck.py), else None."""
+        paired, loaded = self.hands.loaded_version()
+        if not paired:
+            return None
+        shipped = self._cached("hands-shipped", 60, lambda: extcheck.manifest_version(os.path.join(HERE, "extension", "afos-hands")))
+        return {"loaded": loaded, "shipped": shipped, "notice": extcheck.notice(loaded, shipped)}
 
     def set_states(self, sessions, bg, leases, conf):
         """Each live session's state and why from the signals of the fleet state (CFG-1289, Q-1289-COLOURS) — what its

@@ -543,6 +543,15 @@ def test_the_mirror_keeps_what_the_buttons_need_and_nothing_odd(tmp_path):
     assert len(d.view()["tabs"]) == 5
 
 
+def test_cfg1444_edges_new_tab_page_is_his_new_tab_page_too(tmp_path):
+    """Corporate devices may have Edge only: its new-tab page (edge://newtab/) keeps its title, as Chrome's does."""
+    d, h = _dock(tmp_path)
+    _mirror(h, [{"id": 7, "url": "edge://newtab/", "title": "New tab", "active": True},
+                {"id": 8, "url": "edge://settings/", "title": "Settings", "active": False}])
+    assert d.view()["tabs"] == [{"id": 7, "url": "", "title": "New tab", "active": True},
+                                {"id": 8, "url": "", "title": "", "active": False}]   # any other browser page: neither
+
+
 def test_every_placement_is_one_dock_geom_line_numbers_only(tmp_path):
     junk = dict(GEOM, url="https://secret.example/?code=1", title="Inbox (3) – private", zoom=0.8,
                 inner={"width": 6400, "height": 1637.5, "url": "x"}, actual={**GEOM["actual"], "title": "t"})

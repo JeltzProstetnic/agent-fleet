@@ -351,8 +351,11 @@ def open_command(url, platform):
     if not valid_url(url):
         return None
     u = _safe(url)
-    if platform == "windows":   # Chrome — the browser AFOS runs in, not the default browser (Edge)
-        return ["powershell.exe", "-NoProfile", "-Command", f"Start-Process -FilePath 'chrome.exe' -ArgumentList '{u}'"]
+    if platform == "windows":   # Chrome — the browser AFOS runs in, not the default browser (Edge); CFG-1444: where a
+        # corporate policy removed Chrome, Edge instead of "could not be started"
+        return ["powershell.exe", "-NoProfile", "-Command",
+                f"try {{ Start-Process -FilePath 'chrome.exe' -ArgumentList '{u}' -ErrorAction Stop }} "
+                f"catch {{ Start-Process -FilePath 'msedge.exe' -ArgumentList '{u}' }}"]
     if platform in ("kde", "linux"):
         return ["xdg-open", u]
     return None

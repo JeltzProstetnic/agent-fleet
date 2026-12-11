@@ -71,6 +71,16 @@ def test_the_page_knows_its_build_and_shows_the_reload_notice_once_without_takin
     assert a["toastLifted"] is False and a["toastBottomGap"] == 62, f"the notice spot moved for the header notice: {a}"
 
 
+def test_cfg1443_an_older_afos_hands_is_named_once_in_the_notice_spot(run):
+    """CFG-1443 (the user: "... indicate also if the browser extension was included in the update and which browser
+    extension"): while the browser runs an older afos-hands than ships, the poll's notice goes to the notice spot above the
+    taskbar — the existing one, without taking the focus — once, not again on every poll."""
+    h = run["hands"]
+    assert h["first"] == {"text": "afos-hands 0.11 is loaded, 0.12 ships — reload the extension", "hidden": False,
+                          "focus": "chat-in"}, h
+    assert h["again"] == "zz-marker", f"said again on the next polls: {h}"
+
+
 def test_reload_reloads_the_page(run):
     assert run["after"] == {"reloaded": True, "hidden": True}, run["after"]
 

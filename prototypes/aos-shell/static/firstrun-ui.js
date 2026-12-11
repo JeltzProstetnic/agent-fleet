@@ -91,5 +91,8 @@ function frDesk(v, c) {   // the desk proposal, the priorities, the advice (UN-0
   el("div", { class: "fr-prio" }, el("h3", { text: "What comes first" }),
     prio.length ? el("div", { class: "nextlist" }, prio.map(nextCard))
       : el("p", { class: "w", text: "Nothing open yet. What your projects leave open shows up here, and you say what is really next." })),
-  el("p", { class: "fr-advice", text: c.advice })];
+  el("p", { class: "fr-advice", text: c.advice }),
+  // CFG-1444: the browser extensions, optional — nothing to tick, the desk step goes on without them
+  c.extensions ? el("div", { class: "fr-ext" }, el("h3", { text: c.extensions.title }),
+    el("ol", { class: "w" }, c.extensions.steps.map((s) => el("li", { text: s })))) : null];
 }
