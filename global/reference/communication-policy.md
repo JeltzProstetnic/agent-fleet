@@ -5,7 +5,7 @@ Loaded when drafting emails, social posts, or formal correspondence.
 ## Drafting Rules
 
 1. **Match the user's voice.** Study previous sent messages (Gmail) before drafting. Mirror their tone, sentence structure, and level of formality.
-2. **Never send without approval.** All drafts are presented for review. The user decides when to send.
+2. **Never send without approval.** All drafts are presented for review. The user decides when to send. Enforced by `hooks/mail-send-guard.sh`: a send passes only after the user's "Send …" pick on an AskUserQuestion naming every recipient, in this session, within 30 minutes, once; drafts always pass.
 3. **Language follows recipient.** Default to the language the recipient uses. Ask if ambiguous.
 4. **Professional hierarchy awareness.** Adjust formality based on relationship: peers get casual, superiors/strangers get formal, academics get field-appropriate register.
 5. **No corporate speak.** Avoid buzzwords, filler phrases, and hollow enthusiasm. Be direct and genuine.
