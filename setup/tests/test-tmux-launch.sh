@@ -8,7 +8,7 @@ TMUX_LAUNCH="$REPO_ROOT/setup/scripts/tmux-launch.sh"
 # pane it names the live server and wins over TMUX_TMPDIR. Short path: a socket path is limited to ~108 bytes.
 unset TMUX
 TL_TMUX_BASE="$(mktemp -d /tmp/tl-tmux.XXXXXX)"
-export TMUX_TMPDIR="$TL_TMUX_BASE" TMUX_LAUNCH_JOBS_DIR="$TL_TMUX_BASE/jobs"   # the wait records (CFG-1437)
+export TMUX_TMPDIR="$TL_TMUX_BASE" TMUX_LAUNCH_JOBS_DIR="$TL_TMUX_BASE/jobs"   # the await-jobs records (CFG-1437)
 
 # Mock gpi globally to prevent test pollution of ~/.claude/.gpi-state.json
 MOCK_BIN="$(mktemp -d)"

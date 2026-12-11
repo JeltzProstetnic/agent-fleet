@@ -5,10 +5,19 @@
 # Usage: tmux-launch.sh <session-name> "<gpi-label>" [--log <path>] [--mem <SIZE>|none] [--service]
 #                       [--resource RES[=AMOUNT] [--expect DUR] [--force] [--wait-max DUR]
 #                        [--on-release CMD]] "<command>"
-#        tmux-launch.sh wait <session-name>… [--timeout <sec>]
 #
-# CFG-1437: `wait` (tmux-launch-wait.sh) blocks until each job's log ends with its `EXIT_CODE: <rc>` line and
-# prints one result line per job — never a hand-written `grep EXIT_CODE` loop. "wait" is therefore not a job name.
+# CFG-1437 (the user's decision 2026-12-11, Q-1437-EXIT "Separate exit file, drop the 30 s rule"): with --log the pane writes
+# <log>.exit (atomically, one line) once the job really ended, after the log's `EXIT_CODE: <rc>` line:
+#   exit <rc>              the command ended with <rc> (128+N: it died of signal N — 137 is the memory cap's kill)
+#   exit <rc> after <SIG>  the same, but the pane shell got SIG while the job ran (HUP: tmux kill-session or
+#                          kill-server, TERM, INT). Measured on tmux 3.4: kill-session signals only the pane shell
+#                          and drops the session at once, while the job runs on; the pane's trap just notes the
+#                          signal, so the shell still writes the file — and the EXIT_CODE line — at the true end
+#   died at launch         the session and its pane were gone a second after the start, nothing written
+# No file and the pane shell gone: it was SIGKILLed, or the machine went down. A launch clears an earlier run's
+# file first, and only the newest launch on a log may write it (launch_id in <log>.meta). The pane shell's pid
+# and start time go into the record, so a waiter can tell it is alive after its session is gone.
+# Wait for jobs with `afx await-jobs <name>…` (await-jobs.sh, Q-1437-NAME), which reads only this file.
 #
 # CFG-1122: --on-release CMD is handed to lease-run, which runs it after the job and BEFORE the
 # release — e.g. ComfyUI's POST /free or `lms unload`, so the card is empty when the lease ends.
@@ -33,10 +42,6 @@
 #   tmux-launch.sh chaos-scan "Scanning _chaos" --log /tmp/scan.log "bash scan.sh"
 
 set -euo pipefail
-
-if [[ "${1:-}" == wait ]]; then
-    exec bash "$(dirname "${BASH_SOURCE[0]}")/tmux-launch-wait.sh" "${@:2}"
-fi
 
 if [[ $# -lt 3 ]]; then
     echo "Usage: tmux-launch.sh <session-name> <gpi-label> [--log <path>] [--mem <SIZE>|none] [--service] <command>" >&2
@@ -138,15 +143,41 @@ default_mem_cap() {
     echo "$(( cap / 1024 ))M"
 }
 
-# CFG-1437: the record `tmux-launch.sh wait <session>` resolves the session's log by, so it still finds it
-# after the session and its GPI op are gone. Dropped with the old session and written right after the launch
-# (a session that dies at once still resolves, and reads as DIED); a launch without --log leaves none, so a
-# wait never reads an earlier run's log. Best-effort. Keep the path in step with tmux-launch-wait.sh.
+# CFG-1437: the record `afx await-jobs <session>` resolves the session by — the absolute log, its exit file and
+# `pane <pid> <start>` (the pane shell's pid and start time, when it could be read) — so it still finds them after
+# the session and its GPI op are gone. Dropped with the old session and written right after the launch (a session
+# that dies at once still resolves); a launch without --log leaves none, so a wait never reads an earlier run's
+# files. Best-effort. Keep the format in step with await-jobs.sh.
 JOBS_DIR="${TMUX_LAUNCH_JOBS_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/cfg-agent-fleet/tmux-jobs}"
-record_job_log() {   # <session> <log path, may be relative>
-    local log="$2"
-    [[ "$log" == /* ]] || log="$PWD/$log"
-    { mkdir -p "$JOBS_DIR" && printf '%s\n' "$log" > "$JOBS_DIR/$1.log-path"; } 2>/dev/null || true
+record_job_log() {   # <session> <absolute log path>
+    { mkdir -p "$JOBS_DIR" && { printf '%s\n%s\n' "$2" "$2.exit"
+      [[ -n "$PANE_PID" ]] && printf 'pane %s %s\n' "$PANE_PID" "$PANE_START"; true; } > "$JOBS_DIR/$1.log-path"; } 2>/dev/null || true
+}
+ABS_LOG=""
+if [[ -n "$LOG_PATH" ]]; then
+    ABS_LOG="$LOG_PATH"; [[ "$ABS_LOG" == /* ]] || ABS_LOG="$PWD/$ABS_LOG"
+fi
+LAUNCH_ID="$(date +%s%N 2>/dev/null || date +%s)-$$"
+PANE_PID="" PANE_START=""
+
+# proc_start <pid> — its start time in clock ticks (/proc/<pid>/stat field 22; the name in field 2 may hold
+# spaces); empty when unknown. pane_alive — the recorded pane shell still runs (same pid AND start: no reuse).
+proc_start() { local s; s=$(cat "/proc/$1/stat" 2>/dev/null) || return 0; s=${s##*) }; set -- $s; echo "${20:-}"; }
+pane_alive() {
+    [[ -n "$PANE_PID" ]] || return 1
+    if [[ -d /proc/self ]]; then [[ -n "$PANE_START" && "$(proc_start "$PANE_PID")" == "$PANE_START" ]]
+    else kill -0 "$PANE_PID" 2>/dev/null; fi
+}
+
+# exit_file_prelude <absolute log> <launch id> — pane code run before the job: _tlx writes <log>.exit atomically,
+# and only while <log>.meta still names this launch (a relaunch on the same log supersedes the old pane, whose
+# job runs on and ends after the new launch cleared the file). The HUP/TERM/INT traps only note the first signal:
+# bash runs them once the job's pipeline returned, and the shell then goes on to write the file.
+exit_file_prelude() {
+    local x m; x=$(printf '%q' "$1.exit"); m=$(printf '%q' "$1.meta")
+    printf '_tlx() { grep -qxF "launch_id: %s" %s 2>/dev/null || return 0; printf "%%s\\n" "$1" > %s.tmp && mv -f %s.tmp %s; }; ' \
+        "$2" "$m" "$x" "$x" "$x"
+    printf '_tls=""; trap "_tls=\${_tls:-HUP}" HUP; trap "_tls=\${_tls:-TERM}" TERM; trap "_tls=\${_tls:-INT}" INT; '
 }
 
 # Kill existing session with same name
@@ -168,6 +199,7 @@ rm -f "$JOBS_DIR/$SESSION.log-path" 2>/dev/null || true
 precreate_log() {
     local log="$1" session="$2" cmd="$3"
     mkdir -p "$(dirname "$log")"
+    rm -f "${log}.exit" "${log}.exit.tmp"   # CFG-1437: an earlier run's exit file never answers for this one
     {
         echo "=== tmux-launch ==="
         echo "Session: $session"
@@ -179,12 +211,13 @@ precreate_log() {
     {
         echo "session: $session"
         echo "started: $(date -Iseconds)"
+        echo "launch_id: $LAUNCH_ID"
         echo "command: $cmd"
     } > "${log}.meta"
 }
 
 if [[ -n "$LOG_PATH" ]]; then
-    precreate_log "$LOG_PATH" "$SESSION" "$COMMAND"
+    precreate_log "$ABS_LOG" "$SESSION" "$COMMAND"
 fi
 
 # Wrap the job in a memory-capped user scope (CFG-741). The systemd-run path is resolved
@@ -244,9 +277,9 @@ command -v setsid >/dev/null 2>&1 && TMUX_CMD=(setsid tmux)
 launch_session() {
     local session="$1" command="$2" log_path="$3"
     if [[ -n "$log_path" ]]; then
-        # Capture real exit code via PIPESTATUS before tee masks it
+        # Capture real exit code via PIPESTATUS before tee masks it; the exit file comes last (CFG-1437)
         "${TMUX_CMD[@]}" new-session -d -s "$session" ${SESSION_ENV[@]+"${SESSION_ENV[@]}"} \
-            "($command) 2>&1 | tee -a $log_path; _rc=\${PIPESTATUS[0]}; echo \"EXIT_CODE: \$_rc\" >> $log_path$GPI_DONE"
+            "$(exit_file_prelude "$ABS_LOG" "$LAUNCH_ID")($command) 2>&1 | tee -a $log_path; _rc=\${PIPESTATUS[0]}; echo \"EXIT_CODE: \$_rc\" >> $log_path; _tlx \"exit \$_rc\${_tls:+ after \$_tls}\"$GPI_DONE"
     else
         "${TMUX_CMD[@]}" new-session -d -s "$session" ${SESSION_ENV[@]+"${SESSION_ENV[@]}"} "($command)$GPI_DONE"
     fi
@@ -303,7 +336,11 @@ else
 fi
 
 launch_session "$SESSION" "$COMMAND" "$LOG_PATH"
-[[ -n "$LOG_PATH" ]] && record_job_log "$SESSION" "$LOG_PATH"
+if [[ -n "$LOG_PATH" ]]; then
+    PANE_PID=$(tmux list-panes -t="$SESSION" -F '#{pane_pid}' 2>/dev/null | head -1 || true)
+    [[ -n "$PANE_PID" ]] && PANE_START=$(proc_start "$PANE_PID")
+    record_job_log "$SESSION" "$ABS_LOG"
+fi
 
 # Verify session survived (detect immediate death)
 verify_session() {
@@ -318,6 +355,10 @@ verify_session() {
         if [[ -n "$log_path" ]]; then
             echo "" >> "$log_path"
             echo "ERROR: Session died immediately after launch" >> "$log_path"
+            # CFG-1437: session and pane gone and no exit file → the pane never ran its command
+            if [[ ! -f "$ABS_LOG.exit" ]] && ! pane_alive; then
+                { printf 'died at launch\n' > "$ABS_LOG.exit.tmp" && mv -f "$ABS_LOG.exit.tmp" "$ABS_LOG.exit"; } 2>/dev/null || true
+            fi
         fi
         return 1
     fi
