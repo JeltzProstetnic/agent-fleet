@@ -142,6 +142,8 @@ def test_chat_header_short_names_bookmark_favicons_and_the_docked_browsers_butto
     # active tab of the website shown (YouTube's own page, in front in its window)
     lay = out["layout"]
     assert lay and lay["bar_height"] > 20 and lay["slot_bottom"] <= lay["bar_top"], lay
-    assert out["chat"] == {"text": "fill the rest of this form", "page": {"tab": 101}}, out["chat"]
+    # … and his view (CFG-1441: typed in the chat, the browser its tab; tests/test_websend_chrome.py covers the rest)
+    assert {k: v for k, v in out["chat"].items() if k != "ui"} == {"text": "fill the rest of this form", "page": {"tab": 101}}, out["chat"]
+    assert out["chat"]["ui"]["typed"] == "the chat" and out["chat"]["ui"]["chat"] == "browser", out["chat"]
     # CFG-1409: AFOS's area between its bars travels with every placement (CSS px, full width)
     assert all(d.get("area") and d["area"]["left"] == 0 and d["area"]["height"] > 100 for d in out["opens_and_shows"]), out["opens_and_shows"][:2]

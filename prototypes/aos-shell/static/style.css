@@ -611,6 +611,8 @@ img[src^="/api/art/person"] { object-fit: cover; object-position: 50% 30%; }
 .startsplit .startmore { border-radius: 0 999px 999px 0; border-left: 0; padding: 6px 9px; }
 .startpick { display: flex; gap: 6px; } .sys.ro { color: var(--warn); }
 #chat-in:disabled { opacity: .55; cursor: not-allowed; }
+/* CFG-1442: Send is grey while a line moves from its input box into the queue (and while the box is off) */
+.chatbar button.solid:disabled { background: var(--ink3); color: var(--bg1); cursor: not-allowed; }
 /* the chat's header (UN-093, CFG-1228; chathead-ui.js): "Coordinator", and on hover his bookmarks bar in its place — icons
    only, his order, folders as folder icons; as many as fit (bmFit), the rest under the ▾; an open folder keeps it up */
 .area.chat > h2 .bmbar { display: none; align-items: center; gap: 2px; flex: 1 1 auto; min-width: 0;
@@ -657,6 +659,17 @@ img[src^="/api/art/person"] { object-fit: cover; object-position: 50% 30%; }
   margin-bottom: 6px; background: #0b0e13; border: 1px dashed #ffffff14; }
 .dockslot .docknote { max-width: 80%; text-align: center; font-size: 13px; color: var(--ink3); line-height: 1.45; }
 .dockslot .docknote.err { color: var(--warn); }
+/* CFG-1440: a place of the docked browser that shows no website — why, "+ Website" and the favourites, each opening there */
+.dockslot .dockidle { display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: 92%; max-height: 100%;
+  overflow: auto; padding: 12px; box-sizing: border-box; }
+.dockidle .di-note { max-width: 46ch; text-align: center; font-size: 13px; color: var(--ink3); line-height: 1.45; }
+.dockidle .di-favs { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.dockidle .di-fav { display: inline-flex; align-items: center; gap: 6px; max-width: 200px; padding: 5px 9px; border-radius: 7px;
+  border: 1px solid var(--line); background: var(--bg1); color: var(--ink); font-size: 12.5px; cursor: pointer; }
+.dockidle .di-fav:hover { border-color: var(--acc); }
+.dockidle .di-fav img { width: 16px; height: 16px; border-radius: 3px; flex: none; }
+.dockidle .di-fav span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.area.pane > h2 .psites .pane-add { flex: none; }
 .msg .wopen { align-self: center; flex: none; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; font-size: 12px; color: var(--ink3); }
 .msg .wopen:hover { color: var(--ink); border-color: var(--acc); }   /* "Working…": the current step's console excerpt (UN-088) */
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #4a5263; flex: none; }

@@ -139,10 +139,11 @@ const Night = (() => {
       none: "none now — a background job with its progress, or a GPU lease, shows here while it runs or waits" };
   }
 
-  // parked decisions (Q-AFOS-PARKED): asked one by one when DND ends; a confidential session's are a count only
+  // parked decisions (Q-AFOS-PARKED): asked one by one when DND ends or the user is back (CFG-1430); only the ones the user
+  // has not answered are listed; a confidential session's are a count only
   function parkedTitle(list) {
     if (!list?.length) return "";
-    return `${list.length} parked decision${list.length > 1 ? "s" : ""} — asked one by one when DND ends: ` +
+    return `${list.length} parked decision${list.length > 1 ? "s" : ""} — asked one by one when DND ends or the user is back: ` +
       list.map((d) => (d.id || d.text ? [d.id, d.text].filter(Boolean).join(" ") : "(confidential)")).join("; ");
   }
   return { band, weekBand, ring, ringTitle, status, weekTitle, fiveTitle, LOOP_MODES, loopTitle, parseItems, loopLine, careLine, symbol, moon,

@@ -152,11 +152,18 @@ async function panes() {
   out.drag3 = { lit: d3.shown, error: d3.error || null };
   out.back = { pane: await paneInfo("alpha"), strip: await strip(), active: await page.evaluate(() => activeTab), stored: (await state()).panes };
   // 6. the docked browser (mocked: no Chrome here): its website button dragged out is a pane; the window follows its slot
-  const shows = [];
+  const shows = [], mirror = { tabs: [{ id: 7, url: "https://example.com/", title: "Example", active: true }], docs: [], stopped: [] };
   await page.route("**/api/dock", async (route) => {
     const rq = route.request();
     if (rq.method() === "POST") { const b = rq.postDataJSON(); if (b.op === "show" || b.op === "open") shows.push(b); return route.fulfill({ json: { ok: true } }); }
-    return route.fulfill({ json: { tabs: [{ id: 7, url: "https://example.com/", title: "Example", active: true }], docs: [], stopped: [] } });
+    return route.fulfill({ json: mirror });
+  });
+  // the desk's state carries the same mirror, as the server's does (CFG-1440: the page shows a docked window it knows of — the
+  // pane's load() after the drop reads it from here)
+  await page.route("**/api/state*", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const r = await route.fetch(), s = await r.json();
+    return route.fulfill({ response: r, body: JSON.stringify({ ...s, dock: mirror }) });
   });
   await page.setViewportSize({ width: 2600, height: 1000 });   // room in the tab row: the website button is not under "+N ▾"
   // the page looks at the docked window's tabs at once after it opened one (dockOpen); with none docked before, its own look

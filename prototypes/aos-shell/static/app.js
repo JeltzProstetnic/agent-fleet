@@ -166,18 +166,21 @@ let lastSig = "";
 const DRIFT = new Set(["now", "usage", "score", "importance"]);
 const stateSig = (s) => JSON.stringify(s, (k, v) => (DRIFT.has(k) ? undefined : typeof v === "number" ? Math.round(v * 100) / 100 : v));
 async function load(quiet) {   // quiet: the 60-s timer — no redraw when only the drift moved, never the page-wide morph
+  const wasPanes = S ? S.panes || {} : null;
   S = await (await fetch("/api/state")).json();
   pcApply();   // each persona's reply colours, before anything is drawn (CFG-1396, pcolours-ui.js)
   setAliases(S.desktops?.aliases);   // this desktop's display aliases, before anything is drawn
   startIcon(S.start_gif);   // the taskbar's Start button: tron.gif when synced, else the Windows logo (CFG-1281)
   const first = !activeTab, switched = syncDesk();   // another desktop: its own chat tabs (UN-079)
+  if (wasPanes && !switched) panesGone(wasPanes);   // a pane removed elsewhere (a session through the API): its tab back here (CFG-1440)
   // a persona that is not on this desktop (UN-107, CFG-1252: e.g. a work-only member off private desktops, or the legal
   // advisor off work-only ones) has no tab here: its tabs stay in the desktop's list, undrawn, and the Coordinator's tab is the one shown
   if (isPersonaTab(activeTab) && !byId(PChat.personaOf(activeTab))) activeTab = S.coordinator;
   // the docked browser (CFG-1328): the first build's one-window-per-site tabs are gone with their windows (the DEV: "the websites
   // i already closed should not stay in the tabs"); the browser tab itself stays only while its window has tabs
   if (tabs.some(Dock.isLegacy)) { tabs = tabs.filter((t) => !Dock.isLegacy(t)); saveTabs(); }
-  if (Dock.isLegacy(activeTab) || (Dock.isDock(activeTab) && !dockTabs().length && !DOCK.opening)) activeTab = S.coordinator;
+  // …while the chat has a website of its own (CFG-1440: the browser's pane's are the pane's)
+  if (Dock.isLegacy(activeTab) || (Dock.isDock(activeTab) && !dockSplit().chat.length && !(DOCK.opening && DOCK.opening.where === "chat"))) activeTab = S.coordinator;
   if (Dock.isDoc(activeTab) && !officeDoc(Dock.docKey(activeTab))) activeTab = S.coordinator;   // its window is gone (CFG-1348)
   if (Msgs.isTab(activeTab) && !MSGV.tabs.includes(activeTab)) activeTab = S.coordinator;   // a message tab closed elsewhere (CFG-1347)
   activeTab ||= S.coordinator;
@@ -188,6 +191,16 @@ async function load(quiet) {   // quiet: the 60-s timer — no redraw when only 
   if (!quiet && document.startViewTransition && !ctrlHeld()) document.startViewTransition(render); else if (quiet) pollRender(); else render();
   if (first || switched || !views[activeTab]) refreshTab();
   // a first start no longer opens the five cards over the desk: render() draws the first run (CFG-1327 S2, Q-1327-6)
+}
+// CFG-1440: a pane that left the desk without this page asking (a session removed it through POST /api/panes): its session's or
+// persona chat's tab comes back into the tab row — this page had taken it out, and only its own ✕ put it back (paneBack); the
+// browser's websites are the chat's again (the server says so)
+function panesGone(was) {
+  const now = new Set(Object.values(S.panes || {}).map((r) => r.tab));
+  const back = Object.values(was).map((r) => r && r.tab).filter((t) => typeof t === "string" && !now.has(t));
+  if (back.some(Dock.isDock)) DOCK.focus = "chat";
+  const add = back.filter((t) => !Dock.isDock(t) && t !== S.coordinator && !tabs.includes(t));
+  if (add.length) { tabs.push(...add); saveTabs(); }
 }
 const signal = async (item, op, before) => { await api("/api/signal", { item, op, before }); await load(); };
 const touch = (item) => api("/api/signal", { item, op: "open" });
@@ -1073,7 +1086,7 @@ const BUILD = {
     const tab = activeTab;
     // a line goes when it has words or attachments (CFG-1265: files alone are a message too)
     const go = () => goSend(input, tab);   // the line stays in the box until it was accepted (CFG-1366)
-    const input = el("input", { id: "chat-in", autocomplete: "off",
+    const input = el("input", { id: "chat-in", autocomplete: "off", "data-draft": tab,
       placeholder: activeTab === coord ? "Tell your Agent Fleet team what you need"   // the DEV 2026-12-08
         : isPersonaTab(activeTab) ? `Write to ${byId(PChat.personaOf(activeTab))?.name}` : `Write to the ${Machines.project(activeTab)} session${Machines.where(activeTab, FS)}`,
       oninput: () => { drafts[tab] = input.value; }, onpaste: attPaste,   // Ctrl+V of a screenshot or files: chips (CFG-1265)
@@ -1096,7 +1109,7 @@ const BUILD = {
     const sq = conQueue(el("div", { class: "sendq" + (expert && !isPersonaTab(tab) ? " con" : ""), id: "sendq", "data-tab": tab, hidden: true }));
     const main = attDropZone(el("div", { class: "chat", style: { display: "flex", flexDirection: "column", height: "100%" } }, tabbar, log,
       isPersonaTab(tab) ? null : bgBar(tab), isPersonaTab(tab) ? null : acBar(tab), pin, attRow(tab), sq,
-      el("div", { class: "chatbar" }, input, attachButton(), micButton(), el("button", { class: "solid", text: "Send", onclick: go }))));
+      el("div", { class: "chatbar" }, input, attachButton(), micButton(), sendButton(tab, go))));
     renderPinned(pin);
     renderSendQ(sq);
     inputState(tab, views[tab] && !isPersonaTab(tab) ? Machines.readonly(views[tab], FS) : null);   // off for a session nobody can type into from here (CFG-1321)
@@ -1153,15 +1166,15 @@ const BUILD = {
 };
 function dockChat() {   // below the docked browser: the Coordinator's input; its line names the page he views (send → sendFromDock)
   const tab = Dock.TAB;
-  const go = () => goSend(input, tab);   // the line stays in the box until it was accepted (CFG-1366)
-  const input = el("input", { id: "chat-in", autocomplete: "off", placeholder: `Tell ${coordName()} what to do on this page — fill the form, find, compare …`,
+  const go = () => goSend(input, tab);   // out of the box at once, into the Coordinator's queue (CFG-1442, toCoordinator)
+  const input = el("input", { id: "chat-in", autocomplete: "off", "data-draft": tab, placeholder: `Tell ${coordName()} what to do on this page — fill the form, find, compare …`,
     oninput: () => { drafts[tab] = input.value; }, onkeydown: (e) => { if (e.key === "Enter") go(); } });
   input.value = drafts[tab] || "";
   if (CHAT_KEEP) {
     const [s, e] = CHAT_KEEP;
     requestAnimationFrame(() => { if (input.isConnected) { input.focus({ preventScroll: true }); input.setSelectionRange(s, e); } });
   }
-  return el("div", { class: "chatbar" }, input, micButton(), el("button", { class: "solid", text: "Send", onclick: go }));
+  return el("div", { class: "chatbar" }, input, micButton(), sendButton(tab, go));
 }
 function chatWrap(main) {   // the chat with the team strip beside it — on a phone the team is behind the top bar's button (CFG-1310, Q-1310-TEAM)
   if (S.areas.team.hidden || phoneOn()) return main;
@@ -1544,7 +1557,9 @@ function syncDesk() {   // the desktop changed (or this is the first load): its 
 }
 function openTab(p) {   // the docked browser (CFG-1328) and docked documents (CFG-1348) are no hand tabs: their buttons are their windows;
   // nor are messages (CFG-1347): msgs-ui.js keeps their own list
-  const pane = p === S.coordinator ? null : paneOfTab(p);   // Home stays the chat's own view beside a second Coordinator (the user 2026-12-10)
+  // Home stays the chat's own view beside a second Coordinator (the user 2026-12-10); so does the browser beside the browser's pane
+  // (CFG-1440: the chat's websites are the chat's — "no more browser tabs can be opened in the chat tab" while the pane was there)
+  const pane = p === S.coordinator || Dock.isDock(p) ? null : paneOfTab(p);
   if (pane) return paneFocus(pane);   // a tab that is a pane on the desk (CFG-1373): its pane, never a second view in the chat
   const docked = Dock.isDock(p) || Dock.isDoc(p) || Msgs.isTab(p);
   if (p !== S.coordinator && !docked && !tabs.includes(p)) tabs.push(p);   // an automatic tab clicked becomes a hand tab (CFG-1333)
@@ -1608,7 +1623,7 @@ function tabBar() {   // the chat's tab row: the Coordinator first, then the han
   // the docked browser's websites (CFG-1328, CFG-1401): one button per website AFOS opened — a docked window each — the rest
   // under "+N ▾" (dock-ui.js dockFit);
   // the docked LibreOffice documents (CFG-1348, office-ui.js); the mails and conversations opened from People (CFG-1347, msgs-ui.js)
-  dockPaned() ? null : dockButtons(), officeButtons(), msgButtons(),   // the browser as a pane carries its buttons itself (CFG-1373)
+  dockButtons("chat"), officeButtons(), msgButtons(),   // the chat's own websites; the browser's pane carries its own (CFG-1373, CFG-1440)
   // "+" right of the last tab (UN-090, CFG-1219): a new tab — a website, a project's session; person or mixed chat and
   // scratchpad still placeholders (chathead-ui.js)
   el("button", { class: "tab tab-add", text: "+", title: "a new tab", onclick: (e) => { e.stopPropagation(); newTabMenu(e.currentTarget); } }),
@@ -1655,8 +1670,10 @@ async function refreshTab() {
   const v = await r.json();
   if ((v.view === "console") !== expert) return;   // a reply from before the switch
   views[p] = v;
+  queueFresh(p, v);   // the queue follows the view just fetched; an entry it never shows turns "not confirmed" (CFG-1442)
   const log = $("#chat-log");
   if (log && p === activeTab) fillLog(log);
+  else renderQueues(p);
 }
 function personaLog(p, v, log) {   // a persona's own chat: the lines, the answers, the shell's notes; a warning stays on top
   const face = art(PChat.personaOf(p)), kids = [];
@@ -1816,7 +1833,7 @@ function inputState(p, ro) {
   Quiet.attr(inp, "disabled", !!ro); Quiet.attr(inp, "title", ro || null);
   if (ro) { inp.dataset.ph ||= inp.placeholder; Quiet.attr(inp, "placeholder", ro); } else if (inp.dataset.ph) { inp.placeholder = inp.dataset.ph; delete inp.dataset.ph; }
   const send = inp.closest(".chatbar")?.querySelector("button.solid");
-  if (send) Quiet.attr(send, "disabled", !!ro);
+  if (send) Quiet.attr(send, "disabled", !!ro || !!MOVING[p]);   // also while a line moves into the queue (CFG-1442)
 }
 // CFG-1368 (the DEV 2026-12-08: "copy pasting from the console is quite difficult because focus and selection is taken away after
 // a few seconds", "and duplicates occasionally"): the console box stays across polls and is updated in place, each entry keyed
@@ -2013,6 +2030,7 @@ function askBlock(p, q, i, n, a, update, submit) {
 async function sendPersona(p, text, files) {   // one of her own chats: every line to her brain (never a layout command, CFG-1367)
   const r = await post(`/api/persona-chat/${encodeURIComponent(PChat.chatOf(p))}/send`, { text, ...(files.length ? { files } : {}) });
   if (r.ok === false) { toast(r.error || "not sent", 4500); return false; }   // the line stays in the box (CFG-1366)
+  clearSent(p, text);   // she took it: out of the box (no queue here; CFG-1442 — CFG-1375 had left it in the box)
   attClear(p, files);   // the chips went with the line; a refused line keeps them (CFG-1265)
   // a chat past her first gets its place in her ▾ with its first line (UN-117): the state is read again, quietly
   if (r.ok && PChat.numberOf(p) > 1 && !PChat.menuChats(S.brains?.chats?.[pkey(PChat.personaOf(p))]).some((c) => c.tab === p)) load(true);
@@ -2029,6 +2047,7 @@ async function send(text) {   // → true once the line was accepted; the input 
   if (same && same.inflight) return false;   // Enter twice while it is on its way: once is enough
   const it = same ? SendQ.retry(q, same.id, seenOf(p)) : SendQ.add(q, text, seenOf(p));   // a refused line sent again: the same entry
   it.files = files;   // "send again" sends the same chips
+  it.ui = uiView("chat");   // what he is looking at, with the line (CFG-1441); "send again" sends the same view
   renderSendQ();
   clearSent(p, text);   // CFG-1375: the queue entry owns the text — the input empties at once, not after the server accepts
   return deliver(p, it.id, text, files);
@@ -2053,15 +2072,17 @@ async function post(path, body) {   // api() that never throws: a failed request
 }
 async function deliver(p, id, text, files) {   // → true once the session took the line
   const withFiles = files.length ? { files } : {}, coord = p === S.coordinator, mine = (SENDQ[p] || []).find((x) => x.id === id);
+  // the entry's page (below a docked window) and his view (CFG-1441) go with it — "send again" too
+  const extra = { ...(mine?.page ? { page: mine.page } : {}), ...(mine?.ui ? { ui: mine.ui } : {}) }, chips = mine?.chips ?? p;
   if (mine) mine.inflight = true;
-  const r = await post(coord ? "/api/chat" : `/api/session/${encodeURIComponent(p)}/send`, { text, ...withFiles });
+  const r = await post(coord ? "/api/chat" : `/api/session/${encodeURIComponent(p)}/send`, { text, ...withFiles, ...extra });
   if (mine) mine.inflight = false;
   const q = (SENDQ[p] ||= []), ok = !!(coord ? r.pending : r.ok);
   if (ok) {
-    attClear(p, files);
+    attClear(chips, files);
     SendQ.took(q, id, r.sent || text);   // with attachments: the line the session got, paths and all
   } else if (r.why === "timeout") {   // CFG-1379: the driver is still typing — unknown, never refused; the transcript or its late verdict (settle) decides
-    attClear(p, files);   // the chips went with the line (it is most likely in); a late refusal resends them from the entry
+    attClear(chips, files);   // the chips went with the line (it is most likely in); a late refusal resends them from the entry
     SendQ.unknown(q, id, r.send, r.sent || text);
   } else if (coord && r.ok !== false && !r.waiting && S.brain?.kind !== "fleet") {   // no fleet: the model's own answer IS the reply
     SENDQ[p] = SendQ.dismiss(q, id);
@@ -2073,25 +2094,90 @@ async function deliver(p, id, text, files) {   // → true once the session took
       waits ? `${p} waits for your answer to its question — answer it in its card, then send the line again` : r.error || r.reply || null);
     if (waits) refreshTab();
   }
-  renderSendQ();
+  renderQueues(p);
   setTimeout(refreshTab, 1500);
   return ok;
 }
 function resend(p, id) {
   const it = SendQ.retry(SENDQ[p], id, seenOf(p));
   if (!it) return;
-  renderSendQ();
+  renderQueues(p);
   deliver(p, id, it.text, it.files || []);
 }
-function goSend(input, tab) {   // Enter / Send: the input empties the moment the queue entry appears (CFG-1375)
-  const t = input.value.trim();
-  if (!t && !attCount(tab)) return;
-  send(t);   // send() clears the input synchronously after the queue entry is created
+const renderQueues = (p) => { for (const b of document.querySelectorAll(".sendq")) if (b.dataset.tab === p) renderSendQ(b); };   // the chat's and its panes'
+// CFG-1442 (the user 2026-12-10: "the send button should be disabled gray while a message is still being moved from the inputbox
+// to the message queue even if it normally is (should be) only milliseconds"): per input box — its draft key — the line on its
+// way from the box into the queue (uploads first): its Send is grey and Enter does nothing until the entry is in the queue
+// (clearSent), so one line is never sent twice. A token, so a send that ends late never frees the next line's move.
+const MOVING = {};
+function moving(key, tok) {
+  if (tok) MOVING[key] = tok; else delete MOVING[key];
+  for (const b of document.querySelectorAll(".chatbar button[data-send]")) if (b.dataset.send === key)
+    b.disabled = !!tok || !!b.closest(".chatbar")?.querySelector("input")?.disabled;   // a box that is off keeps its Send off (CFG-1321)
 }
-function clearSent(tab, t) {   // accepted: out of the input box — unless he has typed on since
-  if ((drafts[tab] || "").trim() === t) drafts[tab] = "";
-  const inp = activeTab === tab ? $("#chat-in") : null;
-  if (inp && inp.value.trim() === t) inp.value = "";
+const sendButton = (key, go) => el("button", { class: "solid", text: "Send", "data-send": key, disabled: !!MOVING[key], onclick: go });
+async function goSend(input, tab) {   // Enter / Send: the input empties the moment the queue entry appears (CFG-1375)
+  const t = input.value.trim();
+  if (MOVING[tab] || (!t && !attCount(tab))) return;   // the last line is still moving into the queue (CFG-1442)
+  const tok = {};
+  moving(tab, tok);
+  try { await send(t); } finally { if (MOVING[tab] === tok) moving(tab, null); }   // send() clears the input synchronously after the queue entry is created
+}
+function clearSent(key, t) {   // in the queue: out of its input box and draft — unless he has typed on since — and Send is on again (CFG-1442)
+  if ((drafts[key] || "").trim() === t) drafts[key] = "";
+  for (const inp of document.querySelectorAll("input[data-draft]")) if (inp.dataset.draft === key && inp.value.trim() === t) inp.value = "";
+  moving(key, null);
+}
+// CFG-1442 (the user 2026-12-10: "on any web tabs, the message queue is overlapped by the browser and the mesages dont disappear
+// from the inputbox. so the sent messages should disappear immediately and go into the queue of the coordinator … do NOT make
+// the queue visible on browser tabs … the queue can be seen on the coordinator anyways, and the websites need the vertical
+// space"): a line typed below a docked window or a message leaves its box at once and waits in the Coordinator's queue — drawn
+// on the Coordinator's tab and its panes, never here; a toast says it went, or that it waits there with "send again".
+// o: key (the input box's draft key), chips (whose attachments), page (the docked tab or document), area (where he typed), said
+async function toCoordinator(text, files, o) {
+  const c = S.coordinator, q = (SENDQ[c] ||= []);
+  const it = Object.assign(SendQ.add(q, text, seenOf(c)), { files, page: o.page || null, chips: o.chips, ui: uiView(o.area || "chat") });
+  renderQueues(c);
+  clearSent(o.key, text);
+  const ok = await deliver(c, it.id, text, files);
+  const now = (SENDQ[c] || []).find((x) => x.id === it.id);
+  if (now?.state === "refused") toast(`Not sent — ${now.why}. The line waits in the Coordinator's tab with "send again"`, 6000);
+  else if (ok) toast(o.said, 4500);
+  return ok;
+}
+// CFG-1441 (the user 2026-12-10, after the Coordinator read "this tab" as a pane: "\"this tab\" is the tab right of yours" /
+// "obviousle that piece of context wasnt sent along"): what he is looking at goes with every session and Coordinator line as
+// `ui` — where he typed, the chat's tab, the tabs that are panes, the widget he touched last; the server adds the desktop and
+// puts "[AFOS view: …]" at the end of the line (aos/uictx.py), which his chat never draws (Attach.splitLine). Real names (never
+// a desktop's alias); the browser, a document and a message only by kind — never a site, a document's name or a sender.
+const WIDGET_RECENT_MS = 5 * 60000;   // a widget touched longer ago than this is no longer "the last widget"
+const TOUCHED = [];   // [widget key, ms], the newest first
+document.addEventListener("pointerdown", (e) => {
+  const k = e.target?.closest?.("section.area[data-w]")?.dataset.w;
+  if (!k) return;
+  const i = TOUCHED.findIndex(([x]) => x === k);
+  if (i >= 0) TOUCHED.splice(i, 1);
+  TOUCHED.unshift([k, Date.now()]);
+  TOUCHED.length = Math.min(TOUCHED.length, 4);
+}, true);
+function tabLabel(t) {
+  if (!t) return null;
+  if (t === S.coordinator) return `Home (${t})`;
+  if (isPersonaTab(t)) { const who = byId(PChat.personaOf(t)); return who ? PChat.tabName(who.name, t) : "a persona chat"; }
+  return Dock.isDock(t) ? "browser" : Dock.isDoc(t) ? "document" : Msgs.isTab(t) ? "message" : t;
+}
+const widgetLabel = (k) => (k === "chat" ? "the chat" : isPaneW(k) ? `pane ${tabLabel(paneTab(k))}` : isWebW(k) ? "website widget" : isEmptyW(k) ? null : titleOf(k));
+function uiView(area) {   // area: the widget whose input box he typed in — "chat", or a pane's key
+  const now = Date.now(), last = TOUCHED.find(([k, at]) => k !== area && now - at <= WIDGET_RECENT_MS);
+  return { typed: area === "chat" ? "the chat" : `pane ${tabLabel(paneTab(area))}`, chat: tabLabel(activeTab),
+    panes: Object.keys(S.panes || {}).map((k) => tabLabel(paneTab(k))).filter(Boolean), widget: last ? widgetLabel(last[0]) : null };
+}
+// CFG-1442: a fresh view of p's transcript — the queue follows it (confirm, settle) and an entry it has not shown for
+// SendQ.STALE_MIN idle minutes turns "not confirmed"; only here, on a view just fetched, never on an old one a redraw reuses
+function queueFresh(p, v) {
+  if (!v || !SENDQ[p]) return;
+  SENDQ[p] = SendQ.stale(SendQ.settle(SendQ.confirm(SENDQ[p], (v.messages || []).filter(isUser).map(msgText)), v.sends),
+    Date.now(), ["busy", "shell"].includes(v.live?.status));
 }
 function renderSendQ(box = $("#sendq")) {   // small and dim above the input box, the oldest first
   if (!box) return;
@@ -2478,9 +2564,13 @@ function personaTicks(on) {
 // care, loop, AFK, DND, the usage and the long-running tasks (CFG-1259, CFG-1269): every 5 s, redrawing only the top bar and
 // the tabs' marks when anything changed (night-ui.js)
 loadFS(); Quiet.every(5000, loadFS);
-// not while typing in the chat or in a question card (CFG-1365), or working in a website widget (its address field, or the
-// site itself: CFG-1230)
-Quiet.every(60000, () => { if ($("#drawer").hidden && $("#overlay").hidden && document.activeElement?.id !== "chat-in" && !document.activeElement?.closest?.(".area.web, .qcard, .area.pane") && !ctrlHeld()) load(true); });
+// not while typing in the chat or in a question card (CFG-1365), working in a website widget (its address field, or the
+// site itself: CFG-1230), or typing in a pane's input box. CFG-1440: only its input box — any focused element in a pane (a button
+// that kept the focus after his click: the browser's pane's "+", a ×) held this look off for as long as nothing else took the
+// focus, so a pane removed elsewhere could stay drawn
+const deskLookOk = () => $("#drawer").hidden && $("#overlay").hidden && document.activeElement?.id !== "chat-in" &&
+  !document.activeElement?.closest?.(".area.web, .qcard, .area.pane .pane-in") && !ctrlHeld();
+Quiet.every(60000, () => { if (deskLookOk()) load(true); });
 // CFG-1395 decides "AFOS is running" from the page's activity (sessions then hand their questions to AFOS): while the page is
 // hidden, and only then, one heartbeat a minute — GET /api/afos-alive, nothing else, no DOM — the one request a hidden page
 // makes (CFG-1392); closing or reloading the page says so at once (a beacon). Shown again, the polls catch up at once.

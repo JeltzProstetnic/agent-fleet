@@ -245,7 +245,7 @@ function fillNightMenu() {
       el("label", { class: "nm-limit", title: "care's restart limit: a session restarts at this context share (60–90 %); empty = this machine's default" }, "restart at", limit, "%"),
       el("button", { class: "soft nm-apply", text: careOn ? "Apply" : "Start care", onclick: async (e) => { e.stopPropagation(); $("#nightmenu").hidden = true; await careSend(true); } })),
     el("div", { class: "dm-hd nm-parked-hd", text: `Parked decisions (${parked.length})` }),
-    ...(parked.length ? parked.map((d) => el("button", { class: "dm nm-pk", "data-project": d.project, title: `open ${d.project}: its session asks it when DND ends`,
+    ...(parked.length ? parked.map((d) => el("button", { class: "dm nm-pk", "data-project": d.project, title: `open ${d.project}: its session asks it when DND ends or the user is back`,
       onclick: () => { $("#nightmenu").hidden = true; openTab(d.project); } }, el("b", { text: d.project }), el("span", { text: d.id || d.text ? [d.id, d.text].filter(Boolean).join(" ") : "(confidential)" })))
       : [el("div", { class: "dm-none", text: "none — under DND the sessions park what only you can decide, and ask it when DND ends" })]));
 }

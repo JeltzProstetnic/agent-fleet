@@ -50,6 +50,25 @@ class _Owner:
 
 @pytest.fixture
 def afos(tmp_path):
+    for x in _afos(tmp_path):
+        yield x[:5]
+
+
+@pytest.fixture
+def afos_favs(tmp_path):
+    """…with two favourites in the browser's bookmarks bar (as aos/apps.py reads a Chrome Bookmarks file): the fixture site's."""
+    for x in _afos(tmp_path):
+        base, hands_dir, a, b, owner, app = x
+        favs = [a + "fav-one", b + "fav-two"]
+        marks = tmp_path / "Bookmarks"
+        marks.write_text(json.dumps({"roots": {"bookmark_bar": {"children": [
+            {"type": "url", "name": "Fav one", "url": favs[0]}, {"type": "folder", "name": "Work", "children": [
+                {"type": "url", "name": "Fav two", "url": favs[1]}]}]}}}))
+        app.apps.bookmark_file = str(marks)
+        yield base, hands_dir, a, favs, owner, app
+
+
+def _afos(tmp_path):
     site = ThreadingHTTPServer(("127.0.0.1", 0), _Site)
     threading.Thread(target=site.serve_forever, daemon=True).start()
     fleet = tmp_path / "fleet"
@@ -69,7 +88,7 @@ def afos(tmp_path):
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     open(os.path.join(cfg.state_dir, "onboarded"), "w").close()
     p = site.server_address[1]
-    yield f"http://127.0.0.1:{httpd.server_address[1]}", str(state / "hands"), f"http://127.0.0.1:{p}/", f"http://localhost:{p}/", owner
+    yield f"http://127.0.0.1:{httpd.server_address[1]}", str(state / "hands"), f"http://127.0.0.1:{p}/", f"http://localhost:{p}/", owner, app
     httpd.shutdown()
     site.shutdown()
 
@@ -216,3 +235,67 @@ def test_every_website_is_a_docked_window_of_its_own_at_the_slots_bounds(afos):
                                                            ("maximized", False), ("normal", None)], snaps
     assert all(s["to"] == out["snap_want"] for s in snaps[:2]) and (snaps[0]["from"]["left"], snaps[0]["from"]["top"]) == (40, 30), snaps
     assert snaps[2]["to"] == out["max_area"] and snaps[4]["to"] == out["snap_want"], snaps
+
+
+def test_cfg1440_website_tabs_in_the_chat_and_in_the_pane_never_a_dead_tab(afos_favs):
+    """CFG-1440, the user's reports verbatim: "closing the last browser in this tab made the whole tab unusable because it show no
+    favorites and provides no other way to add new chrome windows"; "trying to open a new website in THIS (coordinator) tab, opens
+    it in the stranded web browser widget instead ... BUT no more browser tabs can be opened in the chat tab, and the browsers in
+    the web widget get no tab buttons so i cannot navigate between two sites open there". The REAL extension, real windows, a
+    real close (tests/dock_pane.check.mjs): a new website from the chat is a tab of its own in the chat's tab row also while the
+    browser is a pane; the pane's websites each have a button in its header that switches between them; a pane whose last window
+    closed shows the favourites and "+ Website", and both open a website there; a pane removed through the API gives its websites
+    back to the chat's tab row."""
+    base, hands_dir, a, favs, owner, app = afos_favs
+    pairing = open(os.path.join(hands_dir, "pairing.token")).read().strip()
+    r = subprocess.run(["node", os.path.join(HERE, "dock_pane.check.mjs")], capture_output=True, text=True, timeout=330,
+                       env={**os.environ, "AOS_DOCK_BASE": base, "AOS_DOCK_PAIRING": pairing, "AOS_DOCK_A": a, "AOS_DOCK_FAVS": ",".join(favs)})
+    assert r.returncode == 0, r.stderr[-3000:]
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    print(json.dumps(out, indent=1))
+    assert out["errors"] == [], out["errors"]
+    assert out["paired"] is True
+    w = out["windows"]
+    assert len({w[k] for k in ("W1", "W2", "W3", "W4", "W5")}) == 5, w   # five real windows, each its own
+    # the chat with no pane: "+" › Website is a website tab of its own there
+    c = out["chat"]
+    assert c["active"] == "web:dock" and [x[0] for x in c["buttons"]] == [w["W1"]] and c["at"] == "shown", c
+    # its button dragged out: the browser as a pane, that window on the pane's slot; its button in the pane's header, not the chat's
+    p = out["pane"]
+    assert p["at"] == "shown" and p["paneButtons"] == [[w["W1"], True]] and p["chatButtons"] == [], p
+    assert list(p["server"].values()) == [{"tab": "web:dock"}], p["server"]
+    # "+" › Website from the Coordinator's tab while the pane is there: a website tab of its own IN THE CHAT, never one more in the pane
+    assert out["home_pane_at"] == "shown", out["home_pane_at"]   # the chat on Home: the pane's website on the screen
+    h = out["from_home"]
+    assert h["active"] == "web:dock" and [w["W2"], True] in h["chatButtons"] and h["at"] == "shown", h
+    assert h["paneButtons"] == [[w["W1"], False]] and h["w1"] == "minimized", h   # the pane's website steps aside, its button stays
+    assert h["paneIdle"] and h["paneIdle"]["add"] is True, h["paneIdle"]   # the pane says why it is empty, and still opens one
+    # the pane's own "+": a second website there, and a button for each in its header at once
+    pa = out["pane_add"]
+    assert sorted(pa["paneButtons"]) == sorted([[w["W1"], False], [w["W3"], True]]) and pa["at"] == "shown" and pa["w2"] == "minimized", pa
+    assert [x[0] for x in pa["chatButtons"]] == [w["W2"]] and pa["chatIdle"], pa   # the chat's website stays the chat's
+    # "about the page you are viewing": the pane's line names the pane's page; the chat's (its website stepped aside) none
+    assert pa["sent"] == [["fill this form", {"tab": pa["w3tab"]}], ["and what about this", None]], (pa["sent"], pa["w3tab"])
+    # a button in the pane's header switches between its websites
+    s = out["switch"]
+    assert s["at"] == "shown" and s["w3"] == "minimized" and [w["W1"], True] in s["paneButtons"], s
+    # the pane's last window closed for real: never a dead tab — the favourites and "+ Website", and a favourite opens there
+    e = out["emptied"]
+    assert e["pane"] is True and e["paneButtons"] == [] and e["idle"] and e["idle"]["favs"] == favs and e["idle"]["add"] is True, e
+    assert e["w2"] == "shown", e   # nothing left in the pane: the chat's website is back on the screen
+    f = out["fav"]
+    assert f["url"] == favs[0] and f["at"] == "shown" and f["paneButtons"] == [[w["W4"], True]] and f["w2"] == "minimized", f
+    assert [x[0] for x in f["chatButtons"]] == [w["W2"]], f
+    assert out["idle_again"] and out["idle_again"]["add"] is True, out["idle_again"]
+    ia = out["idle_add"]
+    assert ia["at"] == "shown" and ia["paneButtons"] == [[w["W5"], True]], ia
+    # the pane removed through the API (as a session did it): its websites go back to the chat's tab row; the page's look is not
+    # held off by a button of the pane's header that has the focus
+    assert out["look_ok"] is True, out["look_ok"]
+    ar = out["api_remove"]
+    assert ar["answer"] == {"ok": True, "tab": "web:dock"} and ar["server"] == {} and all(pn is False for _, pn in ar["mirror"]), ar
+    af = out["after_remove"]
+    assert af["pane"] is False and sorted(x[0] for x in af["chatButtons"]) == sorted([w["W2"], w["W5"]]) and af["w5"] == "shown", af
+    # the chat's websites closed: back on Home, no button left
+    cl = out["closed"]
+    assert cl["active"] == out["coordinator"] and cl["chatButtons"] == [] and cl["mirror"] == 0, cl

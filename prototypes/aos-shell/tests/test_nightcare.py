@@ -226,6 +226,54 @@ def test_parked_in_skips_settled_files_and_struck_items(home):
     assert nc.parked("## Parked decisions\n- ~~a struck one without an id~~\n- a live one\n") == [{"id": None, "text": "a live one"}]
 
 
+def test_answered_records_close_a_parked_decision(home):
+    """CFG-1430: an answered parked decision never left the handover, so AFOS kept counting it (the user saw six he had
+    answered). parked-answer-record.sh (PostToolUse on AskUserQuestion) leaves <loops>/parked-answered/<ID> =
+    "<epoch> <project>" + the answer; AFOS counts only the IDs without such a record for this project."""
+    p = home / "proj"
+    (p / "docs").mkdir(parents=True)
+    (p / "docs" / "pending-x.md").write_text("## Parked decisions\n- Q-PA-1: ship it?\n- Q-PA-2: which colour?\n- Q-PA-3: merge?\n")
+    d = home / ".afd-loop.d" / "parked-answered"
+    d.mkdir(parents=True)
+    (d / "Q-PA-2").write_text("1796342621 proj\nred\n")
+    (d / "Q-PA-3").write_text("1796342622 other\nno\n")    # another project's decision with the same ID
+    (d / "Q-PA-4").write_text("garbage\n")                 # malformed: ignored
+    (d / "not an id").write_text("1 proj\nx\n")
+    got = nc.answered_ids(str(d))
+    print(got)
+    assert got == {"Q-PA-2": {"at": 1796342621, "project": "proj", "answer": "red"},
+                   "Q-PA-3": {"at": 1796342622, "project": "other", "answer": "no"}}
+    assert nc.answered_ids(str(home / "missing")) == {}
+    assert [x["id"] for x in nc.parked_in(str(p), got)] == ["Q-PA-1", "Q-PA-3"], "answered here: gone; answered elsewhere: open"
+    assert [x["id"] for x in nc.parked_in(str(p))] == ["Q-PA-1", "Q-PA-2", "Q-PA-3"]
+    assert nc.paths(str(home), {})["answered"] == str(d)
+    assert nc.paths(str(home), {"LOOP_STATE_DIR": "/x/loops"})["answered"] == "/x/loops/parked-answered"
+
+
+def test_ids_are_whole_tokens_as_the_handovers_write_them(home):
+    """CFG-1430 review: the IDs in this fleet's handovers are Q- plus letters, digits and hyphens — Q-1430-RULE, Q-PC-COMPUTE,
+    Q-alpha-3 — so an ID is the whole token, case as written: Q-1430-RULE is not Q-1430 (a prefix collision), and a record
+    named like one of them is read."""
+    text = ("## Parked decisions\n- Q-1430-RULE: the rule text?\n- **Q-1430-RULE2** — a sibling\n- Q-1430: the bare one\n"
+            "- Q-1430-BUILDER-1: builder\n- Q-CFG-PXLIVE: live?\n- Q-1424-ROUTE: route\n- Q-PRIO-1210: priority\n"
+            "- Q-PC-COMPUTE: compute here?\n- Q-alpha-3: lower case\n- Q-BETA-5: five\n- Q-1441-BUILDER-2: two\n")
+    got = nc.parked(text)
+    print(got)
+    assert [d["id"] for d in got] == ["Q-1430-RULE", "Q-1430-RULE2", "Q-1430", "Q-1430-BUILDER-1", "Q-CFG-PXLIVE", "Q-1424-ROUTE",
+                                      "Q-PRIO-1210", "Q-PC-COMPUTE", "Q-alpha-3", "Q-BETA-5", "Q-1441-BUILDER-2"]
+    assert got[0]["text"] == "the rule text?" and got[1]["text"] == "a sibling" and got[7]["text"] == "compute here?"
+    d = home / ".afd-loop.d" / "parked-answered"
+    d.mkdir(parents=True)
+    for n in ("Q-1430", "Q-PC-COMPUTE", "Q-alpha-3", "Q-1441-BUILDER-2"):
+        (d / n).write_text("1796342621 proj\nyes\n")
+    assert set(nc.answered_ids(str(d))) == {"Q-1430", "Q-PC-COMPUTE", "Q-alpha-3", "Q-1441-BUILDER-2"}
+    p = home / "proj"
+    (p / "docs").mkdir(parents=True)
+    (p / "docs" / "pending-x.md").write_text(text)
+    assert [x["id"] for x in nc.parked_in(str(p), nc.answered_ids(str(d)))] == \
+        ["Q-1430-RULE", "Q-1430-RULE2", "Q-1430-BUILDER-1", "Q-CFG-PXLIVE", "Q-1424-ROUTE", "Q-PRIO-1210", "Q-BETA-5"]
+
+
 # ---- the exact whole-message lines AFOS types (the fleet's quick commands) ----
 def test_loop_lines_for_every_mode():
     ok = {"on": {"mode": "on"}, "off": {"mode": "off"}, "count": {"mode": "count", "n": 3},

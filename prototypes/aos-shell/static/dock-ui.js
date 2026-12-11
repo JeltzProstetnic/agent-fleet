@@ -12,24 +12,60 @@
 // it is pseudo-maximized), the Ctrl map is up, or the AFOS page is hidden. A window or tab he closes takes its button along
 // (the DEV: "the websites i already closed should not stay in the tabs"). Loads before app.js and touches its globals (S, el, api,
 // activeTab, openTab, …) only when called.
-const DOCK = { shown: false, sig: null, error: null, failAt: 0, timer: 0, opening: null, want: null };   // want: the window his click asked for
+// CFG-1440 (the user: "closing the last browser in this tab made the whole tab unusable because it show no favorites and provides
+// no other way to add new chrome windows"; "trying to open a new website in THIS (coordinator) tab, opens it in the stranded web
+// browser widget instead ... no more browser tabs can be opened in the chat tab, and the browsers in the web widget get no tab
+// buttons so i cannot navigate between two sites open there"): every docked window lives in one place — the chat's tab row, or the
+// browser's pane (Dock.split; the server flags the pane's). A website opened from the chat ("+" › Website, a bookmark, the
+// YouTube button) is a tab of the chat's own, also while the browser is a pane; one opened from the pane (its "+", its launcher)
+// is the pane's; each place draws its own buttons, redrawn whenever the mirror changes. AFOS shows one docked window at a time
+// (Dock.host: where it shows); the other place shows its buttons and a launcher — the favourites and "+ Website" — as does a
+// place with no website left: never a dead tab.
+// opening: the website being opened ({text} | {blank}, where, body: the request once sent) until its answer; focus: where his
+// last click on the docked browser was; last: per place, the window this page showed there last; showing / where: the window
+// shown now and its place; fresh: the windows just opened that the mirror does not list yet (two quick opens: two)
+const DOCK = { shown: false, sig: null, error: null, failAt: 0, timer: 0, opening: null, focus: "chat", last: { chat: null, pane: null },
+  showing: null, where: null, fresh: [], ask: false };   // ask: his click on a website button — a show goes, whatever is shown
 const DOCK_Q = [];
+const DOCK_FRESH_MS = 5000;   // a window just opened counts this long before the mirror lists it
 let dockBusy = false;
 // what AFOS draws over the desk: while one of them overlaps the slot the window steps aside, or it would hide it
 const DOCK_COVERS = "#tabmenu, #webmenu, #bmmenu, #powermenu, #startmenu, #personamenu, #brainmenu, #drawer, #overlay, #infra, #deskmenu, " +
   "#deskpick, #deskedit, #nightmenu, #loopmenu, #conpop, #peek, #edgemenu, #edges .epanel.open";   // an open edge panel (CFG-1346)
 const DOCK_RETRY_MS = 5000;   // a show that failed (no paired browser) is asked again this often, not 4×/s
 const dockTabs = () => (S && S.dock && Array.isArray(S.dock.tabs) ? S.dock.tabs : []);   // every docked tab, flat
-const dockWins = () => Dock.windows(S && S.dock);   // the docked windows: one per website AFOS opened (CFG-1401 part 2)
+function dockWins() {   // the docked windows: one per website AFOS opened (CFG-1401 part 2) — and those just opened, until the mirror has them
+  const ws = Dock.windows(S && S.dock), now = Date.now();
+  // one the mirror listed is the mirror's from then on (closed later, it is simply gone); one never listed counts DOCK_FRESH_MS
+  if (DOCK.fresh.length) DOCK.fresh = DOCK.fresh.filter((f) => now - f.at <= DOCK_FRESH_MS && !ws.some((w) => w.id === f.id));
+  return [...ws, ...DOCK.fresh.map((f) => ({ id: f.id, tabs: [{ id: Number.isInteger(f.tab) ? f.tab : 0, url: "", title: "", active: true }], max: false,
+    ...(f.where === "pane" ? { pane: true } : {}) }))];
+}
 const dockCurrent = () => (S && S.dock && Number.isInteger(S.dock.current) ? S.dock.current : null);   // the one AFOS shows
+const dockSplit = () => Dock.split(dockWins(), dockPaned());   // CFG-1440: the chat's websites and the pane's
+function dockWhere() {   // CFG-1440: where the docked website shows (host) and which (pick: a window, null for that place's launcher)
+  const sp = dockSplit(), o = DOCK.opening;
+  const host = Dock.host({ focus: DOCK.focus, chatOn: Dock.isDock(activeTab), chat: sp.chat.length, pane: sp.pane.length, paned: dockPaned(),
+    opening: o ? o.where : null });
+  return { host, sp, pick: host && !o ? Dock.choose(sp[host], DOCK.last[host], dockCurrent()) : null };
+}
 function dockSetCurrent(win) {   // his click, an open's answer: that window is the one shown — its button lit before the next look
   if (!Number.isInteger(win) || !S) return;
   S.dock = { ...(S.dock || {}), current: win };
+  dockRedraw();
+}
+// the website buttons where they are — the chat's tab row, the pane's header — and what each slot says (CFG-1440: whenever the
+// mirror changes, not only when the desk is drawn again)
+function dockRedraw() {
   const row = document.querySelector(".area.chat .tabs");
-  if (row) { row.replaceWith(tabBar()); requestAnimationFrame(dockFit); }
+  if (row) row.replaceWith(tabBar());
+  const ps = document.querySelector("#desk .area.pane[data-tab='web:dock'] .psites");
+  if (ps) ps.replaceChildren(...dockPaneButtons());
+  dockSlotFill();
+  requestAnimationFrame(dockFit);
 }
 try { localStorage.removeItem("aos.dockOwn"); } catch {}   // part 1's list of the tabs AFOS opened: each is a window of its own now
-const dockGroups = () => Dock.buttons(dockWins(), dockCurrent());   // the website buttons, in the order he opened them
+const dockGroups = () => Dock.buttons(Dock.windows(S && S.dock), dockCurrent());   // the website buttons, in the order he opened them
 function dockIcon(url) {   // a bookmark's own icon for the site, else a globe — never a fetch from the site
   let o = null;
   try { o = new URL(url).origin; } catch { return WEB_GLOBE; }
@@ -74,21 +110,30 @@ function dockSync() {
   if (typeof S === "undefined" || !S) return;   // app.js (S, activeTab) has not run yet: a resize during the load
   const chatSlot = dockSlot(), paned = dockPaned();
   if (typeof officeSync === "function") officeSync(chatSlot, dockCovered(chatSlot));   // a docked LibreOffice document (CFG-1348, office-ui.js)
-  const slot = paned ? dockPaneSlot() : chatSlot;   // the browser as a pane: its pane's slot (CFG-1373)
+  // CFG-1440: the place it shows in — the chat's slot, or the browser's pane's (CFG-1373) — and which window
+  const w = dockWhere(), o = DOCK.opening;
+  const slot = w.host === "pane" ? dockPaneSlot() : w.host === "chat" ? chatSlot : null;
   // pseudo-maximized (CFG-1409): it covers AFOS's area between the bars — what AFOS opens there makes it step aside
-  const cov = dockCovered(slot && Dock.maxed(dockWins(), dockCurrent()) ? dockAreaRect() || slot : slot);
-  const p = Dock.plan({ active: paned ? Dock.TAB : activeTab, visible: document.visibilityState === "visible", slot, covered: cov, shown: DOCK.shown });
+  const cov = dockCovered(slot && w.pick && w.pick.max === true ? dockAreaRect() || slot : slot);
+  const p = Dock.plan({ active: o || w.pick ? Dock.TAB : null, visible: document.visibilityState === "visible", slot, covered: cov, shown: DOCK.shown });
   if (p.hide) { dockPost({ op: "hide" }); DOCK.shown = false; DOCK.sig = null; }
-  // what he clicked (an open, a button) always goes; only the automatic re-show waits after a failure
-  if (p.show && (DOCK.opening || DOCK.want !== null || !(DOCK.error && Date.now() - DOCK.failAt < DOCK_RETRY_MS))) {
+  // another website than the one shown (its place's), or his click on a button — also the shown one's: it is placed again
+  const id = w.pick ? w.pick.id : null, other = !o && (id !== DOCK.showing || DOCK.ask);
+  // what he asked for (an open, a button, another place) always goes; only the automatic re-show waits after a failure
+  if (p.show && (o || other || !(DOCK.error && Date.now() - DOCK.failAt < DOCK_RETRY_MS))) {
     const geo = dockGeo(slot), sig = JSON.stringify(geo);
-    if (DOCK.opening) { dockPost({ op: "open", ...DOCK.opening, ...geo, owner: document.title }); DOCK.opening = null; }
-    else if (!DOCK.shown || sig !== DOCK.sig || DOCK.want !== null) {
-      dockPost({ op: "show", ...geo, owner: document.title, ...(DOCK.want !== null ? { win: DOCK.want } : {}) });   // his click: that website's window
-      DOCK.want = null;
+    if (o && !o.body) {   // a new website: a docked window of its own, the pane's when opened there (CFG-1440)
+      o.body = { op: "open", ...(o.blank ? { blank: true } : { text: o.text }), ...(o.where === "pane" ? { pane: true } : {}), ...geo, owner: document.title };
+      dockPost(o.body);
+      DOCK.shown = true; DOCK.sig = sig;
+    } else if (!o && (!DOCK.shown || sig !== DOCK.sig || other)) {
+      dockPost({ op: "show", ...geo, owner: document.title, ...(id !== null ? { win: id } : {}) });   // that website's window, in its place
+      DOCK.showing = id; DOCK.where = w.host; DOCK.last[w.host] = id; DOCK.ask = false;
+      DOCK.shown = true; DOCK.sig = sig;
+      if (id !== null && id !== dockCurrent()) dockSetCurrent(id);   // its button lit now
     }
-    DOCK.shown = true; DOCK.sig = sig;
   }
+  dockSlotFill();
   dockPoll(Dock.isDock(activeTab) || Dock.isDoc(activeTab) || paned);
   dockWatch();
 }
@@ -146,80 +191,138 @@ async function dockPump() {
     const { path, body } = DOCK_Q.shift();
     let r;
     try { r = await api(path, body); } catch { r = { ok: false, error: "AFOS did not answer" }; }
-    if (path === "/api/dock" && body.op === "open" && r && r.ok) dockSetCurrent(r.window);   // CFG-1401: a chat tab of its own, the one shown
+    if (path === "/api/dock" && body.op === "open") dockOpened(body, r);   // CFG-1401: a tab of its own, the one shown
     if (path === "/api/dock" && (body.op === "show" || body.op === "open")) dockAnswer(r);
     if (path === "/api/dock" && (body.op === "open" || body.op === "close")) setTimeout(dockTabsLoad, 400);   // its new or closed tab, soon
   }
   dockBusy = false;
 }
+function dockOpened(body, r) {   // an open's answer: the new window is its place's (CFG-1440), the one shown, its button lit at once
+  if (DOCK.opening && DOCK.opening.body === body) DOCK.opening = null;
+  if (!r || !r.ok || !Number.isInteger(r.window)) { dockSlotFill(); return; }
+  const where = body.pane === true && dockPaned() ? "pane" : "chat";
+  DOCK.fresh = [...DOCK.fresh.filter((f) => f.id !== r.window), { id: r.window, tab: r.tab, where, at: Date.now() }];
+  DOCK.showing = r.window; DOCK.where = where; DOCK.last[where] = r.window; DOCK.focus = where;
+  dockSetCurrent(r.window);
+  requestAnimationFrame(dockSync);   // a slot that moved meanwhile: the window follows
+  setTimeout(() => { if (S && !Dock.windows(S.dock).some((w) => w.id === r.window)) dockTabsLoad(true); }, DOCK_FRESH_MS + 200);   // never listed: its button goes
+}
 function dockAnswer(r) {
-  if (r && r.gone) { dockLeave(); dockTabsLoad(); return; }   // he closed the window shown: its button goes, the chat back to Home
+  if (r && r.gone) {   // he closed the window shown: its button goes — in the chat, the chat back to Home
+    if (DOCK.where === "chat") dockLeave(); else { DOCK.shown = false; DOCK.sig = null; DOCK.showing = null; }
+    dockTabsLoad();
+    return;
+  }
   const err = r && r.ok ? null : (r && r.error) || "the browser could not be opened";
   if (err) { DOCK.failAt = Date.now(); DOCK.sig = null; }
-  if (err !== DOCK.error) { DOCK.error = err; dockNote(); }
+  if (err !== DOCK.error) { DOCK.error = err; dockSlotFill(); }
 }
-function dockLeave() {   // no docked window any more: the chat goes back to the Coordinator, the buttons are redrawn
-  DOCK.shown = false; DOCK.sig = null;
-  if (Dock.isDock(activeTab) && !DOCK.opening) openTab(S.coordinator);
-  else document.querySelector(".area.chat .tabs")?.replaceWith(tabBar());
+function dockLeave() {   // the chat's website is gone: the chat goes back to the Coordinator, the buttons are redrawn
+  DOCK.shown = false; DOCK.sig = null; DOCK.showing = null;
+  if (Dock.isDock(activeTab) && !(DOCK.opening && DOCK.opening.where === "chat")) openTab(S.coordinator);
+  else dockRedraw();
 }
-async function dockTabsLoad() {   // the window's tabs as the extension reported them — the website buttons (dockWatch: how often)
+let dockAsked = 0, dockTook = 0;   // the looks asked and the newest one taken: an older answer that comes after a newer one is dropped
+async function dockTabsLoad(force) {   // the window's tabs as the extension reported them — the website buttons (dockWatch: how often)
   if (typeof S === "undefined" || !S || document.visibilityState !== "visible") return;
+  const n = ++dockAsked;
   let v;
   try { v = await (await fetch("/api/dock")).json(); } catch { return; }
-  if (!v || JSON.stringify(v) === JSON.stringify(S.dock)) return;
-  // the website shown, when the last look had it (a window just opened may come in the next one: never "gone" before it came)
-  const had = dockTabs().length, cur = dockCurrent(), was = cur !== null && dockWins().some((w) => w.id === cur) ? cur : null;
+  if (n < dockTook) return;
+  dockTook = n;
+  if (!v || (force !== true && JSON.stringify(v) === JSON.stringify(S.dock))) return;   // force: a just-opened window's time ran out
+  // the chat's website shown, when the last look had it (a window just opened counts until the mirror has it: never "gone"
+  // before it came)
+  const was = DOCK.where === "chat" && DOCK.showing !== null && dockSplit().chat.some((w) => w.id === DOCK.showing) ? DOCK.showing : null;
   S.dock = v;
+  dockWins();   // the just-opened windows the mirror lists now are its own (the list is pruned there)
   dockWatch();
   if (typeof calNowApply === "function") calNowApply();   // a call tab that opened stops its meeting's blinking (CFG-1374)
   const doc = Dock.docKey(activeTab);   // a docked document whose window he closed (CFG-1348): the chat goes back too
   if (doc && !(v.docs || []).some((d) => d.key === doc)) { OFFICE.shown = null; return openTab(S.coordinator); }
-  if (had && !v.tabs.length) return dockLeave();
-  // the website shown in the chat closed (its window, or its last tab) while others stay: the chat goes back to Home, as when he
-  // closes any tab he is on — no other website pops up by itself (CFG-1401 part 2)
-  if (Dock.isDock(activeTab) && !dockPaned() && was !== null && !DOCK.opening && !dockWins().some((w) => w.id === was)) return dockLeave();
-  document.querySelector(".area.chat .tabs")?.replaceWith(tabBar());
+  // the chat on the browser with no website of its own left, or the one it showed closed (its window, or its last tab) while
+  // others stay: the chat goes back to Home, as when he closes any tab he is on — no other website pops up by itself (CFG-1401
+  // part 2). The pane's websites are the pane's: a pane with none left shows its launcher (CFG-1440)
+  const chat = dockSplit().chat;
+  if (Dock.isDock(activeTab) && !(DOCK.opening && DOCK.opening.where === "chat") && (!chat.length || (was !== null && !chat.some((w) => w.id === was)))) return dockLeave();
+  dockRedraw();
   requestAnimationFrame(() => { dockFit(); dockSync(); });   // a document that became ready is placed now
 }
 Quiet.every(30000, () => { if (!dockFast) dockTabsLoad(); });   // the slow look; the 2-s one runs while something is docked (dockWatch). Never while hidden
-function dockNote() {   // what the slot says behind the window — seen only while it opens, or when it cannot
-  const n = document.querySelector(dockPaned() ? "#desk .area.pane .dockslot .docknote" : ".area.chat .dockslot .docknote");   // the browser as a pane (CFG-1373)
-  if (!n) return;
-  const doc = typeof officeDoc === "function" ? officeDoc(Dock.docKey(activeTab)) : null;
-  if (Dock.isDoc(activeTab) && !dockPaned()) { n.textContent = `Opening ${doc ? doc.name : "the document"} in LibreOffice here …`; n.classList.remove("err"); return; }
-  n.textContent = DOCK.error ? `The browser: ${DOCK.error}` : "Opening the browser here …";
-  n.classList.toggle("err", !!DOCK.error);
+// what a slot says behind the window — seen only while it opens, or when it cannot — and, CFG-1440, when its place shows no
+// website: its launcher (the user: "closing the last browser in this tab made the whole tab unusable because it show no favorites
+// and provides no other way to add new chrome windows") — why it is empty, "+ Website" and the favourites, each opening there
+function dockSlotEl(where) {   // where: "chat" (the chat's body while the browser is its tab) or "pane" (the browser's pane, CFG-1373)
+  return el("div", { class: "dockslot", "data-where": where }, el("div", { class: "docknote" }), el("div", { class: "dockidle", hidden: true }));
+}
+function dockSlotFill() {
+  if (typeof S === "undefined" || !S) return;
+  const w = dockWhere();
+  for (const slot of document.querySelectorAll(".area.chat .dockslot, #desk .area.pane[data-tab='web:dock'] .dockslot")) {
+    const where = slot.closest(".area.pane") ? "pane" : "chat", n = slot.querySelector(".docknote"), idle = slot.querySelector(".dockidle");
+    if (!n || !idle) continue;
+    if (where === "chat" && Dock.isDoc(activeTab)) {   // a docked LibreOffice document (CFG-1348) uses the chat's slot too
+      const doc = typeof officeDoc === "function" ? officeDoc(Dock.docKey(activeTab)) : null;
+      Quiet.text(n, `Opening ${doc ? doc.name : "the document"} in LibreOffice here …`); n.classList.remove("err"); idle.hidden = true;
+      continue;
+    }
+    const here = w.host === where && (!!DOCK.opening || !!w.pick);   // its place shows a website (or opens one)
+    Quiet.text(n, DOCK.error ? `The browser: ${DOCK.error}` : here ? "Opening the browser here …" : "");
+    n.classList.toggle("err", !!DOCK.error);
+    n.hidden = !n.textContent;
+    dockIdleFill(idle, where, here ? null : w.sp[where].length);
+  }
+}
+function dockIdleFill(idle, where, have) {   // have: how many websites the place has (null: it shows one — no launcher)
+  const favs = (APPS.favourites || []).filter((f) => f && f.url);
+  const sig = have === null ? "" : `${where}|${have}|${favs.map((f) => f.id + f.icon).join(",")}`;
+  if (idle._sig === sig) return;
+  idle._sig = sig;
+  idle.hidden = have === null;
+  if (have === null) { idle.replaceChildren(); return; }
+  const why = have ? (where === "pane" ? "Its websites step aside while the chat shows one — click one above to show it here, or open another:"
+    : "The docked website shows in the pane now — click a website above to show it here, or open another:")
+    : "No website here — open one:";
+  idle.replaceChildren(el("div", { class: "di-note", text: why }),
+    el("button", { class: "solid di-add", text: "+ Website", title: "your new-tab page, a website of its own here",
+      onclick: (e) => { e.stopPropagation(); openBlank(where); } }),
+    favs.length ? el("div", { class: "di-favs" }, favs.map((f) => el("button", { class: "di-fav", "data-url": f.url, title: `${f.folder ? f.folder + " / " : ""}${f.name} — ${f.url}`,
+      onclick: (e) => { e.stopPropagation(); touch(f.id); openSite(f.url, where); } }, el("img", { src: f.icon ? `/api/icon/${f.id}.png` : WEB_GLOBE, alt: "" }), el("span", { text: f.name }))))
+      : el("div", { class: "di-note", text: "No bookmarks found in the browser — type an address with \"+ Website\"." }));
 }
 function dockArea() {   // the chat's body while the browser is its tab: the slot the window covers
-  const slot = el("div", { class: "dockslot" }, el("div", { class: "docknote" }));
-  requestAnimationFrame(() => { dockNote(); dockSync(); });
+  const slot = dockSlotEl("chat");
+  requestAnimationFrame(() => { dockSlotFill(); dockSync(); });
   return slot;
 }
-function dockOpen(what) {   // a new website, a docked window of its own: {text} (an address or words) or {blank: true} (his new-tab page)
-  DOCK.opening = what; DOCK.error = null;
-  if (Dock.isDock(activeTab) || dockPaned()) dockSync(); else openTab(Dock.TAB);   // the browser as a pane opens it there (CFG-1373)
+// a new website, a docked window of its own: {text} (an address or words) or {blank: true} (his new-tab page). CFG-1440: where —
+// "chat" (the chat's tab row: from the chat's "+", a bookmark, the YouTube button), or "pane" (the browser's pane: its "+", its
+// launcher); with no pane on the desk, the chat
+function dockOpen(what, where = "chat") {
+  const at = where === "pane" && dockPaned() ? "pane" : "chat";
+  DOCK.opening = { ...what, where: at, body: null }; DOCK.error = null; DOCK.focus = at;
+  if (at === "pane" || Dock.isDock(activeTab)) { dockRedraw(); dockSync(); } else openTab(Dock.TAB);
 }
-const openSite = (text) => dockOpen({ text });
-const openBlank = () => dockOpen({ blank: true });
-function dockActivate(win) {   // a website button: the browser in the chat (or its pane, CFG-1373), that website's window in the slot
-  DOCK.want = win;
+const openSite = (text, where) => dockOpen({ text }, where);
+const openBlank = (where) => dockOpen({ blank: true }, where);
+// a website button: its window in its place — the chat's slot (the chat on the browser) or the pane's — and the one shown steps aside
+function dockActivate(win, where = "chat") {
+  DOCK.focus = where; DOCK.last[where] = win; DOCK.ask = true;
   dockSetCurrent(win);
-  if (Dock.isDock(activeTab) || dockPaned()) dockSync(); else openTab(Dock.TAB);
+  if (where === "pane" || Dock.isDock(activeTab)) dockSync(); else openTab(Dock.TAB);
 }
 const dockClose = (ids) => dockPost({ op: "close", tabs: ids });
 // a line typed below the docked browser goes to the Coordinator session as usual, with the Chrome tab he is viewing (the
 // active tab of the window shown: its id is the hands broker's tab id; the server adds its host) — "fill the rest of this
-// form" has its target. The line and the answer are in the Coordinator's tab.
-async function sendFromDock(text, files, from = activeTab) {   // from: the tab it was typed under — the browser's pane passes its own (CFG-1373)
-  const doc = Dock.docKey(from), t = doc ? null : Dock.activeOf(dockWins(), dockCurrent()), c = S.coordinator;   // a document: its key
+// form" has its target. The line and the answer are in the Coordinator's tab: CFG-1442, the line leaves the box at once and
+// waits in the Coordinator's queue, never drawn here (app.js toCoordinator). CFG-1440: the page of the place it was typed in
+// (the chat, or the browser's pane) — while that place shows one; under a place whose website stepped aside, no page
+async function sendFromDock(text, files, from = activeTab, area = "chat") {   // from: the tab it was typed under — the browser's pane passes its own (CFG-1373), and its key as area
+  const where = area === "chat" ? "chat" : "pane", w = dockWhere(), shown = w.host === where && w.pick ? w.pick : null;
+  const doc = Dock.docKey(from), t = doc || !shown ? null : Dock.activeOf([shown], shown.id);   // a document: its key
   const page = doc ? { doc } : t ? { tab: t.id } : null;
-  const r = await post("/api/chat", { text, ...(files.length ? { files } : {}), ...(page ? { page } : {}) });
-  if (r.ok === false || !r.pending) { toast(r.error || r.reply || "Not sent", 6000); return false; }   // the line stays in the box
-  attClear(Dock.TAB, files);
-  SendQ.took(SENDQ[c] ||= [], SendQ.add(SENDQ[c], text, seenOf(c)).id, r.sent || text);   // waits in the Coordinator's tab (CFG-1366)
-  toast(`Sent to the Coordinator${doc ? " — about this document" : t ? " — about the page you are viewing" : ""}; its answer comes in its tab`, 4500);
-  return true;
+  return toCoordinator(text, files, { key: Dock.TAB, chips: from, page, area,
+    said: `Sent to the Coordinator${doc ? " — about this document" : t ? " — about the page you are viewing" : ""}; its answer comes in its tab` });
 }
 addEventListener("resize", dockSync);
 addEventListener("scroll", dockSync, true);
@@ -245,21 +348,28 @@ function dockStopMark(tab) {
 }
 // CFG-1401 (the DEV: "chrome has its own control for sub-tabs"; part 2, Q-1401-WINDOWS "One window per AFOS tab"): one per website
 // AFOS opened (Dock.buttons) — each a docked window of its own, never merged by site; what a site opened itself is in that
-// window's own tab strip, so no ▾ here — the tooltip counts it; × closes the website: its window with every tab in it
-function dockButtons() {
-  return dockGroups().map((g) => {
-    const on = Dock.isDock(activeTab) && g.active, t0 = g.tabs[0], n = g.tabs.length - 1;
+// window's own tab strip, so no ▾ here — the tooltip counts it; × closes the website: its window with every tab in it.
+// CFG-1440: the buttons of one place — the chat's tab row ("chat") or the browser's pane's header ("pane"); lit: the one that
+// place shows now; a click shows it there
+function dockButtons(where = "chat") {
+  const w = dockWhere(), lit = w.host === where && w.pick && (where === "pane" || Dock.isDock(activeTab)) ? w.pick.id : null;
+  // the mirror's windows: one just opened gets its button once the extension reported it (its page, its address)
+  return Dock.buttons(Dock.split(Dock.windows(S && S.dock), dockPaned())[where], lit).map((g) => {
+    const on = g.active, t0 = g.tabs[0], n = g.tabs.length - 1;
     const title = `${t0.title || g.label} — ${t0.url || "new tab"}` + (n ? ` · ${n} more tab${n > 1 ? "s" : ""} it opened, in its window's own tab strip` : "") +
       (g.max ? " · maximized within AFOS — maximize it again to put it back here" : "");
     const halt = Dock.stoppedTab(g, S.dock && S.dock.stopped);
     return el("div", { class: "tab site-tab" + (on ? " on" : "") + (halt !== null ? " stopped" : ""), "data-site": g.site, "data-dtab": String(g.key), title,
-      onclick: () => dockActivate(g.key) },
+      onclick: () => dockActivate(g.key, where) },
       el("img", { src: dockIcon(t0.url), alt: "" }), el("span", { class: "tname", text: ChatHead.short(g.label, []) }),
       ...(halt !== null ? dockStopMark(halt) : []),
       el("button", { class: "x", text: "×", title: n ? `close this website — its window and the ${n > 1 ? n + " tabs" : "tab"} it opened` : "close this website",
         onclick: (e) => { e.stopPropagation(); dockClose(g.tabs.map((t) => t.id)); } }));
   });
 }
+// the browser's pane's header (CFG-1373; CFG-1440): its websites' buttons, and its own "+" — a new website in the pane
+const dockPaneButtons = () => [...dockButtons("pane"), el("button", { class: "tab tab-add pane-add", text: "+",
+  title: "a new website in this pane — your new-tab page", onclick: (e) => { e.stopPropagation(); openBlank("pane"); } })];
 const dockGroupOf = (btn) => dockGroups().find((g) => String(g.key) === btn?.dataset.dtab) || null;   // a website button's AFOS tab
 function dockMenu(head, list, anchor) {   // the buttons that did not fit (id: the website's window): a click shows that website
   let m = $("#webmenu");

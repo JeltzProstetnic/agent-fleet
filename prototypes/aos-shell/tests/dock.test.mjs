@@ -88,6 +88,10 @@ test("windows(): the mirror's docked windows; a mirror of the one-window extensi
   const old = { tabs: [{ id: 1, url: "https://orf.at/", active: true }, { id: 2, url: "https://bbc.co.uk/", active: false }], window: true };
   assert.deepEqual(D.windows(old), [{ id: null, tabs: old.tabs }]);
   for (const bad of [undefined, null, {}, { tabs: [] }, { windows: "x" }]) assert.deepEqual(D.windows(bad), [], JSON.stringify(bad));
+  // CFG-1440: a mirror that lists tabs but no window (an empty windows list beside them — an older server's, laid over a newer
+  // one) is the one-window mirror too: the page showed the browser from those tabs before, and still does
+  assert.deepEqual(D.windows({ ...old, windows: [] }), [{ id: null, tabs: old.tabs }]);
+  assert.deepEqual(D.windows({ windows: [], tabs: [] }), []);
 });
 
 test("activeOf(): the page he looks at — the active tab of the window AFOS shows; maxed(): that window pseudo-maximized", () => {
@@ -115,6 +119,46 @@ test("stoppedTab(): Q-1328-11 — the tab of a website button the fleet's hands 
   assert.equal(D.stoppedTab(g[0], [1, 9]), 1);
   assert.equal(D.stoppedTab(g[1], [1, 2]), null);
   for (const bad of [undefined, null, [], ["2"], "2"]) assert.equal(D.stoppedTab(g[0], bad), null, String(bad));
+});
+
+// CFG-1440 (the user: "trying to open a new website in THIS (coordinator) tab, opens it in the stranded web browser widget instead ...
+// no more browser tabs can be opened in the chat tab, and the browsers in the web widget get no tab buttons"): every docked window
+// lives in the chat's tab row or in the browser's pane, each drawn where it lives
+test("CFG-1440 split(): a window lives in the chat's tab row, or — flagged pane — in the browser's pane while there is one", () => {
+  const a = { id: 3, tabs: [{ id: 1 }] }, b = { id: 4, tabs: [{ id: 2 }], pane: true }, one = { id: null, tabs: [{ id: 5 }] };
+  assert.deepEqual(D.split([a, b], true), { chat: [a], pane: [b] });
+  assert.deepEqual(D.split([a, b], false), { chat: [a, b], pane: [] }, "no browser pane on this desktop: every window is the chat's");
+  assert.deepEqual(D.split([one], true), { chat: [], pane: [one] }, "the one-window mirror (before 0.10): where the browser is");
+  assert.deepEqual(D.split([one], false), { chat: [one], pane: [] });
+  assert.deepEqual(D.split([{ id: 9, tabs: [] }, "x", null, { id: 4, tabs: [{ id: 2 }], pane: "yes" }], true),
+    { chat: [{ id: 4, tabs: [{ id: 2 }], pane: "yes" }], pane: [] });
+  assert.deepEqual(D.split(undefined, true), { chat: [], pane: [] });
+});
+
+test("CFG-1440 host(): where the docked website shows — where it opens; the pane after his click there; else the chat on the browser; else the pane", () => {
+  const H = (o) => D.host({ focus: "chat", chatOn: false, chat: 0, pane: 0, paned: false, opening: null, ...o });
+  assert.equal(H({ opening: "pane", paned: true }), "pane");
+  assert.equal(H({ opening: "pane", paned: false }), "chat", "asked for the pane while there is none: the chat");
+  assert.equal(H({ opening: "chat", paned: true, pane: 2, focus: "pane" }), "chat");
+  assert.equal(H({ chatOn: true, chat: 1 }), "chat");
+  assert.equal(H({ chatOn: true, chat: 1, paned: true, pane: 1 }), "chat");
+  assert.equal(H({ chatOn: true, chat: 1, paned: true, pane: 1, focus: "pane" }), "pane", "his last click was in the pane");
+  assert.equal(H({ chatOn: true, chat: 1, paned: true, pane: 0, focus: "pane" }), "chat", "nothing in the pane: the chat's");
+  assert.equal(H({ chatOn: false, paned: true, pane: 1 }), "pane", "the chat on another tab: the pane's");
+  assert.equal(H({ chatOn: false, paned: true, pane: 0 }), "pane", "…its launcher, when it has none");
+  assert.equal(H({ chatOn: false }), null);
+  assert.equal(H({ chatOn: true, chat: 0 }), null);
+});
+
+test("CFG-1440 choose(): which of a place's websites it shows — the one shown there last, else the one AFOS shows, else its newest", () => {
+  const a = { id: 3, tabs: [{ id: 1 }] }, b = { id: 4, tabs: [{ id: 2 }] }, one = { id: null, tabs: [{ id: 5 }] };
+  assert.equal(D.choose([a, b], 3, 4), a, "his click there wins over a mirror from before it");
+  assert.equal(D.choose([a, b], 9, 3), a, "the one shown there last is closed: the one AFOS shows, when it is this place's");
+  assert.equal(D.choose([a, b], 9, 8), b, "…else its newest — never nothing while it has one");
+  assert.equal(D.choose([a, b], null, null), b);
+  assert.equal(D.choose([], 3, 3), null, "none: the place shows its launcher");
+  assert.equal(D.choose([one], null, null), one);
+  assert.equal(D.choose(undefined, 3, 3), null);
 });
 
 test("fit(): as many buttons as the row has room for, in order; the rest go to the overflow ▾", () => {

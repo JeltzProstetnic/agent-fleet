@@ -10,7 +10,11 @@
 // refused — its driver outlived the server's 30-s wait): a send the server answers `why: "timeout"` is "unknown, checking…",
 // never refused. It leaves like a sent line once the transcript shows it (confirm), or takes the driver's late verdict from
 // the view's `sends` (settle): delivered → sent, refused → refused with the driver's reason and "send again".
+// CFG-1442 (the user 2026-12-10: a line he sent twice by mistake hung in the queue for over an hour, delivered once by the send
+// log; only a reload cleared it — the count above never saw its second copy): a sent or unknown line the transcript has not
+// shown for STALE_MIN minutes while the session was idle turns "not confirmed" — × and "send again", as a refused one (stale).
 const SendQ = (() => {
+  const STALE_MIN = 3;   // idle minutes without the line in the transcript before it is "not confirmed"
   let seq = 0;
   const norm = (t) => String(t ?? "").split(/\s+/).filter(Boolean).join(" ");
   const count = (seen, t) => (seen || []).reduce((n, s) => n + (norm(s) === t ? 1 : 0), 0);
@@ -36,7 +40,7 @@ const SendQ = (() => {
   function retry(q, id, seen) {   // "send again": on its way once more, matched against the transcript as it is now
     const it = find(q, id);
     if (!it) return null;
-    Object.assign(it, { state: "sending", why: null, detail: null, sent: null, send: null, seen0: [...(seen || [])], base: count(seen, it.text) });
+    Object.assign(it, { state: "sending", why: null, detail: null, sent: null, send: null, quiet: null, seen0: [...(seen || [])], base: count(seen, it.text) });
     return it;
   }
   function unknown(q, id, send, sent) {   // the server's `timeout` (CFG-1379): the driver is still at work — `send` is its id there
@@ -63,9 +67,22 @@ const SendQ = (() => {
   }
   // the lines still waiting once the transcript shows `seen`; a refused one waits for him, whatever the transcript says
   const confirm = (q, seen) => (q || []).filter((it) => it.state === "refused" || count(seen, it.sent || it.text) <= it.base);
+  // CFG-1442: called after confirm and settle with a fresh view — `now` in ms, `busy` the session's state. A sent or unknown
+  // line's clock (`quiet`) starts at the first look after the send and starts over while the session is busy (a line queued
+  // behind long work is still on its way); STALE_MIN idle minutes later it is "not confirmed". A line whose POST is still out
+  // is the server's to decide.
+  function stale(q, now, busy) {
+    for (const it of q || []) {
+      if (it.state !== "sent" && it.state !== "unknown") continue;
+      if (busy || it.quiet == null) it.quiet = now;
+      else if (now - it.quiet >= STALE_MIN * 60000) refuse(q, it.id, "not confirmed", `the session's transcript has not shown this line for ${STALE_MIN} minutes `
+        + "while it was idle — look at its console before you send it again, or drop it with ×");
+    }
+    return q;
+  }
   const dismiss = (q, id) => (q || []).filter((it) => it.id !== id);
   const label = (it, busy) => (it.state === "refused" ? it.why : it.state === "unknown" ? "unknown, checking…"
     : it.state === "sent" && busy ? "queued (session busy)" : "sending…");
-  return { add, took, refuse, retry, unknown, settle, confirm, dismiss, label, norm };
+  return { STALE_MIN, add, took, refuse, retry, unknown, settle, confirm, stale, dismiss, label, norm };
 })();
 if (typeof module !== "undefined") module.exports = SendQ;

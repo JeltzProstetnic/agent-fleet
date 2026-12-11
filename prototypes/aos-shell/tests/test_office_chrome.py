@@ -78,7 +78,8 @@ def test_an_office_document_from_the_documents_widget_is_docked_like_the_browser
     assert setpos == {"cmd": "setpos", "hwnd": "0x1a", "left": round(241 + s["slot"]["left"] - 7), "top": round(84 + s["slot"]["top"]),
                       "width": round(s["slot"]["width"] + 14), "height": round(s["slot"]["height"] + 7)}, setpos
     assert {"cmd": "adopt", "hwnd": "0x1a", "owner": TITLE} in drv.calls   # owned by AFOS, no animation
-    assert out["chat"] == {"text": "summarize this", "page": {"doc": key}}, out["chat"]
+    assert {k: v for k, v in out["chat"].items() if k != "ui"} == {"text": "summarize this", "page": {"doc": key}}, out["chat"]
+    assert out["chat"]["ui"]["chat"] == "document", out["chat"]   # his view names a document by its kind only (CFG-1441)
     assert out["hide"] == {"op": "hide", "key": key} and out["show_again"]["key"] == key
     assert out["close"] == {"op": "close", "key": key} and {"cmd": "close", "hwnd": "0x1a"} in drv.calls
     assert out["gone"] == "gone" and out["active_after"] == out["coordinator"], (out["gone"], out["active_after"])

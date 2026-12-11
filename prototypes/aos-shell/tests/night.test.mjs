@@ -196,6 +196,6 @@ test("CFG-1402: Jobs — up to three bars in the given order, +n only beyond thr
 test("parked decisions: the badge's count and its words; a confidential one is a count only", () => {
   const list = [{ id: "Q-ALPHA-1", text: "which voice for the gap?" }, { id: null, text: null }];
   console.log("parked:", N.parkedTitle(list));
-  assert.equal(N.parkedTitle(list), "2 parked decisions — asked one by one when DND ends: Q-ALPHA-1 which voice for the gap?; (confidential)");
+  assert.equal(N.parkedTitle(list), "2 parked decisions — asked one by one when DND ends or the user is back: Q-ALPHA-1 which voice for the gap?; (confidential)");
   assert.equal(N.parkedTitle([]), "");
 });

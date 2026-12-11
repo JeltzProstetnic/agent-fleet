@@ -35,6 +35,7 @@ from aos.model import ModelClient
 from aos import askslot   # a question HELD for AFOS by the session's hook: the card's source and where its answer goes (CFG-1395)
 from aos.dialog import _question as question_of   # one question of a round, normalised as the card shows it
 from aos import panes   # chat tabs as panes on the desk (CFG-1373)
+from aos import uictx   # the view line: what he is looking at, carried with his line (CFG-1441)
 from aos.apps import Apps, windows_apps
 from aos.tree import Tree, windows_roots
 from aos.voice import Transcriber, suffix as voice_suffix, trigger as voice_trigger
@@ -1699,6 +1700,7 @@ class App:
                 self.log_send(project, "refused", "dialog", str(body.get("text", ""))[:2000])
                 return 200, {"ok": False, "why": "dialog"}
             line = attachments.session_line(str(body.get("text", ""))[:2000].strip(), files)
+            line = uictx.attach(line, body.get("ui"), self.desk_name())   # what he is looking at, last (CFG-1441)
             try:
                 r, out = self.send_line(client, project, line) if line else ({"ok": False, "why": "empty"}, {})
             except Exception as e:  # noqa: BLE001 — CFG-1366: logged and answered with its reason, never a dropped line
@@ -1788,6 +1790,7 @@ class App:
             if files is None:
                 return 200, {"ok": False, "why": "unreachable", "error": f"{label} is unreachable — the files were not copied, nothing sent"}
             line = attachments.session_line(str(body.get("text", ""))[:2000].strip(), files)
+            line = uictx.attach(line, body.get("ui"), self.desk_name())   # what he is looking at, last (CFG-1441)
             r = client.deliver(line) if line else {"ok": False, "why": "empty", "rc": 0, "detail": ""}
             self.log_send(key, "delivered" if r["ok"] else "refused", None if r["ok"] else r.get("why"), line)
             ok = r["ok"]
@@ -1844,10 +1847,12 @@ class App:
         return {"name": name, "from": "profile"} if name else {"name": getpass.getuser().capitalize(), "from": "account"}
 
     def parked_all(self):
-        """Every present project's parked decisions (Q-AFOS-PARKED); a confidential one's are a count only."""
+        """Every present project's parked decisions (Q-AFOS-PARKED) the user has not answered yet (CFG-1430: the record
+        parked-answer-record.sh leaves closes one); a confidential one's are a count only."""
         fl, out = self.fleet(), {}
+        answered = nightcare.answered_ids(self.night_paths()["answered"])
         for p in fl["projects"]:
-            ds = nightcare.parked_in(p["path"]) if p["path"] and os.path.isdir(p["path"]) else []
+            ds = nightcare.parked_in(p["path"], answered) if p["path"] and os.path.isdir(p["path"]) else []
             if ds:
                 out[p["name"]] = [{"id": None, "text": None} for _ in ds] if p["name"] in fl["screen_hidden"] else ds
         return out
@@ -2662,6 +2667,20 @@ class App:
         self.log_event(hit["id"])
         return 200, self.office.open(hit["target"])
 
+    def pane_returned(self, tab):
+        """A pane left the desk (POST /api/panes remove — the page's ✕, or a session through the API; CFG-1440): the browser's
+        websites are the chat's again; a session's or a persona chat's tab is back in the desktop's tab list on the server too —
+        the page took it out when it became a pane, and only the page that asked put it back, so a removal it did not ask for
+        left it with no entry. The Coordinator's tab is never listed (aos/desktops.py)."""
+        if tab == dock.TAB:
+            self.dock.unpane()
+            return
+        if not isinstance(tab, str) or tab == self.cfg.coordinator:
+            return
+        d = self.desks.view()
+        if tab not in d["tabs"]:
+            self.desks.set_tabs(self.desks.active(), [*d["tabs"], tab][-desktops.TABS_MAX:], d["active_tab"])
+
     def dock_op(self, body):
         """POST /api/dock (CFG-1328 Q-1328-9): open a website as a tab of the docked Chrome window — an address or words, the
         Website widget's rules, logged as its addresses are (UN-110); blank: his new-tab page ("+" › Website, the DEV) — or show /
@@ -2669,7 +2688,8 @@ class App:
         if not isinstance(body, dict) or body.get("op") != "open":
             return self.dock.op(body)
         url = "" if body.get("blank") is True else websites.normalize(str(body.get("text") or "")[:2048], self.web_settings())[0]
-        r = self.dock.open(url, body, owner_title=body.get("owner"))
+        # pane: opened from the browser's pane, it lives there (CFG-1440); from anywhere else it is a tab of the chat's tab row
+        r = self.dock.open(url, body, owner_title=body.get("owner"), pane=body.get("pane") is True)
         if r.get("ok") and url:
             self.log_web("dock", url, "docked")
         return (400 if r.get("error") in (dock.BAD_URL, dock.BAD_GEO) else 200), r
@@ -2678,15 +2698,17 @@ class App:
         """The widget's header (title, icon) and, without the AFOS frames extension, whether the site lets AFOS frame it."""
         return self.sites.info(str(body.get("url") or ""), set(self.origins_for(self.cfg.port).hands_origins), fresh=bool(body.get("fresh")))
 
-    def chat(self, text, files=(), page=None):
+    def chat(self, text, files=(), page=None, ui=None):
         """A line in the Coordinator tab: every line goes to the Coordinator — AFOS never takes one as a layout or desktop-
         filter command itself (CFG-1367, the DEV 2026-12-08: "make the team smaller" was applied as "Done — team shrink." and
         never sent). With attachments (CFG-1265) the session gets their paths. Typed below the docked browser (CFG-1328), it
-        carries the Chrome tab he is viewing, so "fill the rest of this form" has its target (aos/dock.py page_line)."""
+        carries the Chrome tab he is viewing, so "fill the rest of this form" has its target (aos/dock.py page_line); with
+        the page's view, the view line last (CFG-1441, aos/uictx.py)."""
         # Q-LOCAL-ON (CFG-1297): this tab is the Coordinator's on Claude, whatever a local Coordinator does in his own
         text = attachments.session_line(text, files)   # the Coordinator session gets the paths in its line
         ctx = self.dock.page_line(page) or self.office.page_line(page)   # the page or the document he is looking at
         text = f"{text} {ctx}" if ctx else text
+        text = uictx.attach(text, ui, self.desk_name())   # what he is looking at (CFG-1441)
         if self.cfg.brain == "fleet":
             return self.chat_fleet(text)
         if self.model_available():
@@ -2701,6 +2723,14 @@ class App:
         return {"reply": f"The endpoint at {self.cfg.model_url} does not answer, so nobody can answer your line right now."}
 
     SENDS_MAX = 2_000_000   # bytes of chat-sends.jsonl before it is rolled to .1
+
+    def desk_name(self):
+        """The active desktop's name, for the view line (CFG-1441): the server's own state, never the page's word."""
+        try:
+            d = self.desks.view()
+            return next((x["name"] for x in d["list"] if x["id"] == d["active"]), None)
+        except Exception:  # noqa: BLE001 — a desktop state that cannot be read leaves the desktop out, never the line
+            return None
 
     def send_line(self, client, project, line):
         """One line into `project`'s session through its fleet client, logged (CFG-1366): (the client's verdict, the answer's
@@ -3131,6 +3161,8 @@ class Handler(BaseHTTPRequestHandler):
                     ok, why = False, "unknown action"
                 if ok:
                     save_json(app._dp("learned.json"), learned)
+                if ok and op == "remove":
+                    app.pane_returned(tab)
             return self._send(200, out) if ok else self._send(400, {"ok": False, "error": why})
         elif path == "/api/empty":   # an empty widget: free real estate (UN-073)
             with app.lock:
@@ -3190,8 +3222,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(*app.basket_op(body))
         elif path == "/api/reset-layout":   # the active desktop only (UN-079); its website widgets and Drop areas stay (their
             with app.lock:                  # addresses, their baskets), their places and shapes go with the rest (CFG-1230, CFG-1273)
-                keep = {k: v for k, v in app.learned().items() if k in ("__web__", "__drop__") and v}
+                learned = app.learned()
+                keep = {k: v for k, v in learned.items() if k in ("__web__", "__drop__") and v}
                 save_json(app._dp("learned.json"), keep)
+                if panes.pane_of(learned, dock.TAB):   # the browser's pane went with it: its websites are the chat's again (CFG-1440)
+                    app.dock.unpane()
         elif path == "/api/onboarded":
             open(app._p("onboarded"), "w").close()
         elif path == "/api/firstrun":   # the first run's steps (CFG-1327 S2): skip, read, desk, restart
@@ -3203,7 +3238,7 @@ class Handler(BaseHTTPRequestHandler):
                 app.log_send(app.cfg.coordinator, "refused", "attachment", text)
                 return self._send(400, {"ok": False, "error": err, "reply": err})
             try:
-                return self._send(200, app.chat(text, files, body.get("page")))   # page: the docked tab he views
+                return self._send(200, app.chat(text, files, body.get("page"), body.get("ui")))   # page: the docked tab he views; ui: his view (CFG-1441)
             except Exception as e:  # noqa: BLE001 — CFG-1366: a failure inside AFOS answers with its reason, never a dropped line
                 why = f"{type(e).__name__}: {e}"[:200]
                 app.log_send(app.cfg.coordinator, "error", why, text)

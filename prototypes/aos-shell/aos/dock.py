@@ -31,7 +31,13 @@ gives way to another one is hidden the same way first. The handle of each window
 CFG-1399 (the DEV: "tabbed chrome windows should not be moveable by the user, nor maximizable or minimizable"): the owner step
 locks what Windows lets it ("dock-owner" line: what took; since CFG-1409 maximize stays, AFOS answers it); the extension puts
 the window back after any other change ("dock-snap" line, numbers only). CFG-1388: a window the extension found again after
-a browser restart (relinked) is owned again through its marker page, and hidden when AFOS does not show it."""
+a browser restart (relinked) is owned again through its marker page, and hidden when AFOS does not show it.
+
+CFG-1440 (the user: "trying to open a new website in THIS (coordinator) tab, opens it in the stranded web browser widget instead
+... the browsers in the web widget get no tab buttons"): every docked window lives in the chat's tab row, or in the browser's
+pane — opened from the pane ({pane: true}), or its button dragged there (op "home"). The mirror flags the pane's windows
+(`pane: true`), and the page draws each where it lives. Kept in state/dock-panes.json (window ids only) so an AFOS restart
+keeps it; a window the mirror listed and then lost is gone from it; the pane removed: every window is the chat's again."""
 import json
 import math
 import os
@@ -46,6 +52,8 @@ from . import websites
 from .version import TITLE
 
 RETIRED = "dock.json"   # the first build's per-site record: its closed sites must never come back (the DEV)
+PANES = "dock-panes.json"   # CFG-1440: the docked windows that live in the browser's pane (their ids)
+TAB = "web:dock"   # the docked browser's chat tab (static/dock.js Dock.TAB) — as a pane on the desk, the browser's pane
 MARK = "AFOS dock "
 OWNER_DEFAULT = TITLE
 TITLE_RX = re.compile(r"^[A-Za-z0-9 ._:()·-]{1,60}$")   # what may reach PowerShell's command line as the owner's title
@@ -235,6 +243,11 @@ class Dock:
         # restarted server shows it rather than leave it hidden); the windows a lookup already ran for
         self.hwnds, self.hidden, self.looked = {}, {}, set()
         self.adopting = set()   # new windows whose owner step still runs: their handle comes with it, never looked up meanwhile
+        # CFG-1440: the windows that live in the browser's pane; the windows the mirror listed last (one listed and then lost is
+        # closed — one just opened and not listed yet keeps its place; the kept ones count as listed: the first mirror after a
+        # restart drops those that closed meanwhile, as a browser's window ids start over)
+        self.state_dir, self.panes = state_dir, self._load_panes(state_dir)
+        self.listed = set(self.panes)
         hands.on_dock = self.event
         try:
             os.remove(os.path.join(state_dir, RETIRED))   # the per-site record of the first build (sites he closed)
@@ -243,16 +256,17 @@ class Dock:
 
     def view(self):
         with self.lock:
-            wins = [{"id": w["id"], "tabs": [dict(t) for t in w["tabs"]], "max": w["max"]} for w in self.wins]
+            wins = [{"id": w["id"], "tabs": [dict(t) for t in w["tabs"]], "max": w["max"], **({"pane": True} if w["id"] in self.panes else {})}
+                    for w in self.wins]
             tabs, current = [dict(t) for t in self.tabs], self.current
         return {"tabs": tabs, "windows": wins, "current": current, "window": bool(wins), "paired": self.hands.connected(),
                 "insets": self.insets}
 
     # ---- the page's verbs ---------------------------------------------------------------------------------------------
-    def open(self, url, geo, owner_title=None):
+    def open(self, url, geo, owner_title=None, pane=False):
         """A website (url; "" = his new-tab page) in a docked window of its own (CFG-1401 part 2, the DEV Q-1401-WINDOWS "One window
         per AFOS tab"), created over the slot — on Windows on its marker page first, adopted by the helper, then the site; the
-        website shown before steps aside first (hidden by Windows, CFG-1389)."""
+        website shown before steps aside first (hidden by Windows, CFG-1389). pane: it lives in the browser's pane (CFG-1440)."""
         if url != "" and not websites.valid_url(url):
             return {"ok": False, "error": BAD_URL}
         g = valid_geo(geo)
@@ -270,6 +284,8 @@ class Dock:
         window = r.get("window") if _wid(r.get("window")) else None
         if window is not None:
             self.current = window
+            if pane is True and r.get("created") is True:
+                self._home(window, True)
         if r.get("created") is True and marker:
             self.adopting.add(window)
             self.spawn(lambda: self._adopt(marker, title, r.get("tab"), url, window))
@@ -285,8 +301,16 @@ class Dock:
         return out
 
     def op(self, body):
-        """POST /api/dock {op: show|hide|close} → (status, answer); open is App.dock_op's (the address)."""
+        """POST /api/dock {op: show|hide|close|home} → (status, answer); open is App.dock_op's (the address)."""
         op = body.get("op") if isinstance(body, dict) else None
+        if op == "home":   # CFG-1440: a docked window moves into the browser's pane (pane: true) or back to the chat's tab row
+            win, pane = body.get("win"), body.get("pane")
+            with self.lock:
+                known = _wid(win) and (win == self.current or any(w["id"] == win for w in self.wins))
+            if not known or not isinstance(pane, bool):
+                return 400, {"ok": False, "error": "a docked window and where it lives, please"}
+            self._home(win, pane)
+            return 200, {"ok": True}
         if op == "show":
             g, tab, win = valid_geo(body), body.get("tab"), body.get("win")
             if g is None or ("tab" in body and not _wid(tab)) or ("win" in body and not _wid(win)):
@@ -329,6 +353,44 @@ class Dock:
             self.current = win
         self._win_show(self.current)   # placed while still hidden; now Windows shows it (CFG-1389)
         return {"ok": True}
+
+    # ---- CFG-1440: where each docked window lives — the chat's tab row, or the browser's pane ---------------------------------
+    @staticmethod
+    def _load_panes(state_dir):
+        try:
+            with open(os.path.join(state_dir, PANES), encoding="utf-8") as fh:
+                ids = json.load(fh)
+        except (OSError, ValueError):
+            return set()
+        return {i for i in ids if _wid(i)} if isinstance(ids, list) else set()
+
+    def _save_panes(self):
+        try:
+            os.makedirs(self.state_dir, exist_ok=True)
+            tmp = os.path.join(self.state_dir, PANES + ".tmp")
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(sorted(self.panes), fh)
+            os.replace(tmp, os.path.join(self.state_dir, PANES))
+        except OSError:
+            pass
+
+    def _home(self, win, pane):
+        with self.lock:
+            before = set(self.panes)
+            if pane:
+                self.panes.add(win)
+            else:
+                self.panes.discard(win)
+            changed = self.panes != before
+        if changed:
+            self._save_panes()
+
+    def unpane(self):
+        """The browser's pane left the desk: every docked window is the chat's again."""
+        with self.lock:
+            changed, self.panes = bool(self.panes), set()
+        if changed:
+            self._save_panes()
 
     # ---- the docked windows hidden and shown by Windows (CFG-1389) -----------------------------------------------------
     def _title(self):
@@ -547,9 +609,14 @@ class Dock:
             current = window
         else:
             return
+        ids = {w["id"] for w in wins}
         with self.lock:
             self._set_mirror([{k: w[k] for k in ("id", "tabs", "max")} for w in wins], current)
-        ids = {w["id"] for w in wins}
+            gone = (self.listed - ids) & self.panes   # CFG-1440: a pane's window the mirror listed and lost is closed
+            self.panes -= gone
+            self.listed = ids
+        if gone:
+            self._save_panes()
         for gone in [x for x in self.hwnds if x not in ids]:   # closed: its handle is no window's any more
             self._forget(gone)
         self.looked &= ids

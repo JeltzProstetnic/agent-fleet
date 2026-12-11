@@ -78,10 +78,15 @@ const Attach = (() => {
     image: ["png", "jpg", "jpeg", "webp", "gif", "svg"] };
   const kindOf = (name) => { const e = /\.([^./\\]+)$/.exec(name || "")?.[1]?.toLowerCase(); return Object.keys(KINDS).find((k) => KINDS[k].includes(e)) || "file"; };
   const key = (ref) => JSON.stringify(Object.keys(ref).sort().map((k) => [k, ref[k]]));   // one chip per item
-  // a line the session got: "<text> [attached: `p1`, https://…]" → the text and the attachments, for the log's chips
-  function splitLine(line) {
-    const m = /^(.*?)\s*\[attached: (.+)\]$/s.exec(line || "");
-    if (!m) return { text: line || "", files: [] };
+  // CFG-1441: the machine lines AFOS puts at the end of a line, for the session only — the view line (aos/uictx.py; it holds
+  // no bracket) and, before it, the docked page's or document's line (aos/dock.py, aos/office.py page_line)
+  const VIEW_TAIL = /\s*\[AFOS view: [^[\]]*\]$/, PAGE_TAIL = /\s*\[AFOS: he is looking at [\s\S]*\]$/;
+  // a line the session got: "<text> [attached: `p1`, https://…] [AFOS: …] [AFOS view: …]" → his text and the attachments,
+  // for the log's chips; the machine lines are not his and are never drawn
+  function splitLine(raw) {
+    const line = String(raw || "").replace(VIEW_TAIL, "").replace(PAGE_TAIL, "");
+    const m = /^(.*?)\s*\[attached: (.+)\]$/s.exec(line);
+    if (!m) return { text: line, files: [] };
     const parts = m[2].match(/`[^`]*`|"[^"]*"|https?:\/\/[^\s,\]]+/g) || [];
     const own = (p) => { const n = p.split(/[\\/]/).pop(); return /\/attachments\/\d{4}-\d{2}-\d{2}\//.test(p) ? n.replace(/^[0-9a-f]{8}-(?=.)/, "") : n; };
     const files = parts.map((p) => (/^[`"]/.test(p) ? { path: p.slice(1, -1), name: own(p.slice(1, -1)) } : { url: p, name: p.replace(/^https?:\/\//, "") }));

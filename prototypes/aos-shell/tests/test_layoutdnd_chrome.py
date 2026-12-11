@@ -132,7 +132,9 @@ def test_a_tab_dragged_out_is_a_pane_beside_the_chat_and_goes_back(desk, layout)
     assert out["drag2"]["lit"]["ph"] == [{"before": None, "col": p["col"], "kind": "row"}], out["drag2"]
     assert p2 and p2["col"] == p["col"] and p2["colKids"] == [p["key"], p2["key"]], p2
     assert p2["card"] and out["pinnedWaity"] is False, "waity's question is in its pane, not pinned over the chat"
-    assert {"url": "/api/session/alpha/send", "body": {"text": "hello from the pane"}} in out["sent"], out["sent"]
+    hello = [s for s in out["sent"] if s["url"] == "/api/session/alpha/send" and s["body"]["text"] == "hello from the pane"]
+    assert len(hello) == 1 and set(hello[0]["body"]) == {"text", "ui"}, out["sent"]
+    assert hello[0]["body"]["ui"]["typed"] == "pane alpha" and "alpha" in hello[0]["body"]["ui"]["panes"], hello   # CFG-1441: typed in this pane
     r = out["reload"]
     assert r["alpha"]["col"] == p["col"] and r["waity"]["col"] == p["col"] and "alpha" not in r["strip"], r
     assert out["drag3"]["lit"]["strip"] is True, out["drag3"]
@@ -202,7 +204,9 @@ def test_chat_coordinator_picked_in_an_empty_widget_is_a_second_coordinator_besi
     if layout == "columns":   # four columns: the chat's, the second Coordinator's and the two sides
         assert a["cols"] == ["left", "center", "c1", "right"] and p["col"] == "c1" and sorted(a["shownCols"]) == ["c1", "center", "left", "right"], (a, p)
     assert out["own"] == {"chat": "", "pane": "hello from the second coordinator"}, f"each its own input box: {out['own']}"
-    assert {"text": "hello from the second coordinator"} in out["sent"], out["sent"]
+    hello = [s for s in out["sent"] if s.get("text") == "hello from the second coordinator"]
+    assert len(hello) == 1 and set(hello[0]) == {"text", "ui"}, out["sent"]
+    assert hello[0]["ui"]["typed"] == f"pane Home ({coord})" and hello[0]["ui"]["chat"] == f"Home ({coord})", hello   # CFG-1441: typed in the pane
     assert out["home"] == {"active": coord, "log": coord}, f"Home opens the chat's own view, not the pane: {out['home']}"
     r = out["reload"]
     assert r["pane"] and r["pane"]["key"] == p["key"] and r["chat"] == b["chat"] and r["strip"][0] == coord, r

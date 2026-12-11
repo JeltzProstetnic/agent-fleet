@@ -220,23 +220,19 @@ function mailCard(m, ctx) {   // the text from the store: who, when, the subject
     el("div", { class: "mbody", text: m.text || m.preview || "" }));
 }
 function mailInput(t) {   // the DEV Q-1347-6: "so the User has the chat input Box below it and realizes he can get help"
-  const go = () => goSend(input, t);   // the line stays in the box until it was accepted (CFG-1366)
-  const input = el("input", { id: "chat-in", autocomplete: "off", placeholder: `Ask ${coordName()} for help — the message is not shown to the team yet`,
+  const go = () => goSend(input, t);   // out of the box at once, into the Coordinator's queue (CFG-1442, toCoordinator)
+  const input = el("input", { id: "chat-in", autocomplete: "off", "data-draft": t, placeholder: `Ask ${coordName()} for help — the message is not shown to the team yet`,
     oninput: () => { drafts[t] = input.value; }, onkeydown: (e) => { if (e.key === "Enter") go(); } });
   input.value = drafts[t] || "";
   if (CHAT_KEEP) {
     const [s, e] = CHAT_KEEP;
     requestAnimationFrame(() => { if (input.isConnected) { input.focus({ preventScroll: true }); input.setSelectionRange(s, e); } });
   }
-  return el("div", { class: "chatbar" }, input, micButton(), el("button", { class: "solid", text: "Send", onclick: go }));
+  return el("div", { class: "chatbar" }, input, micButton(), sendButton(t, go));
 }
 // A line typed below a message goes to the Coordinator as below the docked browser, WITHOUT the message: a person's words reach
-// a chat only through "add to chat" (CFG-1347 slice 3, UN-135), where they are never acted on as an instruction.
+// a chat only through "add to chat" (CFG-1347 slice 3, UN-135), where they are never acted on as an instruction. CFG-1442: it
+// leaves the box at once and waits in the Coordinator's queue (app.js toCoordinator).
 async function sendFromMail(text, files) {
-  const c = S.coordinator, r = await post("/api/chat", { text, ...(files.length ? { files } : {}) });
-  if (r.ok === false || !r.pending) { toast(r.error || r.reply || "Not sent", 6000); return false; }   // the line stays in the box
-  attClear(activeTab, files);
-  SendQ.took(SENDQ[c] ||= [], SendQ.add(SENDQ[c], text, seenOf(c)).id, r.sent || text);   // waits in the Coordinator's tab (CFG-1366)
-  toast("Sent to the Coordinator; its answer comes in its tab", 4500);
-  return true;
+  return toCoordinator(text, files, { key: activeTab, chips: activeTab, page: null, area: "chat", said: "Sent to the Coordinator; its answer comes in its tab" });
 }

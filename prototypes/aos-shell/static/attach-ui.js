@@ -104,10 +104,11 @@ function attPaste(e) {   // Ctrl+V of a screenshot or files into the input; word
   e.preventDefault();
   attAddFiles(activeTab, fs.map((f) => new File([f], Attach.pastedName(f.name, f.type), { type: f.type })));
 }
-// a line in the log with its attachments as chips: the words a session got ("… [attached: `p`]"), or a persona's own record
+// a line in the log with its attachments as chips: the words a session got ("… [attached: `p`]"), or a persona's own record;
+// the machine lines AFOS added for the session (CFG-1441, Attach.splitLine) are not drawn
 function userMsg(text, files, cls = "msg me") {
   const s = files ? { text, files } : Attach.splitLine(text);
-  if (!s.files.length) return el("div", { class: cls, text });
+  if (!s.files.length) return el("div", { class: cls, text: s.text });
   return el("div", { class: cls }, s.text ? el("span", { class: "mt", text: s.text }) : null,
     el("div", { class: "attline" }, s.files.map((f) => attChip({ name: f.name, kind: f.url ? "link" : f.kind || Attach.kindOf(f.name), size: f.size, path: f.path, url: f.url }))));
 }

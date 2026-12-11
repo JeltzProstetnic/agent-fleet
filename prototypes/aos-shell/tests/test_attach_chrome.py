@@ -54,6 +54,7 @@ def desk(tmp_path, monkeypatch):
 
 
 def _paths(line):
+    line = line.rsplit(" [AFOS view: ", 1)[0]   # his view goes last, after the paths (CFG-1441, aos/uictx.py)
     inner = line.split("[attached: ", 1)[1].rstrip("]")
     return [p.strip().strip("`") for p in inner.split(", ")]
 
@@ -74,6 +75,7 @@ def test_attach_by_drop_paste_and_dialog_send_and_baskets_in_a_real_chrome(desk)
     assert out["afterSend"] == []
     first = next(s for s in sent if s[1] == "alpha")
     assert first[2].startswith("hello there [attached: `"), first
+    assert first[2].endswith("· typed in the chat · chat tab alpha]") and "] [AFOS view: desktop " in first[2], first   # CFG-1441: the view last
     note, shot = _paths(first[2])
     root = os.path.realpath(os.path.join(desk["state"], "attachments"))
     assert note.startswith(root + os.sep) and open(note).read() == "hello from a drop"

@@ -11,6 +11,8 @@ cls's flag and care's default file are aos/autocls.py's, CFG-1242 S2):
   ~/.local/state/cswap-fleet/status.json the accounts' weekly windows (cswap-poll.sh); never an e-mail address leaves here
   ~/.claude/.gpi-state.json              GPI's jobs (gpi.sh); a service is not a job (CFG-1100)
   <project>/{docs/pending-*.md, next-session-task.md, session-context.md}  `## Parked decisions` (lib-dnd.sh dnd_end_check)
+  ~/.afd-loop.d/parked-answered/<ID>   "<epoch> <project>" + the answer: a parked decision the user answered (CFG-1430,
+                                       parked-answer-record.sh) — no longer counted here, as lib-parked.sh no longer asks it
 Paths follow the HOME given (tests: a temp dir) and the fleet's own knobs (CARE_FILE, CARE_AFK_FILE, LOOP_STATE_DIR,
 LOOP_STATUS_FILE, CONTEXT_BUDGET_DIR, GPI_STATE). The lines are the fleet's quick commands (global/CLAUDE.md):
 `dnd` / `dnd off`, `care [projects] [60-90]` / `care off`, `loop [N] [HH:MM] [PRJ-NN…]` / `loop off` — each typed as the
@@ -35,9 +37,13 @@ _TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")         # HH:MM, 00:00-23:59
 _WORD = re.compile(r"^[A-Za-z0-9._-]{1,60}$")            # a registry project name, as care's words take it
 _PARKED = re.compile(r"^(#{2,6})\s+Parked decisions\b", re.I)
 _HEAD = re.compile(r"^(#{1,6})\s")
-_ID = re.compile(r"^[\W_]*?([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d+)[*`_\s]*[:—–-]?\s*(.*)$")
+# an item's stable ID: its first word when it is `Q-` plus the WHOLE token — letters, digits, hyphens, case as written — as
+# the handovers write them (Q-1430-RULE, Q-PC-COMPUTE, Q-alpha-3; CFG-1430: Q-1430-RULE is neither Q-1430 nor Q-1430-RULE2)
+_ID = re.compile(r"^[\W_]*?(Q-[A-Za-z0-9-]*[A-Za-z0-9])[*`_\s]*[:—–-]?\s*(.*)$")
 _NONE = re.compile(r"^\(?\s*(none|nothing|n/a|—|-)\s*\)?\.?$", re.I)
 _STRUCK = re.compile(r"^[\s*_`]*~~")   # an item struck through (`~~…~~`, also inside **bold**): settled, moot (CFG-1329)
+_ID_FILE = re.compile(r"^Q-[A-Za-z0-9-]*[A-Za-z0-9]$")   # a record file's name (CFG-1430): an ID and nothing else
+_REC = re.compile(r"^(\d+)\s+(\S*)")                           # its first line: "<epoch> <project>"
 # a pending file's own state (session-protocol.md): `<!-- Action: reference -->` (or the bare `Action: reference`) and a Work
 # block with `status=done` mean its decisions were settled or demoted — not open decisions (CFG-1329)
 _ACTION_REF = re.compile(r"^(?:<!--\s*)?Action:\s*reference\b", re.I | re.M)
@@ -49,8 +55,9 @@ ITEMS_MAX = 12
 def paths(home, env=None):
     env = env or {}
     h = lambda *p: os.path.join(home, *p)   # noqa: E731
+    loops = env.get("LOOP_STATE_DIR") or h(".afd-loop.d")
     return {"care": env.get("CARE_FILE") or h(".afd-care"), "afk": env.get("CARE_AFK_FILE") or h(".afd-afk"),
-            "dnd": h(".afd-dnd"), "loops": env.get("LOOP_STATE_DIR") or h(".afd-loop.d"),
+            "dnd": h(".afd-dnd"), "loops": loops, "answered": os.path.join(loops, "parked-answered"),
             "sidecars": env.get("CONTEXT_BUDGET_DIR") or h(".claude"),
             "cswap": env.get("LOOP_STATUS_FILE") or h(".local", "state", "cswap-fleet", "status.json"),
             "gpi": env.get("GPI_STATE") or h(".claude", ".gpi-state.json"), "afd_env": h(".afd-env")}
@@ -323,13 +330,38 @@ def settled(text):
     return bool(_ACTION_REF.search(head) or _WORK_DONE.search(head))
 
 
-def parked_in(project_dir):
+def answered_ids(d):
+    """The parked decisions the user answered (CFG-1430): one file per ID under <loops>/parked-answered/, as the PostToolUse
+    hook parked-answer-record.sh writes it — "<epoch> <project>" then the answer. {id: {"at", "project", "answer"}}; a file
+    whose name is not an ID, or whose first line is not "<epoch> <project>", is ignored."""
+    out = {}
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return out
+    for n in names:
+        if not _ID_FILE.match(n):
+            continue
+        try:
+            with open(os.path.join(d, n), encoding="utf-8", errors="replace") as fh:
+                first, answer = fh.readline(), fh.readline()
+        except OSError:
+            continue
+        m = _REC.match(first)
+        if m:
+            out[n] = {"at": int(m.group(1)), "project": m.group(2), "answer": answer.strip()[:300]}
+    return out
+
+
+def parked_in(project_dir, answered=None):
     """A project's parked decisions, from the files DND's end reads them in; each one once (by id, else by its words).
-    A settled file (reference / done) is skipped, and so is a struck-through item (`parked`)."""
+    A settled file (reference / done) is skipped, so is a struck-through item (`parked`), and so is one the user answered
+    (`answered`, answered_ids: a record for this project — the directory's basename, as the hook names it — or for none)."""
     if not project_dir or not os.path.isdir(project_dir):
         return []
     files = sorted(glob.glob(os.path.join(project_dir, "docs", "pending-*.md"))) + \
         [os.path.join(project_dir, f) for f in ("next-session-task.md", "session-context.md")]
+    proj = os.path.basename(project_dir.rstrip("/"))
     out, seen = [], set()
     for f in files:
         try:
@@ -340,6 +372,9 @@ def parked_in(project_dir):
         if settled(text):
             continue
         for d in parked(text):
+            a = (answered or {}).get(d["id"]) if d["id"] else None
+            if a and a["project"] in ("", proj):
+                continue
             key = d["id"] or d["text"]
             if key not in seen:
                 seen.add(key)

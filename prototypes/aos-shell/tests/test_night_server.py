@@ -161,6 +161,18 @@ def test_a_confidential_sessions_parked_decisions_are_shown_like_any_others(nigh
     assert s["parked_total"] == 3
 
 
+def test_an_answered_parked_decision_leaves_the_count(night):
+    """CFG-1430: the record parked-answer-record.sh leaves for an answered parked decision takes it off the badge and
+    the moon's list, while the handover still lists it."""
+    d = night["tmp"] / ".afd-loop.d" / "parked-answered"
+    d.mkdir(parents=True)
+    (d / "Q-ALPHA-2").write_text("1796342621 alpha\nyes\n")
+    s = _get(night["base"] + "/api/fleet-state")
+    print(s["sessions"]["alpha"]["parked"], s["parked"])
+    assert [x["id"] for x in s["sessions"]["alpha"]["parked"]] == ["Q-ALPHA-1"]
+    assert s["parked_total"] == 2 and all(x["id"] != "Q-ALPHA-2" for x in s["parked"])
+
+
 def test_nothing_on_reads_as_nothing_on(night):
     s = _get(night["base"] + "/api/fleet-state")
     assert not s["dnd"]["on"] and not s["afk"]["on"] and s["care"] is None and s["night"] is False and s["usage"] is None

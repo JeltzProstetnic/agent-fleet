@@ -78,3 +78,17 @@ test("the line a session got is drawn as its text with chips for the paths and l
   assert.deepEqual(A.splitLine("no files here"), { text: "no files here", files: [] });
   assert.deepEqual(A.splitLine("odd [attached: nothing]"), { text: "odd [attached: nothing]", files: [] });
 });
+
+// CFG-1441: the machine lines AFOS adds at the end of a line — the view line (aos/uictx.py) and the docked page's or
+// document's line — are for the session, never drawn in his chat: his words and his chips only
+test("the view line and the docked page's line at the end of a line are not drawn", () => {
+  const v = "[AFOS view: desktop Work · typed in pane Home (alpha) · chat tab waity]";
+  const pg = "[AFOS: he is looking at the docked browser's tab 101 (example.org) — the hands act there: tools/hands.py read 101]";
+  const doc = "[AFOS: he is looking at the document Plan [draft].odt in LibreOffice (/d/Plan [draft].odt)]";
+  assert.deepEqual(A.splitLine(`close this tab ${v}`), { text: "close this tab", files: [] });
+  assert.deepEqual(A.splitLine(`fill this [attached: \`/a/b.png\`] ${pg} ${v}`), { text: "fill this", files: [{ path: "/a/b.png", name: "b.png" }] });
+  assert.deepEqual(A.splitLine(`summarize ${doc} ${v}`), { text: "summarize", files: [] });
+  assert.deepEqual(A.splitLine(`fill the form ${pg}`), { text: "fill the form", files: [] });
+  // only at the end, where AFOS puts them: his own words quoting one stay as he wrote them
+  assert.deepEqual(A.splitLine(`why does ${v} say Work?`), { text: `why does ${v} say Work?`, files: [] });
+});

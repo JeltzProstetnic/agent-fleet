@@ -147,6 +147,64 @@ test("settle maps a late not-running to the running question; a refused or sent 
   assert.deepEqual([b.state, b.why, c.state], ["refused", "waits for your answer", "sent"]);
 });
 
+// CFG-1442 (the user 2026-12-10: a line he sent twice by mistake hung in the queue for over an hour, though the send log had it
+// delivered; only a reload cleared it): an entry the transcript has not shown for STALE_MIN minutes while the session was idle
+// turns "not confirmed", with × and "send again" (a refused entry's controls). The clock starts at the first look at the
+// transcript after the send and starts over whenever the session is seen busy — a line queued behind long work is not lost.
+test("an entry the transcript never shows turns 'not confirmed' after STALE_MIN idle minutes; busy restarts the clock", () => {
+  assert.equal(Q.STALE_MIN, 3, "a few minutes, named");
+  const MIN = 60000, t0 = 5_000_000;
+  let q = [];
+  const a = Q.add(q, "the same line twice", []), b = Q.add(q, "the same line twice", []);
+  Q.took(q, a.id, "the same line twice");
+  Q.took(q, b.id, "the same line twice");
+  Q.stale(q, t0, false);   // the first look after the send starts the clock
+  Q.stale(q, t0 + 2 * MIN, true);   // the session works: the lines may still be on their way
+  Q.stale(q, t0 + 4 * MIN, false);   // two idle minutes since it was last seen busy
+  assert.deepEqual(q.map((x) => x.state), ["sent", "sent"]);
+  q = Q.confirm(q, ["something else"]);
+  assert.equal(Q.stale(q, t0 + 5 * MIN, false), q, "it answers the queue it changed");
+  assert.deepEqual(q.map((x) => [x.state, x.why]), [["refused", "not confirmed"], ["refused", "not confirmed"]]);
+  assert.match(a.detail, /3 minutes/);
+  assert.match(a.detail, /console/);
+  assert.equal(Q.label(a, false), "not confirmed");
+  q = Q.confirm(q, ["the same line twice"]);
+  assert.equal(q.length, 2, "not confirmed waits for him, as a refused line does, whatever the transcript says now");
+  const again = Q.retry(q, a.id, ["the same line twice"]);
+  assert.deepEqual([again.state, again.why, again.quiet], ["sending", null, null], "send again: a fresh clock");
+  assert.equal(Q.dismiss(q, b.id).length, 1, "× drops it");
+});
+
+test("stale never touches a line still on its way to the server, a refused one, or one the clock has not seen idle long enough", () => {
+  const MIN = 60000, t0 = 9_000_000, q = [];
+  const flying = Q.add(q, "still posting", []), refused = Q.add(q, "refused", []), unknown = Q.add(q, "a long paste", []), fresh = Q.add(q, "fresh", []);
+  flying.inflight = true;
+  Q.refuse(q, refused.id, "waits for your answer", "x");
+  Q.unknown(q, unknown.id, 7, "a long paste");
+  Q.stale(q, t0, false);
+  Q.took(q, fresh.id, "fresh");   // taken after that look: its clock starts at the next one
+  Q.stale(q, t0 + 3 * MIN, false);
+  assert.equal(flying.state, "sending", "the POST is out: the server's answer decides, not the clock");
+  assert.deepEqual([refused.state, refused.why], ["refused", "waits for your answer"], "its own reason stays");
+  assert.deepEqual([unknown.state, unknown.why], ["refused", "not confirmed"], "unknown past the idle minutes: his call too");
+  assert.equal(fresh.state, "sent");
+  Q.stale(q, t0 + 6 * MIN, false);
+  assert.equal(fresh.state, "refused");
+});
+
+// CFG-1441: a line carries the view line (aos/uictx.py) — the session's transcript shows the line whole, so the queue matches the
+// whole line the server answered as `sent`, never the bare words
+test("a line sent with the view line is matched whole", () => {
+  let q = [];
+  const it = Q.add(q, "close this tab", []);
+  const sent = "close this tab [AFOS view: desktop Work · typed in pane Home (alpha) · chat tab waity]";
+  Q.took(q, it.id, sent);
+  q = Q.confirm(q, ["close this tab"]);
+  assert.equal(q.length, 1, "the bare words are not the line the session got");
+  q = Q.confirm(q, ["close  this tab\n[AFOS view: desktop Work · typed in pane Home (alpha) · chat tab waity]"]);
+  assert.deepEqual(q, []);
+});
+
 test("dismiss drops one line; unknown ids change nothing", () => {
   const q = [];
   const a = Q.add(q, "a", []), b = Q.add(q, "b", []);

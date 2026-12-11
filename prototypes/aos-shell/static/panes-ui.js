@@ -38,14 +38,16 @@ function paneArea(key) {
     onmousedown: (e) => paneGrab(e, key) },
     dock ? null : el("span", { class: "dot " + (persona ? (views[tab]?.pending ? "busy" : "idle") : paneDot(tab)) }), face,
     el("span", { class: "pname", text: aliased(paneTitle(key)) }),
-    dock ? el("span", { class: "psites" }, dockButtons()) : null,   // the browser's website buttons travel with it (CFG-1328)
+    // the browser's pane: its own websites' buttons and its "+" (CFG-1440: the chat's stay in the chat's tab row; dock-ui.js
+    // redraws these whenever the docked windows change)
+    dock ? el("span", { class: "psites" }, dockPaneButtons()) : null,
     el("span", { class: "tools" }, edgeTool(key),
       el("button", { class: "mini pback", text: "✕", title: "back into the chat's tabs", onclick: (e) => { e.stopPropagation(); paneBack(key); } })));
   const body = el("div", { class: "body" }, dock ? paneDockBody() : paneChatBody(tab));
   return el("section", { class: "area pane" + (dock ? " site" : ""), "data-w": key, "data-tab": tab, style: { flexGrow: "1", viewTransitionName: vt("area:" + key) } }, head, body);
 }
 function paneInput(tab, place, go) {   // its own input box: the draft survives redraws as the chat's does
-  const input = el("input", { class: "pane-in", "data-tab": tab, autocomplete: "off", placeholder: place,
+  const input = el("input", { class: "pane-in", "data-tab": tab, "data-draft": paneDraft(tab), autocomplete: "off", placeholder: place,
     oninput: () => { drafts[paneDraft(tab)] = input.value; }, onkeydown: (e) => { if (e.key === "Enter") go(); } });
   input.value = drafts[paneDraft(tab)] || "";
   return input;
@@ -58,13 +60,13 @@ function paneChatBody(tab) {
   fillPaneLog(log, tab);
   renderSendQ(sq);
   if (!views[tab]) paneFetch(tab);
-  return el("div", { class: "chat pane-chat" }, log, sq, el("div", { class: "chatbar" }, input, el("button", { class: "solid", text: "Send", onclick: () => paneSend(input, tab, sq) })));
+  return el("div", { class: "chat pane-chat" }, log, sq, el("div", { class: "chatbar" }, input, sendButton(paneDraft(tab), () => paneSend(input, tab, sq))));
 }
-function paneDockBody() {   // the slot its Chrome window covers (dock-ui.js places it there), the Coordinator's input below
-  const slot = el("div", { class: "dockslot" }, el("div", { class: "docknote" }));
-  requestAnimationFrame(() => { dockNote(); dockSync(); });
+function paneDockBody() {   // the slot its Chrome window covers (dock-ui.js places it there; its launcher when it has none), the Coordinator's input below
+  const slot = dockSlotEl("pane");
+  requestAnimationFrame(() => { dockSlotFill(); dockSync(); });
   const input = paneInput(Dock.TAB, `Tell ${coordName()} what to do on this page — fill the form, find, compare …`, () => paneSend(input, Dock.TAB, null));
-  return el("div", { class: "chat site" }, slot, el("div", { class: "chatbar" }, input, el("button", { class: "solid", text: "Send", onclick: () => paneSend(input, Dock.TAB, null) })));
+  return el("div", { class: "chat site" }, slot, el("div", { class: "chatbar" }, input, sendButton(paneDraft(Dock.TAB), () => paneSend(input, Dock.TAB, null))));
 }
 function fillPaneLog(log, p) {   // the tab's log as the chat draws it: its lines, its work, its question card
   const v = views[p], pos = log.isConnected ? { top: log.scrollTop, stick: log.scrollHeight - log.scrollTop - log.clientHeight < 80 } : PANE_POS[p] || { top: 0, stick: true };
@@ -95,6 +97,7 @@ async function paneFetch(p) {   // the tab's view, as refreshTab fetches the cha
   } catch { return; }
   if (!persona && (v.view === "console") !== expert) return;   // a reply from before the chat | console switch
   views[p] = v;
+  if (!persona) queueFresh(p, v);   // an entry the view just fetched never shows turns "not confirmed" (CFG-1442)
   for (const log of document.querySelectorAll(".area.pane .pane-log")) if (log.dataset.tab === p) {
     fillPaneLog(log, p);
     const sq = log.parentElement?.querySelector(":scope > .sendq");
@@ -108,21 +111,26 @@ function paneTicks() {
   if (on && !paneTimer) paneTimer = Quiet.every(4000, () => { for (const r of Object.values(S.panes || {})) paneFetch(r.tab); });
   else if (!on && paneTimer) { paneTimer.stop(); paneTimer = null; }
 }
-async function paneSend(input, p, sq) {   // Enter / Send in a pane: to its session, its persona chat, or (the browser) the Coordinator
-  const t = input.value.trim();
-  if (!t) return;
-  let ok;
-  if (isPersonaTab(p)) ok = await sendPersona(p, t, []);
-  else if (Dock.isDock(p)) ok = await sendFromDock(t, [], Dock.TAB);
-  else {
-    const q = (SENDQ[p] ||= []), it = SendQ.add(q, t, seenOf(p));   // it waits above the pane's input box until the transcript shows it (CFG-1366)
-    if (sq) renderSendQ(sq);
-    ok = await deliver(p, it.id, t, []);
-    if (sq) renderSendQ(sq);
-  }
-  if (!ok) return;
-  if ((drafts[paneDraft(p)] || "").trim() === t) drafts[paneDraft(p)] = "";
-  if (input.value.trim() === t) input.value = "";
+// Enter / Send in a pane: to its session, its persona chat, or (the browser) the Coordinator. CFG-1442: as in the chat — Send is
+// grey and Enter does nothing while the line moves into the queue, and the line leaves the box once it is there (the persona
+// chat's when she took it); CFG-1441: it carries his view, typed in this pane
+async function paneSend(input, p, sq) {
+  const t = input.value.trim(), key = paneDraft(p), area = input.closest("section.area[data-w]")?.dataset.w || "chat";
+  if (!t || MOVING[key]) return;
+  const tok = {};
+  moving(key, tok);
+  try {
+    if (isPersonaTab(p)) await sendPersona(p, t, []);   // out of the box once she took it (sendPersona)
+    else if (Dock.isDock(p)) await sendFromDock(t, [], Dock.TAB, area);   // about the page the browser's pane shows (CFG-1440)
+    else {
+      const q = (SENDQ[p] ||= []), it = SendQ.add(q, t, seenOf(p));   // it waits above the pane's input box until the transcript shows it (CFG-1366)
+      it.ui = uiView(area);
+      if (sq) renderSendQ(sq);
+      clearSent(key, t);
+      await deliver(p, it.id, t, []);
+      if (sq) renderSendQ(sq);
+    }
+  } finally { if (MOVING[key] === tok) moving(key, null); }
   setTimeout(() => paneFetch(p), 1200);
 }
 function paneFocus(key) {   // a paned tab opened from elsewhere (a tile, a question): its pane, not a second view in the chat
@@ -143,7 +151,11 @@ async function paneOut(tab, target, want) {   // the tab as a pane where it was 
   tabs = tabs.filter((t) => t !== tab);
   if (activeTab === tab) activeTab = S.coordinator;
   saveTabs();
-  if (Dock.isDock(tab) && want != null) DOCK.want = want;
+  // a website's button dragged out (CFG-1440): that website lives in the browser's pane now, the others stay in the chat's tab row
+  if (Dock.isDock(tab) && Number.isInteger(want)) {
+    await post("/api/dock", { op: "home", win: want, pane: true });
+    DOCK.focus = "pane"; DOCK.last.pane = want;
+  }
   await load();
   refreshTab();
   toast(`${aliased(paneTitle(r.id))} is a pane now — ✕ or drag its header onto the chat's tabs to put it back`, 4000);
@@ -153,5 +165,8 @@ async function paneBack(key) {   // the pane leaves the desk; its tab is back in
   const r = await post("/api/panes", { op: "remove", id: key });
   if (!r.ok) { toast(r.error || "That did not work"); return; }
   await load();
-  if (Dock.isDock(r.tab)) { activeTab = Dock.TAB; saveTabs(); render(); dockSync(); } else openTab(r.tab || tab);
+  if (Dock.isDock(r.tab)) {   // its websites are the chat's again (the server, CFG-1440): the chat on the browser, while it has one
+    DOCK.focus = "chat";
+    activeTab = dockSplit().chat.length ? Dock.TAB : S.coordinator; saveTabs(); render(); dockSync();
+  } else openTab(r.tab || tab);
 }

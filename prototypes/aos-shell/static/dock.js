@@ -55,9 +55,9 @@ const Dock = (() => {
     });
   }
   // the docked windows of the server's mirror (GET /api/dock); a mirror of the one-window extension (before 0.10, no `windows`):
-  // its tabs are one window
+  // its tabs are one window — and so are tabs beside an empty windows list (CFG-1440: an older mirror laid over a newer one)
   function windows(v) {
-    if (v && Array.isArray(v.windows)) return v.windows.filter(isWin);
+    if (v && Array.isArray(v.windows) && (v.windows.length || !(Array.isArray(v.tabs) && v.tabs.length))) return v.windows.filter(isWin);
     const tabs = v && Array.isArray(v.tabs) ? v.tabs : [];
     return tabs.length ? [{ id: null, tabs }] : [];
   }
@@ -69,6 +69,35 @@ const Dock = (() => {
     return w && Array.isArray(w.tabs) ? w.tabs.find((t) => t.active) || null : null;
   }
   const maxed = (wins, current) => current != null && winOf(wins, current)?.max === true;
+  // CFG-1440 (the user: "trying to open a new website in THIS (coordinator) tab, opens it in the stranded web browser widget instead
+  // ... no more browser tabs can be opened in the chat tab, and the browsers in the web widget get no tab buttons so i cannot
+  // navigate between two sites open there"): every docked window lives in one place — the chat's tab row, or the browser's pane
+  // (the server flags a pane's window: opened from the pane, or its button dragged there). With no browser pane on this desktop
+  // every window is the chat's; the one-window mirror (id null, before 0.10) is where the browser is.
+  function split(wins, paned) {
+    const out = { chat: [], pane: [] };
+    for (const w of Array.isArray(wins) ? wins : []) {
+      if (isWin(w)) out[paned && (w.pane === true || w.id === null) ? "pane" : "chat"].push(w);
+    }
+    return out;
+  }
+  // where the docked website shows now — AFOS shows one at a time: where one is being opened (a pane that is not there: the chat);
+  // the pane when his last click was there and it has one; else the chat while it is on the browser and has one; else the pane
+  // (its website, or its launcher); else nowhere. chat / pane: how many websites each has.
+  function host({ focus, chatOn, chat, pane, paned, opening }) {
+    if (opening) return opening === "pane" && paned ? "pane" : "chat";
+    if (paned && focus === "pane" && pane > 0) return "pane";
+    if (chatOn && chat > 0) return "chat";
+    return paned ? "pane" : null;
+  }
+  // which of a place's websites it shows: the one this page showed there last (his click — never undone by a look at the mirror
+  // from before it), else the one AFOS shows when it is that place's, else its newest — never nothing while it has one; null:
+  // none (the place shows its launcher)
+  function choose(list, last, current) {
+    const ws = Array.isArray(list) ? list : [];
+    const by = (id) => (id == null ? null : ws.find((w) => w.id === id) || null);
+    return by(last) || by(current) || ws.at(-1) || null;
+  }
   // CFG-1409 (the DEV: "maximizing (p3) should pseudo maximize the chrome tab (or later also other applications) within afos, so
   // that only top and bottom bar remain visible"): AFOS's area between its top bar (bar: its rect, or null when not shown) and
   // its bottom bar (foot), the page's full width, in CSS px — where a pseudo-maximized docked window goes; null when no room
@@ -93,6 +122,7 @@ const Dock = (() => {
     while (n < widths.length && used + widths[n] <= avail - more) used += widths[n++];
     return n;
   }
-  return { TAB, isDock, isLegacy, covered, plan, site, buttons, windows, activeOf, maxed, area, fit, isDoc, docKey, planDoc, stoppedTab };
+  return { TAB, isDock, isLegacy, covered, plan, site, buttons, windows, activeOf, maxed, area, fit, isDoc, docKey, planDoc, stoppedTab,
+    split, host, choose };
 })();
 if (typeof module !== "undefined") module.exports = Dock;

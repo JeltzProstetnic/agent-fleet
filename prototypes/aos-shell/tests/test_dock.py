@@ -441,6 +441,77 @@ def test_cfg1409_the_area_between_afos_bars_travels_with_every_placement_and_a_t
     assert [x.get("max") for x in h.logged if x["kind"] == "dock-snap"] == [True, None]
 
 
+def test_cfg1440_a_website_opened_in_the_browsers_pane_lives_there_kept_across_a_restart_until_the_pane_goes(tmp_path):
+    """CFG-1440 (the user: "trying to open a new website in THIS (coordinator) tab, opens it in the stranded web browser widget
+    instead ... the browsers in the web widget get no tab buttons"): every docked window lives in the chat's tab row, or — opened
+    from the browser's pane, or its button dragged there — in that pane; the mirror flags the pane's (the page draws each where
+    it lives). An AFOS restart keeps that (the extension reports the same windows again); a closed window leaves the record; the
+    pane removed: every window is the chat's again."""
+    d, h = _dock(tmp_path, FakeHands([{"ok": True, "created": True, "tab": 41, "window": 3}, {"ok": True, "created": True, "tab": 51, "window": 4},
+                                      {"ok": True, "created": True, "tab": 61, "window": 5}]))
+    d.open("https://a.example/", GEO)                # "+" › Website in the chat
+    d.open("https://b.example/", GEO, pane=True)     # the pane's own "+"
+    _wins(h, [{"id": 3, "tabs": [TABS[0]]}, {"id": 4, "tabs": [TABS[1]]}], current=4)
+    v = d.view()
+    assert [(w["id"], w.get("pane")) for w in v["windows"]] == [(3, None), (4, True)], v["windows"]
+    assert set(v["windows"][0]) == {"id", "tabs", "max"} and set(v["windows"][1]) == {"id", "tabs", "max", "pane"}
+    e, h2 = _dock(tmp_path)   # an AFOS restart: the extension reports the same windows again
+    _wins(h2, [{"id": 3, "tabs": [TABS[0]]}, {"id": 4, "tabs": [TABS[1]]}], current=4)
+    assert [(w["id"], w.get("pane")) for w in e.view()["windows"]] == [(3, None), (4, True)]
+    # the page moves one: a chat website's button dragged into the pane, the pane's back
+    assert d.op({"op": "home", "win": 3, "pane": True}) == (200, {"ok": True})
+    assert d.op({"op": "home", "win": 4, "pane": False}) == (200, {"ok": True})
+    assert [(w["id"], w.get("pane")) for w in d.view()["windows"]] == [(3, True), (4, None)]
+    for bad in ({"op": "home", "win": 99, "pane": True}, {"op": "home", "win": "3", "pane": True}, {"op": "home", "win": True, "pane": True},
+                {"op": "home", "win": 3, "pane": "yes"}, {"op": "home", "win": 3}):
+        st, r = d.op(bad)
+        assert r["ok"] is False, (bad, st, r)
+    assert [(w["id"], w.get("pane")) for w in d.view()["windows"]] == [(3, True), (4, None)]
+    # a window just opened in the pane, not in the mirror yet, keeps its place when a mirror from before it comes in first
+    d.open("https://c.example/", GEO, pane=True)
+    _wins(h, [{"id": 3, "tabs": [TABS[0]]}, {"id": 4, "tabs": [TABS[1]]}], current=5)
+    _wins(h, [{"id": 3, "tabs": [TABS[0]]}, {"id": 4, "tabs": [TABS[1]]}, {"id": 5, "tabs": [TABS[2]]}], current=5)
+    assert [(w["id"], w.get("pane")) for w in d.view()["windows"]] == [(3, True), (4, None), (5, True)]
+    _wins(h, [{"id": 4, "tabs": [TABS[1]]}, {"id": 5, "tabs": [TABS[2]]}], current=5)   # he closed 3: gone from the record
+    _wins(h, [{"id": 3, "tabs": [TABS[0]]}, {"id": 4, "tabs": [TABS[1]]}, {"id": 5, "tabs": [TABS[2]]}], current=5)   # (an id never comes back)
+    assert [(w["id"], w.get("pane")) for w in d.view()["windows"]] == [(3, None), (4, None), (5, True)]
+    d.unpane()   # the pane left the desk
+    assert [w.get("pane") for w in d.view()["windows"]] == [None, None, None]
+    f, h3 = _dock(tmp_path)
+    _wins(h3, [{"id": 5, "tabs": [TABS[2]]}], current=5)
+    assert f.view()["windows"][0].get("pane") is None   # …and that is kept too
+
+
+def test_cfg1440_the_page_opens_a_website_in_the_pane_and_a_pane_removed_through_the_api_gives_its_tab_back(afos):
+    """POST /api/dock {op: open, pane: true} opens it as the pane's; the pane of the browser removed through POST /api/panes (as a
+    session did it — the page was not the one that asked) makes every website the chat's again; a session's pane removed that
+    way puts its tab back into the desktop's tab list on the server (it was left out of it: after a reload it had no entry)."""
+    port, app, hands_dir = afos
+    asked = []
+    app.dock.open = lambda url, geo, owner_title=None, pane=False: asked.append((url, pane)) or {"ok": True, "created": True, "window": 7}
+    assert _post(port, "/api/dock", {"op": "open", "blank": True, **GEO, "pane": True})[0] == 200
+    assert _post(port, "/api/dock", {"op": "open", "blank": True, **GEO})[0] == 200
+    assert _post(port, "/api/dock", {"op": "open", "blank": True, **GEO, "pane": "yes"})[0] == 200
+    assert asked == [("", True), ("", False), ("", False)], asked
+    unpaned = []
+    app.dock.unpane = lambda: unpaned.append(True)
+    st, r = _post(port, "/api/panes", {"op": "add", "tab": "web:dock"})
+    assert (st, r["ok"]) == (200, True), r
+    assert _post(port, "/api/panes", {"op": "remove", "id": r["id"]}) == (200, {"ok": True, "tab": "web:dock"})
+    assert unpaned == [True] and "web:dock" not in app.desks.view()["tabs"]   # the browser is no hand tab: its websites are its buttons
+    assert _post(port, "/api/desktops/tabs", {"tabs": ["waity", "alpha"], "active": "waity"})[1]["ok"] is True
+    st, r = _post(port, "/api/panes", {"op": "add", "tab": "alpha"})
+    assert _post(port, "/api/desktops/tabs", {"tabs": ["waity"], "active": "waity"})[1]["ok"] is True   # the page took it out (paneOut)
+    assert _post(port, "/api/panes", {"op": "remove", "id": r["id"]}) == (200, {"ok": True, "tab": "alpha"})
+    assert app.desks.view()["tabs"] == ["waity", "alpha"], app.desks.view()["tabs"]
+    st, r = _post(port, "/api/panes", {"op": "add", "tab": "alpha"})
+    _post(port, "/api/panes", {"op": "remove", "id": r["id"]})
+    assert app.desks.view()["tabs"] == ["waity", "alpha"] and unpaned == [True]   # never twice, and only the browser's unpanes
+    _post(port, "/api/panes", {"op": "add", "tab": "web:dock"})
+    _post(port, "/api/reset-layout", {})
+    assert unpaned == [True, True] and _get(port, "/api/state")["panes"] == {}   # "Reset layout" forgets the browser's pane too
+
+
 def test_the_first_builds_per_site_record_is_retired_its_closed_sites_never_come_back(tmp_path):
     with open(os.path.join(str(tmp_path), "dock.json"), "w", encoding="utf-8") as fh:   # as the live state/dock.json is today
         json.dump({"next": 4, "sites": {"site-1": {"url": "https://www.meteoswiss.admin.ch/", "title": "MeteoSwiss"},
