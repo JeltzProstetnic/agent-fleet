@@ -16,6 +16,17 @@ Prints the notice line to stdout (empty = nothing to send).  Exit 0 always.
 import json, os, sys, time
 from datetime import datetime, timezone
 
+SAME_WINDOW_S = 600
+
+def _same_window(a, b):
+    """True when two resetsAt stamps name the same 5-hour window (under SAME_WINDOW_S apart)."""
+    if not a or not b:
+        return False
+    try:
+        return abs(datetime.fromisoformat(a).timestamp() - datetime.fromisoformat(b).timestamp()) < SAME_WINDOW_S
+    except ValueError:
+        return a == b
+
 def main():
     state_dir = sys.argv[1]
     threshold = float(os.environ.get("CSWAP_5H_NOTICE_PCT") or "90")
@@ -49,8 +60,10 @@ def main():
     except Exception:
         pass
 
-    # New window → reset state.
-    if notice.get("resetsAt") != resets_at:
+    # New window → reset state. cswap reports one window's resetsAt with sub-second jitter across a
+    # minute boundary (14:59:59.8 / 15:00:00.3), so windows whose resets lie under 10 min apart are the
+    # same window — an exact comparison re-sent the notice on every one-minute poll.
+    if not _same_window(notice.get("resetsAt"), resets_at):
         notice = {"resetsAt": resets_at, "firstEpoch": now_ts, "firstPct": pct, "sent": False}
 
     # Record first sighting if not yet present.

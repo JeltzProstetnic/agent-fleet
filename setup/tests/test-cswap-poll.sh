@@ -186,6 +186,19 @@ test_5h_new_window_resends() {
 }
 run_test "5h: a new resetsAt triggers a new notification" test_5h_new_window_resends
 
+# Regression: the user got the notice every minute while the 5h window ran full.
+# cswap reports the SAME window's resetsAt with sub-second jitter across a minute boundary
+# (measured: 14:59:59.81 / 15:00:00.29 / 14:59:59.40 on consecutive polls) — one window, one notice.
+test_5h_jittered_resets_at_same_window() {
+    local h="$TEST_TMPDIR/5h4j"; _setup_5h "$h"
+    STUB_5H_PCT=91 STUB_5H_RESETS_AT="2026-12-11T14:59:59.812596+00:00" _poll_5h "$h" >/dev/null
+    STUB_5H_PCT=93 STUB_5H_RESETS_AT="2026-12-11T15:00:00.297942+00:00" _poll_5h "$h" >/dev/null
+    STUB_5H_PCT=96 STUB_5H_RESETS_AT="2026-12-11T14:59:59.401113+00:00" _poll_5h "$h" >/dev/null
+    STUB_5H_PCT=99 STUB_5H_RESETS_AT="2026-12-11T15:00:00.917000+00:00" _poll_5h "$h" >/dev/null
+    assert_grep_count "$h/afd.calls" "notify" 1 "four polls of one jittering window = one notification"
+}
+run_test "5h: a resetsAt jittering by a second is the same window (one notice)" test_5h_jittered_resets_at_same_window
+
 test_5h_status_only_no_notice() {
     local h="$TEST_TMPDIR/5h5"; _setup_5h "$h"
     local out; out=$(STUB_5H_PCT=95 STUB_5H_RESETS_AT="2026-12-08T01:29:59+00:00" _poll_5h "$h" --status-only)

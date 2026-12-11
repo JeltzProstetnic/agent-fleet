@@ -72,6 +72,14 @@ Related: [[deliverable-authoring]], [[presentation-design]], [[needs-to-requirem
 - **python-docx misses text.** `Paragraph.runs` skips runs inside `w:ins`, `w:hyperlink` and `w:sdt`, and `run.text`
   renders page/column breaks as `''` — iterate `paragraph._p.iter(qn('w:r'))` when nothing may be missed.
 
+## Reading .xlsx in Node with ExcelJS (measured 2026-12-11)
+
+- **`wb.xlsx.load(buffer)` hangs on whole-column data validations.** The in-memory reader expands each validation
+  cell by cell and did not finish in > 100 s on a 133 KB workbook. The streaming reader
+  `new ExcelJS.stream.xlsx.WorkbookReader(Readable.from(buffer), {worksheets: 'emit', sharedStrings: 'cache',
+  styles: 'cache'})` reads the same file in < 0.1 s and still returns dates as `Date`. Read untrusted or
+  template-derived workbooks with the streaming reader.
+
 ## Validating a generated .docx offline (measured 2026-12-02)
 
 - **XSD check without Word:** the docx skill ships a validator — `env -C <skills dir>/<docx skill>/docx python3
