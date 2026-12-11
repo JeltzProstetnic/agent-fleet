@@ -30,6 +30,11 @@
 # CFG-1363: a line typed while THIS session's AskUserQuestion relay (afd-relay.sh) waits for a Telegram answer is
 # that answer (§1e, lib-afd-console.sh): the relay blocks in PreToolUse, no picker is up, and this hook fires at
 # once for a line typed meanwhile (measured 2026-12-08). AFOS's lines arrive the same way (remote-session.sh).
+#
+# CFG-1430: the user's return — a typed `afk off` (§1, AFK_OFF_NOW), or his first own message after a break while AFK is
+# off (§1c, the DND test's own-message rule) — stamps ~/.afd-back (lib-parked.sh), and the project holding OPEN parked
+# decisions is told USER_BACK once per return (idle ones woken by afd-idle-wake.sh; never while AFK is on), as DND_END
+# did for DND's end alone; answered ones are closed by parked-answer-record.sh's record.
 
 # _python3 (lib-portable.sh, CFG-1087): on native Windows a bare python3 can be the Microsoft Store
 # stub; everywhere else it is python3, unchanged. Fallback for a hooks dir without the lib.
@@ -95,6 +100,7 @@ if [[ -f "$HOME/.afd-afk" ]] \
    && ! _afk_turn_synthetic; then
   rm -f "$HOME/.afd-afk"
   date '+%Y-%m-%dT%H:%M:%S%z' > "$HOME/.afd-afk.off" 2>/dev/null   # the switch time, for the others (CFG-1036)
+  AFK_OFF_NOW=1   # CFG-1430: the user's explicit return (§1c stamps it)
   _mode_seen afk
   mkdir -p "$(dirname "$AFK_LOG")" 2>/dev/null
   echo "$(date +%Y-%m-%dT%H:%M:%S%z) deactivated by=afk-deactivate project=$ME trigger=afk-off" >> "$AFK_LOG" 2>/dev/null
@@ -113,9 +119,10 @@ fi
 
 # --- 1c. CFG-1035 / CFG-1257: a typed `dnd` / `dnd off` (the whole message) switches DND; DND's AFK, its end
 # on the user's first other message, and DND_END for parked decisions live in lib-dnd.sh. The CLI holds the
-# flag and sends the digest at off (bounded, 45 s). A harness-delivered turn never switches (the test of §1).
+# flag and sends the digest at off (bounded, 45 s). A harness-delivered turn never switches (the test of §1). CFG-1430: the
+# same call stamps the user's return (`afk off` above, or an own message after a break) and prints USER_BACK / DND_END.
 if source "$(dirname "${BASH_SOURCE[0]}")/lib-dnd.sh" 2>/dev/null && declare -F dnd_on_prompt >/dev/null; then
-  dnd_on_prompt "$PROMPT" "$ME" "$SID" "$CWD" "$AFD_CLI" _afk_turn_synthetic _mode_seen
+  dnd_on_prompt "$PROMPT" "$ME" "$SID" "$CWD" "$AFD_CLI" _afk_turn_synthetic _mode_seen "${AFK_OFF_NOW:-0}"
 elif [[ "$PROMPT" =~ ^[[:space:]]*[Dd][Nn][Dd]([[:space:]]|[!.]*$) ]]; then
   echo "DND: FAILED — lib-dnd.sh is missing beside afk-deactivate.sh (partial deploy), so DND is unchanged; run bash ~/cfg-agent-fleet/sync.sh deploy."
 fi
