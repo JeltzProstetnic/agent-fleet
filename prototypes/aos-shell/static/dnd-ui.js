@@ -41,8 +41,9 @@ function dndBegin(kind, key) {
   DND.ph = Grid.placeholders(dndRows(kind, key), { band: 12 });
   DND.edges = (kind === "widget" && (key === "chat" || isEmptyW(key))) || phoneOn() ? [] : edgeTargets(true, key);   // the chat never leaves the desk
   // a pane, by its header or under Ctrl, goes back into the tab row when let go anywhere on the chat widget — not only on its
-  // thin tab row (the user 2026-12-10: "dragging the session tab back INTO the original coordinator chat widget didnt work")
-  const s = kind === "pane" || (kind === "widget" && isPaneW(key)) ? document.querySelector(".area.chat") : null;
+  // thin tab row (the user 2026-12-10: "dragging the session tab back INTO the original coordinator chat widget didnt work");
+  // a website button of a browser widget (CFG-1449, kind "site") goes into the chat's websites the same way
+  const s = kind === "pane" || kind === "site" || (kind === "widget" && isPaneW(key)) ? document.querySelector(".area.chat") : null;
   DND.strip = s && s.getClientRects().length ? rectOf(s) : null;
   DND.layer = el("div", { id: "dndlayer" }, DND.ph.map((p, i) => el("div", { class: "dph " + p.kind, "data-i": String(i), "data-before": p.before ?? "",
     "data-col": p.col ?? "", style: px4(p) },
@@ -63,6 +64,9 @@ function dndHit(x, y) {
 function dndOnto(x, y) {   // an empty widget under the pointer: its place; else the column: at its bottom (in the mosaic never the chat's own column)
   if (!DND.on || (DND.kind === "widget" && DND.key === "chat")) return null;
   const under = document.elementFromPoint(x, y);
+  // CFG-1449: a website button let go on a browser widget: the website moves into that widget
+  const browser = DND.site ? under?.closest?.("#desk .area.pane[data-tab='web:dock'][data-w]") : null;
+  if (browser) return { kind: "browser", id: browser.dataset.w, onto: true, box: browser };
   // the user 2026-12-10, of a widget let go on an empty area: "it went into an additional new row in the layout" — it fills it
   const empty = isEmptyW(DND.key) ? null : under?.closest?.("#desk .area.empty[data-w]");
   if (empty) return { kind: "fill", id: empty.dataset.w, onto: true, box: empty };
@@ -86,7 +90,7 @@ function dndEnd() {   // → the target it was let go over, or null
   const t = DND.over;
   if (DND.on) dndShow(null);
   DND.layer?.remove();
-  Object.assign(DND, { on: false, kind: null, key: null, ph: [], edges: [], strip: null, over: null, layer: null, lit: null });
+  Object.assign(DND, { on: false, kind: null, key: null, ph: [], edges: [], strip: null, over: null, layer: null, lit: null, site: null });
   edgeTargets(false);
   document.body.classList.remove("dnd");
   if (typeof S !== "undefined" && S) dockSync();
@@ -127,7 +131,7 @@ async function dndApply(key, target) {   // a widget or a pane to a placeholder,
 }
 async function dndDropWidget(key, t) {   // a widget dragged under Ctrl, let go over one of these targets
   if (t.kind === "edge") return edgePut(key, t.edge);
-  if (t.kind === "strip" && isPaneW(key)) return paneBack(key);   // a pane on the chat: a tab again
+  if (t.kind === "strip" && isPaneW(key)) return paneBack(key, "chat");   // a pane on the chat: a tab again (a browser widget: its websites the chat's)
   if (t.kind === "col" || t.kind === "row" || t.kind === "fill") return dndApply(key, t);
 }
 
@@ -148,22 +152,34 @@ function dndRun(kind, key, label, ev, drop) {   // the drag itself: the ghost, t
 }
 document.addEventListener("mousedown", (e) => {
   if (typeof S === "undefined" || !S || e.button !== 0 || ctrlHeld() || phoneOn()) return;   // app.js (S, ctrlHeld) has run first
-  const t = e.target.closest?.(".area.chat .tabs > .tab[data-tab], .area.chat .tabs > .site-tab");
+  // a chat tab, a website button of the chat — or (CFG-1449) of a browser widget; a sleeping website has no window to move yet
+  const t = e.target.closest?.(".area.chat .tabs > .tab[data-tab], .area.chat .tabs > .site-tab:not(.asleep), #desk .area.pane .psites > .site-tab:not(.asleep)");
   if (!t || e.target.closest("button")) return;   // its ×, ▾, Resume stay buttons
   const site = t.classList.contains("site-tab"), tab = site ? Dock.TAB : t.dataset.tab;
   if (tab === S.coordinator) return;   // the Coordinator's tab is the chat's own
   const g = site ? dockGroupOf(t) : null;   // the website button's own tab (CFG-1401, dock-ui.js)
+  const from = site ? t.dataset.place || "chat" : null;   // CFG-1449: the place it lives in now
   const label = site ? (g?.label || "Browser") : t.querySelector(".tname, span:not(.dot)")?.textContent || tab;
   if (e.target.tagName === "IMG") e.preventDefault();   // a press on the tab's picture would start the browser's own image drag, which swallows the mouse moves
-  dndPress(e, (ev) => dndRun("tab", tab, "⇱ " + label, ev, (tg) => { if (tg.kind !== "strip") paneOut(tab, tg, g ? g.key : null); }));   // that website's window in the pane
+  // CFG-1449, the user: "web pages should NOT move between layout elements except if dragged by the user" — this drag is that: onto
+  // the chat, its websites; onto a browser widget, that widget's; anywhere else on the desk, a browser widget of its own
+  const win = site ? Number(t.dataset.dtab) : null;   // the button's own window — also one just opened that the mirror does not list yet
+  const drop = (tg) => {
+    if (!site) { if (tg.kind !== "strip") paneOut(tab, tg, null); return; }
+    if (!Number.isInteger(win) || win <= 0) return;
+    if (tg.kind === "strip") { if (from !== "chat") dockMoveTo(win, "chat"); return; }
+    if (tg.kind === "browser") { if (tg.id !== from) dockMoveTo(win, tg.id); return; }
+    paneOut(Dock.TAB, tg, win);
+  };
+  dndPress(e, (ev) => { dndRun(site && from !== "chat" ? "site" : "tab", tab, "⇱ " + label, ev, drop); DND.site = site ? { win, from } : null; });
 }, true);
 // a pane by its header: anywhere a widget goes, or back onto the chat's tab row; under Ctrl it is a widget like any other
-function paneGrab(e, key) {
-  if (e.button !== 0 || e.target.closest("button, input, select")) return;
+function paneGrab(e, key) {   // a website button in a browser widget's header is dragged on its own (CFG-1449), never the widget with it
+  if (e.button !== 0 || e.target.closest("button, input, select, .psites .site-tab")) return;
   if (ctrlHeld()) { startDrag(e, key); return; }
   e.preventDefault();
   dndPress(e, (ev) => dndRun("pane", key, "⇱ " + aliased(paneTitle(key)), ev, (t) => {
-    if (t.kind === "strip") paneBack(key);
+    if (t.kind === "strip") paneBack(key, "chat");   // his drag onto the chat: a browser widget's websites become the chat's (CFG-1449)
     else if (t.kind === "edge") edgePut(key, t.edge);
     else dndApply(key, t);
   }));

@@ -69,34 +69,52 @@ const Dock = (() => {
     return w && Array.isArray(w.tabs) ? w.tabs.find((t) => t.active) || null : null;
   }
   const maxed = (wins, current) => current != null && winOf(wins, current)?.max === true;
-  // CFG-1440 (the user: "trying to open a new website in THIS (coordinator) tab, opens it in the stranded web browser widget instead
-  // ... no more browser tabs can be opened in the chat tab, and the browsers in the web widget get no tab buttons so i cannot
-  // navigate between two sites open there"): every docked window lives in one place — the chat's tab row, or the browser's pane
-  // (the server flags a pane's window: opened from the pane, or its button dragged there). With no browser pane on this desktop
-  // every window is the chat's; the one-window mirror (id null, before 0.10) is where the browser is.
-  function split(wins, paned) {
-    const out = { chat: [], pane: [] };
+  // CFG-1449 (the user: "having two or more websites open side by side is something every user will expect to work"; "web pages
+  // should NOT move between layout elements except if dragged by the user"; "we need to keep track of which website was opened in
+  // which widget, taking into account the possibility of multiple browser widgets and multiple chat widgets and on a fresh start
+  // we need to reconstruct what was open where it was open"): every docked window has a home the server keeps — a desktop and a
+  // place there: the chat ("chat") or one of its browser widgets (a pane key). places(): this desktop's windows by place — keys:
+  // the places on the desk now; a window of another desktop, or of a widget that is not on the desk, is in none. No home (an
+  // older server; the one-window mirror before 0.10): the chat, where every website lived then.
+  function places(wins, desk, keys) {
+    const out = Object.fromEntries((Array.isArray(keys) ? keys : ["chat"]).map((k) => [k, []]));
     for (const w of Array.isArray(wins) ? wins : []) {
-      if (isWin(w)) out[paned && (w.pane === true || w.id === null) ? "pane" : "chat"].push(w);
+      if (!isWin(w)) continue;
+      const h = w.home && typeof w.home.place === "string" ? w.home : null;
+      if (h && desk != null && h.desk !== desk) continue;
+      const k = h ? h.place : "chat";
+      if (out[k]) out[k].push(w);
     }
     return out;
   }
-  // where the docked website shows now — AFOS shows one at a time: where one is being opened (a pane that is not there: the chat);
-  // the pane when his last click was there and it has one; else the chat while it is on the browser and has one; else the pane
-  // (its website, or its launcher); else nowhere. chat / pane: how many websites each has.
-  function host({ focus, chatOn, chat, pane, paned, opening }) {
-    if (opening) return opening === "pane" && paned ? "pane" : "chat";
-    if (paned && focus === "pane" && pane > 0) return "pane";
-    if (chatOn && chat > 0) return "chat";
-    return paned ? "pane" : null;
+  // which a place shows: the one he clicked there last (never undone by a look at the mirror from before his click), else its
+  // front (the server's: the one it showed last — a live window, or a sleeping website to reopen after a fresh start), else its
+  // newest live one, else its newest sleeping one; null: none (the place shows its launcher). → {win} | {sleeper} | null
+  function pick(list, last, sleepers) {
+    const ws = Array.isArray(list) ? list : [], zs = Array.isArray(sleepers) ? sleepers : [];
+    const by = last == null ? null : ws.find((w) => w.id === last);
+    if (by) return { win: by };
+    const f = ws.find((w) => w.front === true);
+    if (f) return { win: f };
+    const zf = zs.find((z) => z && z.front === true);
+    if (zf) return { sleeper: zf };
+    if (ws.length) return { win: ws.at(-1) };
+    return zs.length ? { sleeper: zs.at(-1) } : null;
   }
-  // which of a place's websites it shows: the one this page showed there last (his click — never undone by a look at the mirror
-  // from before it), else the one AFOS shows when it is that place's, else its newest — never nothing while it has one; null:
-  // none (the place shows its launcher)
-  function choose(list, last, current) {
-    const ws = Array.isArray(list) ? list : [];
-    const by = (id) => (id == null ? null : ws.find((w) => w.id === id) || null);
-    return by(last) || by(current) || ws.at(-1) || null;
+  // a slot that can take a docked window: big enough, the page visible, nothing of AFOS's over it
+  const hasRoom = ({ slot, visible, covered: over }) => room(visible, over, slot);
+  // the whole screen at once: every place with room shows its pick (a live window) — all of them side by side; a window this page
+  // shows that no place shows now is hidden; a sleeping website that is ready (Chrome did not bring it back) is reopened in its
+  // place. places: [{key, room, pick}]; shown: the windows this page shows now
+  function planAll({ places: ps, shown }) {
+    const show = [], restore = [];
+    for (const p of Array.isArray(ps) ? ps : []) {
+      if (!p || !p.room || !p.pick) continue;
+      if (p.pick.win && p.pick.win.id != null) show.push({ win: p.pick.win.id, place: p.key });
+      else if (p.pick.sleeper && p.pick.sleeper.ready === true) restore.push({ key: p.pick.sleeper.key, place: p.key });
+    }
+    const on = new Set(show.map((s) => s.win));
+    return { show, hide: (Array.isArray(shown) ? shown : []).filter((w) => !on.has(w)), restore };
   }
   // CFG-1409 (the DEV: "maximizing (p3) should pseudo maximize the chrome tab (or later also other applications) within afos, so
   // that only top and bottom bar remain visible"): AFOS's area between its top bar (bar: its rect, or null when not shown) and
@@ -123,6 +141,6 @@ const Dock = (() => {
     return n;
   }
   return { TAB, isDock, isLegacy, covered, plan, site, buttons, windows, activeOf, maxed, area, fit, isDoc, docKey, planDoc, stoppedTab,
-    split, host, choose };
+    places, pick, hasRoom, planAll };
 })();
 if (typeof module !== "undefined") module.exports = Dock;

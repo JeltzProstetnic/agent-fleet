@@ -179,8 +179,9 @@ async function load(quiet) {   // quiet: the 60-s timer — no redraw when only 
   // the docked browser (CFG-1328): the first build's one-window-per-site tabs are gone with their windows (the DEV: "the websites
   // i already closed should not stay in the tabs"); the browser tab itself stays only while its window has tabs
   if (tabs.some(Dock.isLegacy)) { tabs = tabs.filter((t) => !Dock.isLegacy(t)); saveTabs(); }
-  // …while the chat has a website of its own (CFG-1440: the browser's pane's are the pane's)
-  if (Dock.isLegacy(activeTab) || (Dock.isDock(activeTab) && !dockSplit().chat.length && !(DOCK.opening && DOCK.opening.where === "chat"))) activeTab = S.coordinator;
+  // …while the chat has a website of its own on this desktop — a live one or one to bring back (CFG-1440, CFG-1449: a browser
+  // widget's are that widget's)
+  if (Dock.isLegacy(activeTab) || (Dock.isDock(activeTab) && !dockHas("chat") && !(DOCK.opening && DOCK.opening.place === "chat"))) activeTab = S.coordinator;
   if (Dock.isDoc(activeTab) && !officeDoc(Dock.docKey(activeTab))) activeTab = S.coordinator;   // its window is gone (CFG-1348)
   if (Msgs.isTab(activeTab) && !MSGV.tabs.includes(activeTab)) activeTab = S.coordinator;   // a message tab closed elsewhere (CFG-1347)
   activeTab ||= S.coordinator;
@@ -248,7 +249,7 @@ function render() {
   // is the same element after the rebuild (askCard), but emptying the columns below takes it off the page and the focus
   // with it — the field he types in gets its focus and caret back once the desk is rebuilt
   const QKEEP = ae && ae.closest?.(".qcard") ? { el: ae, sel: ae.tagName === "TEXTAREA" ? [ae.selectionStart, ae.selectionEnd] : null } : null;
-  const PKEEP = ae && ae.classList?.contains("pane-in") ? { tab: ae.dataset.tab, sel: [ae.selectionStart, ae.selectionEnd] } : null;   // a pane's input box (CFG-1373)
+  const PKEEP = ae && ae.classList?.contains("pane-in") ? { draft: ae.dataset.draft, sel: [ae.selectionStart, ae.selectionEnd] } : null;   // a pane's input box (CFG-1373; by its own draft — CFG-1449: browser widgets share a tab)
   unpeek();   // the hovered name is about to be replaced, and a replaced node never reports the mouse leaving
   webPark();   // the website widgets' frames wait, still alive, while the desk is rebuilt (CFG-1230, web-ui.js)
   // where the user reads in the log, taken before the columns are emptied: the rebuilt log finds no old one on the page
@@ -284,7 +285,7 @@ function render() {
     QKEEP.el.focus({ preventScroll: true });
     if (QKEEP.sel) QKEEP.el.setSelectionRange(QKEEP.sel[0], QKEEP.sel[1]);
   }
-  const pin = PKEEP && [...document.querySelectorAll("#desk .pane-in")].find((x) => x.dataset.tab === PKEEP.tab);
+  const pin = PKEEP && [...document.querySelectorAll("#desk .pane-in")].find((x) => x.dataset.draft === PKEEP.draft);
   if (pin) { pin.focus({ preventScroll: true }); pin.setSelectionRange(PKEEP.sel[0], PKEEP.sel[1]); }
 }
 // CFG-1392: a redraw of the desk made every picture new — each animated GIF decoded again from its first frame and every
@@ -1569,6 +1570,19 @@ function openTab(p) {   // the docked browser (CFG-1328) and docked documents (C
   if (!docked) touch(isPersonaTab(p) ? PChat.personaOf(p) : "project:" + Machines.project(p));   // a window is no project; a Z8 tab counts for its project (CFG-1321)
   render(); refreshTab();
 }
+// CFG-1450 (the user: "click on a chat tab button or any tab with a llm inputbox should not only bring that tab to the front but also
+// put the cursor (focus) to the inputbox"): his click on a tab — never a tab AFOS switches to by itself, which would take the focus
+// from where he types — puts the focus into that tab's input box, the caret after what he had typed there. sel: a pane's box
+function focusInput(sel = "#chat-in") {
+  requestAnimationFrame(() => {
+    const i = document.querySelector(sel);
+    if (!i || i.disabled || !i.isConnected) return;   // a box that is off (a session nobody can type into from here) stays as it is
+    i.focus({ preventScroll: true });
+    const n = i.value.length;
+    try { i.setSelectionRange(n, n); } catch { /* not a text box */ }
+  });
+}
+const tabClick = (p) => { openTab(p); focusInput(); };
 function closeTab(p) {   // a project with a live session or running jobs: remembered, so the tab stays away until something new (CFG-1333)
   const rec = AutoTabs.closing(FS, p, S.coordinator);
   if (rec) closed[p] = rec; else delete closed[p];
@@ -1591,7 +1605,7 @@ function tabBar() {   // the chat's tab row: the Coordinator first, then the han
       // the first, and what it runs on — her brain, or on the fleet the lightweight Claude
       const who = byId(PChat.personaOf(p)), busy = !!views[p]?.pending, says = `${PChat.tabName(who.name, p)} · ${PChat.brainText(who.own_brain, brainLabel(who))}`;
       return el("div", { class: "tab persona-tab" + (p === activeTab ? " on" : ""), "data-tab": p, title: says,
-        onclick: () => openTab(p) }, el("span", { class: "dot " + (busy ? "busy" : "idle") }), el("img", { class: "pf", src: art(PChat.personaOf(p)), alt: "" }),
+        onclick: () => tabClick(p) }, el("span", { class: "dot " + (busy ? "busy" : "idle") }), el("img", { class: "pf", src: art(PChat.personaOf(p)), alt: "" }),
         el("span", { text: says }),
         el("button", { class: "x", text: "×", title: "close tab", onclick: (e) => { e.stopPropagation(); closeTab(p); } }));
     }
@@ -1610,7 +1624,7 @@ function tabBar() {   // the chat's tab row: the Coordinator first, then the han
     // beside the name (CFG-1259, CFG-1269; night-ui.js): ↻▾ the loop control, ☾ under care, the parked-decisions badge, the
     // CRI context ring — filled again on every /api/fleet-state change without redrawing the desk
     return el("div", { class: "tab" + (p === activeTab ? " on" : "") + (off ? " unreach" : ""), "data-tab": p, "data-auto": auto ? "1" : null,
-      "data-machine": chip ? chip.id : null, title, onclick: () => openTab(p) }, el("span", { class: "dot " + dot }),
+      "data-machine": chip ? chip.id : null, title, onclick: () => tabClick(p) }, el("span", { class: "dot " + dot }),
       // no "<persona> · " on the Coordinator's tab (UN-093: the persona widget shows who is active); the project's static icon,
       // never its animated GIF (CFG-1392, the DEV 2026-12-09: "the tab buttons on the chat dont need a downscaled versino of
       // their animated gifs, they can use the non animated icon"). The Coordinator's tab, the one without ×, is titled Home
@@ -2149,7 +2163,8 @@ async function toCoordinator(text, files, o) {
 // "obviousle that piece of context wasnt sent along"): what he is looking at goes with every session and Coordinator line as
 // `ui` — where he typed, the chat's tab, the tabs that are panes, the widget he touched last; the server adds the desktop and
 // puts "[AFOS view: …]" at the end of the line (aos/uictx.py), which his chat never draws (Attach.splitLine). Real names (never
-// a desktop's alias); the browser, a document and a message only by kind — never a site, a document's name or a sender.
+// a desktop's alias). CFG-1441 B3 (the user: "Name them"): the browser by the page that place shows (its title and host — CFG-1449:
+// the chat's, or that browser widget's own), a document by its name, a message by its sender.
 const WIDGET_RECENT_MS = 5 * 60000;   // a widget touched longer ago than this is no longer "the last widget"
 const TOUCHED = [];   // [widget key, ms], the newest first
 document.addEventListener("pointerdown", (e) => {
@@ -2160,17 +2175,24 @@ document.addEventListener("pointerdown", (e) => {
   TOUCHED.unshift([k, Date.now()]);
   TOUCHED.length = Math.min(TOUCHED.length, 4);
 }, true);
-function tabLabel(t) {
+function msgSender(t) {   // a message tab's sender — the conversation's person, or the last mail's sender — as its button names it
+  const ms = Msgs.tabMessages(t, MSGV.list), last = ms[ms.length - 1], ctx = msgCtx(), conv = t.startsWith("msgp:");
+  return (conv && ctx.names[t.slice(5)]) || (last ? Msgs.rowModel(last, ctx).sender : null);
+}
+function tabLabel(t, place = "chat") {   // place: where the tab is — the chat, or a pane's key (a browser widget names its own page)
   if (!t) return null;
   if (t === S.coordinator) return `Home (${t})`;
   if (isPersonaTab(t)) { const who = byId(PChat.personaOf(t)); return who ? PChat.tabName(who.name, t) : "a persona chat"; }
-  return Dock.isDock(t) ? "browser" : Dock.isDoc(t) ? "document" : Msgs.isTab(t) ? "message" : t;
+  if (Dock.isDock(t)) { const n = dockSiteName(place); return n ? `browser ${n}` : "browser"; }
+  if (Dock.isDoc(t)) { const d = officeDoc(Dock.docKey(t)); return d && d.name ? `document ${d.name}` : "document"; }
+  if (Msgs.isTab(t)) { const who = msgSender(t); return who ? `message from ${who}` : "message"; }
+  return t;
 }
-const widgetLabel = (k) => (k === "chat" ? "the chat" : isPaneW(k) ? `pane ${tabLabel(paneTab(k))}` : isWebW(k) ? "website widget" : isEmptyW(k) ? null : titleOf(k));
+const widgetLabel = (k) => (k === "chat" ? "the chat" : isPaneW(k) ? `pane ${tabLabel(paneTab(k), k)}` : isWebW(k) ? "website widget" : isEmptyW(k) ? null : titleOf(k));
 function uiView(area) {   // area: the widget whose input box he typed in — "chat", or a pane's key
   const now = Date.now(), last = TOUCHED.find(([k, at]) => k !== area && now - at <= WIDGET_RECENT_MS);
-  return { typed: area === "chat" ? "the chat" : `pane ${tabLabel(paneTab(area))}`, chat: tabLabel(activeTab),
-    panes: Object.keys(S.panes || {}).map((k) => tabLabel(paneTab(k))).filter(Boolean), widget: last ? widgetLabel(last[0]) : null };
+  return { typed: area === "chat" ? "the chat" : `pane ${tabLabel(paneTab(area), area)}`, chat: tabLabel(activeTab),
+    panes: Object.keys(S.panes || {}).map((k) => tabLabel(paneTab(k), k)).filter(Boolean), widget: last ? widgetLabel(last[0]) : null };
 }
 // CFG-1442: a fresh view of p's transcript — the queue follows it (confirm, settle) and an entry it has not shown for
 // SendQ.STALE_MIN idle minutes turns "not confirmed"; only here, on a view just fetched, never on an old one a redraw reuses

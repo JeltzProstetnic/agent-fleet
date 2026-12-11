@@ -83,7 +83,7 @@ test("the line a session got is drawn as its text with chips for the paths and l
 // document's line — are for the session, never drawn in his chat: his words and his chips only
 test("the view line and the docked page's line at the end of a line are not drawn", () => {
   const v = "[AFOS view: desktop Work · typed in pane Home (alpha) · chat tab waity]";
-  const pg = "[AFOS: he is looking at the docked browser's tab 101 (example.org) — the hands act there: tools/hands.py read 101]";
+  const pg = "[AFOS: he is looking at \"A form\" https://example.org/form?a=1 (the docked browser's tab 101 — the hands act there: tools/hands.py read 101)]";
   const doc = "[AFOS: he is looking at the document Plan [draft].odt in LibreOffice (/d/Plan [draft].odt)]";
   assert.deepEqual(A.splitLine(`close this tab ${v}`), { text: "close this tab", files: [] });
   assert.deepEqual(A.splitLine(`fill this [attached: \`/a/b.png\`] ${pg} ${v}`), { text: "fill this", files: [{ path: "/a/b.png", name: "b.png" }] });

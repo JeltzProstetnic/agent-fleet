@@ -20,6 +20,18 @@ def test_the_view_line_names_the_desktop_where_he_typed_the_chats_tab_the_panes_
     assert uictx.line({"typed": "the chat", "panes": []}, "") == "[AFOS view: typed in the chat]"
 
 
+def test_cfg1441_b3_a_named_site_document_and_sender_reach_the_session_whole():
+    """CFG-1441 B3 (the user: "Name them"): the page names the browser by the page it shows (host, then title), a document by its
+    name, a message by its sender — values long enough to say which, and a host first, so a cut keeps what tells it apart."""
+    ui = {"typed": "pane browser mail.google.com: Inbox (12) – research@example.org", "chat": "document Q3 board paper v4.docx",
+          "panes": ["browser www.youtube.com: Lecture 7 – queueing", "message from Thomas Hirt"], "widget": "the chat"}
+    s = uictx.line(ui, "Work")
+    print(s)
+    assert "typed in pane browser mail.google.com: Inbox (12) – research@example.org ·" in s, s
+    assert "chat tab document Q3 board paper v4.docx" in s and "panes browser www.youtube.com: Lecture 7 – queueing, message from Thomas Hirt" in s, s
+    assert uictx.VALUE_MAX >= 72 and len(s) <= uictx.LINE_MAX, (uictx.VALUE_MAX, len(s))
+
+
 def test_no_view_from_the_page_no_line():
     """A caller that sent no view (a tool posting to the API, an older page) gets no line — not even the desktop."""
     for ui in (None, "chat", [], 7, {}, {"typed": "", "chat": None, "panes": "x", "widget": 3}):
@@ -72,7 +84,7 @@ def test_a_coordinator_send_puts_the_view_line_after_the_attachments_and_the_doc
     r = _post(base + "/api/chat", {"text": "fill the rest of this form", "page": {"tab": 101}, "ui": ui})
     assert r["pending"] is True, r
     line = _sends(tmp, "cfg-agent-fleet")[-1]
-    page = "[AFOS: he is looking at the docked browser's tab 101 (example.org) — the hands act there: tools/hands.py read 101]"
+    page = "[AFOS: he is looking at \"A\" https://example.org/a (the docked browser's tab 101 — the hands act there: tools/hands.py read 101)]"
     assert line == f"fill the rest of this form {page} [AFOS view: desktop Mixed · typed in the chat · chat tab browser]", line
     assert r["sent"] == line, r   # what the page's queue matches against the transcript (static/sendq.js confirm)
     print(json.dumps({"sent": r["sent"]}))

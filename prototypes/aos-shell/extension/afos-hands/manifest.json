@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "AFOS hands",
-  "version": "0.12",
-  "description": "Lets your agent fleet fill forms in the tabs AFOS opened, while you watch, and docks a browser window (Chrome or Edge) for each website AFOS opens over its chat: paired with your AFOS server by a token you paste once. It never reads what is typed into a page, never types passwords, PINs, TANs, card numbers or codes, and never presses submit; while it fills, the tab sends nothing, and a page that tries is stopped and reported. Esc, or any key or click of yours, stops it; only your own Resume lets it act in that tab again.",
+  "version": "0.13",
+  "description": "Lets your agent fleet fill forms in the tabs AFOS opened, while you watch, and docks a browser window (Chrome or Edge) for each website AFOS opens over its chat and its browser widgets, several side by side: paired with your AFOS server by a token you paste once. It never reads what is typed into a page, never types passwords, PINs, TANs, card numbers or codes, and never presses submit; while it fills, the tab sends nothing, and a page that tries is stopped and reported. Esc, or any key or click of yours, stops it; only your own Resume lets it act in that tab again.",
   "permissions": ["scripting", "tabs", "storage", "declarativeNetRequestWithHostAccess", "webRequest"],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "background.js" },

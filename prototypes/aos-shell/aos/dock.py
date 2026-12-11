@@ -37,7 +37,22 @@ CFG-1440 (the user: "trying to open a new website in THIS (coordinator) tab, ope
 ... the browsers in the web widget get no tab buttons"): every docked window lives in the chat's tab row, or in the browser's
 pane — opened from the pane ({pane: true}), or its button dragged there (op "home"). The mirror flags the pane's windows
 (`pane: true`), and the page draws each where it lives. Kept in state/dock-panes.json (window ids only) so an AFOS restart
-keeps it; a window the mirror listed and then lost is gone from it; the pane removed: every window is the chat's again."""
+keeps it; a window the mirror listed and then lost is gone from it; the pane removed: every window is the chat's again.
+
+CFG-1449 (the user: "having two or more websites open side by side is something every user will expect to work"; "web pages
+should NOT move between layout elements except if dragged by the user"; "we need to keep track of which website was opened in
+which widget, taking into account the possibility of multiple browser widgets and multiple chat widgets and on a fresh start
+we need to reconstruct what was open where it was open"; Q-1449-REMOVE "Close them"): every docked window has a HOME — its
+desktop and its place there, the chat widget ("chat") or one of that desktop's browser widgets (a pane id) — and each place
+shows its own website at the same time as every other: a show or an open steps aside only the window shown in the same place
+(`shown`, one per place); the extension (0.13) is told `keep` and steps nothing aside itself. A window moves only by his drag
+(op "home"); a browser widget removed closes its websites (close_place), dragged onto the chat it hands them to the chat
+(move_place); a desktop deleted closes its own (close_desk). Kept in state/dock-homes.json with each window's addresses and
+title (CFG-1440's dock-panes.json is taken up once). A window that leaves the mirror is kept a moment (`gone`): one the link
+stayed up for GONE_HOLD after was closed by him and is forgotten; one the extension finds again after a browser restart under a
+new id (its `was`, or — an older extension — its tabs' addresses) keeps its home; one the extension still waits for (`pending`)
+sleeps where it was, and once the extension gave up it is ready to be reopened there (op open {restore}: its tabs, its place,
+its place's front again) — its button stays in its place until then, or until his × forgets it."""
 import json
 import math
 import os
@@ -52,7 +67,15 @@ from . import websites
 from .version import TITLE
 
 RETIRED = "dock.json"   # the first build's per-site record: its closed sites must never come back (the DEV)
-PANES = "dock-panes.json"   # CFG-1440: the docked windows that live in the browser's pane (their ids)
+PANES = "dock-panes.json"   # CFG-1440: the docked windows that lived in the browser's pane (their ids) — taken up once, then gone
+HOMES = "dock-homes.json"   # CFG-1449: every docked window's home, and the websites that left the mirror (gone / sleeping)
+CHAT = "chat"   # the chat widget's place; a browser widget's place is its pane id
+PLACE_RX = re.compile(r"^(chat|pane-\d{1,4})$")
+DEFAULT_DESK = "default"
+GONE_HOLD = 15        # s a window that left the mirror is kept while the link stays up — longer, and he closed it
+RELINK_HOLD = 130     # s an older extension (no `pending`) may still find a lost window again after a new pairing (its RELINK_MS)
+FRESH_S = 30          # s a window just opened may go unlisted; one the extension never reports by then has no home
+URLS_MAX, GONE_MAX = 20, 60
 TAB = "web:dock"   # the docked browser's chat tab (static/dock.js Dock.TAB) — as a pane on the desk, the browser's pane
 MARK = "AFOS dock "
 OWNER_DEFAULT = TITLE
@@ -148,6 +171,42 @@ def visible_insets(window, frame, content, scale):
     return ins if all(0 <= v <= 40 for v in ins) else None
 
 
+def _desk_ok(d):
+    return isinstance(d, str) and 0 < len(d) <= 40 and d == d.strip()
+
+
+def _home(rec):
+    """A home as kept in dock-homes.json, cleaned — {desk, place, front, urls, active, title} — or None (CFG-1449)."""
+    if not isinstance(rec, dict) or not _desk_ok(rec.get("desk")) or not isinstance(rec.get("place"), str) or not PLACE_RX.match(rec["place"]):
+        return None
+    urls = [u for u in rec.get("urls", []) if isinstance(u, str) and (u == "" or websites.valid_url(u))][:URLS_MAX] \
+        if isinstance(rec.get("urls"), list) else []
+    act = rec.get("active") if isinstance(rec.get("active"), int) and not isinstance(rec.get("active"), bool) else 0
+    title = rec.get("title") if isinstance(rec.get("title"), str) else ""
+    return {"desk": rec["desk"], "place": rec["place"], "front": rec.get("front") is True, "urls": urls,
+            "active": act if 0 <= act < len(urls) else 0, "title": title[:200]}
+
+
+def _gone(g):
+    if not isinstance(g, dict) or not isinstance(g.get("key"), str) or not re.match(r"^z\d{1,9}$", g["key"]) or not _wid(g.get("was")) \
+            or g.get("state") not in ("gone", "waiting", "asleep") or not _num(g.get("at"), 0, 1e12):
+        return None
+    home = _home(g.get("home"))
+    if home is None:
+        return None
+    hold = g.get("hold") if _num(g.get("hold"), 0, 1e6) else GONE_HOLD
+    since = g.get("since") if _num(g.get("since"), 0, 1e12) else None
+    return {"key": g["key"], "was": g["was"], "state": g["state"], "at": g["at"], "since": since, "hold": hold, "home": home}
+
+
+def _shape(w):
+    """(urls, active index, the active tab's title) of a mirrored window — what its home keeps to find it again and reopen it."""
+    urls = [t["url"] for t in w["tabs"]][:URLS_MAX]
+    act = next((i for i, t in enumerate(w["tabs"][:URLS_MAX]) if t["active"]), 0)
+    title = w["tabs"][act]["title"] if w["tabs"] else ""
+    return urls, act, title
+
+
 def _tab(t):
     """One tab of the mirror: its id, its address (http(s) without #fragment; "" for his new-tab page or anything else), its
     title (none for a page that is neither: the marker page's title is the server's), whether it is the window's active one."""
@@ -227,10 +286,13 @@ class Measurer(_Helper):
 
 
 class Dock:
-    def __init__(self, state_dir, hands, owner=None, measurer=None, spawn=None, windows=None):
+    def __init__(self, state_dir, hands, owner=None, measurer=None, spawn=None, windows=None, places=None, clock=time.time):
         self.hands, self.owner, self.measurer = hands, owner, measurer
         self.windows = windows   # the persistent Windows helper (aos/office.Driver): hide / show a docked window (CFG-1389)
         self.spawn = spawn or (lambda f: threading.Thread(target=f, daemon=True).start())
+        # CFG-1449: the App's layout — {"desk": the active desktop, "panes": its browser widgets' pane ids}
+        self.places = places or (lambda: {"desk": DEFAULT_DESK, "panes": []})
+        self.clock = clock
         self.lock, self.relay_lock = threading.Lock(), threading.Lock()
         # the extension's mirror — one entry per docked window (CFG-1401 part 2: one per AFOS website tab), every docked tab
         # flat — the one AFOS shows (current: the extension's), and the docked windows' invisible frame (all alike)
@@ -243,11 +305,17 @@ class Dock:
         # restarted server shows it rather than leave it hidden); the windows a lookup already ran for
         self.hwnds, self.hidden, self.looked = {}, {}, set()
         self.adopting = set()   # new windows whose owner step still runs: their handle comes with it, never looked up meanwhile
-        # CFG-1440: the windows that live in the browser's pane; the windows the mirror listed last (one listed and then lost is
-        # closed — one just opened and not listed yet keeps its place; the kept ones count as listed: the first mirror after a
-        # restart drops those that closed meanwhile, as a browser's window ids start over)
-        self.state_dir, self.panes = state_dir, self._load_panes(state_dir)
-        self.listed = set(self.panes)
+        # CFG-1449: every docked window's home ({desk, place, front, urls, active, title}); the windows that left the mirror
+        # (gone, waiting for the extension, asleep — ready to be reopened); the windows AFOS shows now (one per place); the
+        # windows just opened that the mirror has not listed yet (window → when); where each window was placed last (its settle)
+        self.state_dir = state_dir
+        self.homes, self.gone, self.seq = self._load_homes()
+        self.shown, self.fresh, self.geo = set(), {}, {}
+        self.shown_known = False   # what is on the screen: unknown after an AFOS start until it shows something or the first mirror
+        # the windows the mirror listed last (one listed and then lost has gone — one just opened and not listed yet keeps its
+        # home; the kept ones count as listed: the first mirror after an AFOS restart tells which are still there)
+        self.listed = set(self.homes)
+        self._take_panes()
         hands.on_dock = self.event
         try:
             os.remove(os.path.join(state_dir, RETIRED))   # the per-site record of the first build (sites he closed)
@@ -256,36 +324,76 @@ class Dock:
 
     def view(self):
         with self.lock:
-            wins = [{"id": w["id"], "tabs": [dict(t) for t in w["tabs"]], "max": w["max"], **({"pane": True} if w["id"] in self.panes else {})}
-                    for w in self.wins]
-            tabs, current = [dict(t) for t in self.tabs], self.current
+            changed = self._age(None, mirror=False)
+            wins = [{"id": w["id"], "tabs": [dict(t) for t in w["tabs"]], "max": w["max"], **self._where(w["id"])} for w in self.wins]
+            tabs, current, shown = [dict(t) for t in self.tabs], self.current, sorted(self.shown)
+            asleep = [self._sleeper(g) for g in self.gone if g["state"] in ("waiting", "asleep")]
+        if changed:
+            self._save_homes()
         return {"tabs": tabs, "windows": wins, "current": current, "window": bool(wins), "paired": self.hands.connected(),
-                "insets": self.insets}
+                "insets": self.insets, "shown": shown, "asleep": asleep}
+
+    def _where(self, win):
+        rec = self.homes.get(win)
+        return {"home": {"desk": rec["desk"], "place": rec["place"]}, "front": rec["front"]} if rec else {}
+
+    @staticmethod
+    def _sleeper(g):
+        """A website that left the mirror and sleeps in its place: its button there (ready: it can be reopened now)."""
+        h = g["home"]
+        url = h["urls"][h["active"]] if h["urls"] else ""
+        return {"key": g["key"], "desk": h["desk"], "place": h["place"], "front": h["front"], "title": h["title"], "url": url,
+                "ready": g["state"] == "asleep"}
 
     # ---- the page's verbs ---------------------------------------------------------------------------------------------
-    def open(self, url, geo, owner_title=None, pane=False):
+    def open(self, url, geo, owner_title=None, place=CHAT, restore=None):
         """A website (url; "" = his new-tab page) in a docked window of its own (CFG-1401 part 2, the DEV Q-1401-WINDOWS "One window
-        per AFOS tab"), created over the slot — on Windows on its marker page first, adopted by the helper, then the site; the
-        website shown before steps aside first (hidden by Windows, CFG-1389). pane: it lives in the browser's pane (CFG-1440)."""
-        if url != "" and not websites.valid_url(url):
+        per AFOS tab"), created over the slot — on Windows on its marker page first, adopted by the helper, then the site. CFG-1449:
+        it lives in `place` on the active desktop (the chat, or a browser widget there); only the website shown in that same place
+        steps aside first (hidden by Windows, CFG-1389). restore: a sleeping website's key — it comes back where it was, with
+        its tabs, its place's front again."""
+        if restore is None and url != "" and not websites.valid_url(url):
             return {"ok": False, "error": BAD_URL}
         g = valid_geo(geo)
         if g is None:
             return {"ok": False, "error": BAD_GEO}
+        p, extra, sleeper = self.places(), [], None
+        desk = p.get("desk") if _desk_ok(p.get("desk")) else DEFAULT_DESK
+        if restore is not None:
+            with self.lock:
+                sleeper = next((x for x in self.gone if x["key"] == restore), None)
+            if sleeper is None or sleeper["state"] != "asleep":
+                return {"ok": False, "error": "that website is not ready to come back yet"}
+            h = sleeper["home"]
+            desk, place = h["desk"], h["place"]
+            url = h["urls"][h["active"]] if h["urls"] else ""
+            extra = [u for i, u in enumerate(h["urls"]) if i != h["active"] and u]
+        elif place != CHAT and place not in (p.get("panes") or []):
+            place = CHAT   # a browser widget that is not on the desk (any more): the chat
         if not self.hands.connected():
             return {"ok": False, "error": NO_EXTENSION}
         marker = MARK + secrets.token_hex(6) if self.owner else None
         title = owner_title if isinstance(owner_title, str) and TITLE_RX.match(owner_title) else OWNER_DEFAULT
-        aside = self._step_aside(self.current)
-        r = self._placed({"cmd": "dock.show", "open": url, **g, **({"marker": marker} if marker else {}),
-                          **({"minimize": False} if aside else {})}, g, title)
+        self._hide_place(desk, place)
+        r = self._placed({"cmd": "dock.show", "open": url, **g, "keep": True, **({"marker": marker} if marker else {}),
+                          **({"minimize": False} if self.windows else {}), **({"tabs": extra} if extra else {})}, g, title)
         if r.get("ok") is not True:
             return {"ok": False, "error": str(r.get("error") or "the browser did not open it")[:200]}
         window = r.get("window") if _wid(r.get("window")) else None
         if window is not None:
-            self.current = window
-            if pane is True and r.get("created") is True:
-                self._home(window, True)
+            self.current, self.shown_known = window, True
+            self.shown.add(window)
+            self.geo[window] = g
+            with self.lock:
+                if sleeper is not None:
+                    self.gone = [x for x in self.gone if x is not sleeper]
+                    home = dict(sleeper["home"])
+                else:
+                    home = {"desk": desk, "place": place, "front": True, "urls": [url] if url else [], "active": 0, "title": ""}
+                self.homes[window] = home
+                self.fresh[window] = self.clock()
+                self._front(window)
+            self._save_homes()
         if r.get("created") is True and marker:
             self.adopting.add(window)
             self.spawn(lambda: self._adopt(marker, title, r.get("tab"), url, window))
@@ -301,28 +409,37 @@ class Dock:
         return out
 
     def op(self, body):
-        """POST /api/dock {op: show|hide|close|home} → (status, answer); open is App.dock_op's (the address)."""
+        """POST /api/dock {op: show|hide|close|home|forget} → (status, answer); open is App.dock_op's (the address)."""
         op = body.get("op") if isinstance(body, dict) else None
-        if op == "home":   # CFG-1440: a docked window moves into the browser's pane (pane: true) or back to the chat's tab row
-            win, pane = body.get("win"), body.get("pane")
+        if op == "home":   # CFG-1449: his drag — a docked window moves to another place on the active desktop
+            win, place = body.get("win"), body.get("place")
+            p = self.places()
             with self.lock:
-                known = _wid(win) and (win == self.current or any(w["id"] == win for w in self.wins))
-            if not known or not isinstance(pane, bool):
-                return 400, {"ok": False, "error": "a docked window and where it lives, please"}
-            self._home(win, pane)
+                known = _wid(win) and win in self.homes
+            if not known or not isinstance(place, str) or (place != CHAT and place not in (p.get("panes") or [])):
+                return 400, {"ok": False, "error": "a docked window and the place on this desktop it goes to, please"}
+            self.move(win, p.get("desk") if _desk_ok(p.get("desk")) else DEFAULT_DESK, place)
             return 200, {"ok": True}
+        if op == "forget":   # his × on a sleeping website's button: it is not coming back
+            with self.lock:
+                n = len(self.gone)
+                self.gone = [g for g in self.gone if not (g["key"] == body.get("key") and g["state"] in ("waiting", "asleep"))]
+                done = len(self.gone) != n
+            if done:
+                self._save_homes()
+            return (200, {"ok": True}) if done else (400, {"ok": False, "error": "no such sleeping website"})
         if op == "show":
             g, tab, win = valid_geo(body), body.get("tab"), body.get("win")
             if g is None or ("tab" in body and not _wid(tab)) or ("win" in body and not _wid(win)):
                 return 400, {"ok": False, "error": BAD_GEO}
             owner = body.get("owner")
             return 200, self._show(g, tab, owner if isinstance(owner, str) and TITLE_RX.match(owner) else OWNER_DEFAULT, win=win)
-        if op == "hide":
-            if self._win("dockhide", self.current):   # hidden by Windows: no minimize, so no caption stub (CFG-1389)
-                if self.hands.connected():
-                    self._relay({"cmd": "dock.hide", "minimize": False})
-            elif self.hands.connected():
-                self._relay({"cmd": "dock.hide"})
+        if op == "hide":   # CFG-1449: that window (its slot covered, its place gone from the screen); none named: every one shown
+            win = body.get("win")
+            if "win" in body and not _wid(win):
+                return 400, {"ok": False, "error": "a docked window, please"}
+            for w in ([win] if "win" in body else sorted(self.shown) or ([self.current] if self.current is not None else [])):
+                self._hide(w)
             return 200, {"ok": True}
         tabs = body.get("tabs") if op == "close" else None
         if not isinstance(tabs, list) or not 0 < len(tabs) <= TABS_MAX or not all(isinstance(t, int) and not isinstance(t, bool) for t in tabs):
@@ -333,17 +450,21 @@ class Dock:
         return 200, {"ok": r.get("ok") is True}
 
     def _show(self, g, tab, title=OWNER_DEFAULT, win=None):
-        """The website AFOS shows (win: another one's window, his click on its AFOS tab — the one shown steps aside first),
-        placed by the extension, then shown by Windows."""
+        """The website AFOS shows in its place (win: his click on its button — the window shown in the SAME place steps aside
+        first, never another place's: CFG-1449), placed by the extension, then shown by Windows."""
         if not self.hands.connected():
             return {"ok": False, "error": NO_EXTENSION}
         target = win if win is not None else self.current
-        aside = win is not None and self.current is not None and win != self.current and self._step_aside(self.current)
+        if target is not None:
+            self._hide_place(*self._place_of(target), but=target)
         r = self._placed({"cmd": "dock.show", **g, **({"win": win} if win is not None else {}), **({"tab": tab} if tab is not None else {}),
-                          **({"minimize": False} if aside else {})}, g, title)
+                          "keep": True, **({"minimize": False} if self.windows else {})}, g, title)
         if r.get("gone") is True:   # he closed that window while nothing listened: its button goes, never a new window
             with self.lock:
                 self._set_mirror([w for w in self.wins if w["id"] != target], None)
+                self.homes.pop(target, None)
+                self.shown.discard(target)
+            self._save_homes()
             return {"ok": False, "gone": True, "error": "the docked window is closed"}
         if r.get("ok") is not True:
             return {"ok": False, "error": str(r.get("error") or "the browser did not show it")[:200]}
@@ -351,46 +472,162 @@ class Dock:
             self.current = r["window"]
         elif win is not None:
             self.current = win
+        if self.current is not None:
+            self.shown.add(self.current)
+            self.shown_known = True
+            self.geo[self.current] = g
+            with self.lock:
+                changed = self._front(self.current)
+            if changed:
+                self._save_homes()
         self._win_show(self.current)   # placed while still hidden; now Windows shows it (CFG-1389)
         return {"ok": True}
 
-    # ---- CFG-1440: where each docked window lives — the chat's tab row, or the browser's pane ---------------------------------
-    @staticmethod
-    def _load_panes(state_dir):
+    def _hide(self, win):
+        """That docked window off the screen: hidden by Windows (the extension told minimize: false — no caption stub, CFG-1389),
+        else minimized by the extension."""
+        if win is None:
+            return
+        by_windows = self._win("dockhide", win)   # still counted as shown meanwhile: a handle looked up now is not hidden twice
+        self.shown.discard(win)
+        if by_windows:
+            if self.hands.connected():
+                self._relay({"cmd": "dock.hide", "win": win, "minimize": False})
+        elif self.hands.connected():
+            self._relay({"cmd": "dock.hide", "win": win})
+
+    def _place_of(self, win):
+        with self.lock:
+            rec = self.homes.get(win)
+            if rec:
+                return rec["desk"], rec["place"]
+        p = self.places()
+        return (p.get("desk") if _desk_ok(p.get("desk")) else DEFAULT_DESK), CHAT
+
+    def _hide_place(self, desk, place, but=None):
+        """CFG-1449: the window shown in that place steps aside — only that place's; every other place keeps its website."""
+        with self.lock:
+            there = [w for w in sorted(self.shown) if w != but and (lambda r: r and r["desk"] == desk and r["place"] == place)(self.homes.get(w))]
+        for w in there:
+            self._hide(w)
+
+    # ---- CFG-1449: where each docked window lives — its desktop and place there, kept ----------------------------------------
+    def _load_homes(self):
         try:
-            with open(os.path.join(state_dir, PANES), encoding="utf-8") as fh:
+            with open(os.path.join(self.state_dir, HOMES), encoding="utf-8") as fh:
+                raw = json.load(fh)
+        except (OSError, ValueError):
+            raw = {}
+        raw = raw if isinstance(raw, dict) else {}
+        homes = {}
+        for k, rec in (raw.get("homes") or {}).items() if isinstance(raw.get("homes"), dict) else []:
+            h = _home(rec)
+            if h and re.match(r"^\d{1,15}$", str(k)):
+                homes[int(k)] = h
+        gone = [g for g in (_gone(x) for x in (raw.get("gone") if isinstance(raw.get("gone"), list) else [])) if g][-GONE_MAX:]
+        seq = max([int(g["key"][1:]) for g in gone] + [0])
+        return homes, gone, seq
+
+    def _save_homes(self):
+        with self.lock:
+            data = {"v": 1, "homes": {str(k): v for k, v in sorted(self.homes.items())}, "gone": self.gone[-GONE_MAX:]}
+            try:
+                os.makedirs(self.state_dir, exist_ok=True)
+                tmp = os.path.join(self.state_dir, HOMES + ".tmp")
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump(data, fh)
+                os.replace(tmp, os.path.join(self.state_dir, HOMES))
+            except OSError:
+                pass
+
+    def _take_panes(self):
+        """CFG-1440's record (the windows of the one browser pane): those windows live in the active desktop's first browser
+        widget now — or its chat, when it has none — and the record goes."""
+        path = os.path.join(self.state_dir, PANES)
+        try:
+            with open(path, encoding="utf-8") as fh:
                 ids = json.load(fh)
         except (OSError, ValueError):
-            return set()
-        return {i for i in ids if _wid(i)} if isinstance(ids, list) else set()
-
-    def _save_panes(self):
+            return
+        p = self.places()
+        desk, panes = (p.get("desk") if _desk_ok(p.get("desk")) else DEFAULT_DESK), p.get("panes") or []
+        for i in ids if isinstance(ids, list) else []:
+            if _wid(i) and i not in self.homes:
+                self.homes[i] = {"desk": desk, "place": panes[0] if panes else CHAT, "front": False, "urls": [], "active": 0, "title": ""}
+                self.listed.add(i)
+        self._save_homes()
         try:
-            os.makedirs(self.state_dir, exist_ok=True)
-            tmp = os.path.join(self.state_dir, PANES + ".tmp")
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(sorted(self.panes), fh)
-            os.replace(tmp, os.path.join(self.state_dir, PANES))
+            os.remove(path)
         except OSError:
             pass
 
-    def _home(self, win, pane):
-        with self.lock:
-            before = set(self.panes)
-            if pane:
-                self.panes.add(win)
-            else:
-                self.panes.discard(win)
-            changed = self.panes != before
-        if changed:
-            self._save_panes()
+    def _front(self, win):
+        """(under self.lock) that window is its place's front — the one the place shows; every other there is not. True: changed."""
+        rec = self.homes.get(win)
+        if not rec:
+            return False
+        changed = not rec["front"]
+        for k, r in self.homes.items():
+            if k != win and r["front"] and r["desk"] == rec["desk"] and r["place"] == rec["place"]:
+                r["front"], changed = False, True
+        for g in self.gone:
+            h = g["home"]
+            if h["front"] and h["desk"] == rec["desk"] and h["place"] == rec["place"]:
+                h["front"], changed = False, True
+        rec["front"] = True
+        return changed
 
-    def unpane(self):
-        """The browser's pane left the desk: every docked window is the chat's again."""
+    def move(self, win, desk, place):
+        """His drag: the window lives in that place now, and is its front."""
         with self.lock:
-            changed, self.panes = bool(self.panes), set()
-        if changed:
-            self._save_panes()
+            rec = self.homes.get(win)
+            if rec is None:
+                return False
+            rec["desk"], rec["place"] = desk, place
+            self._front(win)
+        self._save_homes()
+        return True
+
+    def _drop(self, pick):
+        """(under self.lock) the homes and the gone websites pick(home) chooses go → the live windows among them."""
+        wins = [k for k, r in self.homes.items() if pick(r)]
+        for k in wins:
+            self.homes.pop(k, None)
+            self.fresh.pop(k, None)
+        self.gone = [g for g in self.gone if not pick(g["home"])]
+        return wins
+
+    def _close(self, pick):
+        """Q-1449-REMOVE "Close them": those windows' tabs are closed through the extension (every tab: Chrome closes the window
+        with its last one), their homes go; how many live windows that was."""
+        with self.lock:
+            wins = self._drop(pick)
+            tabs = [t["id"] for w in self.wins if w["id"] in wins for t in w["tabs"]]
+            self._set_mirror([w for w in self.wins if w["id"] not in wins], self.current)   # their buttons go at once
+            self.listed -= set(wins)
+        for w in wins:
+            self.shown.discard(w)
+        self._save_homes()
+        if tabs and self.hands.connected():
+            self._relay({"cmd": "dock.close", "tabs": tabs[:TABS_MAX]})
+        return len(wins)
+
+    def close_place(self, desk, place):
+        """A browser widget removed (its ✕, a session through the API): its websites close — nothing goes to the chat."""
+        return self._close(lambda r: r["desk"] == desk and r["place"] == place)
+
+    def close_desk(self, desk):
+        """A desktop deleted: the websites that lived there close."""
+        return self._close(lambda r: r["desk"] == desk)
+
+    def move_place(self, desk, place, to):
+        """A browser widget dragged onto the chat (his drag): its websites live in the chat now — the chat's front stays."""
+        with self.lock:
+            live = [r for r in self.homes.values() if r["desk"] == desk and r["place"] == place]
+            for r in [*live, *(g["home"] for g in self.gone if g["home"]["desk"] == desk and g["home"]["place"] == place)]:
+                r["place"], r["front"] = to, False
+        self._save_homes()
+        return len(live)
 
     # ---- the docked windows hidden and shown by Windows (CFG-1389) -----------------------------------------------------
     def _title(self):
@@ -444,13 +681,6 @@ class Dock:
         if self.hidden.get(win) is not False:   # hidden by Windows, or not known (a restarted server): shown; else nothing to do
             self._win("dockshow", win)
 
-    def _step_aside(self, win):
-        """The website AFOS showed, before another one comes: hidden by Windows (True — the extension is told minimize: false), or
-        not (False: no handle — the extension minimizes it)."""
-        if win is None:
-            return False
-        return self.hidden.get(win) is True or self._win("dockhide", win)
-
     def _content(self, g, title, fresh=False):
         """Where the AFOS page starts in its window, measured on Windows — again only when the page's inner size changed (or
         the extension found the window's size changed since: fresh), never on a pure move; a failed measurement is kept for
@@ -478,20 +708,23 @@ class Dock:
         r = self._relay(self._with_content(cmd, c))
         if c and isinstance(r.get("geom"), dict) and r["geom"].get("stale") is True:
             c = self._content(g, title, fresh=True)
-            r2 = self._relay(self._with_content({"cmd": "dock.show", **g}, c))
+            win = cmd.get("win") if _wid(cmd.get("win")) else r.get("window") if _wid(r.get("window")) else None
+            r2 = self._relay(self._with_content({"cmd": "dock.show", **g, **({"win": win} if win is not None else {}), "keep": True}, c))
             r = {**r, "geom": r2.get("geom")} if r2.get("ok") is True else r
         return r
 
-    def _settle(self):
-        """A new docked window, settled: its frame (and the page) measured again; placed again when the frame changed."""
+    def _settle(self, window=None):
+        """A new docked window, settled: its frame (and the page) measured again; placed again — on its own slot — when the
+        frame changed."""
         if not self.measurer or not self.last or not self.hands.connected():
             return
         time.sleep(self.settle_s)
-        g, title = self.last
+        title = self.last[1]
+        g = self.geo.get(window) or self.last[0]
         before = self.insets
         c = self._content(g, title, fresh=True)
         if self.insets != before:
-            self._relay(self._with_content({"cmd": "dock.show", **g}, c))
+            self._relay(self._with_content({"cmd": "dock.show", **g, **({"win": window} if window is not None else {}), "keep": True}, c))
 
     def _relay(self, cmd):
         """One verb to the extension, the measured frame along; a placement it reports goes into the hands log."""
@@ -520,10 +753,10 @@ class Dock:
         if isinstance(tab, int) and self.hands.connected():
             with self.relay_lock:
                 self.hands.relay({"cmd": "dock.go", "tab": tab, "url": url})
-        if window is not None and window != self.current and self.hwnds.get(window):
-            self._win("dockhide", window)
+        if window is not None and window not in self.shown and self.hwnds.get(window):
+            self._hide(window)   # another website took its place while PowerShell ran (CFG-1449: only its own place's)
         elif self.hwnds.get(window):
-            self._settle()
+            self._settle(window)
 
     def _owned(self, r, window, hidden=False):
         """What the owner step found: the window's invisible frame, its handle (for that extension window; hidden: whether
@@ -558,13 +791,17 @@ class Dock:
             with self.relay_lock:
                 self.hands.relay({"cmd": "dock.unmark", "tab": m["tab"]})
         self._owned(r, window, hidden=hidden)
-        if window != self.current and self.hwnds.get(window) and self.hidden.get(window) is not True:
+        if window not in self.shown and self.hwnds.get(window) and self.hidden.get(window) is not True:
             self._win("dockhide", window)
 
     def page_line(self, page):
         """The context a chat line typed on the browser tab carries to the Coordinator (the DEV: "how would i tell you in afos that
-        you should fill out a form on the page i am viewing right now?"): the docked Chrome tab he views — its id is the hands
-        broker's tab id — and its host, from the mirror (never the page's word); None for anything that is not one of them."""
+        you should fill out a form on the page i am viewing right now?"): the docked Chrome tab he views, from the mirror (never the
+        page's word) — CFG-1441 (the user: "also when i tell the chat to look at a paper or page and close the tab afterwards, if i
+        see that correctly it would be gone and unfindable because you seem to put internal id into the context instead of url"):
+        its title and its full address (without the #fragment the mirror never keeps), so the page stays findable after he
+        closed the tab, and its id, the hands broker's, for the hands. Nothing in it can end the line early: brackets in the
+        address are percent-encoded, in the title made round; None for anything that is not one of the docked tabs."""
         tab = page.get("tab") if isinstance(page, dict) else None
         if not isinstance(tab, int) or isinstance(tab, bool):
             return None
@@ -572,9 +809,12 @@ class Dock:
             t = next((x for x in self.tabs if x["id"] == tab), None)
         if t is None:
             return None
-        host = urllib.parse.urlsplit(t["url"]).hostname if t["url"] else None
-        return (f"[AFOS: he is looking at the docked browser's tab {tab} ({host or 'his new-tab page'}) — "
-                f"the hands act there: tools/hands.py read {tab}]")
+        hands = f"(the docked browser's tab {tab} — the hands act there: tools/hands.py read {tab})"
+        if not t["url"]:
+            return f"[AFOS: he is looking at his new-tab page {hands}]"
+        url = urllib.parse.quote(t["url"], safe=":/?#&=%+@,;!$'()*~.-_")   # [ ] " and the like percent-encoded; the rest as it is
+        title = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", t["title"]).replace("[", "(").replace("]", ")").replace('"', "'").split())[:160]
+        return f"[AFOS: he is looking at {chr(34) + title + chr(34) + ' ' if title else ''}{url} {hands}]"
 
     # ---- what the extension reports -----------------------------------------------------------------------------------
     def _set_mirror(self, wins, current):
@@ -588,14 +828,99 @@ class Dock:
         if not isinstance(w, dict) or not _wid(w.get("id")) or not isinstance(w.get("tabs"), list):
             return None
         return {"id": w["id"], "tabs": [t for t in (_tab(x) for x in w["tabs"][:TABS_MAX]) if t], "max": w.get("max") is True,
-                "relinked": w.get("relinked") is True}
+                "relinked": w.get("relinked") is True, "was": w.get("was") if _wid(w.get("was")) and w.get("relinked") is True else None}
+
+    def _since(self):
+        return getattr(self.hands, "since", None)   # when the paired extension paired: a new pairing, a new browser session maybe
+
+    def _lose(self, win, now, since):
+        """(under self.lock) a window that left the mirror: its home kept a moment — gone (CFG-1449)."""
+        rec = self.homes.pop(win, None)
+        self.fresh.pop(win, None)
+        if rec is not None:
+            self.seq += 1
+            self.gone.append({"key": f"z{self.seq}", "was": win, "state": "gone", "at": now, "since": since, "hold": GONE_HOLD, "home": rec})
+
+    def _claim(self, w):
+        """(under self.lock) a window no home knows: the one the extension found again for a lost one (was), or — an older
+        extension — the one gone window with exactly its tabs' addresses; else (a window from before CFG-1449) the active
+        desktop's chat, where every website lived then."""
+        pick = None
+        if w["was"] is not None:
+            pick = next((g for g in reversed(self.gone) if g["was"] == w["was"]), None)
+        if pick is None and w["relinked"]:
+            urls = _shape(w)[0]
+            hits = [g for g in self.gone if urls and g["home"]["urls"] == urls]
+            pick = hits[0] if len(hits) == 1 else None
+        if pick is not None:
+            self.gone = [g for g in self.gone if g is not pick]
+            return pick["home"]
+        p = self.places()
+        return {"desk": p.get("desk") if _desk_ok(p.get("desk")) else DEFAULT_DESK, "place": CHAT, "front": False, "urls": [], "active": 0, "title": ""}
+
+    def _age(self, pending, mirror):
+        """(under self.lock) what became of the windows that left the mirror. Gone: forgotten once the link stayed up GONE_HOLD
+        after (he closed it); kept while no browser is paired (a quitting browser); after a new pairing, waiting when the
+        extension still waits for it (pending), else forgotten — or, an extension that says nothing of pending, kept
+        RELINK_HOLD more for its addresses. Waiting: asleep (ready to be reopened) once the extension no longer waits. True when
+        anything changed."""
+        now, since, up, changed, keep = self.clock(), self._since(), self.hands.connected(), False, []
+        for g in self.gone:
+            if g["state"] == "gone":
+                if mirror and pending is not None and g["was"] in pending:
+                    g["state"], changed = "waiting", True
+                elif g["since"] != since:
+                    if not (mirror and up):
+                        keep.append(g)
+                        continue
+                    changed = True
+                    if pending is not None:
+                        continue   # the extension does not remember it: he closed it
+                    g.update(since=since, at=now, hold=RELINK_HOLD)
+                elif up and now - g["at"] >= g["hold"]:
+                    changed = True
+                    continue
+            elif g["state"] == "waiting" and mirror and pending is not None and g["was"] not in pending:
+                g["state"], changed = "asleep", True
+            keep.append(g)
+        self.gone = keep[-GONE_MAX:]
+        return changed
+
+    def _homes_from(self, wins, current, pending, shown):
+        """(under self.lock) CFG-1449: every listed window keeps (or finds again) its home; the windows that left go; → changed."""
+        ids, now, since = {w["id"] for w in wins}, self.clock(), self._since()
+        for x in sorted((self.listed - ids) & set(self.homes)):
+            self._lose(x, now, since)
+        for w in wins:   # found again under a new id: the home of the id it had — never the record of another window with its id
+            rec = self.homes.get(w["id"])
+            if w["relinked"] and rec is not None and (w["was"] not in (None, w["id"]) or rec["urls"] != _shape(w)[0]):
+                self._lose(w["id"], now, since)
+        for w in wins:
+            if w["id"] not in self.homes:
+                self.homes[w["id"]] = self._claim(w)
+            rec, (urls, act, title) = self.homes[w["id"]], _shape(w)
+            if urls or title:
+                rec["urls"], rec["active"], rec["title"] = urls, act, title
+            self.fresh.pop(w["id"], None)
+        for x, at in list(self.fresh.items()):   # opened, never listed: no home after FRESH_S
+            if now - at > FRESH_S:
+                self.homes.pop(x, None)
+                del self.fresh[x]
+        self.listed = ids
+        if shown is not None:   # an AFOS restart: what the extension shows (0.13), else the one it shows
+            self.shown = set(shown) & ids
+        self.shown &= ids | set(self.fresh)
+        self._age(pending, mirror=True)
+        return True
 
     def event(self, msg):
-        """dock.tabs {windows: [{id, tabs[, max][, relinked]}], current}: every docked window's tabs now (CFG-1401 part 2: one
-        window per AFOS website tab — the chat's website buttons), which one AFOS shows, which is pseudo-maximized (CFG-1409);
+        """dock.tabs {windows: [{id, tabs[, max][, relinked][, was]}], current[, shown][, pending]}: every docked window's tabs
+        now (CFG-1401 part 2: one window per AFOS website tab), which one AFOS showed last, which is pseudo-maximized (CFG-1409);
         an extension before 0.10 says {window, tabs[, relinked]} for its one window. A window found again after a browser
-        restart is owned again (CFG-1388). dock.snap: the extension put the window back (CFG-1399) or toggled its
-        pseudo-maximize (CFG-1409) — one "dock-snap" line of numbers. Anything else: nothing."""
+        restart is owned again (CFG-1388) and keeps its home (CFG-1449: was — the id it had; pending — the windows the
+        extension still waits for; shown — the windows it shows, read once after an AFOS restart). dock.snap: the extension put
+        the window back (CFG-1399) or toggled its pseudo-maximize (CFG-1409) — one "dock-snap" line of numbers. Anything else:
+        nothing."""
         if isinstance(msg, dict) and msg.get("event") == "dock.snap":
             return self._snapped(msg)
         if not isinstance(msg, dict) or msg.get("event") != "dock.tabs":
@@ -610,13 +935,15 @@ class Dock:
         else:
             return
         ids = {w["id"] for w in wins}
+        pending = [x for x in msg["pending"] if _wid(x)] if isinstance(msg.get("pending"), list) else None
+        shown = None
+        if not self.shown_known:   # the first mirror after an AFOS start: what is on the screen now
+            shown = [x for x in msg["shown"] if _wid(x)] if isinstance(msg.get("shown"), list) else ([current] if current is not None else [])
+            self.shown_known = True
         with self.lock:
             self._set_mirror([{k: w[k] for k in ("id", "tabs", "max")} for w in wins], current)
-            gone = (self.listed - ids) & self.panes   # CFG-1440: a pane's window the mirror listed and lost is closed
-            self.panes -= gone
-            self.listed = ids
-        if gone:
-            self._save_panes()
+            self._homes_from(wins, current, pending, shown)
+        self._save_homes()
         for gone in [x for x in self.hwnds if x not in ids]:   # closed: its handle is no window's any more
             self._forget(gone)
         self.looked &= ids

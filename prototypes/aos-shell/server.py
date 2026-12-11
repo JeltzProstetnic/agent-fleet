@@ -457,7 +457,9 @@ class App:
         # the chat; on the live Windows shell the owner helper makes the AFOS window its owner — a test copy never runs it;
         # on the Z8 (remote-windows, CFG-1302 S1) the same helpers run on the PC over the key
         helpers = window_helpers(cfg.platform in ("windows", "remote-windows") and cfg.host_actions, self.pc)
-        self.dock = dock.Dock(cfg.state_dir, self.hands, owner=helpers["owner"], measurer=helpers["measurer"], windows=helpers["driver"])
+        # CFG-1449: every docked window lives in a place of a desktop — the chat, or one of its browser widgets (dock_places)
+        self.dock = dock.Dock(cfg.state_dir, self.hands, owner=helpers["owner"], measurer=helpers["measurer"], windows=helpers["driver"],
+                              places=self.dock_places)
         # LibreOffice docked like the browser (CFG-1348): office documents from the Documents widget open in his LibreOffice,
         # its window placed over the chat by a persistent Windows helper — the live Windows shell only, never a test copy; the
         # same helper hides and shows the docked browser (CFG-1389): one powershell.exe for every docked window
@@ -2450,7 +2452,13 @@ class App:
             if op == "icon":
                 return self._ok(d.set_icon(did, body.get("icon")), "unknown icon")
             if op == "delete":
-                return self._ok(*d.delete(did))
+                done, why = d.delete(did)
+                if not done:
+                    return self._ok(done, why)
+        if op == "delete":   # CFG-1449: the websites that lived on that desktop close with it (outside the lock: the extension answers)
+            self.dock.close_desk(did)
+            return self._ok(True, None)
+        with self.lock:
             if op == "filter":
                 return self._ok(d.set_filter(did, body.get("filter")), "not a filter")
             if op == "alias":   # the page draws a project's name as the alias on that desktop; "" or null removes it
@@ -2668,28 +2676,38 @@ class App:
         return 200, self.office.open(hit["target"])
 
     def pane_returned(self, tab):
-        """A pane left the desk (POST /api/panes remove — the page's ✕, or a session through the API; CFG-1440): the browser's
-        websites are the chat's again; a session's or a persona chat's tab is back in the desktop's tab list on the server too —
-        the page took it out when it became a pane, and only the page that asked put it back, so a removal it did not ask for
-        left it with no entry. The Coordinator's tab is never listed (aos/desktops.py)."""
-        if tab == dock.TAB:
-            self.dock.unpane()
-            return
-        if not isinstance(tab, str) or tab == self.cfg.coordinator:
+        """A pane left the desk (POST /api/panes remove — the page's ✕, or a session through the API; CFG-1440): a session's or a
+        persona chat's tab is back in the desktop's tab list on the server too — the page took it out when it became a pane, and
+        only the page that asked put it back, so a removal it did not ask for left it with no entry. The Coordinator's tab is
+        never listed (aos/desktops.py); a browser widget's websites are dock_pane_gone's (CFG-1449)."""
+        if not isinstance(tab, str) or tab == self.cfg.coordinator or tab == dock.TAB:
             return
         d = self.desks.view()
         if tab not in d["tabs"]:
             self.desks.set_tabs(self.desks.active(), [*d["tabs"], tab][-desktops.TABS_MAX:], d["active_tab"])
 
+    def dock_pane_gone(self, pid, keep=None):
+        """CFG-1449, Q-1449-REMOVE "Close them": a browser widget that left the desk closes its websites — nothing goes to the
+        chat; only his drag of it onto the chat (keep: "chat") hands them to the chat. Outside the App's lock: the extension
+        answers in its own time."""
+        desk = self.desks.active()
+        return self.dock.move_place(desk, pid, dock.CHAT) if keep == dock.CHAT else self.dock.close_place(desk, pid)
+
+    def dock_places(self):
+        """The active desktop and its browser widgets (CFG-1449: where a docked window may live), from the server's own layout."""
+        return {"desk": self.desks.active(), "panes": panes.panes_with(self.learned(), dock.TAB)}
+
     def dock_op(self, body):
-        """POST /api/dock (CFG-1328 Q-1328-9): open a website as a tab of the docked Chrome window — an address or words, the
-        Website widget's rules, logged as its addresses are (UN-110); blank: his new-tab page ("+" › Website, the DEV) — or show /
-        hide the window, close tabs of it (aos/dock.py)."""
+        """POST /api/dock (CFG-1328 Q-1328-9): open a website as a docked Chrome window of its own — an address or words, the
+        Website widget's rules, logged as its addresses are (UN-110); blank: his new-tab page ("+" › Website, the DEV); CFG-1449:
+        in `place` — the chat or a browser widget of the active desktop; restore: a sleeping website's key, reopened where it
+        was — or show / hide / move / close (aos/dock.py)."""
         if not isinstance(body, dict) or body.get("op") != "open":
             return self.dock.op(body)
         url = "" if body.get("blank") is True else websites.normalize(str(body.get("text") or "")[:2048], self.web_settings())[0]
-        # pane: opened from the browser's pane, it lives there (CFG-1440); from anywhere else it is a tab of the chat's tab row
-        r = self.dock.open(url, body, owner_title=body.get("owner"), pane=body.get("pane") is True)
+        place = body.get("place") if isinstance(body.get("place"), str) else dock.CHAT
+        restore = body.get("restore") if isinstance(body.get("restore"), str) else None
+        r = self.dock.open(url, body, owner_title=body.get("owner"), place=place, restore=restore)
         if r.get("ok") and url:
             self.log_web("dock", url, "docked")
         return (400 if r.get("error") in (dock.BAD_URL, dock.BAD_GEO) else 200), r
@@ -3150,7 +3168,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True}) if ok else self._send(400, {"ok": False, "error": why})
         elif path == "/api/panes":   # a chat tab dragged out onto the desk as a pane, or back into the tab row (CFG-1373)
             with app.lock:
-                learned, op = app.learned(), body.get("op")
+                learned, op, tab = app.learned(), body.get("op"), None
                 if op == "add":
                     ok, learned, pid, why = layout.pane_add(learned, body, AREA_BASE, app.cfg.coordinator, app.desks.active())
                     out = {"ok": True, "id": pid}
@@ -3163,6 +3181,8 @@ class Handler(BaseHTTPRequestHandler):
                     save_json(app._dp("learned.json"), learned)
                 if ok and op == "remove":
                     app.pane_returned(tab)
+            if ok and op == "remove" and tab == dock.TAB:   # a browser widget: its websites close — or his drag gave them to the chat
+                out["closed" if body.get("keep") != dock.CHAT else "moved"] = app.dock_pane_gone(body.get("id"), body.get("keep"))
             return self._send(200, out) if ok else self._send(400, {"ok": False, "error": why})
         elif path == "/api/empty":   # an empty widget: free real estate (UN-073)
             with app.lock:
@@ -3224,9 +3244,12 @@ class Handler(BaseHTTPRequestHandler):
             with app.lock:                  # addresses, their baskets), their places and shapes go with the rest (CFG-1230, CFG-1273)
                 learned = app.learned()
                 keep = {k: v for k, v in learned.items() if k in ("__web__", "__drop__") and v}
+                # CFG-1449: its browser widgets stay too, their websites in them ("web pages should NOT move between layout
+                # elements except if dragged by the user"); only their places go
+                browsers = {pid: rec for pid, rec in panes.panes_of(learned).items() if rec["tab"] == dock.TAB}
+                if browsers:
+                    keep[panes.KEY] = browsers
                 save_json(app._dp("learned.json"), keep)
-                if panes.pane_of(learned, dock.TAB):   # the browser's pane went with it: its websites are the chat's again (CFG-1440)
-                    app.dock.unpane()
         elif path == "/api/onboarded":
             open(app._p("onboarded"), "w").close()
         elif path == "/api/firstrun":   # the first run's steps (CFG-1327 S2): skip, read, desk, restart

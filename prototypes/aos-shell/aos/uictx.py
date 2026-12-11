@@ -14,9 +14,11 @@ API, an older page — no line."""
 import re
 
 PREFIX = "[AFOS view: "
-VALUE_MAX = 48     # one value: a tab's or a widget's name, the desktop's
+# one value: a tab's or a widget's name, the desktop's — CFG-1441 B3 (the user: "Name them"): long enough for a site's host and
+# title, a document's name, a sender
+VALUE_MAX = 80
 PANES_MAX = 8      # the panes named
-LINE_MAX = 320     # the whole line, brackets included
+LINE_MAX = 480     # the whole line, brackets included
 _CTRL = re.compile(r"[\x00-\x1f\x7f]")
 
 

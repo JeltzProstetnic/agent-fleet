@@ -95,7 +95,8 @@ def test_a_web_tab_line_leaves_the_box_at_once_waits_in_the_coordinators_queue_a
     assert q["tab"] == coord and q["visible"] is True, q
     assert {i["text"] for i in q["items"]} >= {"fill the rest of this form", "only once please", "a refused one"}, q["items"]
     assert not any("[AFOS" in (i["text"] or "") for i in q["items"]), q["items"]
-    assert all(s.endswith("]") and "[AFOS view: desktop Mixed · typed in the chat · chat tab browser" in s for s in out["sentLines"]), out["sentLines"]
+    # CFG-1441 B3 (the user: "Name them"): the browser by the page it shows — its host, then its title
+    assert all(s.endswith("]") and "[AFOS view: desktop Mixed · typed in the chat · chat tab browser example.org: A form" in s for s in out["sentLines"]), out["sentLines"]
     assert [i["text"] for i in out["coordArrived"]["items"]] == ["a refused one"], out["coordArrived"]
     assert "fill the rest of this form" in out["logLines"] and not any("[AFOS" in x for x in out["logLines"]), out["logLines"]
 

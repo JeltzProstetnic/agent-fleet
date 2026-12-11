@@ -32,7 +32,8 @@ TABS = [{"id": 5, "url": "https://www.youtube.com/watch?v=a#t=1", "title": "A �
 
 
 class FakeHands:
-    """The broker's side the dock uses: relay(dock.* command) → the extension's answer; connected(); log(); on_dock."""
+    """The broker's side the dock uses: relay(dock.* command) → the extension's answer; connected(); log(); on_dock. The queued
+    answers are the opens', shows' and marks' — a hide or a close (CFG-1449: told per window) is answered ok without taking one."""
 
     def __init__(self, answers=None, connected=True):
         self.sent, self.answers, self._connected, self.logged, self.on_dock = [], list(answers or []), connected, [], None
@@ -42,6 +43,8 @@ class FakeHands:
 
     def relay(self, body):
         self.sent.append(body)
+        if body.get("cmd") in ("dock.hide", "dock.close"):
+            return {"ok": True}
         return self.answers.pop(0) if self.answers else {"ok": True}
 
     def log(self, rec):
@@ -112,7 +115,7 @@ def test_cfg1389_on_windows_the_docked_window_is_hidden_and_shown_by_windows_nev
     n = len(h.sent)
     assert d.op({"op": "hide"}) == (200, {"ok": True})
     assert win.calls[-1] == {"cmd": "dockhide", "hwnd": "0x3c4d"}
-    assert h.sent[n:] == [{"cmd": "dock.hide", "minimize": False}], h.sent[n:]   # no minimize: no caption stub
+    assert h.sent[n:] == [{"cmd": "dock.hide", "win": 3, "minimize": False}], h.sent[n:]   # no minimize: no caption stub (CFG-1449: that window)
     assert d.op({"op": "show", **GEO}) == (200, {"ok": True})
     assert h.sent[-1]["cmd"] == "dock.show" and win.calls[-1] == {"cmd": "dockshow", "hwnd": "0x3c4d"}   # placed, then shown
     k = len(win.calls)
@@ -121,7 +124,7 @@ def test_cfg1389_on_windows_the_docked_window_is_hidden_and_shown_by_windows_nev
     win.answers["dockhide"] = {"ok": False, "gone": True, "error": "not AFOS's docked browser window"}
     win.answers["docked"] = {"ok": True, "windows": []}
     d.op({"op": "hide"})
-    assert h.sent[-1] == {"cmd": "dock.hide"} and d.hwnds.get(3) is None   # forgotten; minimized as before
+    assert h.sent[-1] == {"cmd": "dock.hide", "win": 3} and d.hwnds.get(3) is None   # forgotten; minimized as before
     e, h2 = _dock(tmp_path / "x", FakeHands([{"ok": True}]), windows=FakeWindows())
     _mirror(h2, TABS)
     e.op({"op": "show", **GEO})
@@ -140,7 +143,7 @@ def test_cfg1389_after_an_afos_restart_the_docked_window_is_the_one_browser_wind
     _mirror(h, TABS, window=3)
     d.op({"op": "hide"})
     assert win.verbs() == ["docked", "dockhide"] and win.calls[0] == {"cmd": "docked"} and win.calls[1]["hwnd"] == "0x77"
-    assert h.sent[-1] == {"cmd": "dock.hide", "minimize": False}
+    assert h.sent[-1] == {"cmd": "dock.hide", "win": 3, "minimize": False}
     d.op({"op": "show", **GEO})
     d.op({"op": "hide"})
     assert win.verbs().count("docked") == 1, win.verbs()
@@ -149,7 +152,7 @@ def test_cfg1389_after_an_afos_restart_the_docked_window_is_the_one_browser_wind
     _mirror(h2, TABS, window=3)
     e.op({"op": "hide"})
     e.op({"op": "hide"})
-    assert two.verbs() == ["docked"] and h2.sent[-1] == {"cmd": "dock.hide"}   # neither trusted: minimized as before
+    assert two.verbs() == ["docked"] and h2.sent[-1] == {"cmd": "dock.hide", "win": 3}   # neither trusted: minimized as before
     _mirror(h2, TABS, window=4)   # another window: looked up again
     e.op({"op": "hide"})
     assert two.verbs() == ["docked", "docked"]
@@ -342,7 +345,8 @@ def test_cfg1401_part2_every_website_is_a_window_of_its_own_and_the_one_shown_st
     assert d.op({"op": "show", **GEO, "win": 3}) == (200, {"ok": True})   # his click on the first website's AFOS tab
     print(win.calls[k:], h.sent[-1])
     assert win.calls[k:] == [{"cmd": "dockhide", "hwnd": "0xb2"}, {"cmd": "dockshow", "hwnd": "0xa1"}]
-    assert h.sent[-1] == {"cmd": "dock.show", **GEO, "win": 3, "minimize": False, "insets": [7, 0, 7, 7]}
+    # keep (CFG-1449): the extension steps nothing aside itself — AFOS hid the one shown in that place
+    assert h.sent[-1] == {"cmd": "dock.show", **GEO, "win": 3, "keep": True, "minimize": False, "insets": [7, 0, 7, 7]}
     assert d.view()["current"] == 3
     assert d.op({"op": "hide"}) == (200, {"ok": True}) and win.calls[-1] == {"cmd": "dockhide", "hwnd": "0xa1"}   # only the one shown
     j = len(win.calls)
@@ -362,7 +366,8 @@ def test_cfg1401_part2_the_mirror_is_one_entry_per_docked_window(tmp_path):
     v = d.view()
     print(v)
     assert [(w["id"], [t["id"] for t in w["tabs"]], w["max"]) for w in v["windows"]] == [(3, [5, 6], False), (4, [7], True)]
-    assert set(v["windows"][0]) == {"id", "tabs", "max"}
+    assert set(v["windows"][0]) == {"id", "tabs", "max", "home", "front"}   # CFG-1449: where it lives, whether it is its place's front
+    assert v["windows"][0]["home"] == {"desk": "default", "place": "chat"}   # a window no home knew: the active desktop's chat
     assert v["windows"][0]["tabs"][0]["url"] == "https://www.youtube.com/watch?v=a"   # no #fragment, as before
     assert v["current"] == 4 and v["window"] is True and [t["id"] for t in v["tabs"]] == [5, 6, 7]   # every docked tab, flat
     _wins(h, [{"id": 3, "tabs": TABS[:1]}], current=99)   # a current that is none of them: none
@@ -434,82 +439,83 @@ def test_cfg1409_the_area_between_afos_bars_travels_with_every_placement_and_a_t
     d.open("https://orf.at/", {**GEO, "area": AREA})
     assert h.sent[-1]["area"] == AREA
     d.op({"op": "show", **GEO, "area": AREA})
-    assert h.sent[-1] == {"cmd": "dock.show", **GEO, "area": AREA}
+    assert h.sent[-1] == {"cmd": "dock.show", **GEO, "area": AREA, "keep": True}
     box = {"left": 0, "top": 134, "width": 5120, "height": 1218}
     h.on_dock({"type": "event", "event": "dock.snap", "from": {"left": -8, "top": -8, "width": 5136, "height": 1416}, "state": "maximized", "to": box, "max": True})
     h.on_dock({"type": "event", "event": "dock.snap", "from": box, "state": "maximized", "to": {"left": 1, "top": 2, "width": 3, "height": 4}, "max": "no"})
     assert [x.get("max") for x in h.logged if x["kind"] == "dock-snap"] == [True, None]
 
 
-def test_cfg1440_a_website_opened_in_the_browsers_pane_lives_there_kept_across_a_restart_until_the_pane_goes(tmp_path):
+def test_cfg1440_a_website_opened_in_a_browser_widget_lives_there_kept_across_a_restart(tmp_path):
     """CFG-1440 (the user: "trying to open a new website in THIS (coordinator) tab, opens it in the stranded web browser widget
-    instead ... the browsers in the web widget get no tab buttons"): every docked window lives in the chat's tab row, or — opened
-    from the browser's pane, or its button dragged there — in that pane; the mirror flags the pane's (the page draws each where
-    it lives). An AFOS restart keeps that (the extension reports the same windows again); a closed window leaves the record; the
-    pane removed: every window is the chat's again."""
+    instead ... the browsers in the web widget get no tab buttons"), kept by CFG-1449's homes: every docked window lives in the
+    chat, or — opened from a browser widget, or its button dragged there — in that widget; the mirror names each one's home. An
+    AFOS restart keeps that; a window just opened, not in the mirror yet, keeps its home when a mirror from before it comes in
+    first; a closed window leaves the record (an id that comes back later is a new window). What CFG-1440 did when the widget left
+    the desk — its websites back into the chat — is replaced by Q-1449-REMOVE "Close them" (tests/test_dock_homes.py)."""
     d, h = _dock(tmp_path, FakeHands([{"ok": True, "created": True, "tab": 41, "window": 3}, {"ok": True, "created": True, "tab": 51, "window": 4},
                                       {"ok": True, "created": True, "tab": 61, "window": 5}]))
-    d.open("https://a.example/", GEO)                # "+" › Website in the chat
-    d.open("https://b.example/", GEO, pane=True)     # the pane's own "+"
+    d.places = lambda: {"desk": "default", "panes": ["pane-1"]}
+    place = lambda v: [(w["id"], w["home"]["place"]) for w in v["windows"]]   # noqa: E731
+    d.open("https://a.example/", GEO)                     # "+" › Website in the chat
+    d.open("https://b.example/", GEO, place="pane-1")     # the browser widget's own "+"
     _wins(h, [{"id": 3, "tabs": [TABS[0]]}, {"id": 4, "tabs": [TABS[1]]}], current=4)
-    v = d.view()
-    assert [(w["id"], w.get("pane")) for w in v["windows"]] == [(3, None), (4, True)], v["windows"]
-    assert set(v["windows"][0]) == {"id", "tabs", "max"} and set(v["windows"][1]) == {"id", "tabs", "max", "pane"}
+    assert place(d.view()) == [(3, "chat"), (4, "pane-1")], d.view()["windows"]
     e, h2 = _dock(tmp_path)   # an AFOS restart: the extension reports the same windows again
     _wins(h2, [{"id": 3, "tabs": [TABS[0]]}, {"id": 4, "tabs": [TABS[1]]}], current=4)
-    assert [(w["id"], w.get("pane")) for w in e.view()["windows"]] == [(3, None), (4, True)]
-    # the page moves one: a chat website's button dragged into the pane, the pane's back
-    assert d.op({"op": "home", "win": 3, "pane": True}) == (200, {"ok": True})
-    assert d.op({"op": "home", "win": 4, "pane": False}) == (200, {"ok": True})
-    assert [(w["id"], w.get("pane")) for w in d.view()["windows"]] == [(3, True), (4, None)]
-    for bad in ({"op": "home", "win": 99, "pane": True}, {"op": "home", "win": "3", "pane": True}, {"op": "home", "win": True, "pane": True},
-                {"op": "home", "win": 3, "pane": "yes"}, {"op": "home", "win": 3}):
-        st, r = d.op(bad)
-        assert r["ok"] is False, (bad, st, r)
-    assert [(w["id"], w.get("pane")) for w in d.view()["windows"]] == [(3, True), (4, None)]
-    # a window just opened in the pane, not in the mirror yet, keeps its place when a mirror from before it comes in first
-    d.open("https://c.example/", GEO, pane=True)
+    assert place(e.view()) == [(3, "chat"), (4, "pane-1")]
+    assert d.op({"op": "home", "win": 3, "place": "pane-1"}) == (200, {"ok": True})   # his drag
+    assert d.op({"op": "home", "win": 4, "place": "chat"}) == (200, {"ok": True})
+    assert place(d.view()) == [(3, "pane-1"), (4, "chat")]
+    d.open("https://c.example/", GEO, place="pane-1")
     _wins(h, [{"id": 3, "tabs": [TABS[0]]}, {"id": 4, "tabs": [TABS[1]]}], current=5)
     _wins(h, [{"id": 3, "tabs": [TABS[0]]}, {"id": 4, "tabs": [TABS[1]]}, {"id": 5, "tabs": [TABS[2]]}], current=5)
-    assert [(w["id"], w.get("pane")) for w in d.view()["windows"]] == [(3, True), (4, None), (5, True)]
+    assert place(d.view()) == [(3, "pane-1"), (4, "chat"), (5, "pane-1")]
     _wins(h, [{"id": 4, "tabs": [TABS[1]]}, {"id": 5, "tabs": [TABS[2]]}], current=5)   # he closed 3: gone from the record
     _wins(h, [{"id": 3, "tabs": [TABS[0]]}, {"id": 4, "tabs": [TABS[1]]}, {"id": 5, "tabs": [TABS[2]]}], current=5)   # (an id never comes back)
-    assert [(w["id"], w.get("pane")) for w in d.view()["windows"]] == [(3, None), (4, None), (5, True)]
-    d.unpane()   # the pane left the desk
-    assert [w.get("pane") for w in d.view()["windows"]] == [None, None, None]
-    f, h3 = _dock(tmp_path)
-    _wins(h3, [{"id": 5, "tabs": [TABS[2]]}], current=5)
-    assert f.view()["windows"][0].get("pane") is None   # …and that is kept too
+    assert place(d.view()) == [(3, "chat"), (4, "chat"), (5, "pane-1")]
 
 
-def test_cfg1440_the_page_opens_a_website_in_the_pane_and_a_pane_removed_through_the_api_gives_its_tab_back(afos):
-    """POST /api/dock {op: open, pane: true} opens it as the pane's; the pane of the browser removed through POST /api/panes (as a
-    session did it — the page was not the one that asked) makes every website the chat's again; a session's pane removed that
-    way puts its tab back into the desktop's tab list on the server (it was left out of it: after a reload it had no entry)."""
+def test_cfg1449_the_page_opens_in_a_place_and_a_browser_widget_removed_through_the_api_closes_its_websites(afos):
+    """POST /api/dock {op: open, place} opens it in that place (a browser widget the desk does not have: the chat — aos/dock.py);
+    a browser widget removed through POST /api/panes (his ✕, or a session) closes its websites (Q-1449-REMOVE "Close them"), and
+    {keep: "chat"} — his drag of the widget onto the chat — hands them to the chat; a session's pane removed that way puts its tab
+    back into the desktop's tab list on the server (it was left out of it: after a reload it had no entry). Several browser
+    widgets at once (CFG-1449); "Reset layout" keeps them (only their places go); a deleted desktop's websites close."""
     port, app, hands_dir = afos
     asked = []
-    app.dock.open = lambda url, geo, owner_title=None, pane=False: asked.append((url, pane)) or {"ok": True, "created": True, "window": 7}
-    assert _post(port, "/api/dock", {"op": "open", "blank": True, **GEO, "pane": True})[0] == 200
+    app.dock.open = lambda url, geo, owner_title=None, place="chat", restore=None: asked.append((url, place, restore)) or {"ok": True, "created": True, "window": 7}
+    assert _post(port, "/api/dock", {"op": "open", "blank": True, **GEO, "place": "pane-2"})[0] == 200
     assert _post(port, "/api/dock", {"op": "open", "blank": True, **GEO})[0] == 200
-    assert _post(port, "/api/dock", {"op": "open", "blank": True, **GEO, "pane": "yes"})[0] == 200
-    assert asked == [("", True), ("", False), ("", False)], asked
-    unpaned = []
-    app.dock.unpane = lambda: unpaned.append(True)
+    assert _post(port, "/api/dock", {"op": "open", "blank": True, **GEO, "place": 3, "restore": "z4"})[0] == 200
+    assert asked == [("", "pane-2", None), ("", "chat", None), ("", "chat", "z4")], asked
+    gone = []
+    app.dock.close_place = lambda desk, pid: gone.append(("close", desk, pid)) or 2
+    app.dock.move_place = lambda desk, pid, to: gone.append(("move", desk, pid, to)) or 1
     st, r = _post(port, "/api/panes", {"op": "add", "tab": "web:dock"})
-    assert (st, r["ok"]) == (200, True), r
-    assert _post(port, "/api/panes", {"op": "remove", "id": r["id"]}) == (200, {"ok": True, "tab": "web:dock"})
-    assert unpaned == [True] and "web:dock" not in app.desks.view()["tabs"]   # the browser is no hand tab: its websites are its buttons
+    st2, r2 = _post(port, "/api/panes", {"op": "add", "tab": "web:dock"})
+    assert (st, r["ok"], st2, r2["ok"]) == (200, True, 200, True) and r["id"] != r2["id"], (r, r2)   # two browser widgets
+    assert app.dock_places() == {"desk": "default", "panes": [r["id"], r2["id"]]}
+    assert _post(port, "/api/panes", {"op": "remove", "id": r["id"]}) == (200, {"ok": True, "tab": "web:dock", "closed": 2})
+    assert _post(port, "/api/panes", {"op": "remove", "id": r2["id"], "keep": "chat"}) == (200, {"ok": True, "tab": "web:dock", "moved": 1})
+    assert gone == [("close", "default", r["id"]), ("move", "default", r2["id"], "chat")], gone
+    assert "web:dock" not in app.desks.view()["tabs"]   # the browser is no hand tab: its websites are its buttons
     assert _post(port, "/api/desktops/tabs", {"tabs": ["waity", "alpha"], "active": "waity"})[1]["ok"] is True
     st, r = _post(port, "/api/panes", {"op": "add", "tab": "alpha"})
     assert _post(port, "/api/desktops/tabs", {"tabs": ["waity"], "active": "waity"})[1]["ok"] is True   # the page took it out (paneOut)
     assert _post(port, "/api/panes", {"op": "remove", "id": r["id"]}) == (200, {"ok": True, "tab": "alpha"})
     assert app.desks.view()["tabs"] == ["waity", "alpha"], app.desks.view()["tabs"]
-    st, r = _post(port, "/api/panes", {"op": "add", "tab": "alpha"})
-    _post(port, "/api/panes", {"op": "remove", "id": r["id"]})
-    assert app.desks.view()["tabs"] == ["waity", "alpha"] and unpaned == [True]   # never twice, and only the browser's unpanes
-    _post(port, "/api/panes", {"op": "add", "tab": "web:dock"})
+    assert len(gone) == 2   # a session's pane: nothing of the browser's
+    st, r = _post(port, "/api/panes", {"op": "add", "tab": "web:dock"})
+    _post(port, "/api/panes", {"op": "add", "tab": "alpha"})
     _post(port, "/api/reset-layout", {})
-    assert unpaned == [True, True] and _get(port, "/api/state")["panes"] == {}   # "Reset layout" forgets the browser's pane too
+    print("after Reset layout:", _get(port, "/api/state")["panes"])
+    assert _get(port, "/api/state")["panes"] == {r["id"]: {"tab": "web:dock"}} and len(gone) == 2   # the browser widget stays, its websites in it
+    closed = []
+    app.dock.close_desk = lambda did: closed.append(did) or 0
+    st, f = _post(port, "/api/desktops/fork", {"name": "Spare", "icon": app.desks.view()["list"][0]["icon"]})
+    did = app.desks.active()
+    assert _post(port, "/api/desktops/delete", {"id": did}) == (200, {"ok": True}) and closed == [did], (f, closed)
 
 
 def test_the_first_builds_per_site_record_is_retired_its_closed_sites_never_come_back(tmp_path):
@@ -518,21 +524,24 @@ def test_the_first_builds_per_site_record_is_retired_its_closed_sites_never_come
                                         "site-2": {"url": "https://www.youtube.com/"}, "site-3": {"url": "https://www.linkedin.com/"}}}, fh)
     d, _ = _dock(tmp_path)
     assert not os.path.exists(os.path.join(str(tmp_path), "dock.json"))
-    assert d.view() == {"tabs": [], "windows": [], "current": None, "window": False, "paired": True, "insets": None}
+    assert d.view() == {"tabs": [], "windows": [], "current": None, "window": False, "paired": True, "insets": None, "shown": [], "asleep": []}
 
 
 def test_open_adds_a_tab_to_the_one_window_or_creates_it_placed_over_the_slot(tmp_path):
     # CFG-1401: the answer names the new Chrome tab, so the page makes it a chat tab of its own (static/dock.js buttons)
     d, h = _dock(tmp_path, FakeHands([{"ok": True, "created": True, "tab": 41}, {"ok": True, "created": False, "tab": 42}]))
     assert d.open("https://www.youtube.com/", GEO) == {"ok": True, "created": True, "tab": 41}
-    assert h.sent[-1] == {"cmd": "dock.show", "open": "https://www.youtube.com/", **GEO}   # no marker without the Windows helper
+    # no marker without the Windows helper; keep (CFG-1449): the extension steps no other place's website aside
+    assert h.sent[-1] == {"cmd": "dock.show", "open": "https://www.youtube.com/", **GEO, "keep": True}
     _mirror(h, [{"id": 41, "url": "https://www.youtube.com/", "title": "YouTube", "active": True}])
     assert d.open("", GEO) == {"ok": True, "created": False, "tab": 42}                     # "+" › Website: his new-tab page
-    assert h.sent[-1] == {"cmd": "dock.show", "open": "", **GEO}
+    assert h.sent[-1] == {"cmd": "dock.show", "open": "", **GEO, "keep": True}
+    assert h.sent[-2] == {"cmd": "dock.hide", "win": 3}   # CFG-1449: the chat's website shown (its window) steps aside in its place
+    n = len(h.sent)
     for bad in ("javascript:alert(1)", "file:///etc/passwd", None, "ftp://x"):
         assert d.open(bad, GEO)["ok"] is False, bad
     assert d.open("https://x.example/", {**GEO, "slot": {"left": 1}})["ok"] is False
-    assert len(h.sent) == 2
+    assert len(h.sent) == n   # nothing odd went to the browser
     for odd in ({"ok": True, "created": False}, {"ok": True, "created": False, "tab": "43"}, {"ok": True, "created": False, "tab": True}):
         h.answers.append(odd)   # an older extension, or an odd answer: no tab named, nothing else changes
         assert d.open("https://orf.at/", GEO) == {"ok": True, "created": False}, odd
@@ -568,10 +577,10 @@ def test_show_places_and_activates_hide_and_close_relay(tmp_path):
     d, h = _dock(tmp_path, FakeHands([{"ok": True, "created": False}, {"ok": True, "created": False}]))
     _mirror(h, TABS)
     assert d.op({"op": "show", **GEO}) == (200, {"ok": True})
-    assert h.sent[-1] == {"cmd": "dock.show", **GEO}
+    assert h.sent[-1] == {"cmd": "dock.show", **GEO, "keep": True}
     d.op({"op": "show", **GEO, "tab": 5})   # a click on a website button: that Chrome tab comes to the front
-    assert h.sent[-1] == {"cmd": "dock.show", **GEO, "tab": 5}
-    assert d.op({"op": "hide"}) == (200, {"ok": True}) and h.sent[-1] == {"cmd": "dock.hide"}
+    assert h.sent[-1] == {"cmd": "dock.show", **GEO, "tab": 5, "keep": True}
+    assert d.op({"op": "hide"}) == (200, {"ok": True}) and h.sent[-1] == {"cmd": "dock.hide", "win": 3}   # the one it shows (CFG-1449: named)
     assert d.op({"op": "close", "tabs": [5, 6]}) == (200, {"ok": True}) and h.sent[-1] == {"cmd": "dock.close", "tabs": [5, 6]}
     n = len(h.sent)
     for bad in ({"op": "show", **GEO, "slot": {**SLOT, "width": "900"}}, {"op": "show", **GEO, "slot": {**SLOT, "left": float("nan")}},
@@ -769,10 +778,10 @@ def test_the_page_opens_websites_into_the_one_window_and_reads_its_tabs(afos):
 
     def extension_side():
         m = ext.next()
-        assert m == {"id": m["id"], "cmd": "dock.show", "open": "https://youtube.com", **GEO}, m
+        assert m == {"id": m["id"], "cmd": "dock.show", "open": "https://youtube.com", **GEO, "keep": True}, m
         ext.reply(m, ok=True, created=True, tab=4, geom=GEOM)
         m = ext.next()
-        assert m == {"id": m["id"], "cmd": "dock.show", "open": "", **GEO}, m   # "+" › Website
+        assert m == {"id": m["id"], "cmd": "dock.show", "open": "", **GEO, "keep": True}, m   # "+" › Website
         ext.reply(m, ok=True, created=False, tab=5)
         ext.ws.send_text(json.dumps({"type": "event", "event": "dock.tabs", "window": 3, "tabs": [
             {"id": 4, "url": "https://www.youtube.com/", "title": "YouTube", "active": False},
@@ -816,9 +825,21 @@ def test_a_line_typed_on_the_browser_tab_tells_the_coordinator_which_page_he_is_
     st, r = _post(port, "/api/chat", {"text": "fill the rest of this form", "page": {"tab": 5}})
     assert st == 200 and r.get("pending") is True, r
     print(lines[-1])
-    assert lines[-1].startswith("fill the rest of this form [AFOS: ")
-    assert "docked browser's tab 5 (www.example.org)" in lines[-1] and "tools/hands.py read 5" in lines[-1]
-    assert "step=2" not in lines[-1] and "Order" not in lines[-1]   # the host only: no path, no query, no title
+    # CFG-1441 (the user: "also when i tell the chat to look at a paper or page and close the tab afterwards, if i see that correctly
+    # it would be gone and unfindable because you seem to put internal id into the context instead of url"): the page's full address
+    # and its title, so it stays findable after he closed the tab — and the tab id for the hands
+    assert lines[-1] == ('fill the rest of this form [AFOS: he is looking at "Order – Example" https://www.example.org/form?step=2 '
+                         "(the docked browser's tab 5 — the hands act there: tools/hands.py read 5)]"), lines[-1]
+    app.dock.event({"event": "dock.tabs", "window": 3, "tabs": [   # a title or an address that would end the line early: made harmless
+        {"id": 7, "url": "https://x.example/a[1]?q=\"b\"", "title": "Paper [v2] \"draft\"\nsecond", "active": True}]})
+    _post(port, "/api/chat", {"text": "read this", "page": {"tab": 7}})
+    print(lines[-1])
+    assert lines[-1] == ('read this [AFOS: he is looking at "Paper (v2) \'draft\' second" https://x.example/a%5B1%5D?q=%22b%22 '
+                         "(the docked browser's tab 7 — the hands act there: tools/hands.py read 7)]"), lines[-1]
+    app.dock.event({"event": "dock.tabs", "window": 3, "tabs": [{"id": 8, "url": "chrome://newtab/", "title": "New Tab", "active": True}]})
+    _post(port, "/api/chat", {"text": "open orf", "page": {"tab": 8}})
+    assert lines[-1] == ("open orf [AFOS: he is looking at his new-tab page (the docked browser's tab 8 — the hands act there: "
+                         "tools/hands.py read 8)]"), lines[-1]
     for page in ({"tab": 99}, {"tab": "5"}, {"tab": True}, "x", None):   # not a tab of the docked window: no context
         _post(port, "/api/chat", {"text": "hello", "page": page})
         assert lines[-1] == "hello", (page, lines[-1])

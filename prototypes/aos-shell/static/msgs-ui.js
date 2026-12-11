@@ -198,7 +198,7 @@ function msgButtons() {   // in the chat's tab row, after the docked windows' bu
     const ms = Msgs.tabMessages(t, MSGV.list), last = ms[ms.length - 1], md = last ? Msgs.rowModel(last, ctx) : null, conv = t.startsWith("msgp:");
     const who = (conv && ctx.names[t.slice(5)]) || md?.sender || "message";
     return el("div", { class: "tab msg-tab" + (activeTab === t ? " on" : ""), "data-msgtab": t,
-      title: md ? (conv ? `${who} — the conversation` : `${who} — ${last.subject || md.line}`) : "not loaded yet", onclick: () => openTab(t) },
+      title: md ? (conv ? `${who} — the conversation` : `${who} — ${last.subject || md.line}`) : "not loaded yet", onclick: () => tabClick(t) },   // CFG-1450: its input box focused
       md?.face ? el("img", { src: art(md.face), alt: "" }) : msgCh(md?.channel || "mail"), el("span", { class: "tname", text: ChatHead.short(who, []) }),
       el("button", { class: "x", text: "×", title: "close tab", onclick: (e) => { e.stopPropagation(); msgClose(t); } }));
   });

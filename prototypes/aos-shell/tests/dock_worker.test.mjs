@@ -259,7 +259,8 @@ test("every change of the docked windows' tabs goes to AFOS as the whole list; a
   assert.equal(w.dockWin(), null);
   await w.ctx.chrome.windows.remove(100);
   await sleep(120);
-  assert.deepEqual(mirrors(w).at(-1), { type: "event", event: "dock.tabs", windows: [], current: null });
+  // CFG-1449: which it shows, and which windows of its record it still waits for — none
+  assert.deepEqual(mirrors(w).at(-1), { type: "event", event: "dock.tabs", windows: [], current: null, shown: [], pending: [] });
 });
 
 test("close takes the button's tabs (only the docked windows'); go loads the site in the marker page's tab", async () => {
@@ -551,6 +552,90 @@ test("CFG-1409: the pseudo-maximize is the window's own — another website open
   v.link(); vm.runInContext("pushTabs()", v.ctx);
   await sleep(120);
   assert.deepEqual(mirrors(v).at(-1).windows.map((x) => [x.id, x.max]), [[100, true], [101, undefined]]);
+});
+
+// ---- CFG-1449 (afos-hands 0.13): the user — "having two or more websites open side by side is something every user will expect to
+// work"; "web pages should NOT move between layout elements except if dragged by the user"; "on a fresh start we need to
+// reconstruct what was open where it was open". A show or an open with keep steps no other window aside (AFOS hides the one of
+// the same place itself); each shown window is watched and put back on ITS OWN slot; a hide names its window; the mirror says
+// which windows it shows, the id a window found again after a browser restart had (was), and which windows of its record it still
+// waits for (pending) — and once it gave up, that they are no longer pending; a reopened website gets its other tabs back.
+const GEO2 = { ...GEO, slot: { left: 100, top: 200, width: 900, height: 700 } };
+const WANT2 = { left: 100, top: 290, width: 900, height: 700 };
+test("CFG-1449: keep — two websites on the screen at once, each on its own slot; a hide names its window; a plain hide hides every shown one", async () => {
+  const w = worker();
+  const a = await w.handle({ id: 1, cmd: "dock.show", open: "https://a.example/", ...GEO, keep: true });
+  const b = await w.handle({ id: 2, cmd: "dock.show", open: "https://b.example/", ...GEO2, keep: true });
+  console.log("side by side:", JSON.stringify([w.wins.get(a.window), w.wins.get(b.window)]));
+  assert.deepEqual([w.wins.get(a.window).state, w.wins.get(b.window).state], ["normal", "normal"], "neither stepped aside");
+  assert.deepEqual(w.box(a.window), WANT); assert.deepEqual(w.box(b.window), WANT2);
+  await w.handle({ id: 3, cmd: "dock.show", ...GEO, win: a.window, keep: true });   // his click on a's button: b stays
+  assert.equal(w.wins.get(b.window).state, "normal");
+  await sleep(120);
+  assert.deepEqual(mirrors(w).at(-1).shown, [a.window, b.window], "the mirror says which it shows");
+  assert.deepEqual(await w.handle({ id: 4, cmd: "dock.hide", win: a.window }), { ok: true });
+  assert.deepEqual([w.wins.get(a.window).state, w.wins.get(b.window).state], ["minimized", "normal"], "only the named one");
+  await w.handle({ id: 5, cmd: "dock.show", ...GEO, win: a.window, keep: true });
+  await w.handle({ id: 6, cmd: "dock.hide" });   // AFOS's page goes away
+  assert.deepEqual([w.wins.get(a.window).state, w.wins.get(b.window).state], ["minimized", "minimized"], "every shown one");
+  const old = worker();
+  const x = await old.handle({ id: 1, cmd: "dock.show", open: "https://a.example/", ...GEO });
+  await old.handle({ id: 2, cmd: "dock.show", open: "https://b.example/", ...GEO2 });   // an AFOS before CFG-1449: no keep — it steps aside
+  assert.equal(old.wins.get(x.window).state, "minimized");
+});
+
+test("CFG-1449: his move of either shown window is put back on that window's own slot", async () => {
+  const w = worker();
+  const a = await w.handle({ id: 1, cmd: "dock.show", open: "https://a.example/", ...GEO, keep: true });
+  const b = await w.handle({ id: 2, cmd: "dock.show", open: "https://b.example/", ...GEO2, keep: true });
+  await sleep(200);
+  Object.assign(w.wins.get(a.window), { left: 40, top: 30 }); w.fire("bounds", { ...w.wins.get(a.window) });
+  await sleep(300);
+  Object.assign(w.wins.get(b.window), { left: 2000, top: 600 }); w.fire("bounds", { ...w.wins.get(b.window) });
+  await sleep(300);
+  w.wins.get(b.window).state = "minimized"; w.fire("focus", -1);
+  await sleep(300);
+  console.log("after his moves:", JSON.stringify([w.box(a.window), w.box(b.window), w.wins.get(b.window).state]));
+  assert.deepEqual(w.box(a.window), WANT); assert.deepEqual(w.box(b.window), WANT2); assert.equal(w.wins.get(b.window).state, "normal");
+  const snaps = w.sent.filter((m) => m.event === "dock.snap");
+  assert.deepEqual(snaps.map((s) => [s.state, s.to]), [["normal", WANT], ["normal", WANT2], ["minimized", WANT2]]);
+  await w.handle({ id: 3, cmd: "dock.hide", win: b.window, minimize: false });   // hidden by AFOS: b is let be now, a still watched
+  Object.assign(w.wins.get(b.window), { left: 7 }); w.fire("bounds", { ...w.wins.get(b.window) });
+  Object.assign(w.wins.get(a.window), { left: 9 }); w.fire("bounds", { ...w.wins.get(a.window) });
+  await sleep(300);
+  assert.equal(w.wins.get(b.window).left, 7); assert.equal(w.wins.get(a.window).left, WANT.left);
+});
+
+test("CFG-1449: after a browser restart the mirror names the old id of each window found again (was), and the ones still awaited (pending) until it gives up", async () => {
+  const w = worker();
+  const a = await w.handle({ id: 1, cmd: "dock.show", open: "https://a.example/", ...GEO, keep: true });
+  const b = await w.handle({ id: 2, cmd: "dock.show", open: "https://b.example/", ...GEO2, keep: true });
+  await sleep(120);
+  // Chrome came back with a only (new id 300); b was not restored. A test copy shortens the wait (relinkMs)
+  const v = worker({ local: { ...w.disk, relinkMs: 1000 }, more: { wins: [{ id: 300, type: "normal", state: "normal", ...WANT }],
+    tabs: [{ id: 900, windowId: 300, url: "https://a.example/", title: "A", active: true }] } });
+  await sleep(30);
+  v.link(); vm.runInContext("pushTabs()", v.ctx);
+  await sleep(120);
+  const first = mirrors(v).at(-1);
+  console.log("first mirror after the restart:", JSON.stringify(first));
+  assert.deepEqual(first.windows.map((x) => [x.id, x.relinked, x.was]), [[300, true, a.window]]);
+  assert.deepEqual(first.pending, [b.window], "b: still awaited");
+  assert.deepEqual(first.shown, [300], "what AFOS showed before the restart is shown again");
+  await sleep(1300);
+  const after = mirrors(v).at(-1);
+  assert.deepEqual(after.pending, [], "given up: AFOS may reopen it where it was");
+  assert.ok(after.windows.every((x) => x.was === undefined && x.relinked === undefined), "said once");
+});
+
+test("CFG-1449: a website reopened where it was gets its other tabs too — behind the one he looked at", async () => {
+  const w = worker();
+  const r = await w.handle({ id: 1, cmd: "dock.show", open: "https://a.example/two", tabs: ["https://a.example/", "javascript:x", "https://a.example/three"], ...GEO, keep: true });
+  const tabs = [...w.tabs.values()].filter((t) => t.windowId === r.window);
+  console.log("reopened:", JSON.stringify(tabs.map((t) => [t.url, t.active])));
+  assert.deepEqual(tabs.map((t) => [t.url, t.active]), [["https://a.example/two", true], ["https://a.example/", false], ["https://a.example/three", false]]);
+  for (const t of tabs) assert.equal(w.opened(t.id), true, "AFOS's tabs, for the hands");
+  assert.equal((await w.handle({ id: 2, cmd: "dock.show", open: "https://b.example/", tabs: "x", ...GEO })).ok, false, "tabs: a list of addresses");
 });
 
 // ---- CFG-1401 part 2, the live fault of 2026-12-10 (afos-hands 0.10): the DEV's "+" › Website opened a window AFOS placed and

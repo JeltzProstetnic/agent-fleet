@@ -121,44 +121,50 @@ test("stoppedTab(): Q-1328-11 — the tab of a website button the fleet's hands 
   for (const bad of [undefined, null, [], ["2"], "2"]) assert.equal(D.stoppedTab(g[0], bad), null, String(bad));
 });
 
-// CFG-1440 (the user: "trying to open a new website in THIS (coordinator) tab, opens it in the stranded web browser widget instead ...
-// no more browser tabs can be opened in the chat tab, and the browsers in the web widget get no tab buttons"): every docked window
-// lives in the chat's tab row or in the browser's pane, each drawn where it lives
-test("CFG-1440 split(): a window lives in the chat's tab row, or — flagged pane — in the browser's pane while there is one", () => {
-  const a = { id: 3, tabs: [{ id: 1 }] }, b = { id: 4, tabs: [{ id: 2 }], pane: true }, one = { id: null, tabs: [{ id: 5 }] };
-  assert.deepEqual(D.split([a, b], true), { chat: [a], pane: [b] });
-  assert.deepEqual(D.split([a, b], false), { chat: [a, b], pane: [] }, "no browser pane on this desktop: every window is the chat's");
-  assert.deepEqual(D.split([one], true), { chat: [], pane: [one] }, "the one-window mirror (before 0.10): where the browser is");
-  assert.deepEqual(D.split([one], false), { chat: [one], pane: [] });
-  assert.deepEqual(D.split([{ id: 9, tabs: [] }, "x", null, { id: 4, tabs: [{ id: 2 }], pane: "yes" }], true),
-    { chat: [{ id: 4, tabs: [{ id: 2 }], pane: "yes" }], pane: [] });
-  assert.deepEqual(D.split(undefined, true), { chat: [], pane: [] });
+// CFG-1449 (the user: "having two or more websites open side by side is something every user will expect to work"; "web pages should
+// NOT move between layout elements except if dragged by the user"; "we need to keep track of which website was opened in which
+// widget ... and on a fresh start we need to reconstruct what was open where it was open"): every docked window has a home — a
+// desktop and a place there (the chat, or a browser widget's pane key) — and every place shows its own website at the same time
+test("CFG-1449 places(): each window where it lives on this desktop — the chat or a browser widget; another desktop's or a gone widget's nowhere", () => {
+  const a = { id: 3, tabs: [{ id: 1 }], home: { desk: "default", place: "chat" } }, b = { id: 4, tabs: [{ id: 2 }], home: { desk: "default", place: "pane-1" } };
+  const c = { id: 5, tabs: [{ id: 3 }], home: { desk: "work", place: "chat" } }, d = { id: 6, tabs: [{ id: 4 }], home: { desk: "default", place: "pane-9" } };
+  const old = { id: 7, tabs: [{ id: 5 }] }, one = { id: null, tabs: [{ id: 6 }] };
+  assert.deepEqual(D.places([a, b, c, d], "default", ["chat", "pane-1"]), { chat: [a], "pane-1": [b] });
+  assert.deepEqual(D.places([a, b, c, d], "work", ["chat"]), { chat: [c] }, "another desktop: its own websites only");
+  assert.deepEqual(D.places([old, one], "default", ["chat", "pane-1"]), { chat: [old, one], "pane-1": [] }, "no home (an older server, the one-window mirror): the chat");
+  assert.deepEqual(D.places([{ id: 9, tabs: [] }, "x", null], "default", ["chat"]), { chat: [] });
+  assert.deepEqual(D.places(undefined, "default", ["chat", "pane-2"]), { chat: [], "pane-2": [] });
 });
 
-test("CFG-1440 host(): where the docked website shows — where it opens; the pane after his click there; else the chat on the browser; else the pane", () => {
-  const H = (o) => D.host({ focus: "chat", chatOn: false, chat: 0, pane: 0, paned: false, opening: null, ...o });
-  assert.equal(H({ opening: "pane", paned: true }), "pane");
-  assert.equal(H({ opening: "pane", paned: false }), "chat", "asked for the pane while there is none: the chat");
-  assert.equal(H({ opening: "chat", paned: true, pane: 2, focus: "pane" }), "chat");
-  assert.equal(H({ chatOn: true, chat: 1 }), "chat");
-  assert.equal(H({ chatOn: true, chat: 1, paned: true, pane: 1 }), "chat");
-  assert.equal(H({ chatOn: true, chat: 1, paned: true, pane: 1, focus: "pane" }), "pane", "his last click was in the pane");
-  assert.equal(H({ chatOn: true, chat: 1, paned: true, pane: 0, focus: "pane" }), "chat", "nothing in the pane: the chat's");
-  assert.equal(H({ chatOn: false, paned: true, pane: 1 }), "pane", "the chat on another tab: the pane's");
-  assert.equal(H({ chatOn: false, paned: true, pane: 0 }), "pane", "…its launcher, when it has none");
-  assert.equal(H({ chatOn: false }), null);
-  assert.equal(H({ chatOn: true, chat: 0 }), null);
+test("CFG-1449 pick(): which a place shows — his click there; else its front (a live one, or a sleeping one to reopen); else its newest", () => {
+  const a = { id: 3, tabs: [{ id: 1 }] }, b = { id: 4, tabs: [{ id: 2 }], front: true }, c = { id: 5, tabs: [{ id: 3 }] };
+  const z = { key: "z1", title: "Z", url: "https://z.example/", front: true, ready: true }, y = { key: "z2", front: false, ready: true };
+  assert.deepEqual(D.pick([a, b, c], 3, []), { win: a }, "his click there wins over a mirror from before it");
+  assert.deepEqual(D.pick([a, b, c], 9, []), { win: b }, "the one he clicked is closed: the place's front");
+  assert.deepEqual(D.pick([a, c], null, []), { win: c }, "no front: its newest — never nothing while it has one");
+  assert.deepEqual(D.pick([a, c], null, [y, z]), { sleeper: z }, "its front sleeps (a fresh start): that one is reopened");
+  assert.deepEqual(D.pick([], null, [y]), { sleeper: y }, "only sleeping ones: the newest of them");
+  assert.deepEqual(D.pick([], null, []), null, "none: the place shows its launcher");
+  assert.deepEqual(D.pick(undefined, 3, undefined), null);
 });
 
-test("CFG-1440 choose(): which of a place's websites it shows — the one shown there last, else the one AFOS shows, else its newest", () => {
-  const a = { id: 3, tabs: [{ id: 1 }] }, b = { id: 4, tabs: [{ id: 2 }] }, one = { id: null, tabs: [{ id: 5 }] };
-  assert.equal(D.choose([a, b], 3, 4), a, "his click there wins over a mirror from before it");
-  assert.equal(D.choose([a, b], 9, 3), a, "the one shown there last is closed: the one AFOS shows, when it is this place's");
-  assert.equal(D.choose([a, b], 9, 8), b, "…else its newest — never nothing while it has one");
-  assert.equal(D.choose([a, b], null, null), b);
-  assert.equal(D.choose([], 3, 3), null, "none: the place shows its launcher");
-  assert.equal(D.choose([one], null, null), one);
-  assert.equal(D.choose(undefined, 3, 3), null);
+test("CFG-1449 planAll(): every place with room shows its pick at once; a window shown nowhere any more is hidden; a ready sleeper reopens", () => {
+  const P = (key, room, pick) => ({ key, room, pick });
+  const plan = D.planAll({ places: [P("chat", true, { win: { id: 3 } }), P("pane-1", true, { win: { id: 4 } }), P("pane-2", false, { win: { id: 5 } })],
+    shown: [3, 5, 8] });
+  assert.deepEqual(plan, { show: [{ win: 3, place: "chat" }, { win: 4, place: "pane-1" }], hide: [5, 8], restore: [] });
+  const r = D.planAll({ places: [P("chat", true, { sleeper: { key: "z1", ready: true } }), P("pane-1", true, { sleeper: { key: "z2", ready: false } })], shown: [] });
+  assert.deepEqual(r, { show: [], hide: [], restore: [{ key: "z1", place: "chat" }] }, "not ready yet (Chrome may still bring it back): wait");
+  assert.deepEqual(D.planAll({ places: [], shown: [3] }), { show: [], hide: [3], restore: [] });
+  assert.deepEqual(D.planAll({ places: [P("chat", true, null)], shown: undefined }), { show: [], hide: [], restore: [] });
+});
+
+test("CFG-1449 hasRoom(): a slot big enough for a browser, on a visible page, nothing of AFOS over it", () => {
+  assert.equal(D.hasRoom({ slot: SLOT, visible: true, covered: false }), true);
+  assert.equal(D.hasRoom({ slot: SLOT, visible: false, covered: false }), false);
+  assert.equal(D.hasRoom({ slot: SLOT, visible: true, covered: true }), false);
+  assert.equal(D.hasRoom({ slot: null, visible: true, covered: false }), false);
+  assert.equal(D.hasRoom({ slot: { left: 0, top: 0, width: 30, height: 900 }, visible: true, covered: false }), false);
 });
 
 test("fit(): as many buttons as the row has room for, in order; the rest go to the overflow ▾", () => {

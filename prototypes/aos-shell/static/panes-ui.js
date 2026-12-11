@@ -11,7 +11,9 @@
 const isPaneW = (k) => Grid.isPane(k);
 const paneTab = (k) => S?.panes?.[k]?.tab || null;
 const paneOfTab = (t) => Grid.paneOf(S?.panes, t);
-const dockPaned = () => !!paneOfTab(Dock.TAB);
+const dockPaned = () => dockPaneKeys().length > 0;   // CFG-1449: any browser widget on this desktop (there may be several)
+// CFG-1449: each browser widget's input box has a draft of its own — two of them side by side never share what is typed
+const paneDraftOf = (key, tab) => (Dock.isDock(tab) ? "pane:" + key : paneDraft(tab));
 const PANE_POS = {};   // per tab: where its pane's log was read ({ top, stick }), kept across the desk's redraws
 // a second Coordinator (the user 2026-12-10: "i want 4 colums with two coordinator tabs"): "Chat (Coordinator)" picked in an empty
 // widget while the chat is on the desk is the Coordinator's tab as a pane there; its Home tab stays in the chat's tab row
@@ -38,18 +40,20 @@ function paneArea(key) {
     onmousedown: (e) => paneGrab(e, key) },
     dock ? null : el("span", { class: "dot " + (persona ? (views[tab]?.pending ? "busy" : "idle") : paneDot(tab)) }), face,
     el("span", { class: "pname", text: aliased(paneTitle(key)) }),
-    // the browser's pane: its own websites' buttons and its "+" (CFG-1440: the chat's stay in the chat's tab row; dock-ui.js
-    // redraws these whenever the docked windows change)
-    dock ? el("span", { class: "psites" }, dockPaneButtons()) : null,
+    // a browser widget: its own websites' buttons and its "+" (CFG-1440: the chat's stay in the chat's tab row; CFG-1449: each
+    // widget its own; dock-ui.js redraws these whenever the docked windows change)
+    dock ? el("span", { class: "psites" }, dockPaneButtons(key)) : null,
     el("span", { class: "tools" }, edgeTool(key),
-      el("button", { class: "mini pback", text: "✕", title: "back into the chat's tabs", onclick: (e) => { e.stopPropagation(); paneBack(key); } })));
-  const body = el("div", { class: "body" }, dock ? paneDockBody() : paneChatBody(tab));
+      // CFG-1449 (Q-1449-REMOVE "Close them"): a browser widget's ✕ closes its websites — nothing goes back to the chat
+      el("button", { class: "mini pback", text: "✕", title: dock ? "close this browser widget and its websites" : "back into the chat's tabs",
+        onclick: (e) => { e.stopPropagation(); paneBack(key); } })));
+  const body = el("div", { class: "body" }, dock ? paneDockBody(key) : paneChatBody(tab));
   return el("section", { class: "area pane" + (dock ? " site" : ""), "data-w": key, "data-tab": tab, style: { flexGrow: "1", viewTransitionName: vt("area:" + key) } }, head, body);
 }
-function paneInput(tab, place, go) {   // its own input box: the draft survives redraws as the chat's does
-  const input = el("input", { class: "pane-in", "data-tab": tab, "data-draft": paneDraft(tab), autocomplete: "off", placeholder: place,
-    oninput: () => { drafts[paneDraft(tab)] = input.value; }, onkeydown: (e) => { if (e.key === "Enter") go(); } });
-  input.value = drafts[paneDraft(tab)] || "";
+function paneInput(tab, place, go, draft = paneDraft(tab)) {   // its own input box: the draft survives redraws as the chat's does
+  const input = el("input", { class: "pane-in", "data-tab": tab, "data-draft": draft, autocomplete: "off", placeholder: place,
+    oninput: () => { drafts[draft] = input.value; }, onkeydown: (e) => { if (e.key === "Enter") go(); } });
+  input.value = drafts[draft] || "";
   return input;
 }
 function paneChatBody(tab) {
@@ -62,11 +66,11 @@ function paneChatBody(tab) {
   if (!views[tab]) paneFetch(tab);
   return el("div", { class: "chat pane-chat" }, log, sq, el("div", { class: "chatbar" }, input, sendButton(paneDraft(tab), () => paneSend(input, tab, sq))));
 }
-function paneDockBody() {   // the slot its Chrome window covers (dock-ui.js places it there; its launcher when it has none), the Coordinator's input below
-  const slot = dockSlotEl("pane");
+function paneDockBody(key) {   // the slot its Chrome window covers (dock-ui.js places it there; its launcher when it has none), the Coordinator's input below
+  const slot = dockSlotEl(key), draft = paneDraftOf(key, Dock.TAB);
   requestAnimationFrame(() => { dockSlotFill(); dockSync(); });
-  const input = paneInput(Dock.TAB, `Tell ${coordName()} what to do on this page — fill the form, find, compare …`, () => paneSend(input, Dock.TAB, null));
-  return el("div", { class: "chat site" }, slot, el("div", { class: "chatbar" }, input, sendButton(paneDraft(Dock.TAB), () => paneSend(input, Dock.TAB, null))));
+  const input = paneInput(Dock.TAB, `Tell ${coordName()} what to do on this page — fill the form, find, compare …`, () => paneSend(input, Dock.TAB, null), draft);
+  return el("div", { class: "chat site" }, slot, el("div", { class: "chatbar" }, input, sendButton(draft, () => paneSend(input, Dock.TAB, null))));
 }
 function fillPaneLog(log, p) {   // the tab's log as the chat draws it: its lines, its work, its question card
   const v = views[p], pos = log.isConnected ? { top: log.scrollTop, stick: log.scrollHeight - log.scrollTop - log.clientHeight < 80 } : PANE_POS[p] || { top: 0, stick: true };
@@ -115,7 +119,7 @@ function paneTicks() {
 // grey and Enter does nothing while the line moves into the queue, and the line leaves the box once it is there (the persona
 // chat's when she took it); CFG-1441: it carries his view, typed in this pane
 async function paneSend(input, p, sq) {
-  const t = input.value.trim(), key = paneDraft(p), area = input.closest("section.area[data-w]")?.dataset.w || "chat";
+  const t = input.value.trim(), key = input.dataset.draft || paneDraft(p), area = input.closest("section.area[data-w]")?.dataset.w || "chat";
   if (!t || MOVING[key]) return;
   const tok = {};
   moving(key, tok);
@@ -148,25 +152,36 @@ async function paneOut(tab, target, want) {   // the tab as a pane where it was 
     : target.kind === "fill" ? { fill: { id: target.id, ...placed(target.id) } } : dndPlace("pane:new", target)) };   // onto an empty widget: its place (the user 2026-12-10)
   const r = await post("/api/panes", body);
   if (!r.ok) { toast(r.error || "That tab could not go there"); return; }
-  tabs = tabs.filter((t) => t !== tab);
-  if (activeTab === tab) activeTab = S.coordinator;
+  const site = Dock.isDock(tab) && Number.isInteger(want);
+  if (!Dock.isDock(tab)) tabs = tabs.filter((t) => t !== tab);
+  if (activeTab === tab && !site) activeTab = S.coordinator;
   saveTabs();
-  // a website's button dragged out (CFG-1440): that website lives in the browser's pane now, the others stay in the chat's tab row
-  if (Dock.isDock(tab) && Number.isInteger(want)) {
-    await post("/api/dock", { op: "home", win: want, pane: true });
-    DOCK.focus = "pane"; DOCK.last.pane = want;
+  // a website's button dragged out (CFG-1440; CFG-1449: always a browser widget of its own): that website lives there now, every
+  // other one stays where it was
+  if (site) {
+    await post("/api/dock", { op: "home", win: want, place: r.id });
+    DOCK.focus = r.id; DOCK.last[r.id] = want; DOCK.ask = want;
+    for (const [k, w] of Object.entries(DOCK.last)) if (w === want && k !== r.id) delete DOCK.last[k];
   }
   await load();
+  if (site) await dockTabsLoad(true);
   refreshTab();
-  toast(`${aliased(paneTitle(r.id))} is a pane now — ✕ or drag its header onto the chat's tabs to put it back`, 4000);
+  toast(site ? "That website is a browser widget of its own now — drag its button to move it, ✕ closes the widget and its websites"
+    : `${aliased(paneTitle(r.id))} is a pane now — ✕ or drag its header onto the chat's tabs to put it back`, 4000);
 }
-async function paneBack(key) {   // the pane leaves the desk; its tab is back in the chat's tab row, in front
-  const tab = paneTab(key);
-  const r = await post("/api/panes", { op: "remove", id: key });
+// the pane leaves the desk; its tab is back in the chat's tab row, in front. CFG-1449 (Q-1449-REMOVE "Close them"): a browser widget
+// closes its websites — unless he dragged it onto the chat (keep: "chat"), which hands them to the chat
+async function paneBack(key, keep) {
+  const tab = paneTab(key), dock = Dock.isDock(tab);
+  const r = await post("/api/panes", { op: "remove", id: key, ...(dock && keep === "chat" ? { keep: "chat" } : {}) });
   if (!r.ok) { toast(r.error || "That did not work"); return; }
+  if (dock) for (const [w, s] of [...DOCK.shown]) if (s.place === key) DOCK.shown.delete(w);   // closed, or the chat's now
+  if (dock) delete DOCK.last[key];
   await load();
-  if (Dock.isDock(r.tab)) {   // its websites are the chat's again (the server, CFG-1440): the chat on the browser, while it has one
-    DOCK.focus = "chat";
-    activeTab = dockSplit().chat.length ? Dock.TAB : S.coordinator; saveTabs(); render(); dockSync();
+  if (dock) {
+    await dockTabsLoad(true);
+    if (keep === "chat") { DOCK.focus = "chat"; if (dockHas("chat")) openTab(Dock.TAB); else { render(); dockSync(); } }
+    else { render(); dockSync(); }
+    toast(keep === "chat" ? "Its websites are the chat's now" : `The browser widget is closed${r.closed ? ` — and its ${r.closed > 1 ? r.closed + " websites" : "website"}` : ""}`, 3500);
   } else openTab(r.tab || tab);
 }

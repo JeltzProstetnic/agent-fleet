@@ -152,10 +152,18 @@ async function panes() {
   out.drag3 = { lit: d3.shown, error: d3.error || null };
   out.back = { pane: await paneInfo("alpha"), strip: await strip(), active: await page.evaluate(() => activeTab), stored: (await state()).panes };
   // 6. the docked browser (mocked: no Chrome here): its website button dragged out is a pane; the window follows its slot
-  const shows = [], mirror = { tabs: [{ id: 7, url: "https://example.com/", title: "Example", active: true }], docs: [], stopped: [] };
+  // CFG-1449: the mirror as the server keeps it now — the window's id and its home (this desktop's chat); his drag moves it (op home)
+  const desk = await page.evaluate(() => S.desktops?.active || null), tab7 = { id: 7, url: "https://example.com/", title: "Example", active: true };
+  const shows = [], mirror = { tabs: [tab7], windows: [{ id: 70, tabs: [tab7], max: false, home: { desk, place: "chat" }, front: true }],
+    current: 70, window: true, shown: [], asleep: [], docs: [], stopped: [] };
   await page.route("**/api/dock", async (route) => {
     const rq = route.request();
-    if (rq.method() === "POST") { const b = rq.postDataJSON(); if (b.op === "show" || b.op === "open") shows.push(b); return route.fulfill({ json: { ok: true } }); }
+    if (rq.method() === "POST") {
+      const b = rq.postDataJSON();
+      if (b.op === "show" || b.op === "open") shows.push(b);
+      if (b.op === "home" && b.win === 70) mirror.windows[0].home = { desk, place: b.place };
+      return route.fulfill({ json: { ok: true } });
+    }
     return route.fulfill({ json: mirror });
   });
   // the desk's state carries the same mirror, as the server's does (CFG-1440: the page shows a docked window it knows of — the

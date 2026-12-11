@@ -68,9 +68,9 @@ async function save() {
 let saveT = null;
 const saveSoon = () => { clearTimeout(saveT); saveT = setTimeout(() => save().catch(() => {}), 300); };   // a navigation in a kept tab
 async function load() {
-  const [s, l] = await Promise.all([chrome.storage.session.get("live"), chrome.storage.local.get(["held", "dock"])]);
+  const [s, l] = await Promise.all([chrome.storage.session.get("live"), chrome.storage.local.get(["held", "dock", "relinkMs"])]);
   const same = s.live === true, h = l.held || {}, urls = new Map(Array.isArray(h.urls) ? h.urls : []);
-  await relinkDock(l.dock);   // the docked window first: its tabs are AFOS's whatever their ids were
+  await relinkDock(l.dock, l.relinkMs);   // the docked window first: its tabs are AFOS's whatever their ids were
   const keep = async (id) => Number.isInteger(id) && (same || (urls.has(id) &&
     await chrome.tabs.get(id).then((t) => urlOf(t) === urls.get(id), () => false)));
   for (const id of h.opened || []) if (await keep(id)) opened.add(id);
@@ -270,15 +270,18 @@ async function handle(m) {
 // A new window opens on Windows on dock.html first, whose title is the server's one-time marker, so the owner helper can find
 // it; dock.go then loads the site. A show that finds its window gone says gone — he closed it, it never comes back. Every
 // change of their tabs goes to AFOS as dock.tabs (the chat's website buttons); every tab in them counts as AFOS-opened.
-const DOCK_MARK = /^AFOS dock [0-9a-f]{12}$/, HTTP = /^https?:\/\/\S+$/;
+const DOCK_MARK = /^AFOS dock [0-9a-f]{12}$/, HTTP = /^https?:\/\/\S+$/, TABS_MAX = 20;
 let dockQ = Promise.resolve(), pushT = null;
 // every docked window: id → { seen: its tabs as [id, address] (the kept link follows them, CFG-1388), max: pseudo-maximized
-// (CFG-1409), relinked: found again after a browser restart, not yet told to AFOS }
+// (CFG-1409), relinked: found again after a browser restart, not yet told to AFOS — was: the id it had then (CFG-1449);
+// CFG-1449 (several on the screen at once, each on its own slot): what AFOS wants of it — want: shown or hidden — where it goes
+// (target: its slot; area: AFOS's area between its bars, CFG-1409), where AFOS's own last placement left it as Chrome read it
+// back (placed: AFOS's own moves end exactly there, so a window somewhere else was moved by someone else — CFG-1399), and its
+// watch (snapAt: when it was put back lately; snapOff: let be, something keeps moving it) }
 const docks = new Map();
-// what AFOS wants of the one it shows — shown or hidden — where it goes in the chat (dockTarget) and in AFOS's area between its
-// bars (dockArea, CFG-1409), and where its own last placement left it, as Chrome read it back (dockPlaced: AFOS's own moves
-// end exactly there, so a window somewhere else was moved by someone else — CFG-1399)
-let dockWant = "hidden", dockTarget = null, dockArea = null, dockPlaced = null, dockPend = [], markTab = null, markPrev = null;
+const dockEntry = (o = {}) => ({ seen: [], max: false, relinked: false, want: "hidden", target: null, area: null, placed: null, snapAt: [], snapOff: false, ...o });
+// the windows of the kept record not found yet after a restart (each until RELINK_MS — a test copy shortens it: relinkMs), the marker tab
+let dockPend = [], markTab = null, markPrev = null;
 // the worker's events to AFOS: only on the paired link (ws — CFG-1401 part 2: never a socket still in its handshake); false: not sent
 const tell = (name, body) => { if (!ws || ws.readyState !== 1) return false; ws.send(JSON.stringify({ type: "event", event: name, ...body })); return true; };
 const okGeo = (m) => DockGeom.rect(m.slot) && !!m.inner && m.inner.width > 0 && m.inner.height > 0 &&
@@ -304,13 +307,17 @@ function undock(id) { docks.delete(id); if (dockWin === id) dockWin = null; }
 // carry exactly those addresses in that order; that one is told to AFOS as relinked (a new Windows handle: AFOS makes itself its
 // owner again). None, or two: that window is not linked. A window the browser restores after the worker started is looked for
 // as windows and tabs appear, for RELINK_MS. The 0.9 record (one window: {win, tabs, …}) is taken up as one docked window.
-const RELINK_MS = 120000, RELINK_WAIT_MS = 400;
-let relinkT = null;
+let RELINK_MS = 120000;
+const RELINK_WAIT_MS = 400;
+let relinkT = null, pendT = null;
 const boxOf = (o) => (DockGeom.rect(o) ? DockGeom.box(o) : null);
+// CFG-1449: each window's own want, slot, area and placement; the top-level fields are the one AFOS showed last (0.12 read those)
 function dockRecord() {
-  const wins = [...[...docks].map(([win, d]) => ({ win, tabs: d.seen, ...(d.max ? { max: true } : {}), ...(win === dockWin ? { cur: true } : {}) })),
+  const wins = [...[...docks].map(([win, d]) => ({ win, tabs: d.seen, ...(d.max ? { max: true } : {}), ...(win === dockWin ? { cur: true } : {}),
+    want: d.want, target: d.target, area: d.area, placed: d.placed })),
     ...dockPend.map((p) => p.w)];   // a window still awaited after a restart stays in the record
-  return wins.length ? { wins, want: dockWant, target: dockTarget, area: dockArea, placed: dockPlaced } : null;
+  const cur = dockWin !== null && docks.get(dockWin);
+  return wins.length ? { wins, want: cur ? cur.want : "hidden", target: cur ? cur.target : null, area: cur ? cur.area : null, placed: cur ? cur.placed : null } : null;
 }
 let dockWritten = "", holdT = null;
 function writeDock() {   // only what changed is written; not while a quitting browser reports its windows closed (FORGET_MS)
@@ -330,27 +337,39 @@ async function findDock(rec) {   // rec: one kept window {win, tabs}; never one 
 }
 function takeDock(w, moved, rec) {
   dockPend = dockPend.filter((p) => p.w !== rec);
-  docks.set(w.id, { seen: (w.tabs || []).map((t) => [t.id, urlOf(t)]), max: rec.max === true, relinked: moved });
+  docks.set(w.id, dockEntry({ seen: (w.tabs || []).map((t) => [t.id, urlOf(t)]), max: rec.max === true, relinked: moved,
+    ...(moved ? { was: rec.win } : {}), want: rec.want === "shown" ? "shown" : "hidden", target: boxOf(rec.target), area: boxOf(rec.area),
+    placed: boxOf(rec.placed) }));
   if (rec.cur === true) dockWin = w.id;
   for (const t of w.tabs || []) opened.add(t.id);
   save(); writeDock(); pushTabs();
 }
 const okPairs = (t) => Array.isArray(t) && t.length > 0 && t.every((p) => Array.isArray(p) && Number.isInteger(p[0]) && typeof p[1] === "string");
-async function relinkDock(rec) {
+async function relinkDock(rec, relinkMs) {
+  if (Number.isFinite(relinkMs) && relinkMs >= 500 && relinkMs <= 600000) RELINK_MS = relinkMs;   // a test copy's shorter wait
   if (!rec) return;
   const wins = Array.isArray(rec.wins) ? rec.wins : Number.isInteger(rec.win) ? [{ win: rec.win, tabs: rec.tabs, cur: true }] : [];   // the 0.9 record
-  dockWant = rec.want === "shown" ? "shown" : "hidden"; dockTarget = boxOf(rec.target); dockArea = boxOf(rec.area); dockPlaced = boxOf(rec.placed);
   for (const w of wins.filter((x) => x && Number.isInteger(x.win) && okPairs(x.tabs))) {
-    const one = { win: w.win, tabs: w.tabs, ...(w.max === true ? { max: true } : {}), ...(w.cur === true ? { cur: true } : {}) };
+    // the 0.12 record kept want / target / area / placed once, for the one AFOS showed (cur); 0.13 per window (CFG-1449)
+    const own = "want" in w ? w : w.cur === true ? rec : {};
+    const one = { win: w.win, tabs: w.tabs, ...(w.max === true ? { max: true } : {}), ...(w.cur === true ? { cur: true } : {}),
+      want: own.want === "shown" ? "shown" : "hidden", target: boxOf(own.target), area: boxOf(own.area), placed: boxOf(own.placed) };
     const r = await findDock(one);
     if (r) takeDock(r.w, r.moved, one);
     else dockPend.push({ w: one, until: Date.now() + RELINK_MS });
   }
+  if (dockPend.length) pendT = setTimeout(pendGone, RELINK_MS + 50);
+}
+function pendGone() {   // CFG-1449: the windows given up on leave the record, and AFOS hears they are no longer awaited
+  clearTimeout(pendT); pendT = null;
+  const now = Date.now(), live = dockPend.filter((p) => now <= p.until);
+  if (live.length !== dockPend.length) { dockPend = live; writeDock(); pushTabs(); }
+  if (live.length) pendT = setTimeout(pendGone, Math.max(50, Math.min(...live.map((p) => p.until)) - now + 50));
 }
 function relinkSoon() {   // a window or tab appeared while a kept link waits for its window
   if (!dockPend.length) return;
   const now = Date.now(), live = dockPend.filter((p) => now <= p.until);
-  if (live.length !== dockPend.length) { dockPend = live; writeDock(); }
+  if (live.length !== dockPend.length) { dockPend = live; writeDock(); pushTabs(); }
   if (!live.length) return;
   clearTimeout(relinkT);
   relinkT = setTimeout(async () => {
@@ -380,33 +399,41 @@ async function afosSpot(m) {   // the AFOS tab the page spoke from, its zoom and
   return { target, area, geom: { slot: m.slot, zoom, afos: DockGeom.box(c.win), inner: m.inner, target, ...(m.insets ? { insets: m.insets } : {}),
     ...(mc ? { content: mc } : {}), ...(stale ? { stale: true } : {}) } };
 }
-async function dockCreate(open, marker, at) {   // a new docked window, over the slot; on its marker page first where the server says so
+async function dockCreate(open, marker, at, more = []) {   // a new docked window, over the slot; on its marker page first where the server says so
   const url = marker ? chrome.runtime.getURL("dock.html#" + encodeURIComponent(marker)) : open || undefined;
   const w = await chrome.windows.create({ type: "normal", ...(url ? { url } : {}), focused: true, ...at });
-  docks.set(w.id, { seen: [], max: false, relinked: false });
+  docks.set(w.id, dockEntry());
   const tab = w.tabs && w.tabs[0] ? w.tabs[0].id : (await chrome.tabs.query({ windowId: w.id }))[0].id;
   docks.get(w.id).seen = [[tab, urlOf(w.tabs && w.tabs[0])]];
+  // CFG-1449: a website reopened where it was — its other tabs behind the one he looked at (the marker page stays in front)
+  for (const u of more) { const t = await chrome.tabs.create({ windowId: w.id, url: u, active: false }); opened.add(t.id); }
   return { w, tab };
 }
-// the one AFOS showed steps aside for another: hidden by AFOS's Windows helper (minimize: false — CFG-1389) or else minimized
+// the one AFOS showed steps aside for another (an AFOS before CFG-1449 — no keep): hidden by AFOS's Windows helper (minimize:
+// false — CFG-1389) or else minimized
 async function stepAside(id, minimize) {
-  if (!minimize || id === null || !docks.has(id)) return;
+  if (id === null || !docks.has(id)) return;
+  docks.get(id).want = "hidden";
+  if (!minimize) return;
   const w = await chrome.windows.get(id).catch(() => null);
   if (w && w.state !== "minimized") await chrome.windows.update(id, { state: "minimized" }).catch(() => {});
 }
-// m.open: a new website — a window of its own ("" = his new-tab page); m.win: the website (its window) to show, else the one
-// AFOS shows; m.tab: bring that tab of it to the front; m.area: AFOS's area between its bars (CFG-1409); then place it
+// m.open: a new website — a window of its own ("" = his new-tab page; m.tabs: its other tabs, CFG-1449); m.win: the website (its
+// window) to show, else the one AFOS showed last; m.tab: bring that tab of it to the front; m.area: AFOS's area between its bars
+// (CFG-1409); m.keep (CFG-1449): every other window stays as it is — AFOS hides the one of the same place itself; then place it
 async function dockShow(m) {
   if (!okGeo(m)) return { ok: false, error: "the slot in CSS pixels, please" };
   if (m.open !== undefined && m.open !== "" && !HTTP.test(m.open)) return { ok: false, error: "an http(s) address, please" };
   if (m.marker !== undefined && !DOCK_MARK.test(m.marker)) return { ok: false, error: "a marker of the server's own, please" };
   if (m.win !== undefined && !Number.isInteger(m.win)) return { ok: false, error: "a window id, please" };
+  if (m.tabs !== undefined && !Array.isArray(m.tabs)) return { ok: false, error: "tabs: a list of addresses, please" };
+  const more = (m.tabs || []).filter((u) => typeof u === "string" && HTTP.test(u)).slice(0, TABS_MAX);
   const spot = await afosSpot(m);
   if (!spot) return { ok: false, error: "no AFOS tab in front to dock to" };
   const prev = dockWin;
   let w, created = false, tab;
   if (m.open !== undefined) {
-    ({ w, tab } = await dockCreate(m.open, m.marker, spot.target)); created = true;
+    ({ w, tab } = await dockCreate(m.open, m.marker, spot.target, more)); created = true;
   } else {
     w = await theWin(m.win !== undefined ? m.win : dockWin);
     if (!w) return { ok: false, gone: true, error: "the docked window is closed" };
@@ -414,22 +441,23 @@ async function dockShow(m) {
     if (w.state !== "normal") w = await chrome.windows.update(w.id, { state: "normal" });
   }
   dockWin = w.id;
-  if (prev !== dockWin) await stepAside(prev, m.minimize !== false);
+  if (prev !== dockWin && m.keep !== true) await stepAside(prev, m.minimize !== false);
   if (tab !== undefined) { opened.add(tab); await save(); }
-  dockTarget = spot.target; dockArea = spot.area;
-  const goal = place(docks.get(dockWin).max);
+  const d = docks.get(dockWin);
+  d.target = spot.target; d.area = spot.area;
+  const goal = place(d);
   const moved = created || DockGeom.RECT.some((k) => w[k] !== goal[k]);   // a new window too: headless puts it elsewhere
   const r = { ok: true, created, window: w.id, ...(tab !== undefined ? { tab } : {}) };
-  dockWant = "shown"; snapOff = false; snapAt = [];   // AFOS places it: the watch starts afresh
+  d.want = "shown"; d.snapOff = false; d.snapAt = [];   // AFOS places it: its watch starts afresh
   pushTabs();
-  if (!moved && !spot.geom.stale) { dockPlaced = DockGeom.box(w); await writeDock(); return r; }   // a stale measurement is told even when nothing moved: AFOS measures again
+  if (!moved && !spot.geom.stale) { d.placed = DockGeom.box(w); await writeDock(); return r; }   // a stale measurement is told even when nothing moved: AFOS measures again
   if (moved) await chrome.windows.update(w.id, goal);
   const actual = DockGeom.box(await chrome.windows.get(w.id));   // read back: what Chrome did
-  dockPlaced = actual; await writeDock();
+  d.placed = actual; await writeDock();
   return { ...r, geom: { ...spot.geom, target: goal, actual } };
 }
-// where the one AFOS shows goes: the chat's slot, or — pseudo-maximized (CFG-1409) — AFOS's area between its bars
-const place = (max) => (max && dockArea ? dockArea : dockTarget);
+// where a docked window goes: its slot, or — pseudo-maximized (CFG-1409) — AFOS's area between its bars
+const place = (d) => (d.max && d.area ? d.area : d.target);
 async function dockGo(m) {   // after the owner helper: the site ("" = his new-tab page) loads in the marker page's tab
   if (m.url !== "" && !HTTP.test(m.url || "")) return { ok: false, error: "an http(s) address, please" };
   if (!(await inDock(m.tab))) return { ok: false, error: "not a tab of the docked window" };
@@ -439,11 +467,17 @@ async function dockGo(m) {   // after the owner helper: the site ("" = his new-t
 // minimized: chrome.windows refuses bounds that leave a window mostly off the screen (measured). On Windows AFOS's helper hides
 // the owned window itself (SW_HIDE — CFG-1389: a minimized window AFOS owns has no taskbar button, so Windows drew its caption
 // stub at the bottom left) and says minimize: false — nothing to do here but know it is hidden
+// CFG-1449: m.win names the window; none named — AFOS's page went away — every one it shows
 async function dockHide(m) {
-  dockWant = "hidden"; await writeDock();
+  if (m && m.win !== undefined && !Number.isInteger(m.win)) return { ok: false, error: "a window id, please" };
+  const ids = m && m.win !== undefined ? [m.win] : [...docks].filter(([id, d]) => d.want === "shown" || id === dockWin).map(([id]) => id);
+  for (const id of ids) if (docks.has(id)) docks.get(id).want = "hidden";
+  await writeDock();
   if (m && m.minimize === false) return { ok: true };
-  const w = await theWin();
-  if (w && w.state !== "minimized") await chrome.windows.update(w.id, { state: "minimized" });
+  for (const id of ids) {
+    const w = await theWin(id);
+    if (w && w.state !== "minimized") await chrome.windows.update(w.id, { state: "minimized" });
+  }
   return { ok: true };
 }
 // ---- CFG-1388 after a browser restart (or an AFOS restart, CFG-1401 part 2): AFOS's Windows helper finds a window by its
@@ -486,39 +520,44 @@ async function dockUnmark(m) {
 // longer put back — it toggles: the window fills AFOS's area between its bars (in its normal state: Chrome's own maximize would
 // cover them), and the next maximize puts it back into the chat widget (DockGeom.after). A minimize or a move still goes back
 // to where AFOS has it, maximized or not. The dock.snap says which way a toggle went (max), and the mirror carries it.
+// CFG-1449: every window AFOS shows has a watch of its own and goes back to its own slot.
 const SNAP_MS = 150, SNAP_MAX = 5, SNAP_WINDOW_MS = 10000;
-let snapT = null, snapAt = [], snapOff = false;
-function snapSoon() {
-  if (dockWin === null || dockWant !== "shown" || snapOff) return;
-  clearTimeout(snapT);
-  snapT = setTimeout(() => { dockOp({ cmd: "dock.snap" }).catch(() => {}); }, SNAP_MS);
+const snapT = new Map();
+function snapSoon(id) {
+  const d = docks.get(id);
+  if (!d || d.want !== "shown" || d.snapOff) return;
+  clearTimeout(snapT.get(id));
+  snapT.set(id, setTimeout(() => { snapT.delete(id); dockOp({ cmd: "dock.snap", win: id }).catch(() => {}); }, SNAP_MS));
 }
-async function dockSnap() {
-  if (dockWant !== "shown" || !dockTarget || !dockPlaced || snapOff) return { ok: true };
-  const w = await theWin();
-  if (!w || (w.state === "normal" && DockGeom.RECT.every((k) => w[k] === dockPlaced[k]))) return { ok: true };
-  const now = Date.now(), from = DockGeom.box(w), d = docks.get(w.id);
-  snapAt = snapAt.filter((t) => now - t < SNAP_WINDOW_MS).concat(now);
-  if (snapAt.length > SNAP_MAX) { snapOff = true; tell("dock.snap", { from, state: w.state, gaveUp: true }); return { ok: true }; }
-  const next = DockGeom.after({ state: w.state, max: d.max, area: !!dockArea });
+const snapAll = () => { for (const [id, d] of docks) if (d.want === "shown") snapSoon(id); };
+async function dockSnap(m) {
+  const id = m && Number.isInteger(m.win) ? m.win : dockWin, d = docks.get(id);
+  if (!d || d.want !== "shown" || !d.target || !d.placed || d.snapOff) return { ok: true };
+  const w = await theWin(id);
+  if (!w || (w.state === "normal" && DockGeom.RECT.every((k) => w[k] === d.placed[k]))) return { ok: true };
+  const now = Date.now(), from = DockGeom.box(w);
+  d.snapAt = d.snapAt.filter((t) => now - t < SNAP_WINDOW_MS).concat(now);
+  if (d.snapAt.length > SNAP_MAX) { d.snapOff = true; tell("dock.snap", { from, state: w.state, gaveUp: true }); return { ok: true }; }
+  const next = DockGeom.after({ state: w.state, max: d.max, area: !!d.area });
   d.max = next.max;
   if (w.state !== "normal") await chrome.windows.update(w.id, { state: "normal" });
-  await chrome.windows.update(w.id, place(d.max));
-  dockPlaced = DockGeom.box(await chrome.windows.get(w.id)); await writeDock();
-  tell("dock.snap", { from, state: w.state, to: dockPlaced, ...(next.toggled ? { max: d.max } : {}) });
+  await chrome.windows.update(w.id, place(d));
+  d.placed = DockGeom.box(await chrome.windows.get(w.id)); await writeDock();
+  tell("dock.snap", { from, state: w.state, to: d.placed, ...(next.toggled ? { max: d.max } : {}) });
   if (next.toggled) pushTabs();   // AFOS learns it: its menus over that area make the window step aside
   return { ok: true };
 }
-if (chrome.windows.onBoundsChanged) chrome.windows.onBoundsChanged.addListener((w) => { boot.then(() => { if (w.id === dockWin) snapSoon(); }); });
-chrome.windows.onFocusChanged.addListener(() => { boot.then(snapSoon); });
+if (chrome.windows.onBoundsChanged) chrome.windows.onBoundsChanged.addListener((w) => { boot.then(() => snapSoon(w.id)); });
+chrome.windows.onFocusChanged.addListener(() => { boot.then(snapAll); });
 async function dockClose(m) {   // a website button's ×: its tabs, and only the docked windows'
   const mine = [];
   for (const id of Array.isArray(m.tabs) ? m.tabs : []) if (Number.isInteger(id) && (await inDock(id))) mine.push(id);
   if (mine.length) await chrome.tabs.remove(mine);
   return { ok: true };
 }
-// every docked window's tabs now, to AFOS: the chat's website buttons, which one it shows (current), which is pseudo-maximized,
-// which was found again after a browser restart (relinked: said once) — a burst of events: one message
+// every docked window's tabs now, to AFOS: the website buttons, which one it showed last (current), which is pseudo-maximized,
+// which was found again after a browser restart (relinked, and — CFG-1449 — the id it had: was; said once), which it shows
+// (shown), and which windows of its record it still waits for after a restart (pending) — a burst of events: one message
 function pushTabs() {
   clearTimeout(pushT);
   pushT = setTimeout(async () => {
@@ -529,11 +568,12 @@ function pushTabs() {
       if (!docks.has(id)) continue;
       d.seen = all.map((t) => [t.id, urlOf(t)]);   // the kept link follows its tabs (CFG-1388)
       wins.push({ id, tabs: all.map((t) => ({ id: t.id, url: urlOf(t), title: String(t.title || "").slice(0, 200), active: !!t.active })),
-        ...(d.max ? { max: true } : {}), ...(d.relinked ? { relinked: true } : {}) });
+        ...(d.max ? { max: true } : {}), ...(d.relinked ? { relinked: true, ...(Number.isInteger(d.was) ? { was: d.was } : {}) } : {}) });
     }
     await writeDock();
-    if (tell("dock.tabs", { windows: wins, current: dockWin !== null && docks.has(dockWin) ? dockWin : null })) {
-      for (const x of wins) if (x.relinked && docks.has(x.id)) docks.get(x.id).relinked = false;
+    const shown = [...docks].filter(([, d]) => d.want === "shown").map(([id]) => id);
+    if (tell("dock.tabs", { windows: wins, current: dockWin !== null && docks.has(dockWin) ? dockWin : null, shown, pending: dockPend.map((p) => p.w.win) })) {
+      for (const x of wins) if (x.relinked && docks.has(x.id)) { docks.get(x.id).relinked = false; delete docks.get(x.id).was; }
     }
   }, 50);
 }

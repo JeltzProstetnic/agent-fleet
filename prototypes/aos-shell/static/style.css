@@ -1293,7 +1293,13 @@ body.ctrl .hhandle { cursor: grab; outline: 1px dashed #1b1406; }
 .area.pane > h2.pane-hd { text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--ink); cursor: grab; margin-bottom: 8px; min-width: 0; }
 .area.pane > h2.pane-hd img { width: 20px; height: 20px; border-radius: 6px; object-fit: cover; flex: none; } .area.pane > h2.pane-hd img.pf { border-radius: 50%; }
 .area.pane > h2 .pname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.area.pane > h2 .psites { display: flex; gap: 4px; min-width: 0; overflow: hidden; }
+/* CFG-1449: in a narrow browser widget every website button stays on the screen and can be clicked and dragged — the buttons wrap
+   onto a line of their own below the widget's name and ✕, each name cut short, instead of being clipped away under the ✕ */
+.area.pane > h2.pane-hd { flex-wrap: wrap; row-gap: 4px; }
+.area.pane > h2 .psites { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; flex: 1 1 140px; }
+.area.pane > h2 .psites > .site-tab { flex: 0 1 auto; min-width: 44px; max-width: 100%; }
+.area.pane > h2 .psites > .site-tab .tname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab.site-tab.asleep { opacity: .55; border-style: dashed; }   /* CFG-1449: a website the browser did not bring back — a click opens it here again */
 .area.pane > h2 .tools { opacity: 1; }   /* its ✕ is how it goes back: always there, as a tab's × is */
 .area.pane > .body { display: flex; flex-direction: column; overflow: hidden; }
 .area.pane .pane-chat, .area.pane .chat.site { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 6px; }

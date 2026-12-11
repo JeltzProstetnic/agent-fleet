@@ -39,7 +39,7 @@ async function officeOpen(d) {   // the Documents widget: an office document in 
 }
 function officeButtons() {   // one per docked document; they always show (the browser's buttons give way first)
   return officeDocs().map((d) => el("div", { class: "tab doc-tab" + (activeTab === "office:" + d.key ? " on" : ""), "data-doc": d.key,
-    title: `${d.name}${d.ready ? "" : " — opening in LibreOffice …"}`, onclick: () => openTab("office:" + d.key) },
+    title: `${d.name}${d.ready ? "" : " — opening in LibreOffice …"}`, onclick: () => tabClick("office:" + d.key) },   // CFG-1450: its input box focused
     docIcon(), el("span", { class: "tname", text: ChatHead.short(d.name.replace(/\.[^.]+$/, ""), []) }),
     el("button", { class: "x", text: "×", title: "close the document — LibreOffice asks about unsaved changes",
       onclick: (e) => { e.stopPropagation(); dockPost({ op: "close", key: d.key }, "/api/office"); setTimeout(dockTabsLoad, 600); } })));

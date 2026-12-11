@@ -12,9 +12,11 @@
 //   switch   — a button in the pane's header shows its website there, the other steps aside
 //   emptied  — both of the pane's windows closed for real: the pane shows the favourites and "+ Website"; a favourite opens there
 //   idle_add — emptied again: its "+ Website" opens a new one there
-//   api_remove — the pane removed through POST /api/panes (as a session did it): the page's next look puts its websites into the
-//               chat's tab row; a button of the pane's header holding the focus does not stop that look
+//   api_remove — the pane removed through POST /api/panes (as a session did it): CFG-1449 (Q-1449-REMOVE "Close them") its
+//               website closes, nothing goes to the chat; a button of the pane's header holding the focus does not stop the page's look
 //   closed   — the chat's website closed: the chat back on Home
+// CFG-1449 (the user: "having two or more websites open side by side is something every user will expect to work"): the pane's
+// website and the chat's are on the screen at the same time — neither steps aside for the other.
 // Env: AOS_DOCK_BASE, AOS_DOCK_PAIRING, AOS_DOCK_A (the fixture site); AOS_DOCK_FAVS: the favourites' addresses, comma-separated;
 // AOS_DOCK_EXT: another copy of the extension. Prints one JSON line; exit 0.
 import { mkdtempSync, existsSync, readdirSync } from "node:fs";
@@ -124,16 +126,16 @@ await step("from_home: + Website from the Coordinator's tab while the pane is th
   W2 = await plusFromChat();
   out.from_home = { window: W2, active: await until(async () => { const a = await page.evaluate(() => activeTab); return a === "web:dock" ? a : null; }, 5000) || await page.evaluate(() => activeTab),
     chatButtons: await until(async () => { const b = await chatBtns(); return b.some((x) => x[0] === W2 && x[1]) ? b : null; }, 6000) || await chatBtns(),
-    paneButtons: await paneBtns(), at: await shownAt(W2, chatSlot), w1: await stateOf(W1, "minimized"),
-    paneIdle: await until(() => idleOf(`${PANE} .dockidle`), 4000) };
+    paneButtons: await paneBtns(), at: await shownAt(W2, chatSlot), w1: await shownAt(W1, paneSlot),   // CFG-1449: both on the screen
+    paneIdle: await idleOf(`${PANE} .dockidle`) };
 });
 await step("pane_add: the pane's own + — a second website in the pane, a button for each in its header at once", async () => {
   const before = await docked();
   await page.click(`${PANE} .pane-add`);
   W3 = await newWindow(before);
   out.pane_add = { window: W3, paneButtons: await until(async () => { const b = await paneBtns(); return b && b.length === 2 && b.some((x) => x[0] === W3 && x[1]) ? b : null; }, 3000) || await paneBtns(),
-    at: await shownAt(W3, paneSlot), w2: await stateOf(W2, "minimized"), chatButtons: await chatBtns(),
-    chatIdle: await until(() => idleOf(".area.chat .dockidle"), 4000),
+    at: await shownAt(W3, paneSlot), w2: await shownAt(W2, chatSlot), w1: await stateOf(W1, "minimized"), chatButtons: await chatBtns(),
+    chatIdle: await idleOf(".area.chat .dockidle"),
     mirror: (await api()).windows.map((w) => [w.id, w.pane === true]), page: await page.evaluate(() => ({ wins: dockWins().map((w) => [w.id, w.pane === true]), paned: dockPaned(), fresh: DOCK.fresh, active: activeTab })) };
   // a line typed under each: the pane's names the page the pane shows; the chat's — its website stepped aside — names none
   const sent = [];
@@ -146,6 +148,7 @@ await step("pane_add: the pane's own + — a second website in the pane, a butto
   await page.unroute("**/api/chat");
   out.pane_add.sent = sent.map((b) => [b.text, b.page || null]);
   out.pane_add.w3tab = await sw.evaluate(async (id) => (await chrome.tabs.query({ windowId: id, active: true }))[0]?.id, W3);
+  out.pane_add.w2tab = await sw.evaluate(async (id) => (await chrome.tabs.query({ windowId: id, active: true }))[0]?.id, W2);
 });
 await step("switch: a button in the pane's header shows its website there, the other steps aside", async () => {
   await page.click(`${PANE} .psites .site-tab[data-dtab='${W1}']`);
@@ -161,7 +164,7 @@ await step("emptied: both of the pane's windows closed for real — favourites a
   W4 = await newWindow(before);
   out.fav = { window: W4, url: await until(async () => { const w = await info(W4); return w && w.urls[0] === favs[0] ? w.urls[0] : null; }, 8000) || (await info(W4))?.urls,
     at: await shownAt(W4, paneSlot), paneButtons: await until(async () => { const b = await paneBtns(); return b && b.length === 1 && b[0][0] === W4 ? b : null; }, 4000) || await paneBtns(),
-    chatButtons: await chatBtns(), w2: await stateOf(W2, "minimized") };
+    chatButtons: await chatBtns(), w2: await shownAt(W2, chatSlot) };
 });
 await step("idle_add: emptied again — its + Website opens a new website there", async () => {
   await sw.evaluate((a) => chrome.windows.remove(a), W4);
@@ -171,18 +174,17 @@ await step("idle_add: emptied again — its + Website opens a new website there"
   W5 = await newWindow(before);
   out.idle_add = { window: W5, at: await shownAt(W5, paneSlot), paneButtons: await until(async () => { const b = await paneBtns(); return b && b.length === 1 && b[0][0] === W5 ? b : null; }, 4000) || await paneBtns() };
 });
-await step("api_remove: the pane removed through the API — the page's next look puts its websites into the chat's tab row", async () => {
+await step("api_remove: the pane removed through the API — its website closes (CFG-1449), nothing goes to the chat", async () => {
   await page.focus(`${PANE} .pane-add`);   // a button of the pane's header holds the focus, as after his click on it
   out.look_ok = await page.evaluate(() => deskLookOk());
   const r = await (await fetch(base + "/api/panes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "remove", id: paneKey }) })).json();
-  out.api_remove = { answer: r, server: await serverPanes(), mirror: (await api()).windows.map((w) => [w.id, w.pane === true]) };
+  out.api_remove = { answer: r, server: await serverPanes(), mirror: (await api()).windows.map((w) => w.id) };
   await page.evaluate(() => load(true));   // the 60-s look
-  out.after_remove = { pane: !!(await page.$(PANE)), chatButtons: await until(async () => { const b = await chatBtns(); return sameIds(b, [W2, W5]) ? b : null; }, 6000) || await chatBtns() };
-  await page.click(`.area.chat .tabs > .site-tab[data-dtab='${W5}']`);
-  out.after_remove.w5 = await shownAt(W5, chatSlot);
+  out.after_remove = { pane: !!(await page.$(PANE)), w5gone: await until(async () => !(await info(W5)), 6000),
+    chatButtons: await until(async () => { const b = await chatBtns(); return sameIds(b, [W2]) ? b : null; }, 6000) || await chatBtns() };
 });
 await step("closed: the chat's websites closed — the chat back on Home", async () => {
-  await sw.evaluate(async ([a, b]) => { await chrome.windows.remove(a); await chrome.windows.remove(b); }, [W2, W5]);
+  await sw.evaluate(async (a) => { await chrome.windows.remove(a); }, W2);
   out.closed = { active: await until(async () => { const a = await page.evaluate(() => activeTab); return a === coord ? a : null; }, 6000) || await page.evaluate(() => activeTab),
     chatButtons: await until(async () => { const b = await chatBtns(); return b.length ? null : b; }, 6000) || await chatBtns(), mirror: (await api()).windows.length };
 });
