@@ -83,6 +83,18 @@ def _question(q):
     return {"question": text, "header": norm(q.get("header")), "multiSelect": bool(q.get("multiSelect")), "options": opts}
 
 
+def option_pick(q, text):
+    """CFG-1471's exception: the 1-based option of question `q` a chat line names EXACTLY — its number, or its label (any case, spaces
+    folded) — else None. "One card" is not "One card (Recommended)"; a label two options share picks none."""
+    t = norm(text)
+    opts = q.get("options") if isinstance(q, dict) and isinstance(q.get("options"), list) else []
+    if t.isdigit() and 1 <= int(t) <= len(opts):
+        return int(t)
+    low = t.casefold()
+    hits = [i for i, o in enumerate(opts, 1) if isinstance(o, dict) and norm(o.get("label")).casefold() == low]
+    return hits[0] if len(hits) == 1 else None
+
+
 def ask_open(path, tail=ASK_TAIL):
     """The open AskUserQuestion — {"id", "questions": [{question, header, multiSelect, options: [{label, description,
     preview}]}]} — or None: none open, or one without a readable question (then the screen path decides)."""

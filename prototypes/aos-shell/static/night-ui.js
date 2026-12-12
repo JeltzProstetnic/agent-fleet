@@ -22,8 +22,10 @@ async function loadFS() {
   // a session's background work (CFG-1270, bg-ui.js) changes with every step of an agent: it redraws only its own strip and
   // the tabs' counts, never the moon, the account chip or the tabs' other marks (their tooltips would close every 5 s);
   // the top row's glance (UN-121, glance-ui.js: the VRAM moves with every poll) redraws only its own indicators
-  const { background, glance, ...rest } = fs, sig = JSON.stringify(rest), bsig = JSON.stringify(background || {});
+  // what a session opened for him (CFG-1474, opens-ui.js) is taken below and never part of the signature either
+  const { background, glance, opens, ...rest } = fs, sig = JSON.stringify(rest), bsig = JSON.stringify(background || {});
   FS = fs;
+  if (typeof opensApply === "function") opensApply(opens);   // a session's open for him: shown where its session is (CFG-1474)
   buildCheck(fs.build);   // a server updated since this page loaded: "AFOS was updated — Reload" (CFG-1342, build-ui.js)
   handsCheck(fs.hands_ext);   // the browser runs an older afos-hands than ships: the notice spot says so, once (CFG-1443, build-ui.js)
   hereCheck(fs.here);   // another machine answers at this address (the Z8 fell silent → the local AFOS, or back): reload; the fallback's note (CFG-1302 S2, here-ui.js)

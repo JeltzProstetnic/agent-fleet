@@ -23,14 +23,19 @@ TAB_MAX = 80   # as a desktop's tab (aos/desktops.py TAB_MAX)
 BROWSER = "web:dock"   # the docked browser's tab (aos/dock.py TAB): never a hand tab, the active one while a website shows
 VIEWS = ("chat", "console")
 _ID = re.compile(r"^chatw-\d{1,4}$")
+_DOC = re.compile(r"^office:lo-\d{1,6}$")   # a docked document's tab (aos/office.py, CFG-1469): like the browser, active but never a hand tab
 
 
 def is_id(k):
     return isinstance(k, str) and bool(_ID.match(k))
 
 
+def is_doc(k):
+    return isinstance(k, str) and bool(_DOC.match(k))
+
+
 def _tab_ok(t):
-    return isinstance(t, str) and 0 < len(t) <= TAB_MAX and t == t.strip() and t != BROWSER and not t.startswith("web:")
+    return isinstance(t, str) and 0 < len(t) <= TAB_MAX and t == t.strip() and t != BROWSER and not t.startswith(("web:", "office:"))
 
 
 def _clean(rec):
@@ -40,7 +45,7 @@ def _clean(rec):
         if _tab_ok(t) and t not in tabs and len(tabs) < TABS_MAX:
             tabs.append(t)
     act = rec.get("active") if isinstance(rec, dict) else None
-    active = act if act in tabs or act == BROWSER else (tabs[0] if tabs else None)
+    active = act if act in tabs or act == BROWSER or is_doc(act) else (tabs[0] if tabs else None)
     view = rec.get("view") if isinstance(rec, dict) else None
     return {"tabs": tabs, "active": active, **({"view": view} if view in VIEWS else {})}
 

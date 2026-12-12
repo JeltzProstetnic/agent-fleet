@@ -1295,6 +1295,9 @@ body.ctrl .hhandle { cursor: grab; outline: 1px dashed #1b1406; }
 .dmenu .dm:hover:not(:disabled) { background: #ffffff12; } .dmenu .dm:disabled { color: var(--ink3); cursor: not-allowed; }
 .dmenu .dm.new { color: var(--acc); } .dmenu .dm.del:not(:disabled):hover { color: var(--warn); }
 .dmenu .dm-none { font-size: 12px; color: var(--ink3); margin: 4px 10px 8px; max-width: 300px; }
+.dmenu .dm .dm-more { margin-left: auto; color: var(--ink3); }   /* CFG-1469: "Office document ▸" opens its kinds below it */
+.dmenu .dm.open .dm-more { transform: rotate(90deg); }
+.dmenu .dm-sub .dm { padding-left: 26px; }
 .de-icons { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 8px 8px; }
 .de-ic { width: 30px; height: 30px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg1); color: var(--ink2); display: grid; place-items: center; padding: 0; }
 .de-ic:hover { color: var(--ink); border-color: var(--acc); } .de-ic.on { color: var(--acc); border-color: var(--acc); }
@@ -1356,7 +1359,8 @@ body.ctrl .hhandle { cursor: grab; outline: 1px dashed #1b1406; }
 .askdup[hidden] { display: none; }
 .askdup .dupbox { max-width: 520px; background: var(--bg2); border: 1px solid var(--acc); border-radius: 14px; padding: 18px 20px; box-shadow: 0 16px 40px #000c; }
 .askdup .dupq { margin: 0 0 14px; font-size: 14px; line-height: 1.5; color: var(--ink); }
-.askdup .duprow { display: flex; justify-content: flex-end; gap: 8px; }
+.askdup .duprow { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.askdup .dup-kill { color: var(--warn); border-color: var(--warn); }   /* CFG-1472: the destructive answer, never the focused one */
 /* while something is dragged: the placeholders (thin dashed bars), the column it would land at the bottom of, the edge bands */
 #dndlayer { position: fixed; inset: 0; z-index: 46; pointer-events: none; }
 .dph { position: fixed; box-sizing: border-box; border: 1px dashed #f2b84bb3; background: #f2b84b1f; border-radius: 6px; display: grid; place-items: center;

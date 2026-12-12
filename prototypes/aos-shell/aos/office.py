@@ -13,7 +13,14 @@ and the LibreOffice window's frame, places it with SetWindowPos (no activation, 
 AFOS), hides it, asks it to close (WM_CLOSE: LibreOffice asks about unsaved changes itself). Where: the AFOS page's own window
 (physical px) + the slot × devicePixelRatio (CSS px → physical px, exactly: the page zoom × the monitor's scale), the window's
 invisible frame added around. Every placement is one "office-geom" line of numbers in the hands log. Only the live Windows
-shell has a driver; a test copy never starts LibreOffice."""
+shell has a driver; a test copy never starts LibreOffice.
+
+CFG-1469 (the user 2026-12-12: "starting chrome or libreoffice apps through our duplicated taskbar should also launch the windows in
+the primary chat widget"; "plus must have a menu item 'office document' with calc and writer etc as submenu entries"): a NEW blank
+document of a kind — Writer, Calc, Impress, Draw, or the Start Center — started with soffice.exe's own switch (`new`), its window found
+by the module in its title ("Untitled 1 - LibreOffice Writer" in any UI language's words before the dash) among the windows that were
+not there before the start, so his own older windows are never adopted. Every document has a `place` — the chat, or the chat widget
+whose "+" opened it (aos/chatwidgets.py) — and a `module`; a window saved under a name keeps its button and takes the name."""
 import json
 import math
 import subprocess
@@ -27,10 +34,32 @@ SOFFICE = "/mnt/c/Program Files/LibreOffice/program/soffice.exe"
 OWNER = TITLE
 FIND_TRIES, FIND_EVERY, REFRESH_S = 120, 0.25, 2.0   # LibreOffice gets 30 s to show a window; its windows are checked every 2 s
 RECT = ("left", "top", "width", "height")
+CHAT = "chat"   # the main chat as a document's place (aos/dock.py CHAT)
+# the LibreOffice apps (CFG-1469): the module → what its window title ends with, and soffice.exe's switch for a new blank document
+MODULES = {"writer": "LibreOffice Writer", "calc": "LibreOffice Calc", "impress": "LibreOffice Impress", "draw": "LibreOffice Draw",
+           "start": "LibreOffice"}
+SWITCH = {"writer": "--writer", "calc": "--calc", "impress": "--impress", "draw": "--draw", "start": None}
 
 
 def is_office(name):
     return isinstance(name, str) and name.lower().endswith(OFFICE_EXT)
+
+
+def module_of(title):
+    """The LibreOffice app a window title names: "<doc> - LibreOffice Writer" → "writer"; the bare "LibreOffice" (the Start Center) →
+    "start"; anything else None."""
+    if not isinstance(title, str):
+        return None
+    for m, suffix in MODULES.items():
+        if m != "start" and title.endswith(" - " + suffix):
+            return m
+    return "start" if title == MODULES["start"] else None
+
+
+def _doc_name(title, module):
+    """The document's name from its window title — what stands before " - LibreOffice …"; the Start Center is "LibreOffice"."""
+    suffix = " - " + MODULES.get(module or "", "")
+    return title[:-len(suffix)] if module and module != "start" and title.endswith(suffix) else title
 
 
 def _num(v, lo, hi):
@@ -66,6 +95,17 @@ def _launch(path):
     """His LibreOffice opens his file (from a /mnt/c cwd; his normal profile: no -env:UserInstallation)."""
     try:
         subprocess.Popen([SOFFICE, path], cwd="/mnt/c", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
+    except OSError:
+        return False
+
+
+def _launch_new(module):
+    """A new blank document of that kind in his LibreOffice (CFG-1469): soffice.exe --writer | --calc | --impress | --draw; the Start
+    Center with no switch. A running LibreOffice takes the request and opens the window itself."""
+    sw = SWITCH.get(module)
+    try:
+        subprocess.Popen([SOFFICE] + ([sw] if sw else []), cwd="/mnt/c", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return True
     except OSError:
         return False
@@ -108,18 +148,29 @@ class Driver:
 
 
 class Office:
-    def __init__(self, driver, launcher=_launch, owner_title=OWNER, spawn=None, sleep=time.sleep):
-        self.driver, self.launcher, self.owner_title, self.sleep = driver, launcher, owner_title, sleep
+    def __init__(self, driver, launcher=_launch, owner_title=OWNER, spawn=None, sleep=time.sleep, launcher_new=_launch_new):
+        self.driver, self.launcher, self.launcher_new, self.owner_title, self.sleep = driver, launcher, launcher_new, owner_title, sleep
         self.spawn = spawn or (lambda f: threading.Thread(target=f, daemon=True).start())
         self.docs, self.next, self.lock, self.checked, self.log = {}, 1, threading.Lock(), 0.0, None
 
     def view(self):
         self.refresh()
         with self.lock:
-            return [{"key": k, "name": d["name"], "ready": d["hwnd"] is not None} for k, d in self.docs.items()]
+            return [{"key": k, "name": d["name"], "ready": d["hwnd"] is not None, "module": d["module"], "place": d["place"]}
+                    for k, d in self.docs.items()]
 
-    def open(self, path):
-        """His document in his LibreOffice; its window is looked for (by its title) and adopted in the background."""
+    def _add(self, name, path, module, place, before=()):
+        with self.lock:
+            key = f"lo-{self.next}"
+            self.next += 1
+            self.docs[key] = {"name": name, "path": path, "hwnd": None, "module": module, "place": place if isinstance(place, str) and place else CHAT,
+                              "before": set(before)}
+        self.spawn(lambda: self._find(key))
+        return key
+
+    def open(self, path, place=CHAT):
+        """His document in his LibreOffice; its window is looked for (by its title) and adopted in the background. place (CFG-1469):
+        where its button and slot are — the chat, or a chat widget."""
         if not self.driver or not is_office(path):
             return {"ok": False, "error": "not an office document"}
         with self.lock:
@@ -128,32 +179,59 @@ class Office:
             return {"ok": True, "key": same}
         if not self.launcher(path):
             return {"ok": False, "error": "LibreOffice could not be started"}
+        return {"ok": True, "key": self._add(_name(path), path, None, place)}
+
+    def new(self, module, place=CHAT):
+        """A new blank document of that kind (CFG-1469: the taskbar's Writer, Calc, …; "+" › Office document), docked in `place`. Its
+        window is the one of that module that was not there before the start; its name is the title's ("Untitled 1")."""
+        if not self.driver or module not in MODULES:
+            return {"ok": False, "error": "LibreOffice is docked by the Windows shell only" if not self.driver else "no such LibreOffice app"}
+        before = [x.get("hwnd") for x in self._windows_of(module)]
+        if not self.launcher_new(module):
+            return {"ok": False, "error": "LibreOffice could not be started"}
+        key = self._add(MODULES[module] if module == "start" else "Untitled", None, module, place, before)
         with self.lock:
-            key = f"lo-{self.next}"
-            self.next += 1
-            self.docs[key] = {"name": _name(path), "path": path, "hwnd": None}
-        self.spawn(lambda: self._find(key))
-        return {"ok": True, "key": key}
+            name = self.docs[key]["name"] if key in self.docs else None
+        return {"ok": True, "key": key, "name": name}
+
+    def _windows_of(self, module):
+        r = self.driver.call({"cmd": "find", "prefix": "", "suffix": MODULES[module]})
+        return [x for x in r.get("windows") or [] if isinstance(x, dict) and x.get("hwnd")]
+
+    def view_of(self, key):
+        """One docked document as view() lists it, or None."""
+        return next((d for d in self.view() if d["key"] == key), None)
+
+    def find_module(self, module):
+        """The key of a docked document of that app (CFG-1469: a second taskbar click brings it forward); the Start Center counts any
+        LibreOffice window. None without one."""
+        with self.lock:
+            return next((k for k, d in self.docs.items() if d["hwnd"] and (module == "start" or d["module"] == module)), None)
 
     def _find(self, key):
-        name = self.docs[key]["name"]
+        with self.lock:
+            d = dict(self.docs[key])
         for _ in range(FIND_TRIES):
-            r = self.driver.call({"cmd": "find", "prefix": name})
+            wins = self._windows_of(d["module"]) if d["path"] is None else \
+                [x for x in (self.driver.call({"cmd": "find", "prefix": d["name"]}).get("windows") or []) if isinstance(x, dict)]
             with self.lock:
-                taken = {d["hwnd"] for d in self.docs.values()}
-            w = next((x for x in r.get("windows") or [] if isinstance(x, dict) and x.get("hwnd") not in taken), None)
+                taken = {x["hwnd"] for x in self.docs.values()} | d["before"]
+            w = next((x for x in wins if x.get("hwnd") not in taken), None)
             if w:
                 self.driver.call({"cmd": "adopt", "hwnd": w["hwnd"], "owner": self.owner_title})
+                module = module_of(w.get("title")) or d["module"]
                 with self.lock:
                     if key in self.docs:
-                        self.docs[key]["hwnd"] = w["hwnd"]
+                        self.docs[key].update(hwnd=w["hwnd"], module=module, before=set(),
+                                              name=self.docs[key]["name"] if d["path"] else _doc_name(w.get("title") or "", module))
                 return
             self.sleep(FIND_EVERY)
         with self.lock:   # no window came: no button stays
             self.docs.pop(key, None)
 
     def refresh(self, force=False):
-        """A window he closed takes its button; one that shows something else now (the Start Center) is let go."""
+        """A window he closed takes its button; one that shows something else now (the Start Center) is let go; one that shows a
+        document under another name (saved as …, CFG-1469) keeps its button and takes the name."""
         if not self.driver or (not force and time.time() - self.checked < REFRESH_S):
             return
         self.checked = time.time()
@@ -165,6 +243,12 @@ class Office:
         for k, d in live.items():
             t = titles.get(d["hwnd"], "?")
             if t is None or (isinstance(t, str) and t != "?" and not t.startswith(d["name"])):
+                m = module_of(t) if isinstance(t, str) else None
+                if m and m != "start":   # the same window, a document under another name
+                    with self.lock:
+                        if k in self.docs:
+                            self.docs[k].update(name=_doc_name(t, m), module=m)
+                    continue
                 if t is not None:
                     self.driver.call({"cmd": "release", "hwnd": d["hwnd"]})
                 with self.lock:

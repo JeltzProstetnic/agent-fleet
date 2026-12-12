@@ -58,13 +58,14 @@ const SendQ = (() => {
   }
   // CFG-1457 part 1: the server's `queued` — another line is being typed into that session; this one waits in AFOS's queue and
   // the server sends it itself, in order. Followed like an unknown one (settle), "waits for the line before it" meanwhile
-  function queued(q, id, send, sent, wait = "queued") {
+  function queued(q, id, send, sent, wait = "queued", hold = null) {
     const it = unknown(q, id, send, sent);
-    if (it) it.wait = wait;
+    if (it) { it.wait = wait; it.hold = hold || null; }
     return it;
   }
-  // CFG-1457 hold: the server's `held` — the line before it was refused; it goes in by itself once that one went in
-  const held = (q, id, send, sent) => queued(q, id, send, sent, "held");
+  // CFG-1457 hold: the server's `held` — the line before it was refused; it goes in by itself once that one went in.
+  // CFG-1471: `hold: "question"` — the session waits at a question; the line goes in by itself once that is answered
+  const held = (q, id, send, sent, hold = null) => queued(q, id, send, sent, "held", hold);
   // the driver's late reason, as the immediate refusal would read (app.js deliver)
   const lateWhy = (s) => (s.why === "dialog" ? "waits for your answer" : s.why === "not-running" ? "not delivered — is the session running?" : "not delivered");
   // the view's `sends` (the driver's verdicts) applied to the unknown lines: typing keeps them, delivered makes them sent (the
@@ -76,8 +77,8 @@ const SendQ = (() => {
       if (it.state !== "unknown") continue;
       const s = sends.find((x) => x.id === it.send);
       if (!s) refuse(q, it.id, "not confirmed", "AFOS lost track of this line (restarted?) — look at the session's console before you send it again");
-      else if (s.state === "queued" || s.state === "held") it.wait = s.state;   // still behind the line before it (CFG-1457), held behind a refused one
-      else if (s.state === "typing") { if (it.wait) it.wait = "typing"; }   // a queued one's turn: being typed now
+      else if (s.state === "queued" || s.state === "held") { it.wait = s.state; it.hold = s.hold || null; }   // still behind the line before it (CFG-1457), held behind a refused one or for a question (CFG-1471)
+      else if (s.state === "typing") { if (it.wait) it.wait = "typing"; it.hold = null; }   // a queued one's turn: being typed now
       else if (s.state === "delivered") { it.state = "sent"; it.send = null; it.wait = null; }
       else if (s.state === "refused") { it.wait = null; refuse(q, it.id, lateWhy(s), s.detail || null); }
     }
@@ -101,7 +102,7 @@ const SendQ = (() => {
   }
   const dismiss = (q, id) => (q || []).filter((it) => it.id !== id);
   const label = (it, busy) => (it.state === "refused" ? it.why : it.wait === "queued" ? "waits for the line before it"
-    : it.wait === "held" ? "held — goes in by itself after the line before it"
+    : it.wait === "held" ? (it.hold === "question" ? "held — goes in by itself once the question is answered" : "held — goes in by itself after the line before it")
     : it.wait === "typing" ? "sending…" : it.state === "unknown" ? "unknown, checking…"
     : it.state === "sent" && busy ? "queued (session busy)" : "sending…");
   return { STALE_MIN, add, took, refuse, retry, unknown, queued, held, settle, confirm, stale, dismiss, label, norm };

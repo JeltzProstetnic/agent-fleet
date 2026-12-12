@@ -137,7 +137,11 @@ def read_input():
 
 BOX = re.compile(r"^(\s*)(❯\s+)?\[(✔| )\]\s(.+)$")   # 2: the cursor marker, in front of the box only
 TABROW = re.compile(r"^←\s.*→$")
-HEADER1 = re.compile(r"^[☐☒] \S.{0,11}$")   # a ONE-question single-select's lone header (fixture 16); CC caps a header at 12
+# A ONE-question single-select's lone header row (fixture 16: ` ☐ Pick`). Claude Code's tool schema HINTS a 12-character header,
+# but the screen draws the header AS GIVEN: live 2026-12-12 (CFG-1476, fixture 29) a 15-character `☐ Q-AOS-REL-1212c` fell outside
+# the `.{0,11}` that stood here, so the question had no anchor, read as "cannot be read", and answer / decline / chat-about all
+# refused — the console was the only way out. Any text up to a row's width anchors now; a tab row (`← … →`) never matches.
+HEADER1 = re.compile(r"^[☐☒] \S.{0,118}$")
 ASK_ITEM = re.compile(r"^(❯ |  )(\d+)\.\s(.*)$")   # an option line; its description sits deeper, never at col 0-2
 ASK_BOX = re.compile(r"^\[(✔| )\]\s(.*)$")
 ASK_SUBMIT = re.compile(r"^\s*(❯\s+)?Submit$")

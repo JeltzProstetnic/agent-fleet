@@ -21,11 +21,17 @@ a real refusal of a line (the session waits at a question, or is not running) HO
 state `held`, that line their `blocker`) — none overtakes it, none is refused with it. A line sent while lines are held is held
 behind them (`hold`). They go back into the queue, in order (`release`), once the refused line went in (his "send again") or he
 dropped it; the server then sends them itself as any queued line.
+
+CFG-1471 (the user 2026-12-12: "can message queue be stopped from sending text while a question is waiting so we dont kill question
+dialogs all the time, and only send the text right after"): a line sent while the session waits at a question or dialog is held FOR
+THE QUESTION (`hold_question`: state `held`, `hold: "question"`, the blocker QUESTION — no send to wait for), and so is every queued
+line whose turn comes while a question is up (`hold_queued`); the server releases them (`release`) once the session no longer waits.
 """
 import threading
 import time
 
 KEEP = 1800   # s a settled late verdict stays listed for the page
+QUESTION = "question"   # the blocker of lines held for a waiting question (CFG-1471): not a send id
 
 
 class Sends:
@@ -65,17 +71,42 @@ class Sends:
         with self._lock:
             return next((e["id"] for e in self._by.values() if e["project"] == project and e["state"] == "typing"), None)
 
-    def queue(self, project, line, state="queued"):
+    def queue(self, project, line, state="queued", hold=None):
         """A line that waits for the one typing into `project` (CFG-1457): its id, listed for the page (state `queued`)."""
         with self._lock:
             self._seq += 1
             self._by[self._seq] = {"id": self._seq, "project": project, "line": line, "state": state, "why": None,
-                                   "detail": None, "late": True, "at": self._now()}
+                                   "detail": None, "late": True, "at": self._now(), "hold": hold}
             return self._seq
 
     def hold(self, project, line):
         """A line sent while lines of `project` are held: held behind them (its id)."""
         return self.queue(project, line, state="held")
+
+    def hold_question(self, project, line):
+        """A line sent while `project` waits at a question (CFG-1471): held for its answer (its id); while nothing else is waited
+        for, the question is what the held lines wait for."""
+        sid = self.queue(project, line, state="held", hold=QUESTION)
+        with self._lock:
+            self._blocker.setdefault(project, QUESTION)
+        return sid
+
+    def hold_queued(self, project):
+        """A question came up while lines were queued for `project` (CFG-1471): they are held for its answer (their ids, oldest first)."""
+        with self._lock:
+            out = []
+            for e in sorted(self._by.values(), key=lambda e: e["id"]):
+                if e["project"] == project and e["state"] == "queued":
+                    e.update(state="held", hold=QUESTION, at=self._now())
+                    out.append(e["id"])
+            if out:
+                self._blocker.setdefault(project, QUESTION)
+            return out
+
+    def question_held(self, project):
+        """Whether `project`'s held lines wait for a question's answer (CFG-1471), not for a refused line."""
+        with self._lock:
+            return self._blocker.get(project) == QUESTION
 
     def held(self, project):
         """Whether lines of `project` are held behind a refused one."""
@@ -107,7 +138,7 @@ class Sends:
             out = []
             for e in sorted(self._by.values(), key=lambda e: e["id"]):
                 if e["project"] == project and e["state"] == "held":
-                    e.update(state="queued", at=self._now())
+                    e.update(state="queued", hold=None, at=self._now())
                     out.append(e["id"])
             return out
 
@@ -134,5 +165,5 @@ class Sends:
             cut = self._now() - KEEP
             for k in [k for k, e in self._by.items() if e["state"] not in ("typing", "queued", "held") and e["at"] < cut]:
                 del self._by[k]
-            return [{"id": e["id"], "state": e["state"], "why": e["why"], "detail": e["detail"]}
+            return [{"id": e["id"], "state": e["state"], "why": e["why"], "detail": e["detail"], **({"hold": e["hold"]} if e.get("hold") else {})}
                     for e in self._by.values() if e["project"] == project and e["late"]]

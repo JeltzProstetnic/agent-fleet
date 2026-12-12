@@ -90,7 +90,7 @@ _rs_round_question() {
     local pid="$1" tgt="$2" k="$3"
     _rs_round_load "$k"
     _rs_ask_pin "$pid" || { _rs_round_stop "$k"; return; }
-    rs_read_dialog "$pid" || { RS_REASON="the question on pid $pid's screen cannot be read"; _rs_round_stop "$k"; return; }
+    rs_read_dialog "$pid" || { rs_unread_reason "$pid"; _rs_round_stop "$k"; return; }   # names Decline, the way out (CFG-1476)
     if (( ${ROUND_SKIP[k]:-0} )); then   # Q-1322-SKIP: no answer — Tab onto the next tab (the review page after the last)
         [[ "$RS_DLG_KIND" == ask-single || "$RS_DLG_KIND" == ask-multi ]] \
             || { RS_REASON="pid $pid shows the $RS_DLG_KIND page, not an open question"; _rs_round_stop "$k"; return; }

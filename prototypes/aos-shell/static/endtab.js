@@ -43,6 +43,27 @@ const EndTab = (() => {
     return `${p} could not be ended: ${f.detail || "the driver gave no reason"}`;
   }
   const xTitle = (on) => (on ? "this session is shutting down — click to interrupt the shutdown" : "end this session (asks first)");
-  return { END_Q, INTERRUPT_Q, LOCAL_MS, ending, endable, finished, interruptFailed, toast, xTitle };
+  // ---- CFG-1472 (the user 2026-12-12: "after a session no longer exists for a chat tab, it should be removed, unless it has
+  // running background processes. clicking x should then ask if the background processes should be killed or if the user just
+  // wants to hide the tab or cancel"): the × on a tab whose session is gone while its jobs run on. Kill stops the jobs properly
+  // (POST /api/session/<p>/jobs, aos/jobs.py) and the tab goes; Hide takes the tab and leaves the jobs running (the Jobs panel
+  // still lists them); Cancel changes nothing. A live session's × keeps CFG-1451's question.
+  const KILL = "Kill the background processes", HIDE = "Just hide the tab", CANCEL = "Cancel";
+  // jobsLeft(fs, p): the running jobs of a project with NO live session (its tab stays for them, CFG-1333/CFG-1391) — [] otherwise
+  function jobsLeft(fs, p) {
+    if (!fs || fs.sessions?.[p]?.live) return [];
+    return (fs.background?.[p]?.jobs || []).filter((j) => j && j.state === "running").map((j) => j.key);
+  }
+  const procs = (n) => (n === 1 ? "a background process is" : `${n} background processes are`);
+  const jobsQ = (p, n) => `${p}'s session has ended, but ${procs(n)} still running.`;
+  function killToast(p, r) {   // what the page says of the kill's answer
+    if (!r || !r.ok) {
+      const bad = (r?.stopped || []).find((s) => s && s.ok === false);
+      return `${p}: ${bad ? `${bad.job} could not be stopped — ${bad.detail || "no reason given"}` : r?.error || "AFOS did not answer — nothing was stopped"}`;
+    }
+    const n = (r.stopped || []).length;
+    return `${p}: ${n} background process${n === 1 ? "" : "es"} stopped`;
+  }
+  return { END_Q, INTERRUPT_Q, LOCAL_MS, ending, endable, finished, interruptFailed, toast, xTitle, KILL, HIDE, CANCEL, jobsLeft, jobsQ, killToast };
 })();
 if (typeof module !== "undefined") module.exports = EndTab;

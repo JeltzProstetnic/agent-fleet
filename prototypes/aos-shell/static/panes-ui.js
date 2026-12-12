@@ -88,9 +88,12 @@ function paneChatBody(tab, place = paneOfTab(tab)) {
 }
 function paneDockBody(key) {   // the slot its Chrome window covers (dock-ui.js places it there; its launcher when it has none), the Coordinator's input below
   const slot = dockSlotEl(key), draft = paneDraftOf(key, Dock.TAB);
+  // a chat widget on one of its documents (CFG-1469): the line below names the document, not a page
+  const tab = typeof isChatW === "function" && isChatW(key) && Dock.isDoc(chatwRec(key).active) ? chatwRec(key).active : Dock.TAB;
   requestAnimationFrame(() => { dockSlotFill(); dockSync(); });
-  const input = paneInput(Dock.TAB, `Tell ${coordName()} what to do on this page — fill the form, find, compare …`, () => paneSend(input, Dock.TAB, null), draft);
-  return el("div", { class: "chat site" }, slot, el("div", { class: "chatbar" }, input, sendButton(draft, () => paneSend(input, Dock.TAB, null))));
+  const input = paneInput(Dock.TAB, Dock.isDoc(tab) ? `Tell ${coordName()} what to do with this document …`
+    : `Tell ${coordName()} what to do on this page — fill the form, find, compare …`, () => paneSend(input, tab, null), draft);
+  return el("div", { class: "chat site" }, slot, el("div", { class: "chatbar" }, input, sendButton(draft, () => paneSend(input, tab, null))));
 }
 function fillPaneLog(log, p) {   // the tab's log as the chat draws it: its lines, its work, its question card
   const at = log.dataset.place || "", was = PANE_LOGS[logKey(at, p)], kept = !log.isConnected && was?.el === log ? was : null;   // the same log render() found
@@ -161,7 +164,7 @@ async function paneSend(input, p, sq) {
   moving(key, tok);
   try {
     if (isPersonaTab(p)) await sendPersona(p, t, []);   // out of the box once she took it (sendPersona)
-    else if (Dock.isDock(p)) await sendFromDock(t, [], Dock.TAB, area);   // about the page the browser's pane shows (CFG-1440)
+    else if (Dock.isDock(p) || Dock.isDoc(p)) await sendFromDock(t, [], p, area);   // about the page the browser's pane shows (CFG-1440), or the widget's document (CFG-1469)
     else {
       const q = (SENDQ[p] ||= []), it = SendQ.add(q, t, seenOf(p));   // it waits above the pane's input box until the transcript shows it (CFG-1366)
       it.ui = uiView(area);

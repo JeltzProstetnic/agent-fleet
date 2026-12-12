@@ -1,7 +1,9 @@
 # office-dock.ps1 — the persistent Windows helper of LibreOffice docked in AFOS (CFG-1348; aos/office.py Driver). One
 # powershell.exe, started once from a /mnt/c cwd, the C# below compiled once; it reads one JSON command per line on stdin and
 # writes one JSON line back. Window handles travel as "0x…" hex. Commands:
-#   find {prefix}            visible LibreOffice frames (class SALFRAME) titled "<prefix> - …" → {windows: [{hwnd, title}]}
+#   find {prefix, suffix}    visible LibreOffice frames (class SALFRAME) titled "<prefix> - …" → {windows: [{hwnd, title}]}; with a
+#                            suffix (CFG-1469: a new blank document) those titled "… - <suffix>" or exactly <suffix> (the Start
+#                            Center's bare "LibreOffice"); an empty prefix matches every title
 #   adopt {hwnd, owner}      the AFOS window (the visible Chrome window titled "<owner> - …") becomes its owner (GWLP_HWNDPARENT),
 #                            DWM's minimize/restore animation off (DWMWA_TRANSITIONS_FORCEDISABLED), restored if maximized,
 #                            hidden until AFOS shows it at the slot
@@ -62,13 +64,15 @@ public static class AfosOffice {
     }
     public static IntPtr Parse(string hex) { return new IntPtr(Convert.ToInt64(hex.Substring(2), 16)); }
     public static string Hex(IntPtr h) { return "0x" + h.ToInt64().ToString("x"); }
-    // visible LibreOffice frames titled "<prefix> - …": "0x…<TAB>title" lines
-    public static List<string> Find(string prefix) {
+    // visible LibreOffice frames titled "<prefix> - …" and/or "… - <suffix>" (or exactly <suffix>): "0x…<TAB>title" lines
+    public static List<string> Find(string prefix, string suffix) {
         List<string> list = new List<string>();
         EnumWindows(delegate (IntPtr h, IntPtr l) {
             if (!IsWindowVisible(h) || Read(h, true) != "SALFRAME") return true;
             string t = Read(h, false);
-            if (t == prefix || t.StartsWith(prefix + " - ")) list.Add(Hex(h) + "\t" + t);
+            bool pre = prefix == "" || t == prefix || t.StartsWith(prefix + " - ");
+            bool suf = suffix == "" || t == suffix || t.EndsWith(" - " + suffix);
+            if (pre && suf) list.Add(Hex(h) + "\t" + t);
             return true;
         }, IntPtr.Zero);
         return list;
@@ -146,7 +150,7 @@ function Hwnd($s) { if ("$s" -notmatch '^0x[0-9a-f]{1,16}$') { throw "a window h
 function Run($c) {
     switch ("$($c.cmd)") {
         "find" {
-            $w = @([AfosOffice]::Find("$($c.prefix)") | ForEach-Object { $p = $_ -split "`t", 2; [ordered]@{ hwnd = $p[0]; title = $p[1] } })
+            $w = @([AfosOffice]::Find("$($c.prefix)", "$($c.suffix)") | ForEach-Object { $p = $_ -split "`t", 2; [ordered]@{ hwnd = $p[0]; title = $p[1] } })
             return [ordered]@{ ok = $true; windows = $w }
         }
         "adopt" {

@@ -66,3 +66,28 @@ test("the toast and the × title name what happens", () => {
   assert.match(E.xTitle(true), /shutting down.*interrupt/);
   assert.match(E.xTitle(false), /end this session/);
 });
+
+// CFG-1472 (the user 2026-12-12: "after a session no longer exists for a chat tab, it should be removed, unless it has running
+// background processes. clicking x should then ask if the background processes should be killed or if the user just wants to
+// hide the tab or cancel"): a tab whose session is gone while its jobs run on — the × asks three ways
+test("jobsLeft: the running jobs of a project with NO live session; a live session, a finished job, a project without jobs: none", () => {
+  const fs = { sessions: { alpha: { live: true }, beta: { live: false }, gamma: { live: false } },
+    background: { alpha: { jobs: [{ key: "voice@1", state: "running" }] }, beta: { jobs: [{ key: "scan@2", state: "running" }, { key: "old@3", state: "done" }, { key: "x@4", state: "running" }] },
+      delta: { jobs: [{ key: "lane@5", state: "running" }] }, gamma: { jobs: [{ key: "done@6", state: "failed" }] } } };
+  assert.deepEqual(E.jobsLeft(fs, "alpha"), [], "its session lives: the × ends the session, never asks about jobs");
+  assert.deepEqual(E.jobsLeft(fs, "beta"), ["scan@2", "x@4"], "the running ones, in the server's order");
+  assert.deepEqual(E.jobsLeft(fs, "delta"), ["lane@5"], "a project the session list does not name at all");
+  assert.deepEqual(E.jobsLeft(fs, "gamma"), []);
+  assert.deepEqual(E.jobsLeft(fs, "nobody"), []);
+  assert.deepEqual(E.jobsLeft(null, "beta"), []);
+});
+
+test("the three answers and the question name the project and count its processes", () => {
+  assert.deepEqual([E.KILL, E.HIDE, E.CANCEL], ["Kill the background processes", "Just hide the tab", "Cancel"]);
+  assert.equal(E.jobsQ("beta", 1), "beta's session has ended, but a background process is still running.");
+  assert.equal(E.jobsQ("beta", 3), "beta's session has ended, but 3 background processes are still running.");
+  assert.equal(E.killToast("beta", { ok: true, stopped: [{ job: "scan", how: "term" }, { job: "x", how: "kill" }] }), "beta: 2 background processes stopped");
+  assert.equal(E.killToast("beta", { ok: true, stopped: [{ job: "scan", how: "gone" }] }), "beta: 1 background process stopped");
+  assert.equal(E.killToast("beta", { ok: false, stopped: [{ job: "scan", ok: true }, { job: "x", ok: false, detail: "pid 7 is still there" }] }), "beta: x could not be stopped — pid 7 is still there");
+  assert.equal(E.killToast("beta", { ok: false, error: "test copy: no" }), "beta: test copy: no");
+});

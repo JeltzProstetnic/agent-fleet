@@ -40,6 +40,36 @@ def test_launch_only_listed_ids_with_the_right_command():
     assert len(calls) == 2
 
 
+# ---- CFG-1469 (the user 2026-12-12: "starting chrome or libreoffice apps through our duplicated taskbar should also launch the
+# windows in the primary chat widget"): which taskbar entries are Chrome or a LibreOffice app, and what Chrome's own "On startup"
+# setting opens (Q-1469-CHROME) ----
+def test_kind_tells_chrome_and_the_libreoffice_apps_apart_from_every_other_app():
+    a = make()
+    v = a.view()
+    chrome, writer, calc = v["pinned"][0]["id"], v["pinned"][1]["id"], v["start"][0]["id"]
+    assert a.kind(chrome) == ("chrome", None) and a.kind(writer) == ("office", "writer") and a.kind(calc) == ("office", "calc")
+    assert a.kind("win:42") == ("chrome", None), "a running Chrome window's entry is Chrome too"
+    assert a.kind("win:43") is None and a.kind("") is None and a.kind(None) is None
+    for target, kind in (("C:\\Program Files\\LibreOffice\\program\\soffice.exe", ("office", "start")), ("C:\\lo\\soffice.bin", ("office", "start")),
+                         ("C:\\lo\\simpress.exe", ("office", "impress")), ("C:\\lo\\sdraw.exe", ("office", "draw")), ("C:\\lo\\smath.exe", None),
+                         ("C:\\Users\\x\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe", ("chrome", None)),
+                         ("C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe", None), ("C:\\W\\notepad.exe", None), ("", None)):
+        assert apps.kind(target) == kind, target
+
+
+def test_startup_is_chromes_own_on_startup_setting_pages_or_the_new_tab_page(tmp_path):
+    urls = {"session": {"restore_on_startup": 4, "startup_urls": ["https://mail.google.com/", "https://calendar.google.com/", "javascript:x", ""]}}
+    assert apps.startup(json.dumps(urls)) == {"urls": ["https://mail.google.com/", "https://calendar.google.com/"]}
+    assert apps.startup(json.dumps({"session": {"restore_on_startup": 5}})) == {"blank": True}, "the new-tab page"
+    assert apps.startup(json.dumps({"session": {"restore_on_startup": 1}})) == {"blank": True}, "continue where you left off: Chrome restores only at its own start — a new window is a new tab"
+    assert apps.startup(json.dumps({"session": {"restore_on_startup": 4, "startup_urls": []}})) == {"blank": True}
+    assert apps.startup(json.dumps({})) == {"blank": True} and apps.startup("nope") == {"blank": True} and apps.startup("") == {"blank": True}
+    p = tmp_path / "Preferences"
+    p.write_text(json.dumps(urls))
+    assert make(prefs_file=str(p)).startup() == {"urls": ["https://mail.google.com/", "https://calendar.google.com/"]}
+    assert make(prefs_file=str(tmp_path / "missing")).startup() == {"blank": True} and make().startup() == {"blank": True}
+
+
 def test_single_quotes_in_shortcut_paths_are_escaped():
     raw = json.dumps([{"group": "pinned", "name": "It", "lnk": "C:\\it's.lnk", "target": "", "folder": "", "icon": ""}])
     calls = []

@@ -269,6 +269,31 @@ DATA
 }
 run_test "open finds matching tab URL" test_open_generates_url
 
+# ── Test: open goes through open-file.sh (CFG-1474: an AFOS tab while AFOS runs, else the browser) ──
+
+test_open_routes_through_open_file() {
+    local output_file="$TEST_TMPDIR/youtube-tabs.json"
+    cat > "$output_file" << 'DATA'
+{
+  "tabs": [
+    {
+      "url": "https://www.youtube.com/watch?v=abc123",
+      "title": "Star Citizen News",
+      "machine": "wsl",
+      "saved_at": "2026-03-04T18:00:00Z"
+    }
+  ]
+}
+DATA
+
+    # Without DRY_RUN the address is handed to open-file.sh; its own dry mode names the decision and launches nothing
+    local output
+    output=$(YOUTUBE_TABS_FILE="$output_file" OPEN_FILE_DRY=1 OPEN_FILE_MACHINE=wsl bash "$SCRIPT" open "citizen" 2>&1)
+
+    assert_contains "$output" "would open with browser: https://www.youtube.com/watch?v=abc123"
+}
+run_test "open hands the address to open-file.sh" test_open_routes_through_open_file
+
 # ── Test: open with no match ───────────────────────────────────────────────
 
 test_open_no_match() {

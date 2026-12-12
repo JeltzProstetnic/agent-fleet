@@ -301,16 +301,9 @@ sys.exit(1)
         return 0
     fi
 
-    # Open in browser
-    if [[ -d "/mnt/c" ]]; then
-        # WSL — use PowerShell to open in Windows browser
-        powershell.exe -Command "Start-Process '$url'" 2>/dev/null
-    elif command -v xdg-open &>/dev/null; then
-        xdg-open "$url" 2>/dev/null
-    else
-        echo "$url"
-        echo "(Could not detect browser — URL printed above)"
-    fi
+    # Open it through the fleet's one route (CFG-1474): an AFOS tab while AFOS runs, else this machine's browser,
+    # and on a headless box the address with the reason.
+    bash "$SCRIPT_DIR/open-file.sh" "$url"
 }
 
 # ── Main ────────────────────────────────────────────────────────────────────

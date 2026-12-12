@@ -397,6 +397,208 @@ else
     fail "UN-059: missing log dir should not create file (rc=$_miss_rc, exists=$([ -f "$_missing_dir_log" ] && echo yes || echo no))"
 fi
 
+echo ""
+# ══════════════════════════════════════════════════════════════════════════════
+# CFG-1474: AFOS first — a file or address lands in the opening session's AFOS tab
+# ══════════════════════════════════════════════════════════════════════════════
+# The owner, 2026-12-12: "these should always be opened within AFOS tabs whenever possible, not as separate browser windows on
+# top". When AFOS answers on its loopback port, open-file.sh hands it the file (POST /api/opens) and launches nothing itself;
+# when AFOS refuses or does not answer, exactly today's behaviour. A FAKE AFOS answers here — the live one on :8431 is never
+# asked by a test (OPEN_FILE_AFOS_URL names the fake; empty disables), and a dry run never asks any AFOS.
+echo "=== open-file.sh: AFOS first (CFG-1474) ==="
+
+_afos_log="$_tmp/afos-requests.jsonl"; _afos_answer="$_tmp/afos-answer.json"; : > "$_afos_log"
+printf '{"ok": true, "kind": "web", "place": "chatw-1"}' > "$_afos_answer"
+_afos_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+python3 - "$_afos_port" "$_afos_log" "$_afos_answer" <<'PY' &
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+port, log, answer = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        with open(log, "a") as fh:
+            fh.write(json.dumps({"path": self.path, "ctype": self.headers.get("Content-Type"), "body": json.loads(body or b"{}")}) + "\n")
+        data = open(answer, "rb").read()
+        self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(data)))
+        self.end_headers(); self.wfile.write(data)
+HTTPServer(("127.0.0.1", port), H).serve_forever()
+PY
+_afos_pid=$!
+trap 'kill "$_afos_pid" 2>/dev/null; rm -rf "$_tmp"' EXIT
+for _i in 1 2 3 4 5 6 7 8 9 10; do python3 -c "import socket; socket.create_connection(('127.0.0.1', $_afos_port), 1).close()" 2>/dev/null && break; sleep 0.3; done
+_AFOS="http://127.0.0.1:$_afos_port"
+_last_req() { tail -1 "$_afos_log" 2>/dev/null; }
+_req_field() { python3 -c "import json,sys; d=json.loads(sys.stdin.readline()); print(d$1)" 2>/dev/null; }
+
+# a live (non-dry) run with the Windows side stubbed: powershell.exe and wslpath on PATH log what they are asked
+_stub_bin="$_tmp/afosbin"; _ps_log="$_tmp/afos-ps.log"
+mkdir -p "$_stub_bin" "$_tmp/afos-stage"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\n' "$_ps_log" > "$_stub_bin/powershell.exe"
+printf '#!/usr/bin/env bash\nprintf "C:\\\\stage\\\\%%s" "$(basename "$2")"\n' > "$_stub_bin/wslpath"
+chmod +x "$_stub_bin/powershell.exe" "$_stub_bin/wslpath"
+_live() {   # <afos-url> <args…> → stdout+stderr of a live wsl run against the stubs
+    PATH="$_stub_bin:$PATH" OPEN_FILE_MACHINE=wsl OPEN_FILE_WIN_STAGE="$_tmp/afos-stage" OPEN_FILE_ORDERED_LOG="$_tmp/afos-ordered.jsonl" \
+        OPEN_FILE_AFOS_URL="$1" OPEN_FILE_SESSION_PROJECT=aiw bash "$HELPER" "${@:2}" 2>&1
+}
+
+# ── a PDF goes to AFOS: no Windows launch, the request names the file, the session and the owner's words ─────────────────
+: > "$_ps_log"; : > "$_tmp/afos-ordered.jsonl"
+_pdf="$(_mk 'paper one.pdf')"
+_out="$(_live "$_AFOS" --ordered "show me the paper" "$_pdf")"
+if printf '%s' "$_out" | grep -q "AFOS shows $_pdf (web in chatw-1)"; then
+    pass "CFG-1474: a PDF is handed to AFOS and the line says where it landed"
+else
+    fail "CFG-1474: a PDF should land in AFOS, got: $_out"
+fi
+if [ ! -s "$_ps_log" ]; then pass "CFG-1474: nothing is launched on Windows when AFOS took it"; else fail "CFG-1474: Windows launch happened although AFOS took it: $(cat "$_ps_log")"; fi
+_r="$(_last_req)"
+if [ "$(printf '%s' "$_r" | _req_field '["path"]')" = "/api/opens" ] && [ "$(printf '%s' "$_r" | _req_field '["ctype"]')" = "application/json" ] \
+   && [ "$(printf '%s' "$_r" | _req_field '["body"]["op"]')" = "request" ] && [ "$(printf '%s' "$_r" | _req_field '["body"]["path"]')" = "$_pdf" ] \
+   && [ "$(printf '%s' "$_r" | _req_field '["body"]["project"]')" = "aiw" ] && [ "$(printf '%s' "$_r" | _req_field '["body"]["words"]')" = "show me the paper" ]; then
+    pass "CFG-1474: POST /api/opens carries op, the absolute path, the session's project and the owner's words"
+else
+    fail "CFG-1474: the request to AFOS is wrong: $_r"
+fi
+if [ -s "$_tmp/afos-ordered.jsonl" ]; then pass "CFG-1474: an ordered open AFOS took is still logged for the Documents widget"; else fail "CFG-1474: the ordered log stayed empty"; fi
+
+# ── AFOS refuses (no page open): today's behaviour, and the reason is said ──────────────────────────────────────────────────
+printf '{"ok": false, "error": "no AFOS page is open"}' > "$_afos_answer"
+if [ -d /mnt/c ]; then
+    : > "$_ps_log"
+    _out="$(_live "$_AFOS" "$(_mk refused.png)")"
+    if grep -q "Start-Process 'chrome.exe'" "$_ps_log" && printf '%s' "$_out" | grep -q "no AFOS page is open"; then
+        pass "CFG-1474: AFOS declining falls back to the Windows launch and says why"
+    else
+        fail "CFG-1474: fallback after a refusal wrong — ps: $(cat "$_ps_log") out: $_out"
+    fi
+else
+    echo "  SKIP the Windows fallback launch: no /mnt/c on this host"
+fi
+
+# ── AFOS not running: today's behaviour, fast ───────────────────────────────────────────────────────────────────────────────
+_closed="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+_t0=$(date +%s); _out="$(_live "http://127.0.0.1:$_closed" "$(_mk silent.png)")"; _t1=$(date +%s)
+if [ $((_t1 - _t0)) -le 5 ] && ! printf '%s' "$_out" | grep -qi "afos"; then
+    pass "CFG-1474: AFOS not answering → today's behaviour within $((_t1 - _t0)) s, no AFOS line"
+else
+    fail "CFG-1474: a dead AFOS port took $((_t1 - _t0)) s or left words: $_out"
+fi
+
+# ── text stays with Notepad (the scratchpad, CFG-1214, plugs in later): AFOS is not even asked ─────────────────────────────
+printf '{"ok": true, "kind": "web", "place": "chat"}' > "$_afos_answer"
+_n="$(wc -l < "$_afos_log")"
+_out="$(_live "$_AFOS" "$(_mk notes.md)")"
+if [ "$(wc -l < "$_afos_log")" -eq "$_n" ] && ! printf '%s' "$_out" | grep -qi "afos"; then
+    pass "CFG-1474: a text file never asks AFOS (Notepad as today, until CFG-1214)"
+else
+    fail "CFG-1474: a text file reached AFOS or claimed to: $_out"
+fi
+
+# ── an office document is asked with its Windows path; a refusal leaves today's path-only answer ─────────────────────────
+printf '{"ok": true, "kind": "office", "place": "chat"}' > "$_afos_answer"
+_docx="$(_mk 'Angebot.docx')"
+_out="$(_live "$_AFOS" "$_docx")"
+_r="$(_last_req)"
+if printf '%s' "$_out" | grep -q "AFOS shows $_docx (office in chat)" && [ "$(printf '%s' "$_r" | _req_field '["body"]["win"]')" = 'C:\stage\Angebot.docx' ]; then
+    pass "CFG-1474: an office document goes to AFOS with its Windows path"
+else
+    fail "CFG-1474: office hand-off wrong — out: $_out req: $_r"
+fi
+printf '{"ok": false, "error": "no LibreOffice helper here"}' > "$_afos_answer"
+_out="$(_live "$_AFOS" "$_docx")"
+if printf '%s' "$_out" | grep -q "path-only" && printf '%s' "$_out" | grep -q "no LibreOffice helper"; then
+    pass "CFG-1474: a refused office document degrades to the path, as today"
+else
+    fail "CFG-1474: refused office document should be path-only: $_out"
+fi
+
+# ── an http(s) address is a row of its own: AFOS first, else the browser; headless prints it; dry never asks ──────────────
+printf '{"ok": true, "kind": "web", "place": "chat"}' > "$_afos_answer"
+_url="https://example.org/paper?x=1"
+_out="$(_live "$_AFOS" "$_url")"
+if printf '%s' "$_out" | grep -q "AFOS shows $_url (web in chat)" && [ "$(_last_req | _req_field '["body"]["url"]')" = "$_url" ]; then
+    pass "CFG-1474: an address is handed to AFOS as a url"
+else
+    fail "CFG-1474: address hand-off wrong: $_out / $(_last_req)"
+fi
+if [ -d /mnt/c ]; then
+    : > "$_ps_log"
+    _out="$(_live "http://127.0.0.1:$_closed" "$_url")"
+    if grep -qF "Start-Process '$_url'" "$_ps_log" && printf '%s' "$_out" | grep -q "launched"; then
+        pass "CFG-1474: without AFOS an address opens in the Windows default browser, and says so"
+    else
+        fail "CFG-1474: address fallback wrong — ps: $(cat "$_ps_log") out: $_out"
+    fi
+fi
+_n="$(wc -l < "$_afos_log")"
+_out="$(OPEN_FILE_DRY=1 OPEN_FILE_MACHINE=wsl OPEN_FILE_AFOS_URL="$_AFOS" bash "$HELPER" "$_url" 2>&1)"
+if printf '%s' "$_out" | grep -q "would open with browser: $_url" && [ "$(wc -l < "$_afos_log")" -eq "$_n" ]; then
+    pass "CFG-1474: a dry run names the browser for an address and asks no AFOS"
+else
+    fail "CFG-1474: dry address run wrong: $_out"
+fi
+_out="$(OPEN_FILE_DRY=1 OPEN_FILE_MACHINE=wsl OPEN_FILE_AFOS_URL="$_AFOS" bash "$HELPER" "$(_mk dryafos.pdf)" 2>&1)"
+if printf '%s' "$_out" | grep -q "would open with chrome" && [ "$(wc -l < "$_afos_log")" -eq "$_n" ]; then
+    pass "CFG-1474: a dry run of a file asks no AFOS either (it would open a tab)"
+else
+    fail "CFG-1474: dry file run asked AFOS or changed its line: $_out"
+fi
+_out="$(OPEN_FILE_DRY=1 OPEN_FILE_MACHINE=headless bash "$HELPER" "$_url" 2>&1)"
+if printf '%s' "$_out" | grep -q "path-only" && printf '%s' "$_out" | grep -qF "$_url"; then
+    pass "CFG-1474: a headless box prints the address with the reason"
+else
+    fail "CFG-1474: headless address handling wrong: $_out"
+fi
+if OPEN_FILE_DRY=1 OPEN_FILE_MACHINE=wsl bash "$HELPER" "ftp://example.org/x" >/dev/null 2>&1; then
+    fail "CFG-1474: only http(s) addresses are addresses — ftp:// should be refused like a missing file"
+else
+    pass "CFG-1474: a non-http(s) scheme is refused like a missing file"
+fi
+if [ -d /mnt/c ]; then
+    : > "$_ps_log"
+    _out="$(_live "http://127.0.0.1:$_closed" "https://example.org/it's" )"
+    if [ ! -s "$_ps_log" ] && printf '%s' "$_out" | grep -qi "not a clean"; then
+        pass "CFG-1474: an address that would break the PowerShell line is refused, never launched"
+    else
+        fail "CFG-1474: a quote in an address reached PowerShell: $(cat "$_ps_log") $_out"
+    fi
+fi
+
+# ── the opening session: the claude process above this shell, its project from its own session record ───────────────────
+_proc="$_tmp/proc"; _cc="$_tmp/cc"
+mkdir -p "$_proc/100" "$_proc/200" "$_proc/300" "$_proc/400" "$_cc/sessions"
+printf '%s\n' "100 (claude) S 1 100 100 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0" > "$_proc/100/stat"; printf 'claude\n' > "$_proc/100/comm"
+printf '/home/u/.local/bin/claude\0--resume\0' > "$_proc/100/cmdline"
+printf '%s\n' "200 (bash) S 100 200 100 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0" > "$_proc/200/stat"; printf 'bash\n' > "$_proc/200/comm"
+printf '/bin/bash\0' > "$_proc/200/cmdline"
+printf '%s\n' "300 (bash) S 1 300 300 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0" > "$_proc/300/stat"; printf 'bash\n' > "$_proc/300/comm"
+printf '%s\n' "400 (bash) S 100 400 100 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0" > "$_proc/400/stat"; printf 'bash\n' > "$_proc/400/comm"
+printf '{"pid": 100, "cwd": "/home/u/alpha/.claude/worktrees/b77", "status": "busy"}' > "$_cc/sessions/100.json"
+_project() {   # <start pid> [cc dir] → the project open-file.sh names for that shell
+    PATH="$_stub_bin:$PATH" OPEN_FILE_MACHINE=wsl OPEN_FILE_WIN_STAGE="$_tmp/afos-stage" OPEN_FILE_AFOS_URL="$_AFOS" \
+        OPEN_FILE_PROC="$_proc" OPEN_FILE_START_PID="$1" OPEN_FILE_CC_DIR="${2:-$_cc}" bash "$HELPER" "$(_mk proj.png)" >/dev/null 2>&1
+    _last_req | _req_field '["body"].get("project", "")'
+}
+printf '{"ok": true, "kind": "web", "place": "chat"}' > "$_afos_answer"
+if [ "$(_project 200)" = "alpha" ]; then
+    pass "CFG-1474: the session's project comes from the claude above the shell — its record's cwd, a worktree counted as its project"
+else
+    fail "CFG-1474: project from the record wrong: $(_project 200)"
+fi
+ln -s /home/u/beta "$_proc/100/cwd"
+if [ "$(_project 400 "$_tmp/no-such-cc")" = "beta" ]; then
+    pass "CFG-1474: without a record the claude's working directory names the project"
+else
+    fail "CFG-1474: project from /proc cwd wrong: $(_project 400 "$_tmp/no-such-cc")"
+fi
+if [ "$(_project 300)" = "" ]; then
+    pass "CFG-1474: a plain shell (no claude above it) names no project — AFOS takes the primary chat widget"
+else
+    fail "CFG-1474: a plain shell should name no project, got: $(_project 300)"
+fi
+
 echo "── Summary ──"
 echo "  Total:   $((PASSED + FAILED))"
 echo "  Passed:  $PASSED"

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-from aos import agents, art, attachments, autocls, baskets, board, brains, build, chatcolours, confidential, console, constatus, corrections, deps, desktops, dock, edges, ending, endpoint, extcheck, facets, firstrun, hands, handspolicy, here, infra, machines, office, insight, layout, learner, lmstudio, logo, messages, msgmail, nightcare, origins, overlay, personachat, places, pstate, sends, sources, transcript, voices, websites, weights, wsock  # noqa: F401
+from aos import agents, art, attachments, autocls, baskets, board, brains, build, chatcolours, confidential, console, constatus, corrections, deps, desktops, dock, edges, ending, endpoint, extcheck, facets, firstrun, hands, handspolicy, here, infra, machines, office, insight, layout, learner, lmstudio, logo, messages, msgmail, nightcare, opens, origins, overlay, personachat, places, pstate, sends, sources, transcript, voices, websites, weights, wsock  # noqa: F401
 # Owner modules (CFG-1327 S1, Q-1327-13): imported only where present — the public template has none. The remote-windows
 # seam (AFOS on another machine driving the PC's helpers over a key, CFG-1302 S1); the owner's voice assistant arrives
 # through the overlay (voice_assistant below).
@@ -29,7 +29,7 @@ except ImportError:
     winremote = None
 from aos.agif import Agif
 from aos.personachat import Chats
-from aos.dialog import TEXT_MAX, DialogClient, ask_open, ask_pending, chat_args, round_args
+from aos.dialog import TEXT_MAX, DialogClient, ask_open, ask_pending, chat_args, option_pick, round_args
 from aos.fleet import FleetClient, is_busy, parse_list
 from aos.model import ModelClient
 from aos import askslot   # a question HELD for AFOS by the session's hook: the card's source and where its answer goes (CFG-1395)
@@ -37,6 +37,7 @@ from aos.dialog import _question as question_of   # one question of a round, nor
 from aos import panes   # chat tabs as panes on the desk (CFG-1373)
 from aos import chatwidgets   # chat widgets beside the chat, each with its own tabs (CFG-1455)
 from aos import uictx   # the view line: what he is looking at, carried with his line (CFG-1441)
+from aos import jobs   # a project's background jobs stopped properly from its chat tab's × (CFG-1472)
 from aos import labwall   # a lab's display server, proxied, as the brain and wiring widgets (CFG-1313, UN-128)
 from aos.apps import Apps, windows_apps
 from aos.tree import Tree, windows_roots
@@ -492,6 +493,9 @@ class App:
         # CFG-1395: a session's question HELD for AFOS by its hook (afd-ask.sh) — the slot is the card's source and takes the
         # answer as data; the keystroke path (self.dialogs) stays for permission dialogs and for a question no hook holds
         self.asks = askslot.AskSlots(cfg.ask_dir or os.path.join(cfg.home, ".afd-msgs", ".ask"))
+        # CFG-1474: what a session opens for the user (open-file.sh → POST /api/opens) waits here until a page takes it; a page is
+        # open while one polled within opens.PAGE_WINDOW s (page_at: every copy, so a test copy can take opens too)
+        self.opens, self.page_at = opens.Opens(), 0.0
         # a session's own record, read now (its status); no platform (tests): the host's /proc is never read
         self.session_record = transcript.session_record if cfg.platform else (lambda pid: None)
         # reentrant (CFG-1451): signal() builds the state under this lock, and with a live session that reaches fleet_state()
@@ -506,6 +510,7 @@ class App:
         # follow cfg.home (tests: a temp dir). The Coordinator's lines run one after the other in their own thread.
         self.sleep, self._night = time.sleep, None
         self._ending = {}   # project → AFOS's own end / interrupt job (aos/ending.py, CFG-1451), under self.lock
+        self.job_stop = jobs.stop   # one tmux-launch job stopped properly (aos/jobs.py, CFG-1472); tests put a fake here
         self.tmux_live = nightcare.tmux_sessions if cfg.platform else (lambda: None)
         self.lease_raw = lambda: nightcare.read_leases(self.night_paths()["afd_env"], os.environ if cfg.platform else None)
         self.remote_lease_raw = lambda res: nightcare.read_leases(self.night_paths()["afd_env"],
@@ -1684,6 +1689,8 @@ class App:
             return None
         path = self.transcript_for(live["pid"]) if live else None
         live = self.with_state(project, self.live_now(live, path))
+        if live:
+            self.pump_held(project)   # CFG-1471: its question answered — the lines held for it go in
         view = {"project": project, "live": live, "confidential": project in fl["screen_hidden"], "messages": [],
                 "view": "console" if console else "chat", "dialog": None,
                 "statusline": self.statusline(project, live) if live else None,
@@ -1746,12 +1753,12 @@ class App:
             files, err = self.resolve_refs(body.get("files"))   # the chips (CFG-1265): ids AFOS listed, never a path
             if err:
                 return 400, {"ok": False, "error": err}
-            if view["live"] and self.asks.held(askslot.sid_of(self.transcript_for(view["live"]["pid"]))):
-                # CFG-1395: the hook holds a question for the card; a chat line typed now would become its console answer
-                # (lib-afd-console.sh), so it is refused as at any dialog — the page says "waits for your answer"
-                self.log_send(project, "refused", "dialog", str(body.get("text", ""))[:2000])
-                # the refused line the held ones wait for, sent again too early: still that line (its id back, for the next try)
-                return 200, {"ok": False, "why": "dialog", **({"send": blocker} if blocker else {})}
+            # CFG-1471: a line that is exactly an option of the one question the session waits at answers it; any other line to a
+            # waiting session — the hook's held slot (CFG-1395: typed, it would become the console answer), the record's `waiting`,
+            # an open AskUserQuestion — is held by send_line for the answer, never typed into the dialog
+            hit = self.answer_by_line(project, str(body.get("text", ""))[:2000]) if view["live"] and not files else None
+            if hit:
+                return 200, hit
             line = attachments.session_line(str(body.get("text", ""))[:2000].strip(), files)
             line = uictx.attach(line, body.get("ui"), self.desk_name())   # what he is looking at, last (CFG-1441)
             try:
@@ -1767,6 +1774,8 @@ class App:
         self._cache.pop("sessions", None)
         if view["live"]:
             self._cache.pop(f"dialog-{view['live']['pid']}", None)
+        if verb == "answer" and ok:
+            self.pump_held(project)   # CFG-1471: the lines held for this question go in now
         return 200, {"ok": ok, **out}
 
     # ---- sessions on another machine (CFG-1321, aos/machines.py) ----
@@ -1945,6 +1954,7 @@ class App:
                 # shutting down? (CFG-1451): AFOS's own job, a live remote-session driver, the user's own `end` armed as a watcher —
                 # the tab's × blinks red from this, so a reloaded page shows it too
                 s["ending"] = ending.of(p["follow"], lv["pid"], now, self._ending.get(name))
+                self.pump_held(name)   # CFG-1471: its question answered (read fresh there) — the lines held for it go in
             sessions[name] = s
         # the other machines' sessions (CFG-1321), keyed project@machine — the same project here and there is two tabs
         # (Q-1321-2) — and every session says where it runs (Q-1321-1: a chip on each); the remote reads run off this thread
@@ -1975,6 +1985,7 @@ class App:
                 "sessions_read": self.sessions_read,
                 "parked": [dict(d, project=n) for n in sorted(parked) for d in parked[n]],
                 "parked_total": sum(len(v) for v in parked.values()), "coordinator": self.cfg.coordinator,
+                "opens": self.opens.pending(),   # what a session opened for him, waiting for a page to show it (CFG-1474)
                 "sending": self.night_job(), "background": bg, "glance": self.glance(),
                 "ending": self.ending_view(now),   # AFOS's own end / interrupt jobs: running, interrupting, done, failed, interrupted (CFG-1451)
                 # each persona's dots (CFG-1289) and the order the page sorts and collapses them in (Q-1289-ONEDOT)
@@ -2296,6 +2307,28 @@ class App:
         with self.lock:
             ending.interrupt_result(job, ok, detail, time.time())
         self._cache.pop("sessions", None)
+
+    # ---- the × on a tab whose session is gone while its jobs run (CFG-1472; aos/jobs.py) ----
+    def project_jobs(self, project):
+        """The tmux sessions of `project`'s RUNNING jobs, as its tab lists them (background: GPI's ops by the tmux session's project)."""
+        p, now = self.night_paths(), time.time()
+        gpi = nightcare.gpi_entries(nightcare.read_json(p["gpi"]), now, self._cached("tmux", 10, self.tmux_live))
+        table = self._cached("tmux-projects", 10, self.tmux_projects)
+        rows = agents.jobs_by_project(gpi, table, self.fleet()["projects"]).get(project, [])
+        return [r["key"].rsplit("@", 1)[0] for r in rows if r["state"] == "running"]
+
+    def jobs_op(self, project, body):
+        """POST /api/session/<p>/jobs {"op": "kill"} — his "Kill the background processes" on the × of a tab whose session has ended
+        (CFG-1472): every running job of the project is stopped properly (TERM to the pane's group, which the pane forwards to the
+        job and then writes its EXIT_CODE line; KILL after jobs.TERM_WAIT s), one after the other, in this request. The page takes
+        the tab once the answer is in; "Just hide the tab" never comes here."""
+        op = body.get("op") if isinstance(body, dict) else None
+        if op != "kill":
+            return 400, {"ok": False, "error": "an op, please: kill"}
+        out = [self.job_stop(name) for name in self.project_jobs(project)]
+        for k in ("tmux", "tmux-projects"):   # the next fleet state reads the jobs as they are now
+            self._cache.pop(k, None)
+        return 200, {"ok": all(r.get("ok") for r in out), "stopped": out}
 
     def ending_view(self, now):
         """`ending` in the fleet state: each project's job as the page reads it; a finished one is kept KEEP s, then dropped."""
@@ -2830,17 +2863,94 @@ class App:
         """…and the tabs the fleet's hands are stopped in: their website buttons carry the red mark with Resume (Q-1328-11)."""
         return dict(self.dock.view(), docs=self.office.view(), stopped=self.hands.stops())
 
+    def office_place(self, body):
+        """Where a document docks (CFG-1469): a chat widget of the active desktop named by `place`, else the chat."""
+        place = body.get("place") if isinstance(body, dict) else None
+        return place if chatwidgets.is_id(place) and place in chatwidgets.of(self.learned()) else office.CHAT
+
     def office_op(self, body):
         """POST /api/office (CFG-1348): open — an office document from the Documents widget (its id) in his LibreOffice, docked;
         {fallback: true} where there is no driver (not the live Windows shell) or it is no office file: the page opens it as
-        before — or show / hide / close a docked document's window (aos/office.py)."""
-        if not isinstance(body, dict) or body.get("op") != "open":
+        before — new (CFG-1469): a blank document of `kind` (writer, calc, impress, draw) docked in `place` — or show / hide / close
+        a docked document's window (aos/office.py)."""
+        op = body.get("op") if isinstance(body, dict) else None
+        if op == "new":
+            if body.get("kind") not in office.MODULES:
+                return 400, {"ok": False, "error": "a kind, please: writer, calc, impress or draw"}
+            return 200, self.office.new(body["kind"], self.office_place(body))
+        if op != "open":
             return self.office.op(body)
         hit = next((i for i in [*self.recent.list(), *self.pinned_docs()] if i.get("id") == body.get("id")), None)
         if not hit or not self.office.driver or not office.is_office(hit.get("target")):
             return 200, {"ok": False, "fallback": True}
         self.log_event(hit["id"])
-        return 200, self.office.open(hit["target"])
+        return 200, self.office.open(hit["target"], self.office_place(body))
+
+    def launch(self, ident, win=None):
+        """POST /api/launch (UN-062; CFG-1469, the user: "starting chrome or libreoffice apps through our duplicated taskbar should also
+        launch the windows in the primary chat widget"): Chrome and the LibreOffice apps clicked in the taskbar mirror open DOCKED in
+        the chat — the page is told what to dock: for Chrome what its own "On startup" setting opens (Q-1469-CHROME: its pages, else
+        its new-tab page), for a LibreOffice app a new blank document of that kind (started here) — or, when that app already has a
+        docked window, which one to bring forward (`docked`). Every other app, and LibreOffice without the Windows helper, starts as
+        before: its shortcut, or its running window (`win`) brought forward."""
+        k = self.apps.kind(ident)
+        if k and k[0] == "chrome":
+            front = self.dock.front_of(dock.CHAT)
+            if front:
+                return {"ok": True, "docked": {"kind": "web", "window": front[0], "place": front[1]}}
+            self.log_event(ident)
+            return {"ok": True, "dock": self.apps.startup()}
+        if k and k[0] == "office" and self.office.driver:
+            same = self.office.find_module(k[1])
+            if same:
+                return {"ok": True, "docked": {"kind": "office", "key": same, "place": self.office.view_of(same)["place"]}}
+            r = self.office.new(k[1], office.CHAT)
+            if not r.get("ok"):
+                return r
+            self.log_event(ident)
+            return {"ok": True, "dock": {"office": r["key"], "name": r["name"], "place": office.CHAT}}
+        ok = self.apps.launch(win or ident)
+        if ok:
+            self.log_event(ident)
+        return self.pc_note({"ok": ok})
+
+    def opens_op(self, body):
+        """POST /api/opens (CFG-1474): request — open-file.sh hands a file (path, and win: its Windows path) or an address (url) to
+        AFOS for the session named `project`, with the user's words (--ordered); AFOS says ok with where it lands (place: the chat
+        widget showing that session, Q-1474-TAB) or refuses with why, and open-file.sh then launches the app itself — no page
+        polled lately, no paired browser for a website, no LibreOffice helper for a document, a text file (the scratchpad's one
+        day, CFG-1214), a kind nobody here shows. take — the page claims a pending open (the first page wins)."""
+        op = body.get("op") if isinstance(body, dict) else None
+        if op == "take":
+            rec = self.opens.take(body.get("id") if isinstance(body, dict) else None)
+            return (200, {"ok": True, "open": rec}) if rec else (200, {"ok": False, "error": "taken already, or unknown"})
+        if op != "request":
+            return 400, {"ok": False, "error": "unknown action"}
+        req, why = opens.check(body)
+        if why:
+            return 400, {"ok": False, "error": why}
+        if time.monotonic() - self.page_at > opens.PAGE_WINDOW:
+            return 200, {"ok": False, "error": opens.NO_PAGE}
+        kind, key = req["kind"], None
+        if kind == "text":
+            return 200, {"ok": False, "error": opens.TEXT_LATER}
+        if kind is None:
+            return 200, {"ok": False, "error": opens.CANNOT}
+        if kind == "web" and not self.hands.connected():
+            return 200, {"ok": False, "error": opens.NO_BROWSER}
+        if kind == "office":   # the document dock lives in the main chat (CFG-1348): LibreOffice starts now, the page opens its tab
+            if not self.office.driver:
+                return 200, {"ok": False, "error": opens.NO_OFFICE}
+            if not req["win"]:
+                return 200, {"ok": False, "error": opens.NO_WIN}
+            r = self.office.open(req["win"])
+            if not r.get("ok"):
+                return 200, {"ok": False, "error": str(r.get("error") or "LibreOffice did not open it")[:200]}
+            key = r["key"]
+        with self.lock:
+            place = opens.CHAT if kind == "office" else opens.place_for(req["project"], self.desks.view(), chatwidgets.of(self.learned()), self.cfg.coordinator)
+        rec = self.opens.add(kind, req["name"], place, req["project"], path=req["path"], url=req["url"], key=key, words=req["words"])
+        return 200, {"ok": True, "id": rec["id"], "kind": kind, "place": place, "name": rec["name"], "href": rec["href"], "key": key}
 
     def pane_returned(self, tab):
         """A pane left the desk (POST /api/panes remove — the page's ✕, or a session through the API; CFG-1440): a session's or a
@@ -2876,7 +2986,8 @@ class App:
         url = "" if body.get("blank") is True else websites.normalize(str(body.get("text") or "")[:2048], self.web_settings())[0]
         place = body.get("place") if isinstance(body.get("place"), str) else dock.CHAT
         restore = body.get("restore") if isinstance(body.get("restore"), str) else None
-        r = self.dock.open(url, body, owner_title=body.get("owner"), place=place, restore=restore)
+        tabs = body.get("tabs") if isinstance(body.get("tabs"), list) else None   # Chrome's further startup pages (CFG-1469)
+        r = self.dock.open(url, body, owner_title=body.get("owner"), place=place, restore=restore, **({"tabs": tabs} if tabs else {}))
         if r.get("ok") and url:
             self.log_web("dock", url, "docked")
         return (400 if r.get("error") in (dock.BAD_URL, dock.BAD_GEO) else 200), r
@@ -2892,6 +3003,10 @@ class App:
         carries the Chrome tab he is viewing, so "fill the rest of this form" has its target (aos/dock.py page_line); with
         the page's view, the view line last (CFG-1441, aos/uictx.py)."""
         # Q-LOCAL-ON (CFG-1297): this tab is the Coordinator's on Claude, whatever a local Coordinator does in his own
+        if self.cfg.brain == "fleet" and not files:   # CFG-1471: exactly an option of the Coordinator's one waiting question answers it
+            hit = self.answer_by_line(self.cfg.coordinator, text)
+            if hit:
+                return {**hit, "pending": False, "reply": ""}
         text = attachments.session_line(text, files)   # the Coordinator session gets the paths in its line
         ctx = self.dock.page_line(page) or self.office.page_line(page)   # the page or the document he is looking at
         text = f"{text} {ctx}" if ctx else text
@@ -2919,6 +3034,52 @@ class App:
         except Exception:  # noqa: BLE001 — a desktop state that cannot be read leaves the desktop out, never the line
             return None
 
+    # ---- CFG-1471: no line into a waiting session (the user 2026-12-12: "can message queue be stopped from sending text while a
+    # question is waiting so we dont kill question dialogs all the time, and only send the text right after") ----
+    def waits(self, project):
+        """(does `project`'s session wait at a question or dialog NOW, its live row, its transcript) — the hook's held slot, the
+        record's `waiting`, or an open AskUserQuestion in its transcript: live_now's rule, read fresh."""
+        lv = self.sessions().get(project)
+        if not lv:
+            return False, None, None
+        path = self.transcript_for(lv["pid"])
+        lv = self.live_now(lv, path)
+        return lv["status"] == "waiting", lv, path
+
+    def pump_held(self, project):
+        """The lines held for `project`'s question go in once it no longer waits — on the page's polls (the tab's, the fleet
+        state's) and right after an answer from here. True when they were let go."""
+        if not self.sends.question_held(project) or self.waits(project)[0]:
+            return False
+        for h in self.sends.release(project):
+            self.log_send(project, "released", None, (self._outbox.get(h) or (None, ""))[1], late=True)
+        self._send_next(project)
+        return True
+
+    def answer_by_line(self, project, text):
+        """The exception: a line that is exactly an option's number or label of the ONE question `project` waits at answers it, as
+        the card's pick would (aos/dialog.py option_pick) — {"ok", "answered": True, "sent"}; None when it is no such line (held
+        then), or the round has several questions or takes several picks."""
+        waiting, lv, path = self.waits(project)
+        if not waiting or not path:
+            return None
+        held = self.asks.held(askslot.sid_of(path))
+        ask = askslot.AskSlots.card(held, project, question_of) if held else ask_open(path)
+        if not ask or len(ask["questions"]) != 1 or ask["questions"][0].get("multiSelect"):
+            return None
+        pick = option_pick(ask["questions"][0], text)
+        if pick is None:
+            return None
+        r = self.answer_round({"live": lv, "project": project}, path, {"id": ask["id"], "answers": [{"picks": [pick], "text": ""}]})
+        self._cache.pop("sessions", None)
+        for k in (f"askpend-{lv['pid']}", f"dialog-{lv['pid']}"):
+            self._cache.pop(k, None)
+        if not r.get("ok"):
+            return None
+        self.log_send(project, "answered", None, text)
+        self.pump_held(project)
+        return {"ok": True, "answered": True, "sent": " ".join(text.split())}
+
     def send_line(self, client, project, line, again=None):
         """One line into `project`'s session through its fleet client, logged (CFG-1366): (the client's verdict, the answer's
         extra fields). CFG-1379: while a driver is still typing into that session the line is refused as `typing` — a second
@@ -2933,10 +3094,16 @@ class App:
         norm = " ".join(line.split())   # what the session gets, as its console shows it
         first = isinstance(again, int) and not isinstance(again, bool) and again == self.sends.blocker(project)
         if not first and self.sends.held(project):   # behind the held lines, never past them
-            sid = self.sends.hold(project, norm)
+            q = self.sends.question_held(project)   # CFG-1471: they wait for a question's answer — so does this one
+            sid = self.sends.hold_question(project, norm) if q else self.sends.hold(project, norm)
             self._outbox[sid] = (client, line)
-            self.log_send(project, "held", None, line)
-            return {"ok": False, "why": "held", "rc": None, "detail": ""}, {"why": "held", "send": sid, "sent": norm}
+            self.log_send(project, "held", "question" if q else None, line)
+            return {"ok": False, "why": "held", "rc": None, "detail": ""}, {"why": "held", **({"hold": sends.QUESTION} if q else {}), "send": sid, "sent": norm}
+        if self.waits(project)[0]:   # CFG-1471: the session waits at a question or dialog — held for its answer, never typed into it
+            sid = self.sends.hold_question(project, norm)
+            self._outbox[sid] = (client, line)
+            self.log_send(project, "held", "question", line)
+            return {"ok": False, "why": "held", "rc": None, "detail": ""}, {"why": "held", "hold": sends.QUESTION, "send": sid, "sent": norm}
         if self.sends.busy(project) or self.sends.waiting(project):
             sid = self.sends.queue(project, norm)
             self._outbox[sid] = (client, line)
@@ -2986,7 +3153,12 @@ class App:
         return 200, {"ok": True, "released": ids}
 
     def _send_next(self, project):
-        """The oldest queued line of `project` goes in now, on a thread of its own — only while no line is typing there."""
+        """The oldest queued line of `project` goes in now, on a thread of its own — only while no line is typing there. CFG-1471:
+        a question that came up meanwhile holds the queued lines for its answer instead (pump_held lets them go)."""
+        if self.sends.waiting(project) and not self.sends.busy(project) and self.waits(project)[0]:
+            for h in self.sends.hold_queued(project):
+                self.log_send(project, "held", "question", (self._outbox.get(h) or (None, ""))[1], late=True)
+            return
         sid = self.sends.take_next(project)
         if sid is None:
             return
@@ -3091,6 +3263,30 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _open_file(self, oid):
+        """GET /open/<id>/<name> (CFG-1474): the bytes of a file a session opened for him, as the docked browser's page. Its own
+        headers, not _send's page policy: an HTML or SVG file runs in a sandbox with no origin of its own (opens.SANDBOX_CSP), so a
+        script in a produced report never speaks to this server as the AFOS page would; a PDF or an image gets none."""
+        hit = self.app.opens.file(oid)
+        if hit is None:
+            return self._send(404, {"error": "not found"})
+        path, ctype = hit
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            return self._send(404, {"error": "not found"})
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Disposition", "inline")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        if ctype in opens.SANDBOXED:
+            self.send_header("Content-Security-Policy", opens.SANDBOX_CSP)
+        self.end_headers()
+        self.wfile.write(data)
+
     def _guard(self):
         port = self.server.server_address[1]
         if not host_ok(self.headers.get("Host"), port, self.app.origins_for(port)):
@@ -3140,8 +3336,10 @@ class Handler(BaseHTTPRequestHandler):
         # CFG-1395: a page is polling — the heartbeat the sessions' hooks read as "AFOS is running" (every poll of the page:
         # /api/persona every 3 s, the tab every 4 s, /api/fleet-state every 5 s, the state). The live shell only: a test copy
         # (the screenshot tour on :8432) must not make a hook hold a question for a card nobody looks at.
-        if self.app.cfg.host_actions and (path in ("/api/state", "/api/fleet-state", "/api/persona", "/api/afos-alive") or path.startswith("/api/session/")):
-            self.app.asks.beat()
+        if path in ("/api/state", "/api/fleet-state", "/api/persona", "/api/afos-alive") or path.startswith("/api/session/"):
+            self.app.page_at = time.monotonic()   # a page is open (CFG-1474: an open waits for one; every copy)
+            if self.app.cfg.host_actions:
+                self.app.asks.beat()
         if path == "/api/afos-alive":   # CFG-1392: a HIDDEN page polls nothing and beats this once a minute instead
             return self._send(200, {"ok": True, "live": bool(self.app.cfg.host_actions)})
         if path == "/api/here":   # CFG-1302 S2: which machine answers here + the fallback switch's state — the watcher's probe (no beat)
@@ -3160,6 +3358,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, self.app.build_state())
         if path == "/api/firstrun":   # the first run's step (CFG-1327 S2, UN-091): the page asks every 4 s while it waits
             return self._send(200, self.app.firstrun_view())
+        if path == "/api/opens":   # what sessions opened for him and no page has taken yet (CFG-1474; the fleet-state poll carries it too)
+            return self._send(200, {"opens": self.app.opens.pending()})
+        if path.startswith("/open/"):   # a file a session opened for him, served to its docked Chrome window (CFG-1474): by id only
+            return self._open_file(path.split("/")[2] if path.count("/") >= 2 else "")
         if path == "/api/dock":   # the docked browser's tabs and the docked documents, every 2 s (CFG-1328, CFG-1348; dock-ui.js)
             return self._send(200, self.app.dock_view())
         if path == "/api/infra":
@@ -3313,10 +3515,10 @@ class Handler(BaseHTTPRequestHandler):
         if path in HOST_ACTIONS and not app.cfg.host_actions:
             print(f"refused on a test copy: {path} {json.dumps(body)[:200]}", flush=True)
             return self._send(200, {"ok": False, "error": f"test copy: {path} acts on the PC only from the live :{DEFAULT_PORT}"})
-        loop = re.fullmatch(r"/api/session/([^/]+)/(loop|autocls|end)", path)
-        if (path in CONTROL_ACTIONS or loop) and not app.cfg.host_actions:   # the user's real night: DND, AFK, care, loops, the automatic cls (CFG-1259, CFG-1242), ending a session (CFG-1451)
+        loop = re.fullmatch(r"/api/session/([^/]+)/(loop|autocls|end|jobs)", path)
+        if (path in CONTROL_ACTIONS or loop) and not app.cfg.host_actions:   # the user's real night: DND, AFK, care, loops, the automatic cls (CFG-1259, CFG-1242), ending a session (CFG-1451), stopping its jobs (CFG-1472)
             print(f"refused on a test copy: {path} {json.dumps(body)[:200]}", flush=True)
-            return self._send(200, {"ok": False, "error": f"test copy: care, loop, AFK, DND, the automatic cls switch and ending a session only from the live :{DEFAULT_PORT}"})
+            return self._send(200, {"ok": False, "error": f"test copy: care, loop, AFK, DND, the automatic cls switch, ending a session and stopping its jobs only from the live :{DEFAULT_PORT}"})
         if path == "/api/here":   # the one click back to the Z8 (CFG-1302 S2, Q-1302-7): recorded for the watcher
             return self._send(*app.here_op(body))
         if path == "/api/night":   # the moon and its ▾ (Q-AFOS-NIGHT)
@@ -3336,6 +3538,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(*app.autocls_op(unquote(loop.group(1)), body))
         if loop and loop.group(2) == "end":   # the × on a session tab (CFG-1451): end it after his Yes, or interrupt its shutdown
             return self._send(*app.end_op(unquote(loop.group(1)), body))
+        if loop and loop.group(2) == "jobs":   # the × on a tab whose session is gone while its jobs run (CFG-1472): kill them
+            return self._send(*app.jobs_op(unquote(loop.group(1)), body))
         if loop:   # a session tab's ↻▾ (Q-AFOS-TABSTATE)
             return self._send(*app.loop_op(unquote(loop.group(1)), body))
         if path.startswith("/api/desktops/"):   # the desktop strip's verbs (UN-079)
@@ -3373,12 +3577,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, app.pc_note({"ok": app.media.send(str(body.get("op", "")))}))
         elif path == "/api/fs-open":
             return self._send(200, {"ok": app.tree.open(str(body.get("id", "")))})
-        elif path == "/api/launch":
-            ident = str(body.get("id", ""))
-            ok = app.apps.launch(ident)
-            if ok:
-                app.log_event(ident)
-            return self._send(200, app.pc_note({"ok": ok}))
+        elif path == "/api/launch":   # a taskbar or Start-menu entry; Chrome and the LibreOffice apps dock in the chat (CFG-1469)
+            win = body.get("win")
+            return self._send(200, app.launch(str(body.get("id", "")), str(win) if isinstance(win, str) and win.startswith("win:") else None))
         elif path == "/api/photo-remove":
             app.remove_photo(str(body.get("item", "")))
         elif path in ("/api/people/merge", "/api/people/group", "/api/people/email"):   # the user's corrections
@@ -3474,6 +3675,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(*app.dock_op(body))
         elif path == "/api/office":   # an office document docked in LibreOffice: open, show, hide, close (CFG-1348)
             return self._send(*app.office_op(body))
+        elif path == "/api/opens":   # a session's open for him (open-file.sh), or the page taking one (CFG-1474)
+            return self._send(*app.opens_op(body))
         elif path == "/api/site":   # title, icon, and whether it may be framed (memory only; POST: a cross-site page cannot ask)
             return self._send(200, app.site_info(body))
         elif path == "/api/open-url":   # Chrome opens it (a host action: refused above on a test copy)

@@ -1,0 +1,27 @@
+● Release CFG-1451 now (the × on a session tab will ask, then run the session's own end) and restart AFOS, which reloads the page without
+  stopping sessions, or wait about 30–40 minutes to restart once with all three fixes, or wait for the Z8 bash suite (around 19:30) before
+  releasing.
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Q-AOS-REL-1212c
+
+│ Q-AOS-REL-1212c — Release CFG-1451 (the × on a session tab asks, then runs the session's own end; red blinking ×; interrupt) and restart
+│ AFOS? Tests on the Z8: AFOS 1729 passed / 7 known old failures, both template E2E runs green, anti-lockout pass; a deadlock the change
+│ introduced was found and fixed. The long bash suite (run.sh) runs until ≈19:30; the builder's full run of the same change showed only
+│ known failures.
+
+❯ 1. Restart now with CFG-1451
+     Recommended — I push main + the template, deploy, and restart AFOS now (page reloads, sessions keep running); you can test the × at
+     once. The Crucible fix and the mail fix follow in a second restart in ~30–40 min.
+  2. One restart for all three
+     Wait ~30–40 min: the mail fix is built, then it and the Crucible fix are tested on top of this release, and one restart brings all
+     thr e.
+  3. Wait for the full test run
+     Release only after the bash suite on the Z8 has finished (≈19:30), with whatever fixes are ready then.
+  4. Type something.
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+
+› Message from @ac1c46f417172c88c (ctrl+o to expand)
+› Message from @a814ad6b760e42c2e (ctrl+o to expand)

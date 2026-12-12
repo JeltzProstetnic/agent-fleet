@@ -37,9 +37,9 @@ function chatwSetView(k, m) {
 }
 function chatwViewInit(k) { if (S?.chatw?.[k] && !S.chatw[k].view) chatwSetView(k, placeView("chat")); }
 function chatwShow(k, t, focus) {   // a tab of the widget shown — his click puts the caret into its input box (as CFG-1450 in the chat)
-  const r = chatwRec(k);
-  if (!r.tabs.includes(t) && !Dock.isDock(t)) return;
-  if (!Dock.isDock(t)) touch(isPersonaTab(t) ? PChat.personaOf(t) : "project:" + Machines.project(t));
+  const r = chatwRec(k), docked = Dock.isDock(t) || Dock.isDoc(t);   // its websites, its documents (CFG-1469): no hand tabs, shown all the same
+  if (!r.tabs.includes(t) && !docked) return;
+  if (!docked) touch(isPersonaTab(t) ? PChat.personaOf(t) : "project:" + Machines.project(t));
   chatwSet(k, { ...r, active: t });
   if (focus) focusInput(chatwInput(k));
 }
@@ -79,7 +79,7 @@ function chatwArea(key) {
 }
 function chatwContent(key) {
   const a = chatwRec(key).active;
-  if (Dock.isDock(a)) return paneDockBody(key);   // one of its websites: the slot its Chrome window covers, the Coordinator's input below
+  if (Dock.isDock(a) || Dock.isDoc(a)) return paneDockBody(key);   // one of its websites or documents (CFG-1469): the slot its window covers, the Coordinator's input below
   if (a && (!isPersonaTab(a) || byId(PChat.personaOf(a)))) return paneChatBody(a, key);   // the tab's log and input box, as a pane's
   const live = S.items.projects.filter((p) => p.live && !p.hidden).slice(0, 16);
   return el("div", { class: "chatw-none" },
@@ -92,6 +92,7 @@ function chatwTabs(key) {   // its tab row: its tabs, its websites, "+", its own
   const shorts = ChatHead.names([...S.items.projects.map((x) => x.name), ...sess.map(Machines.project)].map(aliased));
   return el("div", { class: "tabs chatw-tabs", "data-w": key }, r.tabs.map((t) => chatwTab(key, t, t === r.active, shorts)),
     dockButtons(key),   // its websites: one button each, its own as the chat's are the chat's (CFG-1449)
+    officeButtons(key),   // its documents: "+" › Office document opened here (CFG-1469)
     el("button", { class: "tab tab-add", text: "+", title: "a new tab in this chat widget — a project's session, a website",
       onclick: (e) => { e.stopPropagation(); newTabMenu(e.currentTarget, key); } }),
     expertSeg(key), viewGear(key));
@@ -113,7 +114,7 @@ function chatwTab(key, t, on, shorts) {
     title: (lv ? `${t} · ${lv.status} · ${lv.context} %` : `${t} · not running`) + ` — in ${chatwName(key)}` },
     el("span", { class: "dot " + paneDot(t) }), pr ? el("img", { src: art(pr.id), alt: "" }) : null,
     el("span", { class: "tname", text: t === S.coordinator ? "Home" : shorts[aliased(base)] || base }),
-    x(ends ? EndTab.xTitle(tabEnding(t)) : "close tab", ends && tabEnding(t)));
+    x(ends ? EndTab.xTitle(tabEnding(t)) : xTitleJobs(t), ends && tabEnding(t)));
 }
 
 // ---- open a second time: the exception, after the question ----
@@ -146,6 +147,24 @@ function askSecond(t, target) {   // → true: open it (nowhere else, or he said
   const hit = ChatW.findOpen(t, openPlaces().filter((p) => p.place !== target));
   if (!hit) return Promise.resolve(true);
   return dupAsk(ChatW.question(t, hit, ChatW.position(placePos(hit.place))));
+}
+// CFG-1472: the same small dialog with several answers (Kill the background processes / Just hide the tab / Cancel): the label
+// picked, null for Esc. Enter takes the focused button — `focus`, never a destructive one; `danger` names the ones drawn in the
+// warning colour
+function pickAsk(text, labels, focus, danger = []) {
+  let d = document.querySelector("#askdup");
+  if (!d) { d = el("div", { id: "askdup", class: "askdup", role: "dialog", "aria-modal": "true", hidden: true }); document.body.append(d); }
+  return new Promise((done) => {
+    const end = (v) => { d.hidden = true; d.replaceChildren(); removeEventListener("keydown", key, true); dockSync(); done(v); };
+    const key = (e) => { if (e.key === "Escape") { e.preventDefault(); end(null); } };
+    const btns = labels.map((l, i) => el("button", { class: (l === focus ? "solid" : "soft") + (danger.includes(l) ? " dup-kill" : ""),
+      "data-pick": String(i), text: l, onclick: () => end(l) }));
+    d.replaceChildren(el("div", { class: "dupbox" }, el("p", { class: "dupq", text }), el("div", { class: "duprow" }, ...btns)));
+    d.hidden = false;
+    addEventListener("keydown", key, true);
+    (btns.find((b) => b.textContent === focus) || btns[btns.length - 1]).focus({ preventScroll: true });
+    dockSync();   // a docked website's window under it steps aside
+  });
 }
 function dupAsk(text) {   // a small dialog over the desk: Yes / No; Enter is Yes, Esc is No
   let d = document.querySelector("#askdup");

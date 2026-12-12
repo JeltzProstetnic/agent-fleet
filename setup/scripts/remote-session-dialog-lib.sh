@@ -197,7 +197,7 @@ rs_dialog_report() {
     local shown i mark how
     shown=$(rs_screen_dialog "$1") || return 1
     if [[ "$shown" == ask ]] && ! rs_read_dialog "$1"; then   # a layout the parser refuses
-        echo "pid $1 shows $(dialog_label ask); its options cannot be read here — answer it in that terminal"
+        echo "pid $1 shows $(dialog_label ask); its options cannot be read here — answer it in that terminal, or decline it from here (remote-session.sh $1 decline: Esc, confirmed from its transcript, CFG-1476)"
         return 0
     fi
     [[ "$shown" == ask ]] || rs_read_dialog "$1" || return 1
@@ -515,6 +515,8 @@ _rs_ask_submit() {
 # closes the round and hands the prompt to the user; the tool result is Claude Code's denial "The user wants to clarify
 # these questions … Questions asked: - "…" (No answer provided)" (bin/claude.exe rQe/OYt; real rows 2026-12-03). Both are
 # refused before any key unless the screen shows an open AskUserQuestion — and the pinned question, when one is given.
+# A picker whose guide is up but whose options cannot be read (CFG-1476) is no dead end: decline takes the open question from the
+# transcript and presses Esc, the other verbs refuse naming Decline (remote-session-unread-lib.sh _rs_ask_unread) — never a bare "cannot be read".
 
 # rs_pin_args [question "<text>"] — ANS_QUESTION for decline / chat-about (the pin only; nothing else is taken)
 rs_pin_args() {
@@ -525,12 +527,13 @@ rs_pin_args() {
     ANS_OPTS=()
 }
 
-# _rs_ask_open <pid> — 0 when <pid>'s screen shows an open AskUserQuestion (not the review page) that matches the pin;
-# 3 with RS_REASON ("nothing typed") otherwise. Sets RS_DLG_* from the read.
+# _rs_ask_open <pid> [blind] — 0 when <pid>'s screen shows an open AskUserQuestion (not the review page) that matches the pin;
+# 3 with RS_REASON ("nothing typed") otherwise — or 5 for a picker whose options cannot be read when [blind] is 1 (_rs_ask_unread).
+# Sets RS_DLG_* from the read.
 _rs_ask_open() {
     local shown; shown=$(rs_screen_dialog "$1") || { RS_REASON="pid $1 shows no question — nothing typed"; return 3; }
     [[ "$shown" == ask ]] || { RS_REASON="pid $1 shows $(dialog_label "$shown"), not an AskUserQuestion — nothing typed"; return 3; }
-    rs_read_dialog "$1" || { RS_REASON="the question on pid $1's screen cannot be read — nothing typed"; return 3; }
+    rs_read_dialog "$1" || { _rs_ask_unread "$1" "${2:-0}"; return; }
     [[ "$RS_DLG_KIND" == ask-single || "$RS_DLG_KIND" == ask-multi ]] || { RS_REASON="pid $1 shows the $RS_DLG_KIND page, not an open question — nothing typed"; return 3; }
     _rs_ask_pin "$1" || { RS_REASON="$RS_REASON — nothing typed"; return 3; }
 }
@@ -538,8 +541,8 @@ _rs_ask_open() {
 # rs_decline_ask <pid> — Esc on the open round: 0 the question is gone (RS_ANSWER_PICKED "declined"); 3 nothing typed; 4 Esc
 # went in and the question still stands (never repeated — a second Esc at the prompt would interrupt the session's turn).
 rs_decline_ask() {
-    local pid="$1" tgt; RS_REASON="" RS_ANSWER_TYPED=0 RS_ANSWER_PICKED=""
-    _rs_ask_open "$pid" || return
+    local pid="$1" tgt rc; RS_REASON="" RS_ANSWER_TYPED=0 RS_ANSWER_PICKED=""
+    _rs_ask_open "$pid" 1; rc=$?; (( rc == 5 )) && { rs_decline_unread "$pid"; return; }; (( rc == 0 )) || return "$rc"   # 5: unreadable options, Esc from the transcript (CFG-1476)
     tgt=$(rs_input_target "$pid") || { RS_REASON="no input target for pid $pid — nothing typed"; return 3; }
     RS_ANSWER_PICKED="declined (Esc)"
     rs_send_key "$pid" esc "$tgt" || { _rs_dlg_sent $?; local rc=$?; RS_REASON="Esc could not be delivered to pid $pid"; return $rc; }
@@ -573,7 +576,7 @@ rs_answer_ask() {
     RS_REASON="" RS_ANSWER_TYPED=0 RS_ANSWER_PICKED=""
     shown=$(rs_screen_dialog "$pid") || { RS_REASON="pid $pid shows no question — nothing typed"; return 3; }
     [[ "$shown" == ask ]] || { RS_REASON="pid $pid shows $(dialog_label "$shown"), not an AskUserQuestion (answer-dialog answers it) — nothing typed"; return 3; }
-    rs_read_dialog "$pid" || { RS_REASON="the question on pid $pid's screen cannot be read — nothing typed"; return 3; }
+    rs_read_dialog "$pid" || { _rs_ask_unread "$pid" 0; return; }   # the refusal names Decline, the way out (CFG-1476)
     _rs_ask_validate "$pid" || { RS_REASON="$RS_REASON — nothing typed"; return 3; }
     q=$(rs_screen_text "$pid" 2>/dev/null | python3 "$RS_SCREEN_PY" questions 2>/dev/null)
     [[ "$q" == 1 ]] || { RS_REASON="pid $pid shows a ${q:-?}-question AskUserQuestion; answer handles one question only — answer-all takes the whole round, else answer it in that terminal; nothing typed"; return 3; }

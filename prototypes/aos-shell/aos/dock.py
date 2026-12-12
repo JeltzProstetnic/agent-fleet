@@ -346,12 +346,25 @@ class Dock:
                 "ready": g["state"] == "asleep"}
 
     # ---- the page's verbs ---------------------------------------------------------------------------------------------
-    def open(self, url, geo, owner_title=None, place=CHAT, restore=None):
+    def front_of(self, place=CHAT):
+        """CFG-1469: the docked window the active desktop shows in `place` (its front one, else the first there) — else any docked
+        window of the desktop, with its place — as (window id, place); None without one. A taskbar click on Chrome brings it forward
+        instead of opening another."""
+        p = self.places()
+        desk = p.get("desk") if _desk_ok(p.get("desk")) else DEFAULT_DESK
+        with self.lock:
+            here = [(w["id"], self.homes[w["id"]]) for w in self.wins if w["id"] in self.homes and self.homes[w["id"]]["desk"] == desk]
+        mine = [(w, h["place"]) for w, h in here if h["place"] == place]
+        front = [x for x in mine if self.homes.get(x[0], {}).get("front")]
+        return (front or mine or [(w, h["place"]) for w, h in here] or [None])[0]
+
+    def open(self, url, geo, owner_title=None, place=CHAT, restore=None, tabs=None):
         """A website (url; "" = his new-tab page) in a docked window of its own (CFG-1401 part 2, the DEV Q-1401-WINDOWS "One window
         per AFOS tab"), created over the slot — on Windows on its marker page first, adopted by the helper, then the site. CFG-1449:
         it lives in `place` on the active desktop (the chat, or a browser widget there); only the website shown in that same place
         steps aside first (hidden by Windows, CFG-1389). restore: a sleeping website's key — it comes back where it was, with
-        its tabs, its place's front again."""
+        its tabs, its place's front again. tabs (CFG-1469): more web addresses opened as that window's further tabs — Chrome's own
+        startup pages when the taskbar's Chrome is clicked."""
         if restore is None and url != "" and not websites.valid_url(url):
             return {"ok": False, "error": BAD_URL}
         g = valid_geo(geo)
@@ -359,6 +372,8 @@ class Dock:
             return {"ok": False, "error": BAD_GEO}
         p, extra, sleeper = self.places(), [], None
         desk = p.get("desk") if _desk_ok(p.get("desk")) else DEFAULT_DESK
+        if restore is None and isinstance(tabs, list):
+            extra = [u for u in tabs if isinstance(u, str) and websites.valid_url(u)][:20]
         if restore is not None:
             with self.lock:
                 sleeper = next((x for x in self.gone if x["key"] == restore), None)

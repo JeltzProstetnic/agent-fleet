@@ -29,12 +29,30 @@ const Dock = (() => {
     const show = isDoc(active) && room(visible, over, slot) ? docKey(active) : null;
     return { show, hide: shown && shown !== show ? [shown] : [] };
   }
+  // CFG-1469 (the documents in EVERY place at once — the chat and each chat widget whose tab is a document, CFG-1455): places
+  // [{key, active, slot, covered}], shown {doc key: place} → { show: [{doc, place}] (the first place a document is active in),
+  // hide: the documents shown before that no place shows now or whose place has no room }
+  function planDocs({ places, visible, shown }) {
+    const show = [];
+    for (const p of places || []) {
+      const d = docKey(p.active);
+      if (d && room(visible, !!p.covered, p.slot) && !show.some((s) => s.doc === d)) show.push({ doc: d, place: p.key });
+    }
+    return { show, hide: Object.keys(shown || {}).filter((d) => !show.some((s) => s.doc === d)) };
+  }
   // the registrable domain: the last two labels, three under a second-level registry (co.uk, gv.at, com.au …); IPs and
-  // single-label hosts (localhost) whole; nothing for his new-tab page or any non-web address
+  // single-label hosts (localhost) whole; nothing for his new-tab page or any non-web address. A file AFOS serves itself for a
+  // session's open (CFG-1474, /open/<id>/<name>): the file's name — its button would otherwise read "127"
   const SLD = new Set(["co", "com", "net", "org", "ac", "gv", "gov", "edu", "or", "ne", "go"]);
   function site(url) {
     let h;
-    try { const u = new URL(url); if (!/^https?:$/.test(u.protocol)) return ""; h = u.hostname.toLowerCase(); } catch { return ""; }
+    try {
+      const u = new URL(url);
+      if (!/^https?:$/.test(u.protocol)) return "";
+      const m = /^\/open\/[^/]+\/([^/]+)$/.exec(u.pathname);
+      if (m) { try { return decodeURIComponent(m[1]); } catch { return m[1]; } }
+      h = u.hostname.toLowerCase();
+    } catch { return ""; }
     if (/^[\d.]+$/.test(h) || h.includes(":") || !h.includes(".")) return h;
     const p = h.split(".");
     const n = p.length >= 3 && p[p.length - 1].length === 2 && SLD.has(p[p.length - 2]) ? 3 : 2;
@@ -140,7 +158,7 @@ const Dock = (() => {
     while (n < widths.length && used + widths[n] <= avail - more) used += widths[n++];
     return n;
   }
-  return { TAB, isDock, isLegacy, covered, plan, site, buttons, windows, activeOf, maxed, area, fit, isDoc, docKey, planDoc, stoppedTab,
+  return { TAB, isDock, isLegacy, covered, plan, site, buttons, windows, activeOf, maxed, area, fit, isDoc, docKey, planDoc, planDocs, stoppedTab,
     places, pick, hasRoom, planAll };
 })();
 if (typeof module !== "undefined") module.exports = Dock;

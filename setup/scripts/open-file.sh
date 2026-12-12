@@ -5,14 +5,26 @@
 # open stuff, open it." Reporting a path is not showing someone a file, and neither is
 # SendUserFile — it delivers a reference and reports success, which is why it misleads.
 #
-# Usage:  bash open-file.sh [--ordered "<words>"] <path> [<path> ...]
+# Usage:  bash open-file.sh [--ordered "<words>"] <path-or-http(s)-url> [<path-or-url> ...]
+#
+# AFOS first (CFG-1474; the owner, 2026-12-12: "these should always be opened within AFOS tabs
+# whenever possible, not as separate browser windows on top"): while AFOS answers on its loopback
+# port, a web page, PDF, image, HTML file or office document is handed to it (POST /api/opens) and
+# lands in the chat widget showing the session that ran this script — else the primary chat widget
+# (Q-1474-TAB) — and nothing is launched here. AFOS refusing (no page open, no paired browser, a
+# kind it cannot show) or not answering within a few seconds: exactly the behaviour below. Text
+# files keep the Notepad row until the scratchpad (CFG-1214) takes them over — see _afos_kind.
 #
 # Env:
-#   OPEN_FILE_DRY=1        resolve and print the decision, launch nothing (tests)
+#   OPEN_FILE_DRY=1        resolve and print the decision, launch nothing, ask no AFOS (tests)
 #   OPEN_FILE_MACHINE=<m>  override machine detection (tests)
 #   OPEN_FILE_WIN_STAGE=<dir>  Windows-native staging dir for WSL launches
 #   OPEN_FILE_TEXT_EXE=<exe>   Windows editor for the notepad row (default notepad.exe)
 #   OPEN_FILE_ORDERED_LOG=<path>  log file for --ordered opens (default: aos-shell state dir)
+#   OPEN_FILE_AFOS_URL=<base>  the AFOS to ask first (default http://127.0.0.1:8431; empty = never ask)
+#   OPEN_FILE_SESSION_PROJECT=<name>  the opening session's project (default: found from the claude
+#                          process above this shell); OPEN_FILE_PROC, OPEN_FILE_START_PID and
+#                          OPEN_FILE_CC_DIR replace /proc, $$ and the Claude config dir in that walk (tests)
 #
 # The file-type → application mapping is held as DATA, one row set per machine, so a
 # new type is a table row rather than a new branch.
@@ -175,6 +187,102 @@ _launch_wsl() {
     printf 'open-file: launched %s -> %s\n' "${exe:-<default app>}" "$path"
 }
 
+# ── AFOS first (CFG-1474) ───────────────────────────────────────────────────
+# What AFOS can show: the Chrome row as a docked website, these as a docked LibreOffice document
+# (aos/office.py); the Notepad rows stay here as `text` until the scratchpad (CFG-1214) plugs in.
+_OFFICE_EXT="docx xlsx pptx odt ods odp doc xls ppt rtf"
+_AFOS_URL="${OPEN_FILE_AFOS_URL-http://127.0.0.1:8431}"   # an explicit empty value disables the ask
+
+_afos_kind() {   # <ext> → web | office | text | "" (the row's kind, by the kind of app that shows it)
+    if printf '%s ' $_VIEWER_EXT | grep -qw -- "$1"; then printf 'web'
+    elif printf '%s ' $_TEXT_EXT $_SOURCE_EXT | grep -qw -- "$1"; then printf 'text'   # CFG-1214: the scratchpad takes this row over
+    elif printf '%s ' $_OFFICE_EXT | grep -qw -- "$1"; then printf 'office'
+    fi
+}
+
+# The opening session: the nearest claude process above this shell (comm or argv[0] `claude` / `claude.exe`, as
+# remote-session-lib.sh counts them), its project = the name of its working directory — from its own session record
+# (<config dir>/sessions/<pid>.json, written by Claude Code; readable without ptrace), else /proc/<pid>/cwd; a `.claude/worktrees/…`
+# checkout counts as its project (fleet-session.sh fs_label). A plain shell has no claude above it: nothing, and AFOS takes the
+# primary chat widget.
+_afos_project() {
+    [ -n "${OPEN_FILE_SESSION_PROJECT:-}" ] && { printf '%s' "$OPEN_FILE_SESSION_PROJECT"; return; }
+    local proc="${OPEN_FILE_PROC:-/proc}" cc="${OPEN_FILE_CC_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}" p="${OPEN_FILE_START_PID:-$$}" i s comm a0 cwd=""
+    for i in $(seq 1 32); do
+        [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null || return 0
+        comm="$(cat "$proc/$p/comm" 2>/dev/null)"; a0="$(tr '\0' '\n' < "$proc/$p/cmdline" 2>/dev/null | head -1)"; a0="${a0##*/}"
+        case "$comm" in claude|claude.exe) break ;; esac
+        case "$a0" in claude|claude.exe) break ;; esac
+        s="$(cat "$proc/$p/stat" 2>/dev/null)" || return 0; s="${s##*) }"; set -- $s; p="$2"
+    done
+    [ "$i" -lt 32 ] || return 0
+    cwd="$(python3 -I -c 'import json,sys
+try: print(json.load(open(sys.argv[1])).get("cwd", ""))
+except Exception: pass' "$cc/sessions/$p.json" 2>/dev/null)"
+    [ -n "$cwd" ] || cwd="$(readlink "$proc/$p/cwd" 2>/dev/null)"
+    cwd="${cwd%%/.claude/worktrees/*}"
+    printf '%s' "${cwd##*/}"
+}
+
+# _afos_ask <path|""> <win|""> <url|""> → 0 and "kind place" on stdout when AFOS took it; 1 and the reason on stdout when it
+# refused; 2 silently when nothing answered (not running, the PC away, slow): one python3, one request, three seconds at most —
+# this script must never hang on AFOS.
+_afos_ask() {
+    AFOS_URL="$_AFOS_URL" python3 -I - "$1" "$2" "$3" "$(_afos_project)" "$_ORDERED_WORDS" <<'PY'
+import json, os, sys, urllib.request
+path, win, url, project, words = sys.argv[1:6]
+body = {"op": "request", "project": project, "words": words}
+if url:
+    body["url"] = url
+else:
+    body["path"] = path
+    if win:
+        body["win"] = win
+req = urllib.request.Request(os.environ["AFOS_URL"].rstrip("/") + "/api/opens", data=json.dumps(body).encode(),
+                             headers={"Content-Type": "application/json"})
+try:
+    with urllib.request.urlopen(req, timeout=3) as r:
+        a = json.loads(r.read() or b"{}")
+except Exception:   # noqa: BLE001 — not running, refused connection, slow, not JSON: today's behaviour, no words
+    sys.exit(2)
+if isinstance(a, dict) and a.get("ok"):
+    print(f"{a.get('kind') or 'web'} {a.get('place') or 'chat'}")
+    sys.exit(0)
+print((a.get("error") if isinstance(a, dict) else None) or "refused")
+sys.exit(1)
+PY
+}
+
+_afos_try() {   # <kind> <abs-path|""> <win|""> <url|""> → 0 when AFOS shows it (said on stdout); 1 otherwise (a refusal is said too)
+    [ -n "$_AFOS_URL" ] && [ -z "${OPEN_FILE_DRY:-}" ] || return 1   # a dry run asks nothing: an ask opens a tab
+    local out rc
+    out="$(_afos_ask "$2" "$3" "$4")"; rc=$?
+    case "$rc" in
+        0) printf 'open-file: AFOS shows %s (%s in %s)\n' "${4:-$2}" "${out%% *}" "${out#* }"; return 0 ;;
+        1) printf 'open-file: AFOS declined (%s) — opening here\n' "$out"; return 1 ;;
+        *) return 1 ;;
+    esac
+}
+
+# An http(s) address (CFG-1474): AFOS first — a docked website in the opening session's chat widget — else the machine's own
+# browser; a headless box prints it. The address goes into a single-quoted PowerShell string, so one that could break out of it
+# (a quote, whitespace, a control character) is refused rather than launched.
+_open_url() {
+    local url="$1"
+    case "$url" in *"'"*|*[[:space:][:cntrl:]]*) echo "open-file: not a clean http(s) address: $url" >&2; return 1 ;; esac
+    if [ "$_machine" = "headless" ]; then
+        echo "open-file: path-only on '$_machine' — $(_reason_for "$_machine"):"; echo "  $url"; return 0
+    fi
+    if [ -n "${OPEN_FILE_DRY:-}" ]; then echo "open-file: [dry] would open with browser: $url"; return 0; fi
+    _afos_try web "" "" "$url" && return 0
+    case "$_machine" in
+        wsl)         env -C /mnt/c powershell.exe -NoProfile -Command "$(_win_launch_cmd "" "$url")" >/dev/null 2>&1 || return 1
+                     printf 'open-file: launched <default browser> -> %s\n' "$url" ;;
+        xdg-desktop) xdg-open "$url" >/dev/null 2>&1 & ;;
+        *)           echo "open-file: path-only on '$_machine' — $(_reason_for "$_machine"):"; echo "  $url" ;;
+    esac
+}
+
 # ── Ordered-open logging (UN-059) ──────────────────────────────────────────
 # When the USER orders a file opened (--ordered "their words"), the open is recorded so the
 # aos-shell can distinguish it from agent-internal staging (which also lands in cc-open).
@@ -205,7 +313,7 @@ _predict_win() {   # <abs-linux-path> → stdout
 }
 
 # ── Main ────────────────────────────────────────────────────────────────────
-[ "$#" -ge 1 ] || { echo "usage: open-file.sh [--ordered \"<words>\"] <path> [<path> ...]" >&2; exit 2; }
+[ "$#" -ge 1 ] || { echo "usage: open-file.sh [--ordered \"<words>\"] <path-or-url> [<path-or-url> ...]" >&2; exit 2; }
 
 # Parse --ordered before the paths. It consumes two positional args.
 if [ "$1" = "--ordered" ]; then
@@ -222,6 +330,8 @@ _machine="$(_detect_machine)"
 _rc=0
 
 for _path in "$@"; do
+    # CFG-1474: an http(s) address is a row of its own — AFOS first, else the browser.
+    case "$_path" in http://?*|https://?*) _open_url "$_path" || _rc=1; continue ;; esac
     # CFG-784: a directory opens in the file manager (Explorer on WSL, xdg-open on a
     # Linux desktop) — the output rule stages hand-offs in a folder and opens it.
     if [ -d "$_path" ]; then
@@ -255,6 +365,21 @@ for _path in "$@"; do
     _ext="$(printf '%s' "$_ext" | tr '[:upper:]' '[:lower:]')"
 
     _app="$(_assoc "$_machine" "$_ext")"
+
+    # CFG-1474: AFOS first, for what it can show — a web file as a docked website (AFOS serves the file itself), an office
+    # document in its document dock (LibreOffice is a Windows program: on WSL it gets the staged Windows path). Before the
+    # PATH_ONLY row on purpose: office documents have no app of their own here, and AFOS is where they now open.
+    _kind="$(_afos_kind "$_ext")"
+    if [ "$_machine" != "headless" ] && { [ "$_kind" = "web" ] || [ "$_kind" = "office" ]; }; then
+        _win=""
+        if [ "$_kind" = "office" ] && [ "$_machine" = "wsl" ] && [ -z "${OPEN_FILE_DRY:-}" ]; then
+            _staged="$(_win_stage "$_abs")" && _win="$(wslpath -w "$_staged" 2>/dev/null || printf '')"
+        fi
+        if _afos_try "$_kind" "$_abs" "$_win" ""; then
+            _log_ordered "$_abs" "${_win:-$(_predict_win "$_abs" 2>/dev/null || printf '')}"
+            continue
+        fi
+    fi
 
     if [ "$_app" = "PATH_ONLY" ]; then
         # Say why. A silent no-op would be worse than the path-reporting this rule

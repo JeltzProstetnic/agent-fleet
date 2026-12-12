@@ -115,7 +115,8 @@ def test_chat_header_short_names_bookmark_favicons_and_the_docked_browsers_butto
     # every way in adds a tab to the docked browser through POST /api/dock open, with the slot in CSS pixels
     assert out["bookmark_open"]["text"] == site and out["geo_ok"] is True, out["bookmark_open"]
     assert "AFOS hands" in out["slot_note"], out["slot_note"]   # no extension in this browser: the slot says so
-    assert out["menu"] == ["New tab", "website", "session", "Person chat", "Mixed chat", "Scratchpad"], out["menu"]
+    # CFG-1469: "Office document ▸" with its kinds folded below it (Writer, Calc, Impress, Draw), between Website and Project session…
+    assert out["menu"] == ["New tab", "website", "office", "office-kinds", "session", "Person chat", "Mixed chat", "Scratchpad"], out["menu"]
     assert out["menu_nyi"] == ["newtab-person", "newtab-mixed", "newtab-scratchpad"], out["menu_nyi"]
     assert out["website_open"]["blank"] is True and "text" not in out["website_open"] and out["menu_after"] is True, out["website_open"]
     assert out["session_tab"] == "alpha" and "not yet implemented" in out["person_toast"], (out["session_tab"], out["person_toast"])

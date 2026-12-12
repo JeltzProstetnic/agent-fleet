@@ -21,7 +21,7 @@ print_plan() {  # <tty> <project> <dir>
         answer-all)  plan="answer the $RS_ROUND_N-question round, each question pinned to its text: verified keys, Enter once per page"
                      rs_round_dry "$PID" ;;
         decline)     plan="decline the open question${ANS_QUESTION:+ '$ANS_QUESTION'}: Esc once, then the question must be gone"
-                     rs_answer_dry "$PID" ;;
+                     rs_decline_dry "$PID" ;;   # on a picker whose options cannot be read: from the transcript (CFG-1476)
         chat-about)  plan="close the open question${ANS_QUESTION:+ '$ANS_QUESTION'} with its 'Chat about this': verified arrow keys, Enter once, then the question must be gone"
                      rs_answer_dry "$PID" ;;
         interrupt)   plan="stop the running shutdown of pid $PID (CFG-1451): SIGTERM a live end-exit/cls-restart/relaunch driver, cancel a pending shutdown-follow watcher, ONE Esc while the session is busy, then $sub the interruption line"

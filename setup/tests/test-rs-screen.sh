@@ -226,6 +226,29 @@ t_options_ask_one_real() {
 }
 run_test "real one-question single (16): ask-single n=4, Other on 3, Chat on 4" t_options_ask_one_real
 
+t_options_ask_one_long_header() {
+    # CFG-1476 (live 2026-12-12 18:11, pid 1929096): a one-question single-select whose header is 15 characters — Claude Code's
+    # tool schema HINTS 12, but the screen draws the header as given — read as "cannot be read" (no anchor: HEADER1 stopped at
+    # 12), so answer, decline and chat-about all refused, the AFOS card had no way out, and the console was the only rescue.
+    # Fixture 29 is that real frame (rendered from the session's script(1) log): the picker up, two queued-message notices under
+    # its guide, the question wrapped inside a │ box.
+    local got rc
+    got=$(python3 "$LIB" options < "$FX/29-ask-one-long-header.txt"); rc=$?
+    assert_eq 0 "$rc" "a 15-character header anchors the question (exit $rc)" || return 1
+    assert_eq "kind=ask-single n=5 cursor=1" "$(sed -n 1p <<<"$got")" "ask-single, five numbered lines (got: $got)" || return 1
+    assert_eq $'1\t1\t-\tRestart now with CFG-1451' "$(sed -n 2p <<<"$got")" "option 1 under the cursor" || return 1
+    assert_eq $'5\t0\t-\tChat about this' "$(sed -n 6p <<<"$got")" "5 is Chat about this" || return 1
+    assert_eq "ask" "$(python3 "$LIB" dialog < "$FX/29-ask-one-long-header.txt")" "dialog: ask (it was, even before: the guide is the last line)" || return 1
+    assert_eq "1" "$(python3 "$LIB" questions < "$FX/29-ask-one-long-header.txt")" "one question" || return 1
+    got=$(python3 "$LIB" question < "$FX/29-ask-one-long-header.txt")
+    [[ "$got" == "Q-AOS-REL-1212c — Release CFG-1451 (the × on a session tab asks"* ]] || { echo "question text not read: '${got:0:80}'" >&2; return 1; }
+    assert_not_contains "$got" "│" "the box border is not text" || return 1
+    # the header may be as long as a row allows — a 40-character one anchors too; a whole paragraph behind ☐ does not
+    got=$(sed 's/^ ☐ Q-AOS-REL-1212c$/ ☐ Q-AOS-REL-1212c-with-a-very-long-label-40/' "$FX/29-ask-one-long-header.txt" | python3 "$LIB" questions)
+    assert_eq "1" "$got" "a 40-character header anchors (got: $got)"
+}
+run_test "CFG-1476: a one-question header longer than 12 characters (real frame 29) still anchors the question" t_options_ask_one_long_header
+
 t_options_ask_one_multi_real() {
     local got
     got=$(python3 "$LIB" options < "$FX/18-ask-one-multi.raw")
@@ -261,7 +284,7 @@ run_test "questions: how many questions the AskUserQuestion on screen has (1 for
 
 t_questions_checkbox_question_text() {
     # Fable review 2026-11-29 finding 3: a two-question call whose question TEXT starts with ☐ must not read as a
-    # one-question header (CC caps headers at 12 characters; the tab row right above it wins).
+    # one-question header (a header may be any length on screen, CFG-1476; the tab row right above it wins).
     local got
     got=$(sed 's/^Capture single?$/☐ Capture single? and a longer question text/' "$FX/08-ask-single.txt" | python3 "$LIB" questions)
     assert_eq "2" "$got" "08 with a ☐-led question text: still the two-question call (got: $got)" || return 1

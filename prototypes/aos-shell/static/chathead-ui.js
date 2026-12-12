@@ -112,7 +112,14 @@ function newTabMenu(anchor, where = "chat") {
   // the DEV: "the plus website should just open a blank chrome page" — his new-tab page in the docked browser, at once
   const website = el("button", { class: "dm", "data-kind": "website", title: "a blank Chrome tab in the docked browser",
     onclick: (e) => { e.stopPropagation(); close(); openBlank(where === "chat" ? undefined : where); } }, "Website");
-  m.replaceChildren(el("div", { class: "dm-hd", text: "New tab" }), website,
+  // CFG-1469 (the user 2026-12-12: "plus must have a menu item 'office document' with calc and writer etc as submenu entries"): a new
+  // blank document of that kind in his LibreOffice, docked HERE — in this chat widget, or the chat (office-ui.js officeNew)
+  const sub = el("div", { class: "dm-sub", "data-kind": "office-kinds", hidden: true }, [["writer", "Writer"], ["calc", "Calc"], ["impress", "Impress"], ["draw", "Draw"]].map(([k, label]) =>
+    el("button", { class: "dm sub", "data-kind": "office-" + k, title: `a new blank ${label} document in LibreOffice, docked here`,
+      onclick: (e) => { e.stopPropagation(); close(); officeNew(k, where); } }, label)));
+  const office = el("button", { class: "dm", "data-kind": "office", title: "a new blank document in LibreOffice, docked here — Writer, Calc, Impress or Draw",
+    onclick: (e) => { e.stopPropagation(); sub.hidden = !sub.hidden; office.classList.toggle("open", !sub.hidden); } }, "Office document", el("span", { class: "dm-more", text: "▸" }));
+  m.replaceChildren(el("div", { class: "dm-hd", text: "New tab" }), website, office, sub,
     field("session", "Project session…", "a project's name", session,
       el("datalist", { id: "nt-projects" }, projects.map((n) => el("option", { value: n })))),
     ...Nyi.GROUPS.newTab.map((k) => nyi(k, { class: "dm", then: close })));

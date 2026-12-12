@@ -167,6 +167,24 @@ test("CFG-1449 hasRoom(): a slot big enough for a browser, on a visible page, no
   assert.equal(D.hasRoom({ slot: { left: 0, top: 0, width: 30, height: 900 }, visible: true, covered: false }), false);
 });
 
+// CFG-1469 (the user 2026-12-12: "plus must have a menu item 'office document' with calc and writer etc as submenu entries" — docked in
+// the chat widget whose "+" was clicked): the documents in EVERY place at once — the chat and each chat widget whose tab is a document
+test("planDocs: each place shows its own document; one shown before that no place shows now, or whose place has no room, is hidden", () => {
+  const places = [{ key: "chat", active: "office:lo-1", slot: SLOT, covered: false }, { key: "chatw-1", active: "office:lo-2", slot: SLOT, covered: false },
+    { key: "chatw-2", active: "alpha", slot: SLOT, covered: false }];
+  assert.deepEqual(D.planDocs({ places, visible: true, shown: {} }), { show: [{ doc: "lo-1", place: "chat" }, { doc: "lo-2", place: "chatw-1" }], hide: [] });
+  assert.deepEqual(D.planDocs({ places, visible: true, shown: { "lo-3": "chat", "lo-2": "chatw-1" } }),
+    { show: [{ doc: "lo-1", place: "chat" }, { doc: "lo-2", place: "chatw-1" }], hide: ["lo-3"] }, "lo-3 is shown nowhere any more");
+  assert.deepEqual(D.planDocs({ places: [{ ...places[0], covered: true }, places[1]], visible: true, shown: { "lo-1": "chat" } }),
+    { show: [{ doc: "lo-2", place: "chatw-1" }], hide: ["lo-1"] }, "an AFOS menu over the chat's slot: its document steps aside, the widget's stays");
+  assert.deepEqual(D.planDocs({ places, visible: false, shown: { "lo-1": "chat", "lo-2": "chatw-1" } }), { show: [], hide: ["lo-1", "lo-2"] }, "AFOS hidden");
+  assert.deepEqual(D.planDocs({ places: [places[2]], visible: true, shown: {} }), { show: [], hide: [] });
+  assert.deepEqual(D.planDocs({ places: [{ key: "chat", active: D.TAB, slot: SLOT, covered: false }, { key: "chatw-1", active: "office:lo-2", slot: null, covered: false }],
+    visible: true, shown: { "lo-2": "chatw-1" } }), { show: [], hide: ["lo-2"] }, "a widget folded away: no slot, its document hidden");
+  // the same document active in two places shows in the first (the chat) only
+  assert.deepEqual(D.planDocs({ places: [places[0], { ...places[1], active: "office:lo-1" }], visible: true, shown: {} }), { show: [{ doc: "lo-1", place: "chat" }], hide: [] });
+});
+
 test("fit(): as many buttons as the row has room for, in order; the rest go to the overflow ▾", () => {
   assert.equal(D.fit([60, 60, 60, 60], 250), 4);
   assert.equal(D.fit([60, 60, 60, 60], 200, 40), 2);    // with the ▾'s own 40 px taken off when not all fit

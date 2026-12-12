@@ -1,0 +1,45 @@
+// What a session opens for the user lands in AFOS (CFG-1474) — the page's pure half (static/opens.js): where a pending open
+// goes when its place is gone meanwhile, the address a docked window gets for a file AFOS serves itself, which opens this page
+// still has to take. node --test prototypes/aos-shell/tests/opens.test.mjs (tests/test_opens_js.py runs it inside pytest).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const O = createRequire(import.meta.url)("../static/opens.js");
+const D = createRequire(import.meta.url)("../static/dock.js");
+
+test("placeOn: the server's place while it is on the desk, else the primary chat widget", () => {
+  const places = ["chat", "chatw-1", "chatw-3"];
+  assert.equal(O.placeOn("chatw-1", places), "chatw-1");
+  assert.equal(O.placeOn("chat", places), "chat");
+  assert.equal(O.placeOn("chatw-2", places), "chat");   // the widget he closed meanwhile
+  assert.equal(O.placeOn("pane-4", places), "chat");    // never a browser widget: the chat widget showing the session, else the chat
+  for (const p of [null, undefined, "", 7]) assert.equal(O.placeOn(p, places), "chat", String(p));
+  assert.equal(O.placeOn("chatw-1", null), "chat");
+});
+
+test("href: a file AFOS serves gets this page's origin; an http(s) address stays; anything else is nothing", () => {
+  assert.equal(O.href("/open/ab12/report%20one.pdf", "http://127.0.0.1:8431"), "http://127.0.0.1:8431/open/ab12/report%20one.pdf");
+  assert.equal(O.href("https://example.org/paper?x=1", "http://127.0.0.1:8431"), "https://example.org/paper?x=1");
+  assert.equal(O.href("http://localhost:8431/open/x/y", "http://127.0.0.1:8431"), "http://localhost:8431/open/x/y");
+  for (const h of ["javascript:alert(1)", "file:///C:/x.pdf", "//evil.example/x", "open/x", "", null, undefined, 3])
+    assert.equal(O.href(h, "http://127.0.0.1:8431"), null, String(h));
+  assert.equal(O.href("/open/ab12/x.pdf", null), null);
+});
+
+test("fresh: the pending opens this page has not taken yet, in the server's order, each id once", () => {
+  const taken = new Set(["a"]);
+  const list = [{ id: "a", kind: "web" }, { id: "b", kind: "web" }, { id: "b", kind: "web" }, { id: 7 }, null, { kind: "office" }];
+  assert.deepEqual(O.fresh(list, taken).map((o) => o.id), ["b"]);
+  assert.deepEqual(O.fresh(null, taken), []);
+  assert.deepEqual(O.fresh([{ id: "c" }], new Set()).map((o) => o.id), ["c"]);
+});
+
+test("the website button of a file AFOS serves is labelled by the file's name, not by 127.0.0.1", () => {
+  assert.equal(D.site("http://127.0.0.1:8431/open/ab12/report%20one.pdf"), "report one.pdf");
+  assert.equal(D.site("http://localhost:8431/open/ab12/Angebot.html"), "Angebot.html");
+  assert.equal(D.site("http://127.0.0.1:8431/"), "127.0.0.1");   // AFOS's own page: as before
+  assert.equal(D.site("https://www.youtube.com/watch?v=a"), "youtube.com");
+  assert.equal(D.site("http://127.0.0.1:8431/open/ab12/%E2%82"), "%E2%82");   // a name that does not decode: as written
+  assert.equal(D.site("http://127.0.0.1:8431/open/ab12"), "127.0.0.1");   // not the shape AFOS serves: the host, as before
+});

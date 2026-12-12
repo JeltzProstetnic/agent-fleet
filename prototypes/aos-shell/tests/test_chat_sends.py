@@ -8,7 +8,7 @@ import stat
 import urllib.error
 import urllib.request
 
-from test_dialog_round import _post, shell  # noqa: F401 — the fixture: fake driver, no real session
+from test_dialog_round import _post, shell, write_round  # noqa: F401 — the fixture: fake driver, no real session
 
 
 def _log(sh):
@@ -41,6 +41,8 @@ def test_every_chat_send_outcome_is_logged_and_a_failure_inside_afos_answers_500
     code, r = _post_status(base + "/api/chat", {"text": "fourth"})
     assert code == 500 and r["ok"] is False and "RuntimeError" in r["error"], (code, r)
     monkeypatch.setattr(app.fleet_client, "deliver", real)
+    write_round(shell["trs"][14], answered=True)   # waity's question answered: a line to a waiting session is held, not typed (CFG-1471)
+    app._cache.pop("sessions", None)
     assert _post(base + "/api/session/waity/send", {"text": "to waity"})["ok"] is True
     path, rows = _log(shell)
     assert [(x["project"], x["result"], x["why"], x["text"]) for x in rows] == [

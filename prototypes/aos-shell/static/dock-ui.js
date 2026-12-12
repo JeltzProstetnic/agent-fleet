@@ -146,7 +146,8 @@ function dockSync() {
   const op = places.find((p) => p.opening);
   if (op && !op.opening.body && op.room) {
     const geo = dockGeo(op.slot);
-    op.opening.body = { op: "open", ...(op.opening.blank ? { blank: true } : { text: op.opening.text }), place: op.key, ...geo, owner: document.title };
+    op.opening.body = { op: "open", ...(op.opening.blank ? { blank: true } : { text: op.opening.text }), place: op.key, ...geo, owner: document.title,
+      ...(Array.isArray(op.opening.tabs) && op.opening.tabs.length ? { tabs: op.opening.tabs } : {}) };   // Chrome's further startup pages (CFG-1469)
     const was = dockShownIn(op.key);   // the server steps it aside; this page counts it as hidden
     if (was !== null) DOCK.shown.delete(was);
     dockPost(op.opening.body);
@@ -283,7 +284,11 @@ async function dockTabsLoad(force) {   // the windows' tabs as the extension rep
   dockWatch();
   if (typeof calNowApply === "function") calNowApply();   // a call tab that opened stops its meeting's blinking (CFG-1374)
   const doc = Dock.docKey(activeTab);   // a docked document whose window he closed (CFG-1348): the chat goes back too
-  if (doc && !(v.docs || []).some((d) => d.key === doc)) { OFFICE.shown = null; return openTab(S.coordinator); }
+  if (doc && !(v.docs || []).some((d) => d.key === doc)) { delete OFFICE.shown[doc]; return openTab(S.coordinator); }
+  // a chat widget on a document whose window he closed (CFG-1469): back to its first tab, as the chat goes back to Home
+  const docGone = chatwIds().filter((k) => Dock.isDoc(chatwRec(k).active) && !(v.docs || []).some((d) => d.key === Dock.docKey(chatwRec(k).active)));
+  for (const k of docGone) { const r = chatwRec(k); delete OFFICE.shown[Dock.docKey(r.active)]; chatwSet(k, { ...r, active: r.tabs[0] ?? null }, false); }
+  if (docGone.length) { render(); return; }
   // a window that closed is shown nowhere any more
   const live = new Set(dockWins().map((w) => w.id));
   for (const w of [...DOCK.shown.keys()]) if (!live.has(w)) DOCK.shown.delete(w);
@@ -314,8 +319,9 @@ function dockSlotFill() {
     const pane = slot.closest(".area.pane, .area.chatw"), place = pane ? pane.dataset.w : "chat";   // a chat widget's own slot (CFG-1455)
     const n = slot.querySelector(".docknote"), idle = slot.querySelector(".dockidle");
     if (!n || !idle) continue;
-    if (place === "chat" && Dock.isDoc(activeTab)) {   // a docked LibreOffice document (CFG-1348) uses the chat's slot too
-      const doc = typeof officeDoc === "function" ? officeDoc(Dock.docKey(activeTab)) : null;
+    const docTab = place === "chat" ? activeTab : isChatW(place) ? chatwRec(place).active : null;   // a chat widget's own document (CFG-1469)
+    if (Dock.isDoc(docTab)) {   // a docked LibreOffice document (CFG-1348) uses the place's slot too
+      const doc = typeof officeDoc === "function" ? officeDoc(Dock.docKey(docTab)) : null;
       Quiet.text(n, `Opening ${doc ? doc.name : "the document"} in LibreOffice here …`); n.classList.remove("err"); idle.hidden = true;
       continue;
     }

@@ -329,13 +329,21 @@ def test_the_hook_going_mid_wait_is_changed_and_leaves_no_answer(shell):
 
 
 # ---- a chat line while the card holds the answer path ----
-def test_a_chat_send_is_refused_while_the_hook_holds_the_question(shell):
+def test_a_chat_send_is_held_while_the_hook_holds_the_question_and_goes_in_once_it_is_answered(shell):
+    """Before CFG-1471 the line was refused ("waits for your answer", send again); now it is held for the question and goes in by
+    itself once the hook's slot is gone and the round answered."""
     hold(shell)
     r = _post(shell["base"] + "/api/session/waity/send", {"text": "go on"})
-    assert r == {"ok": False, "why": "dialog"}, r
+    assert r["ok"] is False and r["why"] == "held" and r["hold"] == "question" and isinstance(r["send"], int), r
     assert not any(c[0] == "send" for c in _calls(shell["tmp"])), "nothing typed: the line would have become the question's console answer"
     os.remove(shell["ask"] / "sid-waity.json")
     write_round(shell["trs"][14], answered=True)
     shell["app"]._cache.pop("sessions", None)
+    _get(shell["base"] + "/api/session/waity")   # the tab's poll: the session no longer waits — the held line goes in
+    end = time.monotonic() + 10
+    while time.monotonic() < end and not any(c[0] == "send" for c in _calls(shell["tmp"])):
+        time.sleep(0.1)
+    sent = [c for c in _calls(shell["tmp"]) if c[0] == "send"]
+    assert sent and sent[-1][:3] == ["send", "waity", "go on"], _calls(shell["tmp"])
     r = _post(shell["base"] + "/api/session/waity/send", {"text": "go on"})
     assert r["ok"] is True and _calls(shell["tmp"])[-1][:2] == ["send", "waity"], r

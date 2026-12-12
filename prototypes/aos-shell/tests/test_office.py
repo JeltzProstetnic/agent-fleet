@@ -36,7 +36,9 @@ class FakeDriver:
             self.finds += 1
             if self.finds < 2:   # LibreOffice takes a moment
                 return {"ok": True, "windows": []}
-            return {"ok": True, "windows": [{"hwnd": h, "title": t} for h, t in self.windows.items() if t.startswith(cmd["prefix"])]}
+            prefix, suffix = cmd.get("prefix") or "", cmd.get("suffix") or ""   # suffix (CFG-1469): "<x> - LibreOffice Writer", or the Start Center's bare "LibreOffice"
+            return {"ok": True, "windows": [{"hwnd": h, "title": t} for h, t in self.windows.items()
+                                            if (t == prefix or t.startswith(prefix + " - ") or not prefix) and (not suffix or t == suffix or t.endswith(" - " + suffix))]}
         if c == "measure":   # physical px: the AFOS page at 241,84; the LibreOffice window's rect and DWM's visible frame of it
             return {"ok": True, "page": {"left": 241, "top": 84, "width": 3171, "height": 1307},
                     "window": {"left": 100, "top": 100, "width": 1000, "height": 800},
@@ -84,7 +86,7 @@ def test_open_launches_libreoffice_finds_its_window_owns_it_and_gives_it_a_butto
     assert launched == [DOCX]   # his normal LibreOffice, his file — nothing written
     adopt = [c for c in d.calls if c["cmd"] == "adopt"]
     assert adopt == [{"cmd": "adopt", "hwnd": "0x1a", "owner": TITLE}]   # owned by AFOS, no animation, hidden until shown
-    assert o.view() == [{"key": "lo-1", "name": "Angebot Müller.docx", "ready": True}]
+    assert o.view() == [{"key": "lo-1", "name": "Angebot Müller.docx", "ready": True, "module": "writer", "place": "chat"}]
     d.windows["0x2b"] = "Kalkulation.xlsx - LibreOffice Calc"
     assert o.open("C:\\x\\Kalkulation.xlsx")["key"] == "lo-2"   # several documents, several buttons
     assert [x["key"] for x in o.view()] == ["lo-1", "lo-2"]
@@ -130,6 +132,72 @@ def test_a_closed_window_or_document_takes_its_button_and_a_reused_window_is_let
     o.refresh(force=True)
     assert o.view() == []
     assert {"cmd": "release", "hwnd": "0x2b"} in d.calls   # the window he still has is his again: unowned, where it is
+
+
+# ---- CFG-1469 (the user 2026-12-12: "starting chrome or libreoffice apps through our duplicated taskbar should also launch the
+# windows in the primary chat widget" / "plus must have a menu item 'office document' with calc and writer etc as submenu entries"):
+# a NEW blank document of a kind, docked in a place; a docked window of that app found again; a saved-as window keeps its button ----
+def test_new_starts_that_libreoffice_app_blank_and_adopts_the_window_that_came_for_it(tmp_path):
+    o, d, launched = _office(tmp_path)
+    d.windows["0x9"] = "Untitled 1 - LibreOffice Writer"   # his own Writer window from before: not AFOS's, never adopted
+    d.windows["0x1a"] = "Angebot Müller.docx - LibreOffice Writer"
+    o.open(DOCX)
+    starts = []
+    o.launcher_new = lambda module: starts.append(module) or d.windows.__setitem__("0x3c", "Untitled 2 - LibreOffice Writer") or True
+    r = o.new("writer", "chatw-1")
+    assert r == {"ok": True, "key": "lo-2", "name": "Untitled 2"} and starts == ["writer"], r
+    finds = [c for c in d.calls if c["cmd"] == "find"]
+    assert finds[-1] == {"cmd": "find", "prefix": "", "suffix": "LibreOffice Writer"}, finds[-1]
+    adopt = [c["hwnd"] for c in d.calls if c["cmd"] == "adopt"]
+    assert adopt == ["0x1a", "0x3c"], f"the window that came AFTER the start, never his older Untitled 1: {adopt}"
+    assert o.view()[-1] == {"key": "lo-2", "name": "Untitled 2", "ready": True, "module": "writer", "place": "chatw-1"}
+    assert o.find_module("writer") == "lo-1" and o.find_module("calc") is None and o.find_module("start") == "lo-1", "the Start Center is any LibreOffice window"
+    for bad in ("math", "", None):
+        assert o.new(bad, "chat")["ok"] is False, bad
+    # the Start Center itself: soffice.exe alone, its window titled just "LibreOffice"
+    o.launcher_new = lambda module: starts.append(module) or d.windows.__setitem__("0x4d", "LibreOffice") or True
+    r = o.new("start", "chat")
+    assert r == {"ok": True, "key": "lo-3", "name": "LibreOffice"} and starts[-1] == "start", r
+    assert [c for c in d.calls if c["cmd"] == "find"][-1] == {"cmd": "find", "prefix": "", "suffix": "LibreOffice"}
+    assert o.view()[-1]["module"] == "start"
+    # the real launcher: soffice.exe with the module's switch, nothing else on the line
+    argv = []
+    import subprocess
+    orig = subprocess.Popen
+    subprocess.Popen = lambda a, **kw: argv.append(a) or type("P", (), {})()
+    try:
+        assert office._launch_new("calc") is True and office._launch_new("start") is True
+    finally:
+        subprocess.Popen = orig
+    assert argv == [[office.SOFFICE, "--calc"], [office.SOFFICE]], argv
+
+
+def test_a_new_document_saved_under_a_name_keeps_its_button_and_takes_the_name(tmp_path):
+    o, d, _ = _office(tmp_path)
+    o.launcher_new = lambda module: d.windows.__setitem__("0x3c", "Untitled 1 - LibreOffice Calc") or True
+    o.new("calc", "chat")
+    d.windows["0x3c"] = "Budget 2027.ods - LibreOffice Calc"   # he saved it: the same window, another title
+    o.refresh(force=True)
+    assert o.view() == [{"key": "lo-1", "name": "Budget 2027.ods", "ready": True, "module": "calc", "place": "chat"}]
+    assert not any(c["cmd"] == "release" for c in d.calls)
+    d.windows["0x3c"] = "LibreOffice"   # he closed the document: the Start Center is left — let go, as before
+    o.refresh(force=True)
+    assert o.view() == [] and {"cmd": "release", "hwnd": "0x3c"} in d.calls
+    assert office.module_of("Untitled 1 - LibreOffice Writer") == "writer" and office.module_of("LibreOffice") == "start"
+    assert office.module_of("x - LibreOffice Impress") == "impress" and office.module_of("Notepad") is None and office.module_of(None) is None
+
+
+def test_a_chat_widget_may_show_a_docked_document_as_its_tab():
+    """CFG-1469: a document opened from a chat widget's "+" is that widget's active tab (`office:<key>`, like the browser's web:dock:
+    never one of its hand tabs); anything else that is not a tab of its own is not kept as active."""
+    from aos import chatwidgets
+    learned = {"__chatw__": {"chatw-1": {"tabs": ["alpha"], "active": "office:lo-3"}, "chatw-2": {"tabs": ["beta"], "active": "office:"},
+                             "chatw-3": {"tabs": [], "active": "office:lo-1"}}}
+    w = chatwidgets.of(learned)
+    assert w["chatw-1"] == {"tabs": ["alpha"], "active": "office:lo-3"}
+    assert w["chatw-2"] == {"tabs": ["beta"], "active": "beta"}, "not a document key: the first tab"
+    assert w["chatw-3"] == {"tabs": [], "active": "office:lo-1"}, "a widget with nothing but its document"
+    assert chatwidgets.set_tabs(learned, "chatw-1", ["alpha", "office:lo-3"], "office:lo-3")["__chatw__"]["chatw-1"]["tabs"] == ["alpha"], "a document is never a hand tab"
 
 
 def test_the_line_typed_below_a_document_names_it(tmp_path):
@@ -219,5 +287,52 @@ def test_the_documents_widget_opens_office_files_in_libreoffice_only_where_there
     assert _post(port, "/api/office", {"op": "open", "id": "doc:1"}) == (200, {"ok": True, "key": "lo-1"})
     assert launched == [DOCX]
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/dock", timeout=10) as r:
-        assert json.loads(r.read())["docs"] == [{"key": "lo-1", "name": "Angebot Müller.docx", "ready": True}]
+        assert json.loads(r.read())["docs"] == [{"key": "lo-1", "name": "Angebot Müller.docx", "ready": True, "module": "writer", "place": "chat"}]
     assert _post(port, "/api/office", {"op": "show", "key": "lo-1", **GEO}) == (200, {"ok": True})
+
+
+def test_the_plus_menus_office_document_opens_a_blank_one_docked_in_that_chat_widget(afos, tmp_path):
+    """CFG-1469: "+" › Office document › Writer | Calc | Impress | Draw — POST /api/office {op: new, kind, place}; a place that is no
+    chat widget of this desktop is the chat; without the Windows helper nothing starts and the page is told why."""
+    port, app = afos
+    r = _post(port, "/api/office", {"op": "new", "kind": "writer", "place": "chat"})
+    assert r[0] == 200 and r[1]["ok"] is False and "LibreOffice" in r[1]["error"], r
+    d = FakeDriver()
+    starts = []
+    app.office = office.Office(d, launcher=lambda p: True, owner_title=TITLE, spawn=lambda f: f(), sleep=lambda s: None)
+    app.office.launcher_new = lambda module: starts.append(module) or d.windows.__setitem__("0x3c", "Untitled 1 - LibreOffice Calc") or True
+    assert _post(port, "/api/office", {"op": "new", "kind": "calc", "place": "chatw-7"}) == (200, {"ok": True, "key": "lo-1", "name": "Untitled 1"})
+    assert starts == ["calc"] and app.office.view()[0]["place"] == "chat", "chatw-7 is on no desktop here: the chat"
+    assert _post(port, "/api/office", {"op": "new", "kind": "math"})[0] == 400
+
+
+def test_a_taskbar_click_on_chrome_or_a_libreoffice_app_docks_it_in_the_chat_or_brings_its_docked_window_forward(afos, monkeypatch):
+    """CFG-1469 (1–3): /api/launch for Chrome answers what to dock (Chrome's own startup pages, or its new-tab page) or names the
+    docked window already there; for a LibreOffice app a new blank document docked in the chat, or the document of that app
+    already docked; every other app starts as before."""
+    port, app = afos
+    from aos import apps as A
+    from test_apps import RAW
+    ran = []
+    app.apps = A.Apps(lister=lambda: A.parse(RAW), runner=lambda argv: ran.append(argv) or True)
+    v = app.apps.view()
+    chrome, writer, calc = v["pinned"][0]["id"], v["pinned"][1]["id"], v["start"][0]["id"]
+    assert app.launch(chrome, "win:42") == {"ok": True, "dock": {"blank": True}}, "no docked window yet: open what Chrome's On startup opens (here: nothing set → a new tab)"
+    assert ran == [], "Chrome itself is not started — the docked browser is"
+    monkeypatch.setattr(app.apps, "startup", lambda: {"urls": ["https://a.example/", "https://b.example/"]})
+    assert app.launch(chrome) == {"ok": True, "dock": {"urls": ["https://a.example/", "https://b.example/"]}}
+    monkeypatch.setattr(app.dock, "front_of", lambda place=None: (77, "chat"))
+    assert app.launch(chrome, "win:42") == {"ok": True, "docked": {"kind": "web", "window": 77, "place": "chat"}}
+    # LibreOffice: no helper here → the app starts as before (the shortcut)
+    assert app.launch(writer)["ok"] is True and ran[-1][-1] == "Start-Process -FilePath 'C:\\P\\Writer.lnk'"
+    d = FakeDriver()
+    starts = []
+    app.office = office.Office(d, launcher=lambda p: True, owner_title=TITLE, spawn=lambda f: f(), sleep=lambda s: None)
+    app.office.launcher_new = lambda module: starts.append(module) or d.windows.__setitem__(f"0x{len(starts)}c", f"Untitled 1 - LibreOffice {module.title()}") or True
+    assert app.launch(writer) == {"ok": True, "dock": {"office": "lo-1", "name": "Untitled 1", "place": "chat"}} and starts == ["writer"]
+    assert app.launch(writer) == {"ok": True, "docked": {"kind": "office", "key": "lo-1", "place": "chat"}}, "Writer is docked already: its button, no second start"
+    assert app.launch(calc) == {"ok": True, "dock": {"office": "lo-2", "name": "Untitled 1", "place": "chat"}} and starts == ["writer", "calc"]
+    assert len(ran) == 1, "no shortcut was started for a LibreOffice app once the helper is there"
+    # any other app: as before (the shortcut, or the running window's pid)
+    assert app.launch("win:42") == {"ok": True} or app.launch("win:42")["ok"] is True
+    assert app.launch("app:000000000000") == {"ok": False}

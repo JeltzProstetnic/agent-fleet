@@ -23,6 +23,12 @@ SYSTEM = [("network", "Network", "ms-settings:network-status", "kcm_networkmanag
 QUICK_SETTINGS = "ms-actioncenter:controlcenter/"
 SHELL_HOSTS = {"explorer.exe"}   # its tray icons (USB eject, Bluetooth, print queue) are the shell's, see tray_split
 VERSION = re.compile(r"\d+(?:[._]\d+)*")
+# CFG-1469 (the user 2026-12-12: "starting chrome or libreoffice apps through our duplicated taskbar should also launch the windows in
+# the primary chat widget"): the apps that open DOCKED in the chat instead of as a loose window — Chrome (the docked browser,
+# aos/dock.py) and the LibreOffice apps (aos/office.py: the module, "start" = the Start Center, soffice.exe itself)
+CHROME = {"chrome.exe"}
+OFFICE = {"swriter.exe": "writer", "scalc.exe": "calc", "simpress.exe": "impress", "sdraw.exe": "draw", "soffice.exe": "start", "soffice.bin": "start"}
+STARTUP_URLS = 4   # Chrome's session.restore_on_startup: "Open a specific page or set of pages"; 1 = continue where you left off, 5 = the new-tab page
 
 
 def _h(s):
@@ -58,6 +64,30 @@ def parse(text):
 
 def _base(path):
     return path.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+
+
+def kind(target):
+    """What a taskbar entry's program means in AFOS (CFG-1469): ("chrome", None), ("office", <module>) — writer, calc, impress, draw,
+    "start" for the Start Center — or None for every other program (it starts as before)."""
+    base = _base(target or "") if isinstance(target, str) else ""
+    if base in CHROME:
+        return ("chrome", None)
+    if base in OFFICE:
+        return ("office", OFFICE[base])
+    return None
+
+
+def startup(text):
+    """What Chrome's own "On startup" setting opens (Q-1469-CHROME), from its Preferences file: {"urls": [...]} for "Open a specific
+    page or set of pages" with web addresses, else {"blank": True} — the new-tab page, which is also what Chrome itself opens in a new
+    window while it already runs ("Continue where you left off" restores only at Chrome's own start)."""
+    try:
+        s = json.loads(text or "").get("session") or {}
+    except (ValueError, AttributeError):
+        return {"blank": True}
+    urls = [u for u in (s.get("startup_urls") or []) if isinstance(u, str) and u.startswith(("https://", "http://"))] \
+        if s.get("restore_on_startup") == STARTUP_URLS and isinstance(s.get("startup_urls"), list) else []
+    return {"urls": urls} if urls else {"blank": True}
 
 
 def _running_path(exe, procs):
@@ -169,10 +199,24 @@ def _run(argv):
 
 
 class Apps:
-    def __init__(self, lister=_powershell_list, runner=_run, icon_dir=None, bookmark_file=None, favicon_file=None, tray_script=None):
+    def __init__(self, lister=_powershell_list, runner=_run, icon_dir=None, bookmark_file=None, favicon_file=None, tray_script=None,
+                 prefs_file=None):
         self.lister, self.runner, self.tray_script = lister, runner, tray_script
-        self.icon_dir, self.bookmark_file, self.favicon_file = icon_dir, bookmark_file, favicon_file
+        self.icon_dir, self.bookmark_file, self.favicon_file, self.prefs_file = icon_dir, bookmark_file, favicon_file, prefs_file
         self._items, self._favs, self._favicons = [], [], {}
+
+    def kind(self, ident):
+        """CFG-1469: ("chrome", None) | ("office", module) | None for a listed id — a shortcut's target, a running window's program."""
+        hit = next((i for i in self._items if i["id"] == ident), None) if ident else None
+        return kind(hit.get("target")) if hit else None
+
+    def startup(self):
+        """Chrome's own "On startup" setting, read when asked (CFG-1469): {"urls"} or {"blank": True}."""
+        try:
+            with open(self.prefs_file or "", encoding="utf-8") as fh:
+                return startup(fh.read())
+        except OSError:
+            return {"blank": True}
 
     def refresh(self):
         try:
@@ -257,4 +301,4 @@ def windows_apps():
         wsl = ""
     prof = os.path.join(wsl, "Google", "Chrome", "User Data", "Default") if wsl else ""
     return Apps(icon_dir="/mnt/c/temp/aos/icons", bookmark_file=os.path.join(prof, "Bookmarks") if prof else None,
-                favicon_file=os.path.join(prof, "Favicons") if prof else None)
+                favicon_file=os.path.join(prof, "Favicons") if prof else None, prefs_file=os.path.join(prof, "Preferences") if prof else None)

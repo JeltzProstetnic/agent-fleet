@@ -818,7 +818,8 @@ def test_a_line_typed_on_the_browser_tab_tells_the_coordinator_which_page_he_is_
     port, app, hands_dir = afos
     lines = []
     app.cfg.brain = "fleet"
-    app.fleet_client = type("F", (), {"read": lambda self: "", "deliver": lambda self, t, **kw: lines.append(t) or {"ok": True}})()
+    app.fleet_client = type("F", (), {"read": lambda self: "", "deliver": lambda self, t, **kw: lines.append(t) or {"ok": True},
+                                      "_call": lambda self, *a, **kw: (0, "", "")})()   # `list`: no session waits (CFG-1471 asks before a send)
     app.dock.event({"event": "dock.tabs", "window": 3, "tabs": [
         {"id": 5, "url": "https://www.example.org/form?step=2", "title": "Order – Example", "active": True},
         {"id": 6, "url": "https://orf.at/", "title": "ORF", "active": False}]})

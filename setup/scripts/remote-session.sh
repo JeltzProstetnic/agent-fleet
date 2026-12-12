@@ -151,6 +151,8 @@ source "$SCRIPT_DIR/../../global/hooks/lib-portable.sh" 2>/dev/null && _is_nativ
 source "$SCRIPT_DIR/remote-session-lib.sh"
 # shellcheck source=remote-session-dialog-lib.sh
 source "$SCRIPT_DIR/remote-session-dialog-lib.sh"   # dialog / answer / answer-dialog (CFG-1023)
+# shellcheck source=remote-session-unread-lib.sh
+source "$SCRIPT_DIR/remote-session-unread-lib.sh"   # the way out of a picker whose options cannot be read: decline from the transcript (CFG-1476)
 # shellcheck source=remote-session-round-lib.sh
 source "$SCRIPT_DIR/remote-session-round-lib.sh"    # answer-all: a whole AskUserQuestion round (CFG-1283)
 # shellcheck source=remote-session-held-lib.sh

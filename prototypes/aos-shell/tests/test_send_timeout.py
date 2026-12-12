@@ -10,7 +10,7 @@ import os
 import stat
 import time
 
-from test_dialog_round import _get, _post, shell  # noqa: F401 — the fixture: fake driver, fake sessions
+from test_dialog_round import ROUND, _get, _post, shell, write_round  # noqa: F401 — the fixture: fake driver, fake sessions
 
 SLOW_STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$(printf '%s\\x1f' "$@")" >> "$STUB/calls.log"
@@ -26,12 +26,20 @@ esac
 """
 
 
+def _calm(sh):
+    """waity's open question answered: the shell's waity waits at a round, and since CFG-1471 a line sent to a waiting session is
+    held for its answer — these tests are about the queue's typing, so the session must not wait."""
+    write_round(sh["trs"][14], answered=True)
+    sh["app"]._cache.pop("sessions", None)
+
+
 def _slow(sh, seconds):
     script = sh["tmp"] / "fs.sh"
     script.write_text(SLOW_STUB)
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
     (sh["tmp"] / "sleep").write_text(str(seconds))
     sh["app"].fleet_client.timeout = 0.6   # at() copies it: every per-project client waits this long
+    _calm(sh)
 
 
 def _rows(sh):
@@ -80,6 +88,7 @@ def _len_stub(sh, timeout=None):
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
     if timeout is not None:
         sh["app"].fleet_client.timeout = timeout
+    _calm(sh)
 
 
 def _post_bg(url, body, out, key):
@@ -344,6 +353,7 @@ def test_a_late_refusal_carries_the_drivers_reason_and_the_coordinator_tab_follo
 
 def test_a_prompt_send_lists_no_late_entry_and_an_unknown_session_still_404s(shell):
     base = shell["base"]
+    _calm(shell)
     assert _post(base + "/api/session/waity/send", {"text": "quick"})["ok"] is True
     assert _sends(base, "waity") == [], "a send answered within the wait is never listed — the page has its answer"
     from aos import sends as S
@@ -360,3 +370,106 @@ def test_a_prompt_send_lists_no_late_entry_and_an_unknown_session_still_404s(she
     s.settle(j, {"ok": False, "why": "dialog", "rc": 3, "detail": "x"})
     assert s.of("p") == [] and s.busy("p") is None, "settled before any timeout: the request carried the answer, nothing kept"
     assert s.settle(999, {"ok": False, "why": "other", "rc": 4, "detail": "x"}) is None, "an unknown id changes nothing"
+
+
+# ---- CFG-1471 (the user 2026-12-12: "can message queue be stopped from sending text while a question is waiting so we dont kill
+# question dialogs all the time, and only send the text right after"): a line sent while the session waits at a question or dialog —
+# the hook's held slot, the record's `waiting`, an open AskUserQuestion in its transcript — is HELD for the question, never typed into
+# the dialog, and goes in by itself, in order, once the question is answered; a line that is exactly an option's number or label of
+# the one question answers it (as the card's pick would) ----
+ONE = {"id": "toolu_one", "questions": ROUND["questions"][:1]}   # "One card (Recommended)", "One card per question", "Console only"
+
+
+def _asked(sh):
+    return [c for c in _calls_of(sh) if len(c) > 1 and c[1] == "answer"]
+
+
+def _calls_of(sh):
+    p = sh["tmp"] / "calls.log"
+    return [l.rstrip("\x1f").split("\x1f") for l in p.read_text().splitlines()] if p.exists() else []
+
+
+def test_lines_sent_to_a_session_waiting_at_a_question_are_held_and_go_in_once_it_is_answered(shell):
+    base = shell["base"]
+    _len_stub(shell, timeout=0.6)
+    write_round(shell["trs"][14])   # waity waits at its four-question round again
+    shell["app"]._cache.pop("sessions", None)
+    r1 = _post(base + "/api/session/waity/send", {"text": "do this next"})
+    print("held:", r1)
+    assert r1["ok"] is False and r1["why"] == "held" and r1["hold"] == "question" and isinstance(r1["send"], int) and r1["sent"] == "do this next", r1
+    assert "error" not in r1 and "waiting" not in r1, "held, never refused — no 'send again'"
+    r2 = _post(base + "/api/session/waity/send", {"text": "and then this"})
+    assert r2["why"] == "held" and r2["hold"] == "question" and r2["send"] > r1["send"], r2
+    time.sleep(0.8)
+    assert _done(shell) == [], f"a line was typed into the waiting session: {_done(shell)}"
+    s = _sends(base, "waity")
+    assert s == [{"id": r1["send"], "state": "held", "why": None, "detail": None, "hold": "question"},
+                 {"id": r2["send"], "state": "held", "why": None, "detail": None, "hold": "question"}], s
+    assert _get(base + "/api/session/waity")["dialog"]["kind"] == "ask", "the card is still there to answer"
+    # he answers it (in its console, say): the next poll sees the session no longer waits — the held lines go in, in order
+    write_round(shell["trs"][14], answered=True)
+    shell["app"]._cache.pop("sessions", None)
+    _get(base + "/api/fleet-state")
+    got = _until(lambda: len(_done(shell)) == 2 and _done(shell), 15)
+    assert got == ["do this next", "and then this"], _done(shell)
+    s = _until(lambda: (x := _sends(base, "waity")) and all(e["state"] == "delivered" for e in x) and x, 10)
+    assert [(e["id"], e["state"], e.get("hold")) for e in s] == [(r1["send"], "delivered", None), (r2["send"], "delivered", None)], s
+    rows = [(x["result"], x["why"]) for x in _rows(shell)]
+    assert rows[:2] == [("held", "question"), ("held", "question")] and ("released", None) in rows and ("delivered", None) in rows, rows
+    assert _post(base + "/api/session/waity/send", {"text": "fresh"})["ok"] is True, "nothing held any more: the next line goes in at once"
+
+
+def test_a_line_that_is_exactly_an_option_number_or_label_answers_the_one_question_instead(shell):
+    base = shell["base"]   # the shell's own stub driver: it takes `answer` and logs every call
+    write_round(shell["trs"][14], ask=ONE)
+    shell["app"]._cache.pop("sessions", None)
+    r = _post(base + "/api/session/waity/send", {"text": " 2 "})
+    print("answered by number:", r)
+    assert r["ok"] is True and r["answered"] is True and r["sent"] == "2" and "send" not in r, r
+    assert _asked(shell)[-1][:5] == ["14", "answer", "2", "question", ONE["questions"][0]["question"]], _asked(shell)
+    r = _post(base + "/api/session/waity/send", {"text": "console only"})   # the label, any case
+    assert r["ok"] is True and r["answered"] is True, r
+    assert _asked(shell)[-1][:3] == ["14", "answer", "3"], _asked(shell)
+    for text in ("5", "two words", "One card", "0"):   # not an option: held like any line
+        r = _post(base + "/api/session/waity/send", {"text": text})
+        assert r["ok"] is False and r["why"] == "held" and r["hold"] == "question", (text, r)
+    assert not any(c[0] == "send" for c in _calls_of(shell)) and len(_asked(shell)) == 2, "nothing typed, nothing else answered"
+    # the Coordinator's tab the same way (its question in its transcript)
+    shell["trs"][11] = shell["tmp"] / "coord.jsonl"
+    write_round(shell["trs"][11], ask=ONE)
+    shell["app"]._cache.pop("sessions", None)
+    r = _post(base + "/api/chat", {"text": "say more about this"})
+    assert r["ok"] is False and r["why"] == "held" and r["hold"] == "question" and "pending" not in r, r
+    r = _post(base + "/api/chat", {"text": "1"})
+    assert r["ok"] is True and r["answered"] is True and r["pending"] is False, r
+    assert _asked(shell)[-1][:3] == ["11", "answer", "1"], _asked(shell)
+
+
+def test_a_four_question_round_takes_no_bare_number_the_card_does(shell):
+    base = shell["base"]   # the shell's waity waits at ROUND: four questions
+    r = _post(base + "/api/session/waity/send", {"text": "2"})
+    assert r["why"] == "held" and r["hold"] == "question" and _asked(shell) == [], r
+    from aos.dialog import option_pick
+    q = ONE["questions"][0]
+    assert [option_pick(q, t) for t in ("1", " 3 ", "console only", "ONE CARD (recommended)", "One card", "4", "0", "", "1 2")] == [1, 3, 3, 1, None, None, None, None, None]
+    assert option_pick({"options": [{"label": "Yes"}, {"label": "yes"}]}, "yes") is None, "two options with that label: none picked"
+
+
+def test_a_queued_line_whose_turn_comes_while_a_question_waits_is_held_for_it(shell):
+    base = shell["base"]
+    _len_stub(shell, timeout=0.6)   # a long line types ~3 s
+    r1 = _post(base + "/api/session/waity/send", {"text": "y" * 1500})
+    r2 = _post(base + "/api/session/waity/send", {"text": "behind the long one"})
+    assert (r1["why"], r2["why"]) == ("timeout", "queued"), (r1, r2)
+    write_round(shell["trs"][14])   # the question comes up while the first is typed
+    shell["app"]._cache.pop("sessions", None)
+    s = _until(lambda: (x := _sends(base, "waity")) and x[0]["state"] == "delivered" and x[1]["state"] != "queued" and x, 15)
+    print("after the first went in:", s)
+    assert s[1] == {"id": r2["send"], "state": "held", "why": None, "detail": None, "hold": "question"}, f"held for the question, not typed into it: {s}"
+    time.sleep(0.8)
+    assert _done(shell) == ["y" * 1500], _done(shell)
+    write_round(shell["trs"][14], answered=True)
+    shell["app"]._cache.pop("sessions", None)
+    _get(base + "/api/session/waity")   # the tab's poll pumps it too
+    got = _until(lambda: len(_done(shell)) == 2 and _done(shell), 15)
+    assert got == ["y" * 1500, "behind the long one"], _done(shell)

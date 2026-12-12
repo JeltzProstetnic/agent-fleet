@@ -117,7 +117,10 @@ if multi:
     out += ["         " + r for r in rows[1:]]
     out.append(("   ❯ " if c == "submit" else "     ") + "Submit")
 else:
-    out += [" ☐ Pick"] + ([] if flag("noq") else qrows())
+    # longhead: a 15-character header, as the live 2026-12-12 picker drew it (CFG-1476); nohead: no header row at all — a layout the
+    # parser can never anchor, so the options stay unreadable while the guide (the picker) is up
+    head = [" ☐ Q-AOS-REL-1212c"] if flag("longhead") else [] if flag("nohead") else [" ☐ Pick"]
+    out += head + ([] if flag("noq") else qrows())
     for i, o in enumerate(s["opts"], 1):
         out += [mark(i) + "%d. %s" % (i, o), "     about " + o]
     rows = wrap(s["other"]) if s["other"] else ["Type something."]
@@ -896,5 +899,115 @@ t_chat_about() {
     q_teardown
 }
 run_test "chat-about: verified arrows onto 'Chat about this', Enter once → the round closed for the user's line; --dry-run types nothing" t_chat_about
+
+# ── CFG-1476 (live 2026-12-12 16:52–18:12, pid 1929096): the AFOS hold ran out, Claude Code drew its own picker with a 15-character
+# header, lib-rs-screen.py found no anchor, and answer / decline / chat-about ALL refused "cannot be read — nothing typed": the AFOS
+# card had no way out, the console was the only rescue. Now: that header reads; and a picker whose options really cannot be read
+# still has Decline — Esc, with the open question confirmed from the session's transcript — while the other verbs say so and name it.
+t_long_header_reads() {
+    q_setup single 1 Alpha Beta
+    touch "$ASK/longhead"
+    local out rc; out=$(q_run answer 2 question "Pick one?" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "a 15-character header: answered: ${out:0:200}" || { q_teardown; return 1; }
+    assert_eq 2 "$(q_answered)" "option 2" || { q_teardown; return 1; }
+    q_teardown
+    q_setup single 1 Alpha Beta
+    touch "$ASK/longhead"
+    out=$(q_run decline question "Pick one?" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "declined through the screen as before: ${out:0:200}" || { q_teardown; return 1; }
+    assert_eq "Escape" "$(q_keys)" "one Esc" || { q_teardown; return 1; }
+    assert_not_contains "$out" "transcript" "the screen path, not the fallback"
+    q_teardown
+}
+run_test "CFG-1476: a one-question header longer than 12 characters is read — answer and decline work through the screen" t_long_header_reads
+
+t_unread_refusals_name_decline() {
+    q_setup single 1 Alpha Beta
+    touch "$ASK/nohead"
+    local out rc v
+    for v in "answer 2" "chat-about"; do
+        out=$(q_run $v "${ORD[@]}"); rc=$?
+        assert_eq 3 "$rc" "$v on an unreadable picker: refused: ${out:0:300}" || { q_teardown; return 1; }
+        assert_eq "" "$(q_keys)" "$v: nothing typed" || { q_teardown; return 1; }
+        assert_contains "$out" "cannot be read" "$v: says what is wrong" || { q_teardown; return 1; }
+        assert_contains "$out" "Decline" "$v: names the way out" || { q_teardown; return 1; }
+        assert_contains "$out" "picker is up" "$v: says the picker IS up (the console shows it)" || { q_teardown; return 1; }
+    done
+    out=$(q_run answer 2 question "Pick?" "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "with a pin too: refused, nothing typed: ${out:0:200}" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }
+    assert_contains "$out" "Decline" "names the way out"
+    q_teardown
+}
+run_test "CFG-1476: answer and chat-about on a picker whose options cannot be read refuse, say so plainly and name Decline" t_unread_refusals_name_decline
+
+t_unread_decline_from_transcript() {
+    # the pin AFOS sends is the TRANSCRIPT's question text (aos/dialog.py ask_open → pin): here "Pick?" (q_setup's transcript),
+    # not the screen's "Pick one?" — the fallback checks it against the transcript, the only exact source left
+    q_setup single 1 Alpha Beta
+    touch "$ASK/nohead"
+    local out rc; out=$(q_run decline question "Pick?" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "declined from the transcript: ${out:0:300}" || { q_teardown; return 1; }
+    assert_eq "Escape" "$(q_keys)" "Esc alone" || { q_teardown; return 1; }
+    assert_eq "DECLINED" "$(q_answered)" "the round is declined" || { q_teardown; return 1; }
+    assert_contains "$out" "transcript" "the report says the question came from the transcript" || { q_teardown; return 1; }
+    assert_eq 1 "$(q_result_in)" "its tool_result is in the transcript" || { q_teardown; return 1; }
+    q_teardown
+    q_setup single 1 Alpha Beta   # the opening pin (CFG-1390) and no pin work the same way
+    touch "$ASK/nohead"
+    out=$(q_run decline question "Pic…" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "an opening pin: ${out:0:200}" || { q_teardown; return 1; }
+    q_teardown
+    q_setup single 1 Alpha Beta
+    touch "$ASK/nohead"
+    out=$(q_run decline "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "no pin: the open question is declined: ${out:0:200}" || { q_teardown; return 1; }
+    assert_eq "DECLINED" "$(q_answered)" "declined"
+    q_teardown
+    q_setup single 1 Alpha Beta   # the dry run says what a real run does here, and types nothing
+    touch "$ASK/nohead"
+    out=$(q_run decline --dry-run question "Pick?" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "dry run: $out" || { q_teardown; return 1; }
+    assert_contains "$out" "declines from the transcript" "the plan names the fallback" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }
+    out=$(q_run decline --dry-run question "Other?" "${ORD[@]}"); rc=$?
+    assert_contains "$out" "a real run refuses" "with another pin the plan says a real run refuses" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed"
+    q_teardown
+}
+run_test "CFG-1476: decline on an unreadable picker — Esc once, the open question confirmed from the transcript (pin, opening, none)" t_unread_decline_from_transcript
+
+t_unread_decline_refusals() {
+    q_setup single 1 Alpha Beta
+    touch "$ASK/nohead"
+    local out rc; out=$(q_run decline question "Something else?" "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "the transcript asks another question than the pinned one: refused: ${out:0:300}" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }
+    assert_contains "$out" "Pick?" "names the transcript's question" || { q_teardown; return 1; }
+    rm -f "$CC/projects/p/sid-$Q_PID.jsonl"   # no transcript readable: nothing confirms the open question — never Esc blind
+    out=$(q_run decline question "Pick?" "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "no transcript: refused: ${out:0:300}" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }
+    assert_contains "$out" "transcript" "says what is missing" || { q_teardown; return 1; }
+    assert_contains "$out" "console" "and that the console declines it" || { q_teardown; return 1; }
+    out=$(q_run decline question "Pick?"); rc=$?
+    assert_eq 3 "$rc" "no --ordered and no care shift: the typing gate refuses first: ${out:0:200}" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed"
+    q_teardown
+    q_setup single 1 Alpha Beta   # Esc went in, the picker stays: exit 4, Esc never repeated
+    touch "$ASK/nohead" "$ASK/stuck"
+    out=$(q_run decline question "Pick?" "${ORD[@]}"); rc=$?
+    assert_eq 4 "$rc" "the picker still up after Esc: exit 4: ${out:0:300}" || { q_teardown; return 1; }
+    assert_eq "Escape" "$(q_keys)" "one Esc, not repeated" || { q_teardown; return 1; }
+    assert_contains "$out" "NOT repeated" "says so"
+    q_teardown
+    q_setup single 1 Alpha Beta   # the picker gone, but the transcript never gets the result: exit 4, not "declined"
+    touch "$ASK/nohead" "$ASK/noresult"
+    out=$(q_run decline question "Pick?" "${ORD[@]}"); rc=$?
+    assert_eq 4 "$rc" "no tool_result in the transcript: not confirmed: ${out:0:300}" || { q_teardown; return 1; }
+    assert_contains "$out" "transcript holds no answer" "names the missing result"
+    q_teardown
+}
+run_test "CFG-1476: the unreadable-picker decline refuses on another question, no transcript, no gate; exit 4 when Esc shows no effect or no result" t_unread_decline_refusals
 
 suite_summary

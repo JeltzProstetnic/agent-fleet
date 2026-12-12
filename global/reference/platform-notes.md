@@ -20,7 +20,7 @@ Machine files (`~/.claude/machines/<machine>.md`) contain platform-specific deta
 
 ## Native Linux (Fedora KDE, SteamOS, etc.)
 
-- Use `xdg-open` for opening files (respects system default app)
+- Open files and addresses for the user with `afx open-file <path-or-url>` (it runs `xdg-open` there, the system default app; CFG-1474: an AFOS tab first while AFOS runs) — never a bare `xdg-open` in a session
 - No `/mnt/c/` or `powershell.exe` available
 - **Terminal tabs (Konsole/KDE):** open tabs and send commands over D-Bus as `knowledge/konsole-tabs.md` describes, safety rules included.
 - **Never use tmux on KDE machines** — the user has a graphical terminal with native tabs

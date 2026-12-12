@@ -1,0 +1,156 @@
+"""What a session opens for the user lands in AFOS (CFG-1474). The user, 2026-12-12: "aiware uses the browser to preview papers, and
+i am sure many other projects and agents will open apps and browsers for stuff occasionally. these should always be opened within
+AFOS tabs whenever possible, not as separate browser windows on top." Q-1474-TAB: it lands in "The opening session's tab" — the
+chat widget that shows the session that opened it; when that session's chat is open nowhere, the primary (first) chat widget.
+
+The fleet's one route for showing the user a file, open-file.sh, asks AFOS first (POST /api/opens {op: request, path | url, win,
+project, words}) and launches the Windows app only when AFOS refuses or does not answer. The server keeps each accepted open
+here until a page takes it (POST /api/opens {op: take, id}, on its fleet-state poll, which carries the pending list): a web
+page, PDF, image or HTML file becomes a docked website in that place (the page does what "+" › Website does, aos/dock.py) — the
+file served by AFOS itself under /open/<id>/<name>, so the docked Chrome window gets an http address and never a file:// one; an
+office document is opened in the document dock (aos/office.py) at once and the page opens its tab. Text files (the Notepad row)
+stay with open-file.sh until the scratchpad (CFG-1214, UN-087) takes them: kind_of() names them `text`, and the server refuses
+them with that reason — the one place the scratchpad plugs in on this side.
+
+A served HTML or SVG file runs in a sandbox (no allow-same-origin): a script in a produced report must not reach AFOS's own
+loopback API as AFOS itself."""
+import os
+import re
+import secrets
+import threading
+import time
+import urllib.parse
+
+from . import office, websites
+
+# open-file.sh's table (setup/scripts/open-file.sh): what Chrome shows there is a docked website here; what LibreOffice shows is the
+# document dock's; the Notepad row is the scratchpad's one day (CFG-1214). .csv is a Notepad file there, so it is `text` here too.
+WEB_EXT = (".pdf", ".html", ".htm", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
+TEXT_EXT = (".txt", ".md", ".log", ".csv", ".tsv", ".json", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".env", ".xml", ".sql",
+            ".py", ".sh", ".bash", ".zsh", ".ts", ".js", ".tsx", ".jsx", ".rb", ".go", ".rs", ".c", ".h", ".cpp", ".hpp", ".java", ".php",
+            ".pl", ".lua", ".r", ".css", ".scss", ".diff", ".patch", ".tex", ".bib", ".gitignore")
+CTYPES = {".pdf": "application/pdf", ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8", ".png": "image/png",
+          ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml"}
+SANDBOXED = ("text/html; charset=utf-8", "image/svg+xml")   # documents that can run scripts
+SANDBOX_CSP = "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads"
+KEEP = 50            # opens kept (served on after they were taken: a reload, the PDF viewer's second request)
+PAGE_WINDOW = 20     # s since a page last polled: longer, and no page is open — open-file.sh launches the app itself
+CHAT = "chat"        # the primary chat widget's place (aos/dock.py CHAT)
+NO_PAGE = "no AFOS page is open"
+NO_BROWSER = "no paired browser (the AFOS hands extension): no docked website"
+NO_OFFICE = "no LibreOffice helper here (the live Windows shell only)"
+NO_WIN = "an office document needs its Windows path (win) for LibreOffice"
+TEXT_LATER = "text files stay in Notepad until the scratchpad (CFG-1214)"
+CANNOT = "AFOS cannot show this kind of file"
+_ID = re.compile(r"^[0-9A-Za-z_-]{1,40}$")   # an id as issued (token_hex), or a test's
+_CLEAN = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def kind_of(name):
+    """open-file.sh's row for a file name: web (Chrome there, a docked website here), office (the document dock), text (Notepad
+    there — the scratchpad's one day, CFG-1214), or None for what no app of ours shows."""
+    if not isinstance(name, str) or not name:
+        return None
+    ext = os.path.splitext(name)[1].lower()
+    if ext in WEB_EXT:
+        return "web"
+    if ext in TEXT_EXT:
+        return "text"
+    if office.is_office(name):
+        return "office"
+    return None
+
+
+def _tabs(rec, key):
+    t = rec.get(key) if isinstance(rec, dict) else None
+    return [x for x in t if isinstance(x, str)] if isinstance(t, list) else []
+
+
+def place_for(project, main, chatws, coordinator=None):
+    """Q-1474-TAB: the place of the opening session's tab — the chat widget that SHOWS it (its active tab; the main chat first),
+    else the main chat when it holds the tab (the Coordinator's Home is always the main chat's own), else the first chat widget
+    holding it, else the primary chat widget. main: aos/desktops.Desktops.view() (tabs, active_tab); chatws: aos/chatwidgets.of().
+    A tab is the project's name exactly: another machine's session is `project@machine`, another tab."""
+    if not isinstance(project, str) or not project:
+        return CHAT
+    widgets = sorted((cid, rec) for cid, rec in (chatws or {}).items() if isinstance(cid, str) and isinstance(rec, dict))
+    if isinstance(main, dict) and main.get("active_tab") == project:
+        return CHAT
+    for cid, rec in widgets:
+        if rec.get("active") == project and project in _tabs(rec, "tabs"):
+            return cid
+    if project == coordinator or project in _tabs(main, "tabs"):
+        return CHAT
+    for cid, rec in widgets:
+        if project in _tabs(rec, "tabs"):
+            return cid
+    return CHAT
+
+
+def clean(v, n):
+    """A string from the caller, control characters out, at most n characters; anything else: ''."""
+    return _CLEAN.sub("", v)[:n] if isinstance(v, str) else ""
+
+
+def check(body):
+    """What open-file.sh asked for, validated → ({kind, name, path, url, win, project, words}, None) or (None, why): a web address
+    (http(s) with a host), or an absolute path to a regular file (any kind: the server says which it can show)."""
+    if not isinstance(body, dict):
+        return None, "a path or url, please"
+    url, path = body.get("url"), body.get("path")
+    out = {"project": clean(body.get("project"), 80), "words": clean(body.get("words"), 500), "win": clean(body.get("win"), 1024) or None}
+    if isinstance(url, str) and url:
+        if not websites.valid_url(url):
+            return None, "not an http(s) address"
+        return dict(out, kind="web", name=urllib.parse.urlsplit(url).hostname or url, path=None, url=url), None
+    if not isinstance(path, str) or not path:
+        return None, "a path or url, please"
+    if not os.path.isabs(path):
+        return None, "an absolute path, please"
+    if not os.path.isfile(path):
+        return None, "no such file"
+    return dict(out, kind=kind_of(path), name=os.path.basename(path), path=path, url=None), None
+
+
+class Opens:
+    """The accepted opens, newest last: pending until a page takes one; a web file's bytes served on by id (KEEP of them)."""
+
+    def __init__(self, clock=time.time, token=lambda: secrets.token_hex(8)):
+        self.clock, self.token, self.keep = clock, token, KEEP
+        self.items, self.lock = [], threading.Lock()
+
+    def add(self, kind, name, place, project, path=None, url=None, key=None, words=""):
+        rec = {"id": self.token(), "kind": kind, "name": name, "place": place, "project": project or None, "ts": int(self.clock()),
+               "words": words or "", "key": key, "taken": False}
+        rec["href"] = url if url else (f"/open/{rec['id']}/{urllib.parse.quote(name, safe='')}" if path else None)
+        with self.lock:
+            self.items.append({**rec, "path": path})
+            del self.items[:-self.keep]
+        return self._view(rec)
+
+    @staticmethod
+    def _view(r):
+        return {k: v for k, v in r.items() if k not in ("path", "taken")}
+
+    def pending(self):
+        with self.lock:
+            return [self._view(r) for r in self.items if not r["taken"]]
+
+    def take(self, oid):
+        """The page claims one (the first page wins): the record, or None when it is taken or unknown."""
+        with self.lock:
+            r = next((x for x in self.items if x["id"] == oid and not x["taken"]), None)
+            if r is None:
+                return None
+            r["taken"] = True
+            return self._view(r)
+
+    def file(self, oid):
+        """(path, content type) of a web file AFOS serves under /open/<id>/…, or None."""
+        if not isinstance(oid, str) or not _ID.match(oid):
+            return None
+        with self.lock:
+            r = next((x for x in self.items if x["id"] == oid), None)
+        if not r or not r.get("path"):
+            return None
+        return r["path"], CTYPES.get(os.path.splitext(r["path"])[1].lower(), "application/octet-stream")

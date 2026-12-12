@@ -287,3 +287,30 @@ test("lines behind a real refusal are held — no buttons, never stale — and s
   q = Q.confirm(q, ["first", "second", "third"]);
   assert.deepEqual(q, [], "all three in: nothing was his to do but the one send again");
 });
+
+// CFG-1471 (the user 2026-12-12: "can message queue be stopped from sending text while a question is waiting so we dont kill
+// question dialogs all the time, and only send the text right after"): a line sent while the session waits at a question is held
+// by the server for the QUESTION (`hold: "question"`), never refused — its label says so, and it goes in once the question is answered
+test("a line held for a waiting question says so, and goes in by itself once the question is answered", () => {
+  let q = [];
+  const a = Q.add(q, "do this next", []);
+  assert.equal(Q.held(q, a.id, 5, "do this next", "question"), a);
+  assert.deepEqual([a.state, a.send, a.wait, a.hold], ["unknown", 5, "held", "question"]);
+  assert.equal(Q.label(a, false), "held — goes in by itself once the question is answered");
+  Q.stale(q, 9_000_000, false);
+  Q.stale(q, 9_000_000 + 10 * 60000, false);
+  assert.equal(a.state, "unknown", "the server's to decide, never 'not confirmed'");
+  // the view's sends carry the same mark, so a reloaded page labels it right; answered → queued → typing → delivered
+  Q.settle(q, [{ id: 5, state: "held", why: null, detail: null, hold: "question" }]);
+  assert.deepEqual([a.wait, a.hold], ["held", "question"]);
+  Q.settle(q, [{ id: 5, state: "queued", why: null, detail: null, hold: null }]);
+  assert.deepEqual([a.wait, a.hold], ["queued", null]);
+  assert.equal(Q.label(a, false), "waits for the line before it");
+  Q.settle(q, [{ id: 5, state: "delivered" }]);
+  q = Q.confirm(q, ["do this next"]);
+  assert.deepEqual(q, []);
+  // a line held behind a refused line keeps its old label
+  const b = Q.add(q, "b", []);
+  Q.held(q, b.id, 6, "b");
+  assert.equal(Q.label(b, false), "held — goes in by itself after the line before it");
+});

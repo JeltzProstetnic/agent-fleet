@@ -690,7 +690,16 @@ function stageEl() {
 // ---------- taskbar mirror + Start menu (UN-062, UN-063) ----------
 let APPS = { pinned: [], start: [], running: [], favourites: [] };
 const appIcon = (x) => (x.icon ? el("img", { src: `/api/icon/${x.id}.png`, alt: "" }) : el("span", { class: "tb-letter", text: (x.name || "?")[0].toUpperCase() }));
-const launch = async (x) => { const r = await api("/api/launch", { id: x.win || x.id }); if (!r.ok) toast(PcOff.toast(r, `${x.name} could not be started`)); };   // PC off (CFG-1302 S1)
+// a taskbar or Start-menu entry: started on the PC — or, CFG-1469 (the user 2026-12-12: "starting chrome or libreoffice apps through our
+// duplicated taskbar should also launch the windows in the primary chat widget"), Chrome and the LibreOffice apps DOCKED in the chat:
+// the server says what to dock (`dock`: Chrome's own startup pages or its new-tab page, a new blank document) or which docked
+// window of that app to bring forward (`docked`); office-ui.js dockFromTaskbar / dockedFront. A running window's own entry (`win:`)
+// is brought forward as before
+const launch = async (x) => {
+  const r = await api("/api/launch", { id: x.id, ...(x.win ? { win: x.win } : {}) });
+  if (!r.ok) return toast(PcOff.toast(r, `${x.name} could not be started`));   // PC off (CFG-1302 S1)
+  if (r.docked) dockedFront(r.docked); else if (r.dock) dockFromTaskbar(r.dock);
+};
 const openFav = (f) => { window.open(f.url, "_blank", "noopener,noreferrer"); touch(f.id); };
 const openDoc = async (d) => {   // a recent document opens in its Windows app (UN-050; lost in e0f7dc48 until 2026-12-03)
   if (await officeOpen(d)) return;   // an office document: his LibreOffice, docked over the chat (CFG-1348, office-ui.js)
@@ -1640,7 +1649,7 @@ const tabEnding = (p) => EndTab.ending(FS, p, ENDING);
 const tabLive = (p) => !!(liveOf(p) || FS?.sessions?.[p]?.live);
 const tabEndable = (p) => EndTab.endable(tabLive(p), isPersonaTab(p), Dock.isDock(p) || Dock.isDoc(p) || Msgs.isTab(p), p === S.coordinator);
 async function closeTab(p, hide = () => hideTab(p)) {
-  if (!tabEndable(p)) return hide();
+  if (!tabEndable(p)) return jobsLeftAsk(p, hide);   // CFG-1472: its session gone, its jobs running — asked; else the tab alone goes
   if (tabEnding(p)) { if (await dupAsk(EndTab.INTERRUPT_Q)) await endOp(p, "interrupt"); return; }
   if (!(await dupAsk(EndTab.END_Q))) return;
   ENDING[p] = Date.now(); endPaint();   // red at once; the fleet state confirms it with its next polls
@@ -1669,6 +1678,25 @@ function endSweep() {   // on every fleet-state poll: a job that finished — th
     const i = EndTab.interruptFailed(FS, p, ENDED_I);
     if (i) { ENDED_I[p] = i.key; toast(`${p}: the shutdown could not be interrupted — ${i.detail}`, 7000); }
   }
+}
+// CFG-1472 (the user 2026-12-12: "after a session no longer exists for a chat tab, it should be removed, unless it has running
+// background processes. clicking x should then ask if the background processes should be killed or if the user just wants to hide
+// the tab or cancel"): a tab whose session is gone goes by itself (CFG-1391) unless its jobs run on — then it stays (CFG-1333) and its
+// × asks: Kill stops them properly (POST /api/session/<p>/jobs, aos/jobs.py) and the tab goes; Just hide the tab leaves them running
+// (the Jobs panel still lists them); Cancel changes nothing. `hide`: how THIS row hides the tab (a chat widget's own, chatw-ui.js)
+const xTitleJobs = (p) => (typeof FS !== "undefined" && EndTab.jobsLeft(FS, p).length
+  ? "close tab — its session has ended, its background processes run on: asks whether to kill them or just hide the tab" : "close tab");
+async function jobsLeftAsk(p, hide) {
+  const jobs = AutoTabs.isSession(p, S.coordinator) ? EndTab.jobsLeft(FS, p) : [];
+  if (!jobs.length) return hide();
+  const pick = await pickAsk(EndTab.jobsQ(Machines.project(p), jobs.length), [EndTab.KILL, EndTab.HIDE, EndTab.CANCEL], EndTab.HIDE, [EndTab.KILL]);
+  if (pick === EndTab.HIDE) return hide();
+  if (pick !== EndTab.KILL) return;
+  toast(`${p}: stopping ${jobs.length} background process${jobs.length === 1 ? "" : "es"} …`, 4000);
+  let r = null;
+  try { r = await api(`/api/session/${encodeURIComponent(p)}/jobs`, { op: "kill" }); } catch { /* r stays null */ }
+  toast(EndTab.killToast(p, r), 6000);
+  if (r && r.ok) { hide(); if (typeof fsPollSoon === "function") fsPollSoon(); }
 }
 function tabGone(p) {   // the session has exited: its tab leaves the chat's row and every chat widget (as a closed tab: it comes back with the project's next session)
   for (const k of chatwIds()) if (chatwRec(k).tabs.includes(p)) chatwSet(k, ChatW.close(chatwRec(k), p), false);
@@ -1748,12 +1776,12 @@ function tabBar() {   // the chat's tab row: the Coordinator first, then the han
       el("span", { class: "tst", "data-tab": p }, tabState(p)),
       // the × ends a live session after the question, red and blinking while it shuts down (CFG-1451, closeTab); a project without a session: the tab alone goes
       p === coord ? null : el("button", { class: "x" + (lv || fsLive ? (tabEnding(p) ? " ending" : "") : ""), text: "×",
-        title: lv || fsLive ? EndTab.xTitle(tabEnding(p)) : "close tab", onclick: (e) => { e.stopPropagation(); closeTab(p); } }));
+        title: lv || fsLive ? EndTab.xTitle(tabEnding(p)) : xTitleJobs(p), onclick: (e) => { e.stopPropagation(); closeTab(p); } }));
   }),
   // the docked browser's websites (CFG-1328, CFG-1401): one button per website AFOS opened — a docked window each — the rest
   // under "+N ▾" (dock-ui.js dockFit);
   // the docked LibreOffice documents (CFG-1348, office-ui.js); the mails and conversations opened from People (CFG-1347, msgs-ui.js)
-  dockButtons("chat"), officeButtons(), msgButtons(),   // the chat's own websites; the browser's pane carries its own (CFG-1373, CFG-1440)
+  dockButtons("chat"), officeButtons("chat"), msgButtons(),   // the chat's own websites and documents; a chat widget carries its own (CFG-1449, CFG-1469)
   // "+" right of the last tab (UN-090, CFG-1219): a new tab — a website, a project's session; person or mixed chat and
   // scratchpad still placeholders (chathead-ui.js)
   el("button", { class: "tab tab-add", text: "+", title: "a new tab", onclick: (e) => { e.stopPropagation(); newTabMenu(e.currentTarget); } }),
@@ -2246,6 +2274,12 @@ async function deliver(p, id, text, files) {   // → true once the session took
   const r = await post(coord ? "/api/chat" : `/api/session/${encodeURIComponent(p)}/send`, { text, ...withFiles, ...extra });
   if (mine) mine.inflight = false;
   const q = (SENDQ[p] ||= []), ok = !!(coord ? r.pending : r.ok);
+  if (r.answered) {   // CFG-1471: the line was exactly an option of the question the session waits at — it answered it; nothing to wait for
+    attClear(chips, files);
+    SENDQ[p] = SendQ.dismiss(q, id);
+    renderQueues(p); refreshTab();
+    return true;
+  }
   if (ok) {
     attClear(chips, files);
     SendQ.took(q, id, r.sent || text);   // with attachments: the line the session got, paths and all
@@ -2253,9 +2287,10 @@ async function deliver(p, id, text, files) {   // → true once the session took
     attClear(chips, files);   // the chips went with the line (it is most likely in); a late refusal resends them from the entry
     SendQ.unknown(q, id, r.send, r.sent || text);
   } else if (r.why === "queued" || r.why === "held") {   // CFG-1457: another line is being typed into it — this one waits in AFOS's queue and goes
-    // in by itself, in order; held: behind a refused line, it goes in by itself once that one went in
+    // in by itself, in order; held: behind a refused line, it goes in by itself once that one went in — or, CFG-1471, held for the
+    // question the session waits at (`hold: "question"`), and goes in once that is answered
     attClear(chips, files);
-    SendQ.queued(q, id, r.send, r.sent || text, r.why);
+    SendQ.queued(q, id, r.send, r.sent || text, r.why, r.hold);
   } else if (coord && r.ok !== false && !r.waiting && S.brain?.kind !== "fleet") {   // no fleet: the model's own answer IS the reply
     SENDQ[p] = SendQ.dismiss(q, id);
     (notes[p] ||= []).push(r.reply); render(); return true;
