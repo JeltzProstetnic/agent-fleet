@@ -494,7 +494,10 @@ class App:
         self.asks = askslot.AskSlots(cfg.ask_dir or os.path.join(cfg.home, ".afd-msgs", ".ask"))
         # a session's own record, read now (its status); no platform (tests): the host's /proc is never read
         self.session_record = transcript.session_record if cfg.platform else (lambda pid: None)
-        self.lock = threading.Lock()
+        # reentrant (CFG-1451): signal() builds the state under this lock, and with a live session that reaches fleet_state()
+        # (build_state → with_state → live_states), whose `ending` reads under it too — a plain Lock froze AFOS for good on the
+        # first run's desk step (E2E afos 2026-12-12). Threads still exclude each other; only the holder may re-enter.
+        self.lock = threading.RLock()
         self._cache, self._model_ok, self._brain_ok, self._pending = {}, (0.0, False), (0.0, False), None
         self._qseen = {}   # (project, question key) → when this shell first listed it: the order of questions without a transcript time (CFG-1329)
         self.labels = {}

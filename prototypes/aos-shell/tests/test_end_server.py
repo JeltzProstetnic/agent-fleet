@@ -213,3 +213,19 @@ def test_a_finished_job_is_kept_a_while_then_dropped(end, monkeypatch):
     v = _until(lambda: (lambda e: e and e["state"] == "done" and e)(_fs(end)["ending"].get("alpha")))
     assert v and v["state"] == "done", v
     assert _until(lambda: "alpha" not in _fs(end)["ending"], 8), "dropped after KEEP"
+
+
+def test_the_fleet_state_can_be_built_while_the_app_lock_is_held(end):
+    """signal() (a widget hidden — the first run's desk step) builds the state under app.lock, and with a live session that
+    reaches fleet_state() (build_state → with_state → live_states), whose `ending` reads under the same lock: with a plain
+    Lock the request hung for good and AFOS froze (E2E afos, 2026-12-12: "Start: the full desk" answered nothing). The
+    app lock must be reentrant for the thread that holds it."""
+    done = threading.Event()
+
+    def read():
+        with end["app"].lock:
+            end["app"].fleet_state()
+        done.set()
+
+    threading.Thread(target=read, daemon=True).start()
+    assert done.wait(10), "fleet_state() under app.lock did not return within 10 s — the lock is not reentrant"
