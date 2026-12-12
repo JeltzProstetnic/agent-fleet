@@ -40,7 +40,7 @@ HD="${BASH_SOURCE[0]%/*}"; [[ "$HD" == "${BASH_SOURCE[0]}" ]] && HD=.
 # CFG-1035 / CFG-1257: under DND — AFK or not — the question is neither asked nor defaulted: it is PARKED
 # (lib-dnd.sh's text; a short fallback without the lib). Only when you cannot work at all: afd notify --critical.
 DND_MARKER="$HOME/.afd-dnd"
-DND_ASK="DND is on: do not ask now and take no default. Write this question into your handover under '## Parked decisions' with a stable ID (Q-<PROJECT>-<n>), park the work that depends on it and go on with your next item; the user's first message that is not a quick command ends DND."
+DND_ASK="DND is on: do not ask now and take no default. Write this question into your handover under '## Parked decisions' as one bullet starting with a stable ID (Q-<PROJECT>-<n>; the whole ID is the AskUserQuestion header when asked), park the work that depends on it and go on with your next item; the user's first message that is not a quick command ends DND."
 source "$HD/lib-dnd.sh" 2>/dev/null && declare -F dnd_park_text >/dev/null && { dnd_park_text; DND_ASK="$DND_PARK_TEXT"; }
 if [[ -f "$DND_MARKER" ]]; then echo "$DND_ASK" >&2; exit 2; fi
 

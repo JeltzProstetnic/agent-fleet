@@ -43,7 +43,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-msg.sh" 2>/dev/null || exit 0
 # CFG-1036: a wake also carries any AFK/DND switch made since the session's last turn.
 source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-mode.sh" 2>/dev/null || true
 # CFG-1257: a DND that ended while this session idled wakes it when its project holds parked decisions (lib-dnd.sh);
-# CFG-1430: so does the user's return (afk off, or his first own message after a break — lib-parked.sh's stamp), with USER_BACK.
+# CFG-1430: so does the user's return (afk off, or `afx parked ask-now` after his Telegram reply while AFK is on — lib-parked.sh's
+# stamp), with USER_BACK; a Reply to this project's DND-end line is delivered with a PARKED_REPLY hint (parked_reply_hint).
 source "$(dirname "${BASH_SOURCE[0]}")/lib-dnd.sh" 2>/dev/null || true
 # CFG-1242 S2: AFOS's automatic cls — its flag (~/.afd-autocls.d/<claude pid>, lib-autocls.sh) says the cls is due, and this
 # waiter wakes the IDLE session with AUTO_CLS_DUE so it runs its own full cls; AFOS types nothing (the typing gate, CFG-1028,
@@ -149,7 +150,7 @@ while (( $(date +%s) < DEADLINE )); do
     fi
     afd_route_messages "$ME" >/dev/null 2>&1
     # CFG-1257: DND ended (by the user's message anywhere) and this project holds parked decisions → wake to ask them;
-    # CFG-1430: the user's return (afk off, a first own message after a break) does the same (USER_BACK).
+    # CFG-1430: the user's return (afk off; afx parked ask-now while AFK is on) does the same (USER_BACK).
     if declare -F dnd_end_check >/dev/null && { dnd_end_check "$SID" "$CWD"; [[ -n "$DND_END_LINE" ]]; }; then
         session_ending && stop_quietly
         release_pidfile; mode_note
@@ -189,6 +190,8 @@ for l in sys.stdin:
     if isinstance(i, int): ids.append(i)
 print(max(ids) if ids else "")' 2>/dev/null)
             echo "Reply via: afd notify all \"[$ME] your reply\" --channel telegram${reply_to:+ --reply-to $reply_to}"
+            # CFG-1430 (C1): his Reply to this project's DND-end line — the replied-to text and the one command
+            if declare -F parked_reply_hint >/dev/null && parked_reply_hint "$MESSAGES"; then echo "$PARKED_REPLY_LINE"; fi
             echo "==="
         } >&2
         exit 2

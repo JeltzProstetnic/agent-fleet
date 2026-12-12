@@ -31,10 +31,13 @@
 # that answer (§1e, lib-afd-console.sh): the relay blocks in PreToolUse, no picker is up, and this hook fires at
 # once for a line typed meanwhile (measured 2026-12-08). AFOS's lines arrive the same way (remote-session.sh).
 #
-# CFG-1430: the user's return — a typed `afk off` (§1, AFK_OFF_NOW), or his first own message after a break while AFK is
-# off (§1c, the DND test's own-message rule) — stamps ~/.afd-back (lib-parked.sh), and the project holding OPEN parked
-# decisions is told USER_BACK once per return (idle ones woken by afd-idle-wake.sh; never while AFK is on), as DND_END
-# did for DND's end alone; answered ones are closed by parked-answer-record.sh's record.
+# CFG-1430: the user's return — a typed `afk off` (§1, AFK_OFF_NOW; a Telegram one in lib-afd-msg.sh) — stamps ~/.afd-back
+# (lib-parked.sh), and the project holding OPEN parked decisions is told USER_BACK once per return (idle ones woken by
+# afd-idle-wake.sh; never while AFK is on), as DND_END did for DND's end alone; an own message is not a return (the
+# owner 2026-12-11, Q-1430-B2). DND ending while AFK stays on asks nothing: one Telegram line with the open counts goes out
+# (lib-parked.sh), tagged with this project; his plain-text Reply comes back here as a Telegram message with a PARKED_REPLY
+# hint (§2, parked_reply_hint) and this session decides — `afx parked ask-now` is the return delivered under AFK (the
+# owner, Q-1430-C1: no keyword). Answered ones are closed — and struck through in the handover — by parked-answer-record.sh.
 
 # _python3 (lib-portable.sh, CFG-1087): on native Windows a bare python3 can be the Microsoft Store
 # stub; everywhere else it is python3, unchanged. Fallback for a hooks dir without the lib.
@@ -120,7 +123,7 @@ fi
 # --- 1c. CFG-1035 / CFG-1257: a typed `dnd` / `dnd off` (the whole message) switches DND; DND's AFK, its end
 # on the user's first other message, and DND_END for parked decisions live in lib-dnd.sh. The CLI holds the
 # flag and sends the digest at off (bounded, 45 s). A harness-delivered turn never switches (the test of §1). CFG-1430: the
-# same call stamps the user's return (`afk off` above, or an own message after a break) and prints USER_BACK / DND_END.
+# same call stamps the user's return (`afk off` above) and prints USER_BACK / DND_END.
 if source "$(dirname "${BASH_SOURCE[0]}")/lib-dnd.sh" 2>/dev/null && declare -F dnd_on_prompt >/dev/null; then
   dnd_on_prompt "$PROMPT" "$ME" "$SID" "$CWD" "$AFD_CLI" _afk_turn_synthetic _mode_seen "${AFK_OFF_NOW:-0}"
 elif [[ "$PROMPT" =~ ^[[:space:]]*[Dd][Nn][Dd]([[:space:]]|[!.]*$) ]]; then
@@ -164,7 +167,7 @@ if [[ -x "$AFD_CLI" ]]; then
         dnd:on:noack) _mode_seen dnd; echo "DND switched ON from Telegram (CFG-1035) on this machine, but the acknowledgement could not be sent: the user does not know it took effect here. Do not message the user now; afd notify holds every message for one digest at dnd off. Do not ask: write each question into your handover with a stable ID and keep working." ;;
         dnd:off:noack) _mode_seen dnd; echo "DND switched OFF from Telegram (CFG-1035); nothing was held, and the acknowledgement could not be sent. Tell the user: afd notify all \"[$ME] DND is off\" --channel telegram" ;;
         dnd:*:failed) echo "DND switch from Telegram FAILED (${t%:failed}): afd dnd did not succeed; run afd dnd status, then tell the user: afd notify all \"[$ME] dnd switch failed - send it again\" --channel telegram" ;;
-        dnd:end*) _mode_seen dnd; _mode_seen afk; echo "DND_OFF: DND ended — the user's Telegram message (the first that was not a quick command) ended it (CFG-1257); the digest of held messages went out and AFK was restored to what it was before dnd. Sessions holding parked decisions get DND_END on their next turn and ask them one by one." ;;
+        dnd:end*) _mode_seen dnd; _mode_seen afk; echo "DND_OFF: DND ended — the user's Telegram message (the first that was not a quick command) ended it (CFG-1257); the digest of held messages went out and AFK was restored to what it was before dnd. With AFK off, sessions holding parked decisions get DND_END on their next turn and ask them one by one; with AFK still on nothing is asked — the user got one Telegram line with the open counts per project, and his Reply to it comes back here with a PARKED_REPLY hint (CFG-1430)." ;;
         loop:off:*) echo "LOOP_OFF from Telegram (CFG-1257): ${t##*:} loop(s) ended on this machine; each looping session learns it on its next turn (LOOP_END). Confirm it there: afd notify all \"[$ME] loop off: ${t##*:} loop(s) ended\" --channel telegram" ;;
         care:off) echo "CARE_OFF: caretaking switched OFF from Telegram; AFK is unchanged. The caretaker is told by its watch or on its next turn, and runs §Stop of ~/.claude/knowledge/session-care.md. Confirm it there: afd notify all \"[$ME] care is off\" --channel telegram" ;;
         care:off:owner) echo "CARE_OFF: caretaking switched OFF from Telegram; AFK is unchanged. You were the caretaker: run §Stop of ~/.claude/knowledge/session-care.md now (TaskStop the watch first). Confirm it there: afd notify all \"[$ME] care is off\" --channel telegram" ;;
@@ -231,6 +234,8 @@ print(max(ids) if ids else "")' 2>/dev/null)
       if [[ "$HAS_UNTAGGED" == "true" ]]; then
         echo "NOTE: message(s) above are not addressed to a project (no @tag); this session got them first. Decide for each whether it is for $ME. If it is, act on it. If not, relay it verbatim to the right session with SendMessage (ListAgents for live sessions; if none is live, file it with inbox-file.sh), and tell the user on Telegram where it went, tagged [$ME]."
       fi
+      # CFG-1430 (C1): his Reply to this project's DND-end line — the replied-to text (the server sends none) and the command
+      if declare -F parked_reply_hint >/dev/null && parked_reply_hint "$MESSAGES"; then echo "$PARKED_REPLY_LINE"; fi
       echo "==="
     fi
   fi
