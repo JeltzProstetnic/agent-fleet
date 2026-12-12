@@ -53,6 +53,132 @@ def _sends(base, key):
     return _get(f"{base}/api/session/{key}").get("sends")
 
 
+# ---- CFG-1457 part 1 (the user 2026-12-11: "oh and wait until thit shows in the console then send this one - thats not the level
+# of automation i would have expected in 2026"; "i should not need to press sdend again for something easily automatable and
+# predictable"; "it is a common use case to type two lines in short succession, cant be so hard, thats what i ordered the queue
+# for"): a line sent while an earlier one is still being typed into the session waits in AFOS's own queue and goes in by
+# itself, strictly in order, each after the one before it was delivered; only a real refusal asks him to send again ----
+LEN_STUB = """#!/usr/bin/env bash
+printf '%s\\n' "$(printf '%s\\x1f' "$@")" >> "$STUB/calls.log"
+case "$1" in
+  list) cat "$STUB/list.txt" ;;
+  read) echo "a reply" ;;
+  send) echo "start $(date +%s.%N) ${3:0:12}" >> "$STUB/timeline"
+        if [ "${#3}" -gt 1000 ]; then sleep 3; else sleep 0.3; fi   # ~3 s per 1,000 characters typed, as the real driver
+        echo "end $(date +%s.%N) ${3:0:12}" >> "$STUB/timeline"
+        echo "$3" >> "$STUB/done"
+        if [ -f "$STUB/send.rc" ] && [ "${#3}" -gt 1000 ]; then echo "remote-session: $(cat "$STUB/send.why")" >&2; exit "$(cat "$STUB/send.rc")"; fi
+        echo "sent to $2" ;;
+  *) exit 2 ;;
+esac
+"""
+
+
+def _len_stub(sh, timeout=None):
+    script = sh["tmp"] / "fs.sh"
+    script.write_text(LEN_STUB)
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    if timeout is not None:
+        sh["app"].fleet_client.timeout = timeout
+
+
+def _post_bg(url, body, out, key):
+    import threading
+    t = threading.Thread(target=lambda: out.__setitem__(key, (_post(url, body), time.monotonic())), daemon=True)
+    t.start()
+    return t
+
+
+def _timeline(sh):
+    rows = [l.split(" ", 2) for l in (sh["tmp"] / "timeline").read_text().splitlines()]
+    return [(kind, float(ts), what) for kind, ts, what in rows]
+
+
+def test_a_second_line_sent_while_the_first_is_typed_waits_and_goes_in_by_itself_in_order(shell):
+    """The user's case, reproduced: a 2,000-character line, then 1 s later a short one, into the same session. Before: the second was
+    refused ("a line is still being typed … then send this one") and needed "send again"."""
+    base = shell["base"]
+    _len_stub(shell)   # the client's real 30-s wait: the long line's request answers once it is typed
+    long_line = ("a long line to the session, typed in pieces. " * 50)[:1999] + "."   # 2,000 characters: the most a line may have
+    assert len(long_line) == 2000
+    got = {}
+    t0 = time.monotonic()
+    a = _post_bg(base + "/api/session/waity/send", {"text": long_line}, got, "a")
+    time.sleep(1.0)
+    rb = _post(base + "/api/session/waity/send", {"text": "and the second line"})
+    tb = time.monotonic() - t0
+    print(f"second line answered after {tb:.2f} s: {rb}")
+    assert rb["ok"] is False and rb["why"] == "queued" and isinstance(rb["send"], int), f"refused instead of queued: {rb}"
+    assert rb["sent"] == "and the second line" and tb < 2.0, rb
+    assert "error" not in rb, f"a queued line is no refusal — nothing for him to do: {rb}"
+    a.join(15)
+    ra, ta = got["a"]
+    print(f"first line answered after {ta - t0:.2f} s: {json.dumps(ra)[:100]}")
+    assert ra["ok"] is True, ra
+    s = _until(lambda: (x := _sends(base, "waity")) and x[-1]["state"] == "delivered" and x, 10)
+    print("sends:", s)
+    assert s == [{"id": rb["send"], "state": "delivered", "why": None, "detail": None}], s
+    done = (shell["tmp"] / "done").read_text().splitlines()
+    assert done == [" ".join(long_line.split()), "and the second line"], f"not in order: {done}"
+    tl = _timeline(shell)
+    print("timeline:", tl)
+    starts = [x for x in tl if x[0] == "start"]
+    ends = [x for x in tl if x[0] == "end"]
+    assert len(starts) == 2 and starts[1][1] >= ends[0][1], f"the second driver started before the first ended: {tl}"
+    rows = [(x["project"], x["result"], x["why"], x.get("late")) for x in _rows(shell)]
+    assert rows == [("waity", "queued", None, None), ("waity", "delivered", None, None), ("waity", "delivered", None, True)], rows
+
+
+def test_lines_queued_behind_a_driver_that_outlives_the_wait_go_in_one_after_the_other(shell):
+    base = shell["base"]
+    _len_stub(shell, timeout=0.6)   # the first answers `timeout` (unknown); its late verdict sends the next
+    long_line = "x" * 1500
+    r1 = _post(base + "/api/session/waity/send", {"text": long_line})
+    assert r1["why"] == "timeout", r1
+    r2 = _post(base + "/api/session/waity/send", {"text": "second"})
+    r3 = _post(base + "/api/session/waity/send", {"text": "third"})
+    assert (r2["why"], r3["why"]) == ("queued", "queued") and r2["send"] < r3["send"], (r2, r3)
+    queued = _sends(base, "waity")
+    assert [x["state"] for x in queued] == ["typing", "queued", "queued"], queued
+    s = _until(lambda: (x := _sends(base, "waity")) and all(e["state"] == "delivered" for e in x) and x, 15)
+    print("sends:", s)
+    assert [e["state"] for e in s] == ["delivered"] * 3, s
+    assert (shell["tmp"] / "done").read_text().splitlines() == [long_line, "second", "third"]
+    tl = _timeline(shell)
+    for i in (1, 2):   # each driver after the one before it ended
+        assert [x for x in tl if x[0] == "start"][i][1] >= [x for x in tl if x[0] == "end"][i - 1][1], tl
+
+
+def test_a_line_behind_a_real_refusal_is_not_typed_and_says_why(shell):
+    base = shell["base"]
+    _len_stub(shell, timeout=0.6)
+    (shell["tmp"] / "send.rc").write_text("3")   # the long line meets a dialog: a real refusal
+    (shell["tmp"] / "send.why").write_text("refused: pid 14 shows a dialog — nothing typed")
+    r1 = _post(base + "/api/session/waity/send", {"text": "y" * 1500})
+    r2 = _post(base + "/api/session/waity/send", {"text": "behind it"})
+    assert (r1["why"], r2["why"]) == ("timeout", "queued"), (r1, r2)
+    s = _until(lambda: (x := _sends(base, "waity")) and all(e["state"] != "typing" and e["state"] != "queued" for e in x) and x, 15)
+    print("sends:", s)
+    assert s[0]["state"] == "refused" and s[0]["why"] == "dialog", s
+    assert s[1]["state"] == "refused" and s[1]["why"] == "behind" and "before it" in s[1]["detail"], s
+    assert (shell["tmp"] / "done").read_text().splitlines() == ["y" * 1500], "the line behind a refusal was never typed"
+    # the next line he sends goes in at once: nothing is left queued
+    (shell["tmp"] / "send.rc").unlink()
+    assert _post(base + "/api/session/waity/send", {"text": "fresh"})["ok"] is True
+
+
+def test_the_coordinator_tab_queues_the_same_way(shell):
+    base = shell["base"]
+    _len_stub(shell, timeout=0.6)
+    r1 = _post(base + "/api/chat", {"text": "z" * 1500})
+    r2 = _post(base + "/api/chat", {"text": "and another"})
+    assert r1["why"] == "timeout" and r2["ok"] is False and r2["why"] == "queued" and isinstance(r2["send"], int), (r1, r2)
+    assert "pending" not in r2 and not r2.get("reply"), f"no refusal text in the chat: {r2}"
+    s = _until(lambda: (x := _sends(base, "cfg-agent-fleet")) and all(e["state"] == "delivered" for e in x) and x, 15)
+    assert [e["state"] for e in s] == ["delivered", "delivered"], s
+    assert (shell["tmp"] / "done").read_text().splitlines() == ["z" * 1500, "and another"]
+
+
 def test_a_send_whose_driver_outlives_the_wait_is_unknown_then_settled_by_the_drivers_verdict(shell):
     app, base = shell["app"], shell["base"]
     _slow(shell, 2)
@@ -66,27 +192,31 @@ def test_a_send_whose_driver_outlives_the_wait_is_unknown_then_settled_by_the_dr
     assert r["sent"] == " ".join(line.split()), "the line as the session gets it, for the transcript match"
     sends = _sends(base, "waity")
     assert sends == [{"id": r["send"], "state": "typing", "why": None, "detail": None}], sends
-    # a second line into the same session while the first driver is still at work: refused, named — never typed over it
+    # a second line into the same session while the first driver is still at work: never typed over it — it waits in AFOS's
+    # queue and goes in by itself once the first is in (CFG-1457: no "send again" for this)
     r2 = _post(base + "/api/session/waity/send", {"text": "did you get it?"})
-    assert r2["ok"] is False and r2["why"] == "typing" and "still being typed" in r2["error"], r2
-    assert len(_sends(base, "waity")) == 1, "the refused second line is no send of its own"
+    assert r2["ok"] is False and r2["why"] == "queued" and isinstance(r2["send"], int) and "error" not in r2, r2
+    assert [x["state"] for x in _sends(base, "waity")] == ["typing", "queued"], "the queued line is listed for the page"
     # another session is not held up by waity's driver
     (shell["tmp"] / "sleep").write_text("0")
     assert _post(base + "/api/session/cfg-agent-fleet/send", {"text": "to the coordinator"})["ok"] is True
-    # the driver finishes with 0: the verdict is delivered; the entry stays listed for the page to pick up
-    got = _until(lambda: (s := _sends(base, "waity")) and s[0]["state"] != "typing" and s)
-    assert got == [{"id": r["send"], "state": "delivered", "why": None, "detail": None}], got
+    # the driver finishes with 0: the verdict is delivered, then the queued line goes in; both stay listed for the page
+    got = _until(lambda: (s := _sends(base, "waity")) and all(e["state"] == "delivered" for e in s) and s)
+    assert got == [{"id": r["send"], "state": "delivered", "why": None, "detail": None},
+                   {"id": r2["send"], "state": "delivered", "why": None, "detail": None}], got
     done = (shell["tmp"] / "done").read_text().splitlines()   # the quick one ends first; the slow one was left to finish, not killed
-    assert sorted(done) == sorted([" ".join(line.split()), "to the coordinator"]), done
-    # once settled, the session takes lines again
-    assert _post(base + "/api/session/waity/send", {"text": "did you get it?"})["ok"] is True
+    assert sorted(done) == sorted([" ".join(line.split()), "to the coordinator", "did you get it?"]), done
+    assert done.index("did you get it?") > done.index(" ".join(line.split())), f"the queued line went in before the first: {done}"
+    # once the queue is empty, the session takes lines at once again
+    assert _post(base + "/api/session/waity/send", {"text": "one more"})["ok"] is True
     rows = [(x["project"], x["result"], x["why"], x["text"], x.get("late")) for x in _rows(shell)]
     assert rows == [
         ("waity", "unknown", "timeout", r["sent"][:40], None),
-        ("waity", "refused", "typing", "did you get it?", None),
+        ("waity", "queued", None, "did you get it?", None),
         ("cfg-agent-fleet", "delivered", None, "to the coordinator", None),
         ("waity", "delivered", None, r["sent"][:40], True),
-        ("waity", "delivered", None, "did you get it?", None),
+        ("waity", "delivered", None, "did you get it?", True),
+        ("waity", "delivered", None, "one more", None),
     ], rows
 
 
@@ -107,13 +237,13 @@ def test_a_late_refusal_carries_the_drivers_reason_and_the_coordinator_tab_follo
     assert r["sent"] == "a slow one to the coordinator"
     assert _sends(base, "cfg-agent-fleet")[-1]["state"] == "typing"
     r2 = _post(base + "/api/chat", {"text": "and another"})
-    assert r2["ok"] is False and r2["why"] == "typing" and "pending" not in r2, r2
-    got = _until(lambda: (s := _sends(base, "cfg-agent-fleet")) and s[-1]["state"] != "typing" and s)
-    assert got[-1]["state"] == "delivered", got
+    assert r2["ok"] is False and r2["why"] == "queued" and "pending" not in r2, r2   # CFG-1457: queued, not refused
+    got = _until(lambda: (s := _sends(base, "cfg-agent-fleet")) and all(e["state"] == "delivered" for e in s) and s)
+    assert [e["state"] for e in got] == ["delivered", "delivered"], got
     rows = [(x["project"], x["result"], x["why"], x.get("late")) for x in _rows(shell)]
     assert rows == [("waity", "unknown", "timeout", None), ("waity", "refused", "dialog", True),
-                    ("cfg-agent-fleet", "unknown", "timeout", None), ("cfg-agent-fleet", "refused", "typing", None),
-                    ("cfg-agent-fleet", "delivered", None, True)], rows
+                    ("cfg-agent-fleet", "unknown", "timeout", None), ("cfg-agent-fleet", "queued", None, None),
+                    ("cfg-agent-fleet", "delivered", None, True), ("cfg-agent-fleet", "delivered", None, True)], rows
 
 
 def test_a_prompt_send_lists_no_late_entry_and_an_unknown_session_still_404s(shell):

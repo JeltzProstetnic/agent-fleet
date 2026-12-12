@@ -34,13 +34,15 @@ const DOCK_RESTORE_MS = 15000;   // a reopen that did not come back is asked aga
 let dockBusy = false;
 // what AFOS draws over the desk: while one of them overlaps a slot that slot's window steps aside, or it would hide it
 const DOCK_COVERS = "#tabmenu, #webmenu, #bmmenu, #powermenu, #startmenu, #personamenu, #brainmenu, #drawer, #overlay, #infra, #deskmenu, " +
-  "#deskpick, #deskedit, #nightmenu, #loopmenu, #conpop, #peek, #edgemenu, #edges .epanel.open";   // an open edge panel (CFG-1346)
+  "#deskpick, #deskedit, #nightmenu, #loopmenu, #conpop, #peek, #edgemenu, #askdup, #edges .epanel.open";   // an open edge panel (CFG-1346); the second-window question (CFG-1455)
 const DOCK_RETRY_MS = 5000;   // a show that failed (no paired browser) is asked again this often, not 4×/s
 const dockTabs = () => (S && S.dock && Array.isArray(S.dock.tabs) ? S.dock.tabs : []);   // every docked tab, flat
 const dockDesk = () => (S && S.desktops && S.desktops.active) || null;
 // the browser widgets on this desktop (CFG-1449: several at once) — the panes whose tab is the docked browser
 const dockPaneKeys = () => Object.entries((S && S.panes) || {}).filter(([, r]) => r && Dock.isDock(r.tab)).map(([k]) => k);
-const dockPlaces = () => ["chat", ...dockPaneKeys()];
+// CFG-1455: each chat widget is a place too — its websites are its own, as the chat's are the chat's
+const dockPlaces = () => ["chat", ...dockPaneKeys(), ...chatwIds()];
+const dockOnBrowser = (place) => (place === "chat" ? Dock.isDock(activeTab) : isChatW(place) ? Dock.isDock(chatwRec(place).active) : true);   // the place shows its website now
 function dockWins() {   // the docked windows: one per website AFOS opened (CFG-1401 part 2) — and those just opened, until the mirror has them
   const ws = Dock.windows(S && S.dock), now = Date.now();
   // one the mirror listed is the mirror's from then on (closed later, it is simply gone); one never listed counts DOCK_FRESH_MS
@@ -69,6 +71,10 @@ function dockRedraw() {
     const ps = document.querySelector(`#desk .area.pane[data-w='${k}'] .psites`);
     if (ps) ps.replaceChildren(...dockPaneButtons(k));
   }
+  for (const k of chatwIds()) {   // each chat widget's tab row carries its own website buttons (CFG-1455)
+    const r = document.querySelector(`.area.chatw[data-w='${k}'] .chatw-tabs`);
+    if (r) r.replaceWith(chatwTabs(k));
+  }
   dockSlotFill();
   requestAnimationFrame(dockFit);
 }
@@ -94,7 +100,11 @@ function dockPaneSlot(key) {
   const s = document.querySelector(`#desk .area.pane[data-w='${key}'] .dockslot`);
   return s && !s.closest(".epanel:not(.open)") ? slotRect(s) : null;
 }
-const dockSlotOf = (place) => (place === "chat" ? (Dock.isDock(activeTab) ? dockSlot() : null) : dockPaneSlot(place));
+function dockChatwSlot(key) {   // a chat widget's slot while its website shows (CFG-1455) — none folded into a closed edge panel
+  const s = dockOnBrowser(key) ? document.querySelector(`.area.chatw[data-w='${key}'] .dockslot`) : null;
+  return s && !s.closest(".epanel:not(.open)") ? slotRect(s) : null;
+}
+const dockSlotOf = (place) => (place === "chat" ? (Dock.isDock(activeTab) ? dockSlot() : null) : isChatW(place) ? dockChatwSlot(place) : dockPaneSlot(place));
 function dockCovered(slot) {
   if (!slot) return false;
   if (document.body.classList.contains("ctrl")) return true;   // the Ctrl map: widgets are being arranged
@@ -163,7 +173,7 @@ function dockSync() {
   }
   // another window shown somewhere, or one gone from a place: the lit buttons follow at once
   if ([...DOCK.shown].map(([w, s]) => `${w}@${s.place}`).sort().join() !== before) dockRedraw(); else dockSlotFill();
-  dockPoll(Dock.isDock(activeTab) || Dock.isDoc(activeTab) || dockPaneKeys().length > 0);
+  dockPoll(Dock.isDock(activeTab) || Dock.isDoc(activeTab) || dockPaneKeys().length > 0 || chatwIds().some(dockOnBrowser));
   dockWatch();
 }
 // CFG-1392 (the DEV 2026-12-09: "dockSync 250 ms while docked — needed only while the slot moves/resizes?"): what moves or covers
@@ -283,6 +293,10 @@ async function dockTabsLoad(force) {   // the windows' tabs as the extension rep
   const chat = dockByPlace().chat || [];
   if (Dock.isDock(activeTab) && !(DOCK.opening && DOCK.opening.place === "chat") &&
       (!dockHas("chat") || (chatWas !== null && !live.has(chatWas) && chat.length))) return dockLeave();
+  // a chat widget on its website with none left: back to its first tab, as the chat goes back to Home (CFG-1455)
+  const bare = chatwIds().filter((k) => dockOnBrowser(k) && !dockHas(k) && !(DOCK.opening && DOCK.opening.place === k));
+  for (const k of bare) { const r = chatwRec(k); chatwSet(k, { ...r, active: r.tabs[0] ?? null }, false); }
+  if (bare.length) { render(); return; }
   dockRedraw();
   requestAnimationFrame(() => { dockFit(); dockSync(); });   // a document that became ready is placed now
 }
@@ -296,8 +310,8 @@ function dockSlotEl(place) {   // place: "chat" (the chat's body while the brows
 function dockSlotFill() {
   if (typeof S === "undefined" || !S) return;
   const by = dockByPlace();
-  for (const slot of document.querySelectorAll(".area.chat .dockslot, #desk .area.pane[data-tab='web:dock'] .dockslot")) {
-    const pane = slot.closest(".area.pane"), place = pane ? pane.dataset.w : "chat";
+  for (const slot of document.querySelectorAll(".area.chat .dockslot, #desk .area.pane[data-tab='web:dock'] .dockslot, .area.chatw .dockslot")) {
+    const pane = slot.closest(".area.pane, .area.chatw"), place = pane ? pane.dataset.w : "chat";   // a chat widget's own slot (CFG-1455)
     const n = slot.querySelector(".docknote"), idle = slot.querySelector(".dockidle");
     if (!n || !idle) continue;
     if (place === "chat" && Dock.isDoc(activeTab)) {   // a docked LibreOffice document (CFG-1348) uses the chat's slot too
@@ -338,9 +352,10 @@ function dockArea() {   // the chat's body while the browser is its tab: the slo
 // "chat" (the chat's tab row: from the chat's "+", a bookmark, the YouTube button), or a browser widget's pane key (its "+", its
 // launcher); a widget that is not on the desk: the chat
 function dockOpen(what, where = "chat") {
-  const at = where !== "chat" && dockPaneKeys().includes(where) ? where : "chat";
+  const at = where !== "chat" && (dockPaneKeys().includes(where) || chatwIds().includes(where)) ? where : "chat";
   DOCK.opening = { ...what, place: at, body: null }; DOCK.error = null; DOCK.focus = at;
-  if (at !== "chat" || Dock.isDock(activeTab)) { dockRedraw(); dockSync(); } else openTab(Dock.TAB);
+  if (isChatW(at) && !dockOnBrowser(at)) chatwSet(at, { ...chatwRec(at), active: Dock.TAB });   // a chat widget shows its website now (CFG-1455)
+  else if (at !== "chat" || Dock.isDock(activeTab)) { dockRedraw(); dockSync(); } else openTab(Dock.TAB);
 }
 const openSite = (text, where) => dockOpen({ text }, where);
 const openBlank = (where) => dockOpen({ blank: true }, where);
@@ -349,7 +364,8 @@ const openBlank = (where) => dockOpen({ blank: true }, where);
 function dockActivate(win, place = "chat") {
   DOCK.focus = place; DOCK.last[place] = win; DOCK.ask = win;
   dockSetCurrent(win);
-  if (place !== "chat" || Dock.isDock(activeTab)) dockSync(); else openTab(Dock.TAB);
+  if (isChatW(place) && !dockOnBrowser(place)) chatwSet(place, { ...chatwRec(place), active: Dock.TAB });   // CFG-1455
+  else if (place !== "chat" || Dock.isDock(activeTab)) dockSync(); else openTab(Dock.TAB);
 }
 function dockRestore(z) {   // a sleeping website's button: reopened in its place now
   DOCK.focus = z.place; DOCK.restoring.delete(z.key);
@@ -415,7 +431,7 @@ function dockStopMark(tab) {
 // a click reopens it there, its × forgets it.
 function dockButtons(place = "chat") {
   const shown = dockShownIn(place), pick = dockPick(place);
-  const lit = shown !== null && (place !== "chat" || Dock.isDock(activeTab)) ? shown : null;
+  const lit = shown !== null && dockOnBrowser(place) ? shown : null;
   // the mirror's windows: one just opened gets its button once the extension reported it (its page, its address)
   const mirrored = Dock.places(Dock.windows(S && S.dock), dockDesk(), dockPlaces())[place] || [];
   const live = Dock.buttons(mirrored, lit).filter((g) => g.key !== null || place === "chat").map((g) => {
@@ -431,7 +447,7 @@ function dockButtons(place = "chat") {
         onclick: (e) => { e.stopPropagation(); dockClose(g.tabs.map((t) => t.id)); } }));
   });
   const asleep = dockSleepers(place).map((z) => {
-    const s = Dock.site(z.url) || "New tab", on = pick && pick.sleeper && pick.sleeper.key === z.key && (place !== "chat" || Dock.isDock(activeTab));
+    const s = Dock.site(z.url) || "New tab", on = pick && pick.sleeper && pick.sleeper.key === z.key && dockOnBrowser(place);
     return el("div", { class: "tab site-tab asleep" + (on ? " on" : ""), "data-site": s, "data-sleep": z.key, "data-place": place,
       title: `${z.title || s} — ${z.url || "new tab"} · ${z.ready ? "the browser did not bring it back: click to open it here again" : "waiting for the browser to bring it back"}`,
       onclick: () => { if (z.ready) { dockRestore(z); focusInput(dockInputSel(place)); } else toast("Waiting for the browser to bring it back — a moment", 3000); } },
@@ -441,7 +457,7 @@ function dockButtons(place = "chat") {
   });
   return [...live, ...asleep];
 }
-const dockInputSel = (place) => (place === "chat" ? "#chat-in" : `#desk .area.pane[data-w='${place}'] .pane-in`);   // the input box below a place's website
+const dockInputSel = (place) => (place === "chat" ? "#chat-in" : isChatW(place) ? chatwInput(place) : `#desk .area.pane[data-w='${place}'] .pane-in`);   // the input box below a place's website
 // a browser widget's header (CFG-1373; CFG-1440; CFG-1449: each its own): its websites' buttons, and its own "+" — a new website there
 const dockPaneButtons = (key) => [...dockButtons(key), el("button", { class: "tab tab-add pane-add", text: "+",
   title: "a new website in this widget — your new-tab page", onclick: (e) => { e.stopPropagation(); openBlank(key); } })];

@@ -31,11 +31,11 @@ out.before = await page.evaluate(() => ({ meta: document.querySelector('meta[nam
 // the user types in the chat box; meanwhile the server is "updated"
 await page.click("#chat-in");
 await page.keyboard.type("hello wor");
-// CFG-1443: the same update left the browser on an older afos-hands — the server's notice rides on the poll (aos/extcheck.py)
-const HANDS = { loaded: "0.11", shipped: "0.12", notice: "afos-hands 0.11 is loaded, 0.12 ships — reload the extension" };
+// the poll's answer, rewritten: another build, and (CFG-1443) what the server says about the paired afos-hands
+let HANDS = null;
 await page.route("**/api/fleet-state", async (route) => {
   const r = await route.fetch(), j = await r.json();
-  await route.fulfill({ response: r, json: { ...j, build: "f00dfeedbeef", hands_ext: HANDS } });
+  await route.fulfill({ response: r, json: { ...j, build: "f00dfeedbeef", ...(HANDS === undefined ? {} : { hands_ext: HANDS }) } });
 });
 await page.waitForFunction(() => { const t = document.querySelector("#buildnote"); return t && !t.hidden; }, null, { timeout: 15000 })
   .catch(() => {});
@@ -58,14 +58,6 @@ out.shown = await page.evaluate(async () => {
     overlaps: others.filter(([, b]) => hit(box(t), b)).map(([s]) => s), topmost: t.contains(at),
     border: getComputedStyle(t).borderTopColor, toastBorder: getComputedStyle(document.querySelector("#toast")).borderTopColor };
 });
-// CFG-1443: the older afos-hands is named in the notice spot above the taskbar — once: the next polls do not say it again
-out.hands = await page.evaluate(async () => {
-  const o = document.querySelector("#toast");
-  const first = { text: o.textContent, hidden: o.hidden, focus: document.activeElement?.id ?? null };
-  o.textContent = "zz-marker";
-  await loadFS(); await loadFS();
-  return { first, again: o.textContent };
-});
 // more polls: the same notice stays, drawn once; an ordinary toast keeps its own place in the notice spot
 out.again = await page.evaluate(async () => {
   const b = document.querySelector("#buildnote button");
@@ -79,6 +71,50 @@ out.again = await page.evaluate(async () => {
     buttons: t.querySelectorAll("button").length, toastLifted: o.classList.contains("lift") || o.classList.contains("lift2"),
     toastBottomGap: Math.round(innerHeight - o.getBoundingClientRect().bottom) };
 });
+// CFG-1443 reopened (the user: "and this time there was no visual indication that the extension needed updating" — the notice
+// was a 12-s toast): the older afos-hands is named in the notice spot above the taskbar, with the reload step, and STAYS — past
+// the old toast's 12 s, across polls, through a poll while no browser is paired — until a poll says the paired one is the one
+// that ships. An ordinary toast meanwhile sits above it; the user's focus and typing are never touched.
+const NOTICE = "afos-hands 0.12 is loaded, 0.13 ships — reload it: chrome://extensions → afos-hands → Reload";
+const spot = () => page.evaluate(() => {
+  const x = document.querySelector("#extnote"), o = document.querySelector("#toast"), r = (n) => n.getBoundingClientRect();
+  const shown = (n) => !!n && !n.hidden && r(n).height > 0;
+  const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  const at = shown(x) ? document.elementFromPoint(r(x).left + r(x).width / 2, r(x).top + r(x).height / 2) : null;
+  return { shown: shown(x), text: x ? x.textContent.replace(/\s+/g, " ").trim() : null, inToast: o.textContent.includes("afos-hands"),
+    bottomGap: shown(x) ? Math.round(innerHeight - r(x).bottom) : null, topmost: !!at && !!x && x.contains(at),
+    overTaskbar: shown(x) ? r(x).bottom <= document.querySelector("#taskbar").getBoundingClientRect().top : null,
+    toastShown: shown(o), toastOverlaps: shown(x) && shown(o) ? hit(r(x), r(o)) : null, toastAbove: shown(x) && shown(o) ? r(o).bottom <= r(x).top : null,
+    // a notice that stays must cover nothing of the desk: not the chat's input box and Send, not any widget
+    covers: shown(x) ? [...document.querySelectorAll("#desk .area[data-w], #chat-in, .chatbar button")].filter((a) => a.getClientRects().length && hit(r(a), r(x)))
+      .map((a) => a.dataset.w || a.id || a.textContent.trim()) : null,
+    inputBottom: Math.round(document.querySelector("#chat-in").getBoundingClientRect().bottom),
+    focus: document.activeElement?.id ?? null, typed: document.activeElement?.value ?? null, mark: x?._mark ?? null };
+});
+out.ext = { before: await spot() };
+HANDS = { loaded: "0.12", shipped: "0.13", copy: null, notice: NOTICE };
+await page.evaluate(() => loadFS());
+await page.waitForTimeout(300);   // the desk makes room for it
+out.ext.first = await spot();
+await page.evaluate(() => { const x = document.querySelector("#extnote"); if (x) x._mark = 1; });
+await page.waitForTimeout(13000);   // longer than the old toast lived
+await page.evaluate(async () => { await loadFS(); await loadFS(); });
+out.ext.after13s = await spot();
+await page.evaluate(() => toast("an ordinary notice", 60000));
+out.ext.withToast = await spot();
+if (shot) await page.screenshot({ path: shot.replace(/\.png$/, "") + "-extnote.png" });
+HANDS = null;   // the browser not paired for a moment (it reconnects): nothing is known, the notice stands
+await page.evaluate(async () => { await loadFS(); });
+out.ext.unpaired = await spot();
+HANDS = undefined;   // a server without the field: the same
+await page.evaluate(async () => { await loadFS(); });
+out.ext.noField = await spot();
+HANDS = { loaded: "0.13", shipped: "0.13", copy: "0.13", notice: null };   // he reloaded it: the paired one is the one that ships
+await page.evaluate(async () => { await loadFS(); });
+await page.waitForTimeout(300);
+out.ext.reloaded = await spot();
+out.ext.toastGapAfter = await page.evaluate(() => Math.round(innerHeight - document.querySelector("#toast").getBoundingClientRect().bottom));
+HANDS = null;
 if (shot) await page.screenshot({ path: shot });
 
 // every chat renderer: an entry of a kind it does not know is drawn as nothing, never "undefined"

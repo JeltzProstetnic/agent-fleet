@@ -136,13 +136,17 @@ def test_the_picker_works_in_the_mosaic_with_the_place_and_its_shape():
     assert ok and out["__mosaic__"]["hover"] == {} and out["__mosaic__"]["order"] == ["projects", "people", "chat", "next", "topics", "entertainment"]
 
 
-def test_the_chat_picked_in_columns_brings_its_whole_column():
+def test_the_chat_picked_in_columns_while_it_is_on_the_desk_is_a_chat_widget_there():
+    """CFG-1455 (the user 2026-12-11: "i need a mirror of the chat widget, so i can have two consoles ore chats of different
+    projects side by side"): "Chat" in an empty widget no longer moves the chat's column — the chat stays, a chat widget of its
+    own takes the place (aos/chatwidgets.py). Picked while the chat is closed, the chat comes back there (test_desk_ghosts)."""
     l, eid = layout.add_empty({"__cols__": ["left", "center", "right"]})
     order = ["projects", "people", "next", "topics", eid]
     ok, out = layout.fill_widget(l, {"id": eid, "key": "chat", "order": order, "side": "right"}, AREAS, COLUMNS_DESK)
-    assert ok and out["__cols__"] == ["left", "right", "center"] and out["__empty__"] == []
+    assert ok and out["__cols__"] == ["left", "center", "right"] and out["__empty__"] == []
+    assert out["__side__"] == {"chatw-1": "right"} and out["__order__"] == ["projects", "people", "next", "topics", "chatw-1"]
     ok, out = layout.fill_widget(l, {"id": eid, "key": "chat", "order": order, "side": "center"}, AREAS, COLUMNS_DESK)
-    assert ok and out["__cols__"] == ["left", "center", "right"] and out["__empty__"] == []   # already its column: the space is the chat's
+    assert ok and out["__cols__"] == ["left", "center", "right"] and out["__side__"] == {"chatw-1": "center"}   # beside the chat
 
 
 @pytest.mark.parametrize("body", [

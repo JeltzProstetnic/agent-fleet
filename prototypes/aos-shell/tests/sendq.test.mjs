@@ -214,3 +214,45 @@ test("dismiss drops one line; unknown ids change nothing", () => {
   assert.equal(Q.refuse(q, 999, "x"), null);
   assert.ok(b.id > a.id);
 });
+
+// CFG-1457 part 1 (the user 2026-12-11: "it is a common use case to type two lines in short succession, cant be so hard, thats what
+// i ordered the queue for"; "i should not need to press sdend again for something easily automatable and predictable"): a line the
+// server answers `why: "queued"` waits behind the line being typed — "waits for the line before it", never refused, no "send
+// again"; the view's sends move it on (queued → typing → delivered), and a real refusal of the line before it reads as such
+test("a queued line waits for the line before it, then is sent by AFOS itself — never refused, no send again", () => {
+  let q = [];
+  const a = Q.add(q, "a long one", []), b = Q.add(q, "the second", []);
+  Q.unknown(q, a.id, 1, "a long one");
+  assert.equal(Q.queued(q, b.id, 2, "the second"), b);
+  assert.deepEqual([b.state, b.send, b.sent, b.wait], ["unknown", 2, "the second", "queued"]);
+  assert.equal(Q.label(b, false), "waits for the line before it");
+  assert.equal(Q.label(b, true), "waits for the line before it");
+  Q.settle(q, [{ id: 1, state: "typing" }, { id: 2, state: "queued" }]);
+  assert.equal(Q.label(b, false), "waits for the line before it");
+  Q.settle(q, [{ id: 1, state: "delivered" }, { id: 2, state: "typing" }]);
+  assert.deepEqual([b.state, b.wait], ["unknown", "typing"], "its turn: being typed now");
+  assert.equal(Q.label(b, false), "sending…");
+  Q.settle(q, [{ id: 1, state: "delivered" }, { id: 2, state: "delivered" }]);
+  assert.equal(b.state, "sent");
+  q = Q.confirm(q, ["a long one", "the second"]);
+  assert.deepEqual(q, [], "both shown by the transcript: the queue is empty, nothing was his to do");
+});
+
+test("a queued line never turns 'not confirmed' while it waits; behind a real refusal it says so", () => {
+  const MIN = 60000, t0 = 7_000_000, q = [];
+  const a = Q.add(q, "first", []), b = Q.add(q, "second", []);
+  Q.unknown(q, a.id, 1, "first");
+  Q.queued(q, b.id, 2, "second");
+  Q.stale(q, t0, false);
+  Q.stale(q, t0 + 10 * MIN, false);
+  assert.equal(b.state, "unknown", "waiting in AFOS's queue is the server's to decide, not the idle clock's");
+  assert.equal(Q.label(b, false), "waits for the line before it");
+  assert.equal(a.why, "not confirmed", "the line being typed keeps CFG-1442's idle clock");
+  const q2 = [], c = Q.add(q2, "first", []), d = Q.add(q2, "second", []);
+  Q.unknown(q2, c.id, 3, "first");
+  Q.queued(q2, d.id, 4, "second");
+  Q.settle(q2, [{ id: 3, state: "refused", why: "dialog", detail: "pid 14 shows a dialog" },
+    { id: 4, state: "refused", why: "behind", detail: "not sent — the line before it was not delivered" }]);
+  assert.deepEqual([c.state, c.why], ["refused", "waits for your answer"]);
+  assert.deepEqual([d.state, d.why, d.wait], ["refused", "not sent — the line before it was not delivered", null]);
+});

@@ -75,7 +75,9 @@ function bmClose() {
 }
 document.addEventListener("click", (e) => { const m = $("#bmmenu"); if (m && !m.hidden && !m.contains(e.target)) bmClose(); });
 
-function newTabMenu(anchor) {   // the "+" right of the last tab (UN-090)
+// the "+" right of the last tab (UN-090) — of the chat, or of a chat widget (where: its key, CFG-1455): a website there, a project's
+// session there; one he opened himself elsewhere asks first (chatw-ui.js askSecond)
+function newTabMenu(anchor, where = "chat") {
   const m = $("#tabmenu"), close = () => { m.hidden = true; };
   if (!m.hidden && m._anchor === anchor) return close();
   m._anchor = anchor;
@@ -94,12 +96,15 @@ function newTabMenu(anchor) {   // the "+" right of the last tab (UN-090)
   const session = (v) => {   // a project's session tab, by its name (any case)
     const p = projects.find((n) => n.toLowerCase() === v.toLowerCase());
     if (!p) { toast(`No project called "${v}"`); return false; }
-    openTab(p);
+    close();
+    if (where !== "chat") chatwOpen(where, p);
+    else if (p === S.coordinator || tabs.includes(p)) openTab(p, true);   // the chat's own already: shown
+    else askSecond(p, "chat").then((yes) => { if (yes) openTab(p, true); });   // open in a chat widget or a pane: asked first (CFG-1455)
     return true;
   };
   // the DEV: "the plus website should just open a blank chrome page" — his new-tab page in the docked browser, at once
   const website = el("button", { class: "dm", "data-kind": "website", title: "a blank Chrome tab in the docked browser",
-    onclick: (e) => { e.stopPropagation(); close(); openBlank(); } }, "Website");
+    onclick: (e) => { e.stopPropagation(); close(); openBlank(where === "chat" ? undefined : where); } }, "Website");
   m.replaceChildren(el("div", { class: "dm-hd", text: "New tab" }), website,
     field("session", "Project session…", "a project's name", session,
       el("datalist", { id: "nt-projects" }, projects.map((n) => el("option", { value: n })))),

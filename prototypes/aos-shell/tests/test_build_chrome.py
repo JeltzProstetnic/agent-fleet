@@ -71,14 +71,30 @@ def test_the_page_knows_its_build_and_shows_the_reload_notice_once_without_takin
     assert a["toastLifted"] is False and a["toastBottomGap"] == 62, f"the notice spot moved for the header notice: {a}"
 
 
-def test_cfg1443_an_older_afos_hands_is_named_once_in_the_notice_spot(run):
+def test_cfg1443_an_older_afos_hands_stays_named_in_the_notice_spot_until_it_is_reloaded(run):
     """CFG-1443 (the user: "... indicate also if the browser extension was included in the update and which browser
-    extension"): while the browser runs an older afos-hands than ships, the poll's notice goes to the notice spot above the
-    taskbar — the existing one, without taking the focus — once, not again on every poll."""
-    h = run["hands"]
-    assert h["first"] == {"text": "afos-hands 0.11 is loaded, 0.12 ships — reload the extension", "hidden": False,
-                          "focus": "chat-in"}, h
-    assert h["again"] == "zz-marker", f"said again on the next polls: {h}"
+    extension"), reopened 2026-12-11 (the user: "and this time there was no visual indication that the extension needed
+    updating" — the notice was a 12-s toast): while the browser runs an older afos-hands than ships, the notice spot above
+    the taskbar names it with the reload step and keeps it — past 12 s, across polls, through a poll while no browser is
+    paired — until a poll says the paired one is the one that ships; an ordinary toast sits above it, never on it."""
+    e = run["ext"]
+    want = "afos-hands 0.12 is loaded, 0.13 ships — reload it: chrome://extensions → afos-hands → Reload"
+    f = e["first"]
+    assert f["shown"] is True and f["text"] == want and f["inToast"] is False, f
+    assert f["bottomGap"] == 62 and f["overTaskbar"] is True and f["topmost"] is True, f
+    assert f["focus"] == "chat-in" and f["typed"] == "hello world", f"the notice took the focus or the typing: {f}"
+    assert f["covers"] == [], f"a notice that stays covers nothing of the desk: {f['covers']}"
+    assert f["inputBottom"] < e["before"]["inputBottom"], f"the desk made room for it: {e['before']['inputBottom']} -> {f['inputBottom']}"
+    a = e["after13s"]
+    assert a["shown"] is True and a["text"] == want and a["mark"] == 1, f"gone, or drawn again, after 13 s and two polls: {a}"
+    t = e["withToast"]
+    assert t["shown"] and t["toastShown"] and t["toastOverlaps"] is False and t["toastAbove"] is True, t
+    for k in ("unpaired", "noField"):
+        assert e[k]["shown"] is True and e[k]["text"] == want, f"{k}: {e[k]}"
+    r = e["reloaded"]
+    assert r["shown"] is False and r["focus"] == "chat-in", r
+    assert r["inputBottom"] == e["before"]["inputBottom"], f"the desk back to its full height: {e['before']['inputBottom']} -> {r['inputBottom']}"
+    assert e["toastGapAfter"] == 62, f"the toast back in its own place once the notice went: {e['toastGapAfter']}"
 
 
 def test_reload_reloads_the_page(run):

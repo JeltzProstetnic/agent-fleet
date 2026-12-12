@@ -223,7 +223,8 @@ function syncColEls(ids) {   // the spawned columns' containers on the desk: the
   for (const id of ids) if (!colEl(id)) $("#mosaic").before(el("section", { id: "col-" + id, class: "col", "data-col": id }));
 }
 const isEmptyW = (k) => /^empty-\d+$/.test(k);
-const titleOf = (k) => (isEmptyW(k) ? "Empty" : isWebW(k) ? webTitle(k) : isDropW(k) ? "Drop area" : isPaneW(k) ? paneTitle(k) : AREA_TITLES[k] || k);   // a website: its site (CFG-1230); a pane: its tab (CFG-1373)
+const titleOf = (k) => (isEmptyW(k) ? "Empty" : isWebW(k) ? webTitle(k) : isDropW(k) ? "Drop area" : isPaneW(k) ? paneTitle(k)
+  : isChatW(k) ? chatwName(k) : AREA_TITLES[k] || k);   // a website: its site (CFG-1230); a pane: its tab (CFG-1373); a chat widget: Chat 2 … (CFG-1455)
 const colOf = (c) => (typeof c === "string" ? colEl(c) : c);   // a column by key, or any stack of widgets (the mosaic's chat cell)
 const widgetsIn = (c) => [...colOf(c).querySelectorAll(":scope > .area[data-w]")];
 const movableIn = (c) => widgetsIn(c).filter((s) => s.dataset.w !== "stage");   // the stage resizes but never moves
@@ -255,7 +256,11 @@ function render() {
   // where the user reads in the log, taken before the columns are emptied: the rebuilt log finds no old one on the page
   // and jumped to the end on every redraw (CFG-1323, the DEV: "every half minute or so the console auto jumped to the end")
   const oldLog = $("#chat-log");
-  CHAT_POS = oldLog ? { tab: oldLog.dataset.tab, top: oldLog.scrollTop, stick: oldLog.scrollHeight - oldLog.scrollTop - oldLog.clientHeight < 80 } : null;
+  // CFG-1323 reopened: the log itself goes back in (BUILD.chat) — the lines kept above the server's window and the line he reads
+  // stay the same nodes — with that line's place, put back to the pixel once it is on the page again (fillLog)
+  CHAT_POS = oldLog ? { tab: oldLog.dataset.tab, top: oldLog.scrollTop, stick: oldLog.scrollHeight - oldLog.scrollTop - oldLog.clientHeight < 80,
+    anchor: readerAt(oldLog), el: oldLog } : null;
+  paneLogsKeep();   // the panes' logs the same way (panes-ui.js)
   const imgs = imgPool();   // the pictures on the desk now: the rebuilt desk takes them back where they are the same (CFG-1392)
   COLKEYS.forEach((c) => colEl(c).replaceChildren());
   syncColEls([]);   // the spawned columns: renderColumns makes them again (CFG-1373)
@@ -310,7 +315,7 @@ function imgReuse(pool) {
 }
 function columnPlan() {   // the widgets each column would hold, top to bottom — the mosaic's "today's order" comes from this too
   const A = S.areas, L = S.layout, keys = [...SIDE_DEFAULT.map(([k]) => k), ...L.empty, ...Object.keys(S.web?.widgets || {}), ...Object.keys(S.drops || {}),
-    ...Object.keys(S.panes || {})];   // the chat tabs dragged out as panes (CFG-1373)
+    ...Object.keys(S.panes || {}), ...chatwIds()];   // the chat tabs dragged out as panes (CFG-1373); the chat widgets (CFG-1455)
   const rank = (a) => { const i = L.order.indexOf(a); return i < 0 ? 100 + keys.indexOf(a) : i; };
   const shown = [...keys].sort((x, y) => rank(x) - rank(y)).filter((k) => !A[k]?.hidden && !onEdge(k));   // an edge panel keeps its place for its return (CFG-1346)
   return Object.fromEntries(colKeys().map((c) => [c, shown.filter((k) => sideOf(k) === c)]));
@@ -548,14 +553,17 @@ function emptyArea(id) {   // free real estate: semi-transparent (UN-081); outli
 // ---------- × under Ctrl and the picker in every empty widget (CFG-1223, Q-073T-CLOSE, Q-073T-PICKER) ----------
 // the DEV ~21:1x: "small x top right on ctrl to close, and all empty widgets need a way to add content, i dont know how to get the
 // media controls back into the empty widget i made LOL". Each layout mode keeps its own arrangement, as every move does.
-const PICKABLE = ["people", "projects", "next", "topics", "entertainment", "chat"];
-const pickName = (k) => (k === "chat" ? "Chat (Coordinator)" : AREA_TITLES[k]);
+// CFG-1455 (the user 2026-12-11: "the widget type should not be chat (coordinator) but just \"Chat\" and it should be the first in
+// the list"): "Chat" first — a chat widget of its own here (chatw-ui.js)
+const PICKABLE = ["chat", "people", "projects", "next", "topics", "entertainment"];
+const pickName = (k) => (k === "chat" ? "Chat" : AREA_TITLES[k]);
 const colOrder = () => { const p = columnPlan(); return colKeys().flatMap((c) => p[c]); };   // the columns' order as drawn (no chat)
 const placed = (key) => (mosaicMode() ? { order: mosaicSeq() } : { order: colOrder(), side: sideOf(key) });
 function widgetPicker(eid) {   // centred, shown without Ctrl too: every widget by its visible name
   const where = (k) => (S.areas[k]?.hidden ? "closed now — it comes back here" : mosaicMode() && S.layout.mosaic.hover[k] ? "a hover panel now — it comes out here"
     : onEdge(k) ? `a panel on the ${onEdge(k)} edge now — it comes out here`
-    : k === "chat" ? "a second Coordinator here, with its own input — the chat stays where it is" : "on the desk — it moves here");   // the user 2026-12-10
+    : k === "chat" ? "a chat widget of its own here — its own tabs: any project's chat or console, websites; the chat stays where it is"
+    : "on the desk — it moves here");   // CFG-1455
   const ha = S.web?.presets?.ha;
   return el("div", { class: "wpick" }, el("div", { class: "wpick-hd", text: "Put here" }),
     el("div", { class: "wpick-list" }, PICKABLE.map((k) => el("button", { class: "wpick-w" + (S.areas[k]?.hidden ? " off" : ""), "data-w": k,
@@ -599,15 +607,16 @@ async function closeWidget(key) {   // the widget leaves the desk (hidden); an e
   await load();
   toast(!r.ok ? `${name} could not be closed` : isWebW(key) ? `${name} closed — the empty widget there takes a new website, or anything else`   // gone for good (CFG-1230)
     : isDropW(key) ? `${name} closed — its basket stays under Documents › baskets`   // CFG-1273
+    : isChatW(key) ? `${name} closed — its sessions go on; the empty widget there takes a new chat widget`   // CFG-1455
     : r.id ? `${name} closed — the empty widget there brings it back, or say "show ${key}"`
     : `${name} closed — that is enough empty widgets, so none took its place`);
 }
 async function fillEmpty(eid, key) {   // the picked widget takes the empty widget's place; one already on the desk moves here
-  const second = key === "chat" && !S.areas.chat?.hidden;   // the chat on the desk: a second Coordinator here (the user 2026-12-10)
   const r = await api("/api/widget", { op: "fill", id: eid, key, ...placed(eid) });
   await load();
-  toast(!r.ok ? `${pickName(key)} could not be put here` : second ? "A second Coordinator is here, with its own input — Home stays in the chat"
-    : `${pickName(key)} is here now — I'll remember that`);
+  // the chat on the desk: a chat widget of its own here (CFG-1455)
+  toast(!r.ok ? `${pickName(key)} could not be put here` : isChatW(r.key) ? `${chatwName(r.key)} is here — + opens a project's chat or console, or a website`
+    : `${pickName(key)} is here now — I'll remember that`, 4000);
 }
 function dragCols(e, a, b) {   // the separator between columns a and b: one gains what the other gives
   if (e.button !== 0) return;
@@ -933,6 +942,7 @@ document.addEventListener("click", (e) => { const m = $("#personamenu"); if (!m.
 
 function area(key) {
   if (isPaneW(key)) return paneArea(key);   // a chat tab dragged out as a pane (CFG-1373, panes-ui.js)
+  if (isChatW(key)) return chatwArea(key);   // a chat widget beside the chat, with its own tabs (CFG-1455, chatw-ui.js)
   const a = S.areas[key], web = isWebW(key);   // a Website widget: its site's header, its bar and the site (CFG-1230, web-ui.js)
   const drop = isDropW(key);   // a Drop area: its basket (CFG-1273, attach-ui.js)
   const body = el("div", { class: "body" }, web ? webBody(key) : drop ? dropBody(key) : BUILD[key]());
@@ -1082,7 +1092,12 @@ const BUILD = {
     if (Dock.isDock(activeTab) || Dock.isDoc(activeTab)) return chatWrap(el("div", { class: "chat site", style: { display: "flex", flexDirection: "column", height: "100%" } }, tabbar, dockArea(), dockChat()));
     // a mail or a person's conversation opened from the People widget (CFG-1347 Q-1347-6, msgs-ui.js): its text, the input below
     if (Msgs.isTab(activeTab)) return chatWrap(msgChat(tabbar));
-    const log = el("div", { class: "log", id: "chat-log" });
+    // the log render() found, when it is this tab's: the same element and lines again (CFG-1323 reopened). The mosaic builds its
+    // new cells before it drops the old ones, so it may still be on the page: taken off first — fillLog then places it once it
+    // is back, never where the old cell had it
+    const keep = CHAT_POS && CHAT_POS.el && CHAT_POS.tab === activeTab && CHAT_POS.el.id === "chat-log" ? CHAT_POS.el : null;
+    if (keep) { keep.remove(); CHAT_POS.el = null; }   // taken once: no later build takes the log off the page again
+    const log = keep || el("div", { class: "log", id: "chat-log" });
     fillLog(log);
     const tab = activeTab;
     // a line goes when it has words or attachments (CFG-1265: files alone are a message too)
@@ -1556,12 +1571,16 @@ function syncDesk() {   // the desktop changed (or this is the first load): its 
   if (old) { localStorage.removeItem("aos.tabs"); localStorage.removeItem("aos.activeTab"); }
   return true;
 }
-function openTab(p) {   // the docked browser (CFG-1328) and docked documents (CFG-1348) are no hand tabs: their buttons are their windows;
+function openTab(p, here = false) {   // the docked browser (CFG-1328) and docked documents (CFG-1348) are no hand tabs: their buttons are their windows;
   // nor are messages (CFG-1347): msgs-ui.js keeps their own list
   // Home stays the chat's own view beside a second Coordinator (the user 2026-12-10); so does the browser beside the browser's pane
   // (CFG-1440: the chat's websites are the chat's — "no more browser tabs can be opened in the chat tab" while the pane was there)
-  const pane = p === S.coordinator || Dock.isDock(p) ? null : paneOfTab(p);
+  // here: he chose the chat for it ("+" › Project session…, after the question when it is open elsewhere, CFG-1455)
+  const pane = here || p === S.coordinator || Dock.isDock(p) ? null : paneOfTab(p);
   if (pane) return paneFocus(pane);   // a tab that is a pane on the desk (CFG-1373): its pane, never a second view in the chat
+  // CFG-1455: a session open in a chat widget and not in the chat's own row (a tile, a question's title): shown there
+  const cw = here || p === S.coordinator || Dock.isDock(p) || tabs.includes(p) ? null : chatwOf(p);
+  if (cw) return chatwFocus(cw, p);
   const docked = Dock.isDock(p) || Dock.isDoc(p) || Msgs.isTab(p);
   if (p !== S.coordinator && !docked && !tabs.includes(p)) tabs.push(p);   // an automatic tab clicked becomes a hand tab (CFG-1333)
   delete closed[p];
@@ -1591,9 +1610,19 @@ function closeTab(p) {   // a project with a live session or running jobs: remem
 }
 // the hand tabs, then the automatic ones (CFG-1333) and those that stopped a moment ago (CFG-1391)
 const tabList = () => AutoTabs.list(tabs, FS, closed, S.coordinator, tabLinger);
+// the chat's tab row as drawn: Home first, then the hand-opened and the automatic tabs — never one that is a pane on the desk
+// (CFG-1373), nor one that only came by itself while a chat widget holds it (CFG-1455: it is there, not here)
+function mainTabsDrawn(tl = tabList()) {
+  const coord = S.coordinator;
+  return [coord, ...tl.tabs.filter((t) => t !== coord && (!isPersonaTab(t) || byId(PChat.personaOf(t))) && !Dock.isDock(t) && !Dock.isLegacy(t) && !Dock.isDoc(t)
+    && !paneOfTab(t) && !(!tabs.includes(t) && chatwOf(t)))];
+}
+// chat | console: one switch for every chat — the chat's row and each chat widget's (CFG-1455: two chats or two consoles side by side)
+const expertSeg = () => el("span", { class: "seg expert", title: "Chat: the plain conversation. Console: everything the real console shows — in every chat on the desk." },
+  ["chat", "console"].map((m) => el("button", { class: (expert ? "console" : "chat") === m ? "on" : "", text: m,
+    onclick: () => { expert = m === "console"; localStorage.setItem("aos.expert", expert ? "1" : ""); conClose(); for (const k in views) delete views[k]; render(); refreshTab(); } })));
 function tabBar() {   // the chat's tab row: the Coordinator first, then the hand-opened and the automatic tabs, "+", chat | console
-  const coord = S.coordinator, tl = tabList(), list = [coord, ...tl.tabs.filter((t) => t !== coord && (!isPersonaTab(t) || byId(PChat.personaOf(t))) && !Dock.isDock(t) && !Dock.isLegacy(t) && !Dock.isDoc(t)
-    && !paneOfTab(t))];   // a tab that is a pane on the desk is there, not here (CFG-1373)
+  const coord = S.coordinator, tl = tabList(), list = mainTabsDrawn(tl);
   autoSig = AutoTabs.sig(tl);
   // UN-093: 3-letter short names, the full name in the tooltip; a clash between projects takes the initials of the parts
   // (the DEV 2026-12-07) — judged against every project AFOS shows, so a tab keeps its name whichever others are open. A desktop's
@@ -1641,9 +1670,7 @@ function tabBar() {   // the chat's tab row: the Coordinator first, then the han
   // "+" right of the last tab (UN-090, CFG-1219): a new tab — a website, a project's session; person or mixed chat and
   // scratchpad still placeholders (chathead-ui.js)
   el("button", { class: "tab tab-add", text: "+", title: "a new tab", onclick: (e) => { e.stopPropagation(); newTabMenu(e.currentTarget); } }),
-  el("span", { class: "seg expert", title: "Chat: the plain conversation. Console: everything the real console shows." },
-    ["chat", "console"].map((m) => el("button", { class: (expert ? "console" : "chat") === m ? "on" : "", text: m,
-      onclick: () => { expert = m === "console"; localStorage.setItem("aos.expert", expert ? "1" : ""); conClose(); for (const k in views) delete views[k]; render(); refreshTab(); } }))),
+  expertSeg(),
   // the console's gear (CFG-1324, Q-1324-WHERE): its text size, colours and background, here and under Settings › Console
   expert ? conGear() : null);
 }
@@ -1774,6 +1801,9 @@ function fillLog(log) {
   const ref = log.isConnected ? log : $("#chat-log"), saved = !ref && CHAT_POS?.tab === activeTab ? CHAT_POS : null;
   const top = ref ? ref.scrollTop : saved ? saved.top : 0;
   const p = activeTab, v = views[p], stick = ref ? ref.scrollHeight - ref.scrollTop - ref.clientHeight < 80 : saved ? saved.stick : true;
+  // the first line he reads, put back to the pixel after the update (CFG-1323 reopened) — on the page, or as render() found it;
+  // a log of another tab (ref is the old one, render() not yet run) has nothing of his to keep
+  const anchor = stick ? null : ref ? (ref.dataset.tab === p ? readerAt(ref) : null) : saved ? saved.anchor : null;
   Quiet.attr(log, "data-tab", p);   // whose log this is: a redraw after a tab switch must not carry the old tab's place over
   const pr = S.items.projects.find((x) => x.name === Machines.project(p));   // a Z8 tab wears its project's face (CFG-1321)
   const face = p === S.coordinator ? art(COORD) : pr ? art(pr.id) : art(COORD);
@@ -1792,7 +1822,7 @@ function fillLog(log) {
     // input box's size and the theme. An Edit / Write shows as a coloured diff and the line at the bottom is the real
     // statusline's — project, model, context bar with the exact tokens, the account's weekly use, the 5-h window (CFG-1271,
     // constatus-ui.js); without the server's numbers, the list's project, state and context percentage
-    kids.push(consoleBox(log, p, v));
+    kids.push(consoleBox(log, p, v, !stick));
   } else {
     // "Working…" gets a small open icon for the current work step as a 4:3 console excerpt (UN-088): not built yet (CFG-1216)
     const workOpen = () => nyi("work-excerpt", { class: "wopen" });
@@ -1800,7 +1830,8 @@ function fillLog(log) {
     const sent = (sentAnswers[p] || []).map((a, i) => [`sent:${a.id ?? i}`, JSON.stringify(a), () => answersMsg(a, a.project)]);
     const working = ["busy", "shell"].includes(v.live.status) && !v.messages.at(-1)?.working
       ? [["working", face, () => el("div", { class: "msg ai working" }, el("img", { src: face, alt: "" }), el("div", { class: "tx", text: "working" }), workOpen())]] : [];
-    kids.push(...chatMsgs(log, p, v.messages, (m) => sessionMsg(m, face, workOpen), face, [...sent, ...working]));
+    const msgs = chatMsgs(log, p, v.messages, (m) => sessionMsg(m, face, workOpen), face, [...sent, ...working]);
+    kids.push(...(stick ? msgs : keepOld(log, msgs)));   // reading further up: what left the window stays (CFG-1323)
   }
   // CFG-1321: a session that cannot be typed into from here — its machine has not answered (Q-1321-3), or it runs outside tmux
   // there (Q-1321-7) — says so under its log, and its input box is off (inputState)
@@ -1808,7 +1839,10 @@ function fillLog(log) {
   if (ro) kids.push(el("div", { class: "sys ro", text: ro }));
   inputState(p, ro);
   for (const n of notes[p] || []) kids.push(el("div", { class: "sys", text: n }));
-  if (v && v.dialog) kids.push(questionCard(p, v.dialog));
+  // a session shown twice (CFG-1455, experimental): its card in one copy only — the one he worked in last (the user: "questions go to
+  // the secondary mirror even when the primary is focused"); the other copy says where it is
+  const qhome = v && v.dialog ? qHomeOf(p) : null;
+  if (v && v.dialog) kids.push(!qhome || qhome === "chat" ? questionCard(p, v.dialog) : qElsewhere(p, qhome));
   // the question card is the same element as before (askCard): a cursor in its text field, and the field's selection, stay
   const ae = document.activeElement, inCard = ae && ae.closest && ae.closest(".qcard.ask") && kids.includes(ae.closest(".qcard.ask"));
   const sel = inCard && ae.tagName === "TEXTAREA" ? [ae.selectionStart, ae.selectionEnd] : null;
@@ -1817,6 +1851,7 @@ function fillLog(log) {
   renderSendQ();   // CFG-1366: the queue above the input box follows the transcript
   const place = () => {
     log.scrollTop = stick ? log.scrollHeight : top;
+    if (!stick) readerBack(log, anchor);   // the line he reads, to the pixel (CFG-1323)
     const card = log.querySelector(".qcard");   // the tab was just opened: straight to the card (Q-1283-SIGNAL)
     if (v && scrollToCard === p) { scrollToCard = null; if (card) log.scrollTop += card.getBoundingClientRect().top - log.getBoundingClientRect().top - 6; }
   };
@@ -1853,7 +1888,7 @@ function inputState(p, ro) {
 // a few seconds", "and duplicates occasionally"): the console box stays across polls and is updated in place, each entry keyed
 // by its stable id (aos/transcript.py console_view) — an unchanged entry is never replaced, a changed one (a partial line now
 // complete) is replaced where it stands, a new one appended, a key seen twice drawn once — so a selection in it survives
-function consoleBox(log, p, v) {
+function consoleBox(log, p, v, keep = false) {   // keep: he reads away from the end — the lines that left the window stay (CFG-1323)
   let box = log.querySelector(":scope > .console");
   if (!box || box.dataset.tab !== p) box = el("div", { class: "console", "data-tab": p });
   conStyle(box);
@@ -1876,8 +1911,33 @@ function consoleBox(log, p, v) {
   const st = conStatusEl(v.statusline || { project: p, status: v.live.status, model: null, context: { pct: v.live.context }, week: null, five: null });
   const oldSt = box.querySelector(":scope > .cl.status");
   kids.push(oldSt ? Quiet.morph(oldSt, st) : st);
-  syncChildren(box, kids);
+  syncChildren(box, keep ? keepOld(box, kids) : kids);
   return box;
+}
+// CFG-1323 reopened (the user 2026-12-11: "also the console is jumping position a bit again when new text is appended, which is
+// annoying when i scrol up to read sth"): the server sends a window of the transcript's tail (the chat's last 60 entries, the
+// console's last 200), so every new line pushed the oldest out of the log — and what he read further up moved up with them. While
+// he reads away from the end, the lines that left the window stay above (keepOld), and the first line he sees is put back to the
+// pixel where it was (readerAt before an update, readerBack after: a line above that changed its height, a full redraw); at the
+// end the log follows the end as before and the old lines go.
+const logRows = (log) => [...log.querySelectorAll(":scope > [data-key], :scope > .console > [data-key]")];
+function readerAt(log) {   // the first line he sees: the node, its key, how far below the log's top edge it starts
+  if (!log || !log.isConnected) return null;
+  const top = log.getBoundingClientRect().top, n = logRows(log).find((x) => x.getBoundingClientRect().bottom > top + 1);
+  return n ? { node: n, key: n.dataset.key, off: n.getBoundingClientRect().top - top } : null;
+}
+function readerBack(log, a) {   // that line where it was, to the pixel — the same node, or the one now drawn under its key
+  if (!a || !log.isConnected) return;
+  const n = a.node.isConnected && log.contains(a.node) ? a.node : logRows(log).find((x) => x.dataset.key === a.key);
+  if (!n) return;
+  const d = n.getBoundingClientRect().top - log.getBoundingClientRect().top - a.off;
+  if (Math.abs(d) >= 0.5) log.scrollTop += d;
+}
+function keepOld(parent, kids) {   // kids, with the keyed lines that left the server's window kept above the first one still in it
+  const at = kids.find((k) => k && k.parentNode === parent && k.dataset?.key);
+  if (!at) return kids;
+  const old = [...parent.children], i = old.indexOf(at), want = new Set(kids);
+  return i > 0 ? [...old.slice(0, i).filter((c) => c.dataset.key && !want.has(c)), ...kids] : kids;
 }
 function syncChildren(parent, kids) {   // parent's children become kids, in order, moving or removing only what differs
   kids = kids.filter(Boolean);
@@ -2098,6 +2158,9 @@ async function deliver(p, id, text, files) {   // → true once the session took
   } else if (r.why === "timeout") {   // CFG-1379: the driver is still typing — unknown, never refused; the transcript or its late verdict (settle) decides
     attClear(chips, files);   // the chips went with the line (it is most likely in); a late refusal resends them from the entry
     SendQ.unknown(q, id, r.send, r.sent || text);
+  } else if (r.why === "queued") {   // CFG-1457: another line is being typed into it — this one waits in AFOS's queue and goes in by itself, in order
+    attClear(chips, files);
+    SendQ.queued(q, id, r.send, r.sent || text);
   } else if (coord && r.ok !== false && !r.waiting && S.brain?.kind !== "fleet") {   // no fleet: the model's own answer IS the reply
     SENDQ[p] = SendQ.dismiss(q, id);
     (notes[p] ||= []).push(r.reply); render(); return true;
@@ -2188,10 +2251,13 @@ function tabLabel(t, place = "chat") {   // place: where the tab is — the chat
   if (Msgs.isTab(t)) { const who = msgSender(t); return who ? `message from ${who}` : "message"; }
   return t;
 }
-const widgetLabel = (k) => (k === "chat" ? "the chat" : isPaneW(k) ? `pane ${tabLabel(paneTab(k), k)}` : isWebW(k) ? "website widget" : isEmptyW(k) ? null : titleOf(k));
-function uiView(area) {   // area: the widget whose input box he typed in — "chat", or a pane's key
+// a chat widget (CFG-1455): its name and the tab it shows — "Chat 2, tab alpha"
+const chatwLabel = (k) => { const a = chatwRec(k).active; return `${chatwName(k)}${a ? `, tab ${tabLabel(a, k)}` : ""}`; };
+const widgetLabel = (k) => (k === "chat" ? "the chat" : isPaneW(k) ? `pane ${tabLabel(paneTab(k), k)}` : isChatW(k) ? chatwLabel(k)
+  : isWebW(k) ? "website widget" : isEmptyW(k) ? null : titleOf(k));
+function uiView(area) {   // area: the widget whose input box he typed in — "chat", a pane's key, a chat widget's
   const now = Date.now(), last = TOUCHED.find(([k, at]) => k !== area && now - at <= WIDGET_RECENT_MS);
-  return { typed: area === "chat" ? "the chat" : `pane ${tabLabel(paneTab(area), area)}`, chat: tabLabel(activeTab),
+  return { typed: area === "chat" ? "the chat" : isChatW(area) ? chatwLabel(area) : `pane ${tabLabel(paneTab(area), area)}`, chat: tabLabel(activeTab),
     panes: Object.keys(S.panes || {}).map((k) => tabLabel(paneTab(k), k)).filter(Boolean), widget: last ? widgetLabel(last[0]) : null };
 }
 // CFG-1442: a fresh view of p's transcript — the queue follows it (confirm, settle) and an entry it has not shown for

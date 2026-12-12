@@ -10,13 +10,13 @@ let MOSAIC_RO = null, MOSAIC_LAST = null;   // the ResizeObserver; the last pack
 const mosaicMode = () => !!S && S.layout.mode === "mosaic";
 const mosaicEl = () => $("#mosaic");
 const MOSAIC_KNOWN = () => [...SIDE_DEFAULT.map(([k]) => k), ...S.layout.empty, ...Object.keys(S.web?.widgets || {}), ...Object.keys(S.drops || {}),
-  ...Object.keys(S.panes || {}), "chat"];   // a chat tab dragged out as a pane (CFG-1373)
+  ...Object.keys(S.panes || {}), ...chatwIds(), "chat"];   // a chat tab dragged out as a pane (CFG-1373); a chat widget (CFG-1455)
 
 function mosaicRatio(k) {   // the user's dragged ratio, else the kind's; the chat with a stage above it is one stacked cell
   const own = S.layout.mosaic.ratios[k];
   if (own != null) return own;
   if (k === "chat" && STAGE) return 1 / (1 / Mosaic.kindRatio("stage") + 1 / Mosaic.kindRatio("chat"));
-  return Mosaic.kindRatio(isWebW(k) ? "web" : isDropW(k) ? "drop" : isPaneW(k) ? "pane" : k);   // every website widget / Drop area / pane starts with its kind's shape (CFG-1230, CFG-1273, CFG-1373)
+  return Mosaic.kindRatio(isWebW(k) ? "web" : isDropW(k) ? "drop" : isPaneW(k) || isChatW(k) ? "pane" : k);   // every website widget / Drop area / pane / chat widget starts with its kind's shape (CFG-1230, CFG-1273, CFG-1373, CFG-1455)
 }
 function mosaicSeq() {   // the desktop's whole sequence, closed widgets and hover panels included (else today's order with the chat in the middle)
   const M = S.layout.mosaic, known = MOSAIC_KNOWN(), inCols = mosaicCols().flatMap((c) => c.rows.flat());
@@ -132,7 +132,7 @@ function mosaicCaps() {   // → { key: { h } }: the most each cell may be, in p
   const box = mosaicEl(), fl = mosaicFloor(), caps = {};
   for (const it of mosaicItems()) {
     const a = box.querySelector(`.mcell[data-w='${it.key}'] > .area`);
-    if (it.hero || MOSAIC_FILL.includes(it.key) || isWebW(it.key) || isPaneW(it.key) || !a) continue;   // a website, a pane's chat use all they get (CFG-1230, CFG-1373)
+    if (it.hero || MOSAIC_FILL.includes(it.key) || isWebW(it.key) || isPaneW(it.key) || isChatW(it.key) || !a) continue;   // a website, a pane's chat, a chat widget use all they get (CFG-1230, CFG-1373, CFG-1455)
     if (isEmptyW(it.key)) { caps[it.key] = { h: fl.h }; continue; }   // an empty widget holds no content: the size of the largest tile
     const s = getComputedStyle(a), chrome = ["paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"].reduce((n, k) => n + parseFloat(s[k]), 0);
     caps[it.key] = { h: Math.max(fl.h, contentNeed(a, fl.w + chrome) + 8) };

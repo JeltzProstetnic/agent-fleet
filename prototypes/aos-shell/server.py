@@ -35,6 +35,7 @@ from aos.model import ModelClient
 from aos import askslot   # a question HELD for AFOS by the session's hook: the card's source and where its answer goes (CFG-1395)
 from aos.dialog import _question as question_of   # one question of a round, normalised as the card shows it
 from aos import panes   # chat tabs as panes on the desk (CFG-1373)
+from aos import chatwidgets   # chat widgets beside the chat, each with its own tabs (CFG-1455)
 from aos import uictx   # the view line: what he is looking at, carried with his line (CFG-1441)
 from aos.apps import Apps, windows_apps
 from aos.tree import Tree, windows_roots
@@ -417,6 +418,7 @@ class App:
             cfg.fleet_session or os.path.join(cfg.fleet_root, "setup", "scripts", "fleet-session.sh"), cfg.coordinator)
         self.sessions_read = True   # did the last `fleet-session.sh list` answer (CFG-1391; sessions() below)
         self.sends = sends.Sends()   # the sends whose driver outlives the request (CFG-1379): unknown, then the late verdict
+        self._outbox = {}   # a queued line's id → (its fleet client, the line): sent by the server in order (CFG-1457)
         # sessions from several machines (CFG-1321, aos/machines.py): the config names them, absent = single-machine mode exactly
         # as before. The live shell reads ~/.config/afos/machines.json; a test copy only a file it was given — never an ssh hop
         # it was not pointed at (tests replace the runner with a fake)
@@ -1028,6 +1030,9 @@ class App:
         pane_of = panes.panes_of(learned)
         for w in pane_of:   # and the chat tabs dragged out onto the desk (CFG-1373)
             areas[w] = {"weight": 1.0, "hidden": False, "side": sides.get(w)}
+        chatw = chatwidgets.of(learned)
+        for w in chatw:   # and the chat widgets beside the chat (CFG-1455)
+            areas[w] = {"weight": 1.0, "hidden": False, "side": sides.get(w)}
         return {
             "now": now, "first_run": not os.path.exists(self._p("onboarded")),
             # the first run's step, its art, its sources and the desk proposal (CFG-1327 S2, UN-091); {"active": false} after it
@@ -1057,6 +1062,7 @@ class App:
             "layout": layout.view(learned, self.desks.active()),   # columns, order, the UN-073 grid; the mode and the mosaic (UN-084)
             "edges": edges.view(learned, layout.widgets(AREA_BASE, learned)),   # the auto-collapse panels, {edge: widget} (CFG-1346)
             "panes": pane_of,   # the chat tabs on the desk as panes, {pane: {tab}} (CFG-1373)
+            "chatw": chatw,   # the chat widgets beside the chat, {id: {tabs, active}} (CFG-1455)
             "web": self.web_state(learned),   # this desktop's website widgets, the start page, the search, the presets (CFG-1230)
             "dock": self.dock_view(),   # the docked browser's tabs (CFG-1328) and the docked LibreOffice documents (CFG-1348)
             # this desktop's baskets and the Drop area showing each (CFG-1273): Documents › baskets, the 📎's ▾, the Drop areas
@@ -1932,12 +1938,17 @@ class App:
         """CFG-1443 (the user: "... indicate also if the browser extension was included in the update and which browser
         extension"): None while no browser is paired, else {loaded, shipped, notice} — loaded the version the paired
         afos-hands said in its hello (None: a copy from before 0.12, which did not say it), shipped extension/afos-hands'
-        manifest, notice the page's words while the loaded one is older (aos/extcheck.py), else None."""
+        manifest, notice the page's words while the loaded one is older (aos/extcheck.py), else None. CFG-1443 reopened: copy
+        the version of the copy the browser loads from (C:\\AFOS\\afos-hands on WSL, AFOS_EXT_LOADED_DIR; None: not known) —
+        a copy behind too must be copied before a reload helps, and the notice says so."""
         paired, loaded = self.hands.loaded_version()
         if not paired:
             return None
         shipped = self._cached("hands-shipped", 60, lambda: extcheck.manifest_version(os.path.join(HERE, "extension", "afos-hands")))
-        return {"loaded": loaded, "shipped": shipped, "notice": extcheck.notice(loaded, shipped)}
+        root = extcheck.loaded_root()
+        copy = self._cached("hands-copy:" + str(root), 60, lambda: extcheck.manifest_version(os.path.join(root, "afos-hands")) if root else None)
+        return {"loaded": loaded, "shipped": shipped, "copy": copy,
+                "notice": extcheck.notice(loaded, shipped, copy=copy, where=extcheck.copy_label(root, "afos-hands"))}
 
     def set_states(self, sessions, bg, leases, conf):
         """Each live session's state and why from the signals of the fleet state (CFG-1289, Q-1289-COLOURS) — what its
@@ -2531,12 +2542,18 @@ class App:
                 learned, wid = websites.add(learned, preset, s=self.web_settings())
                 if wid:
                     ok, learned = layout.fill_widget(learned, dict(body, key=wid), AREA_BASE, did)
-            elif op == "fill":   # "Chat (Coordinator)" while the chat is on the desk: a second Coordinator there (the user 2026-12-10)
+            elif op == "fill":   # "Chat" while the chat is on the desk: a chat widget of its own there (CFG-1455)
+                before = set(chatwidgets.of(learned))
                 ok, learned = layout.fill_widget(learned, body, AREA_BASE, did, coordinator=self.cfg.coordinator)
+                wid = next((c for c in chatwidgets.of(learned) if c not in before), None) if ok else None
             if ok:
                 save_json(self._dp("learned.json"), learned)
         if op == "close" and ok:
+            if chatwidgets.is_id(body.get("key")):   # a chat widget's websites close with it, as a browser widget's (Q-1449-REMOVE)
+                self.dock.close_place(did, body["key"])
             return {"ok": ok, "id": eid}
+        if op == "fill" and ok and chatwidgets.is_id(wid):
+            return {"ok": True, "key": wid}
         if wid and ok:
             self.log_web(wid, websites.webs(learned)[wid]["url"], "preset" if preset else "picked")   # UN-110
             return {"ok": True, "key": wid}
@@ -2694,8 +2711,10 @@ class App:
         return self.dock.move_place(desk, pid, dock.CHAT) if keep == dock.CHAT else self.dock.close_place(desk, pid)
 
     def dock_places(self):
-        """The active desktop and its browser widgets (CFG-1449: where a docked window may live), from the server's own layout."""
-        return {"desk": self.desks.active(), "panes": panes.panes_with(self.learned(), dock.TAB)}
+        """The active desktop and its browser widgets (CFG-1449: where a docked window may live), from the server's own layout —
+        and its chat widgets, whose websites are their own as the chat's are the chat's (CFG-1455)."""
+        learned = self.learned()
+        return {"desk": self.desks.active(), "panes": panes.panes_with(learned, dock.TAB) + list(chatwidgets.of(learned))}
 
     def dock_op(self, body):
         """POST /api/dock (CFG-1328 Q-1328-9): open a website as a docked Chrome window of its own — an address or words, the
@@ -2754,12 +2773,18 @@ class App:
         """One line into `project`'s session through its fleet client, logged (CFG-1366): (the client's verdict, the answer's
         extra fields). CFG-1379: while a driver is still typing into that session the line is refused as `typing` — a second
         driver's clear would wipe the first's text; a driver that outlives the client's wait makes the send `unknown`: the
-        answer carries `why: "timeout"` and the send's id, the view's `sends` the verdict once the driver has one (send_late)."""
+        answer carries `why: "timeout"` and the send's id, the view's `sends` the verdict once the driver has one (send_late).
+        CFG-1457 part 1 (the user: "it is a common use case to type two lines in short succession, cant be so hard, thats what
+        i ordered the queue for"): a line sent while another is typing into that session — or while lines wait for it — is
+        `queued` (answer `why: "queued"` with its id, never a refusal) and sent by the server itself once the line before it
+        has its verdict (_send_next), strictly in order; a real refusal refuses the ones behind it (aos/sends.py)."""
         norm = " ".join(line.split())   # what the session gets, as its console shows it
-        if self.sends.busy(project):
-            self.log_send(project, "refused", "typing", line)
-            return {"ok": False, "why": "typing", "rc": None, "detail": ""}, {
-                "why": "typing", "error": f"a line is still being typed into {project} — wait until it shows in its console, then send this one"}
+        if self.sends.busy(project) or self.sends.waiting(project):
+            sid = self.sends.queue(project, norm)
+            self._outbox[sid] = (client, line)
+            self.log_send(project, "queued", None, line)
+            self._send_next(project)   # the one typing may have ended between the look and the queue
+            return {"ok": False, "why": "queued", "rc": None, "detail": ""}, {"why": "queued", "send": sid, "sent": norm}
         sid = self.sends.open(project, norm)   # before the driver runs: a verdict right after the timeout finds its entry
         r = client.deliver(line, late=lambda v: self.send_late(project, sid, line, v))
         if r.get("why") == "timeout":
@@ -2768,6 +2793,7 @@ class App:
             return r, {"why": "timeout", "send": sid, "sent": norm}
         self.sends.settle(sid, r)   # answered in time: the entry goes, the answer says it all
         self.log_send(project, "delivered" if r["ok"] else "refused", None if r["ok"] else r.get("why"), line)
+        self._after_send(project, r)
         return r, ({"sent": norm} if r["ok"] else {})
 
     def send_late(self, project, sid, line, verdict):
@@ -2775,6 +2801,43 @@ class App:
         self.sends.settle(sid, verdict)
         self.log_send(project, "delivered" if verdict["ok"] else "refused", None if verdict["ok"] else verdict.get("why"), line, late=True)
         self._cache.pop("sessions", None)
+        self._after_send(project, verdict)
+
+    BEHIND = "not sent — the line before it was not delivered; send them again in your order once it is"
+
+    def _after_send(self, project, verdict):
+        """A line's verdict is in: delivered → the next queued line goes in; refused → the queued ones behind it are refused
+        too, so none overtakes it (CFG-1457)."""
+        if verdict.get("ok"):
+            self._send_next(project)
+            return
+        for sid in self.sends.refuse_behind(project, "behind", self.BEHIND):
+            _client, line = self._outbox.pop(sid, (None, ""))
+            self.log_send(project, "refused", "behind", line, late=True)
+
+    def _send_next(self, project):
+        """The oldest queued line of `project` goes in now, on a thread of its own — only while no line is typing there."""
+        sid = self.sends.take_next(project)
+        if sid is None:
+            return
+        client, line = self._outbox.pop(sid, (None, None))
+        if client is None:   # nothing to send it with (cannot happen: queued always files it) — refused, never stuck
+            self.sends.settle(sid, {"ok": False, "why": "other", "detail": "AFOS lost this line"})
+            return self._after_send(project, {"ok": False})
+        threading.Thread(target=self._deliver_queued, args=(project, sid, client, line), daemon=True,
+                         name=f"send-{project}-{sid}").start()
+
+    def _deliver_queued(self, project, sid, client, line):
+        try:
+            r = client.deliver(line, late=lambda v: self.send_late(project, sid, line, v))
+        except Exception as e:  # noqa: BLE001 — a driver that cannot run refuses the line, never drops it silently
+            r = {"ok": False, "why": "other", "rc": None, "detail": f"AFOS could not run the driver ({type(e).__name__})"}
+        if r.get("why") == "timeout":   # its late verdict (send_late) settles it and sends the next
+            return
+        self.sends.settle(sid, r)
+        self.log_send(project, "delivered" if r["ok"] else "refused", None if r["ok"] else r.get("why"), line, late=True)
+        self._cache.pop("sessions", None)
+        self._after_send(project, r)
 
     def log_send(self, project, result, why, text, late=False):
         """CFG-1366 (2026-12-08: a line the user sent from AFOS never reached the typing gate, and AFOS logged nothing): one line
@@ -2804,10 +2867,8 @@ class App:
         if r["ok"]:
             self._pending = {"since": before}
             return {"pending": True, "reply": "", "sent": " ".join(text.split())}
-        if r["why"] == "timeout":   # CFG-1379: unknown, not refused — the page follows the view's `sends`
+        if r["why"] in ("timeout", "queued"):   # CFG-1379 unknown / CFG-1457 queued, never refused — the page follows the view's `sends`
             return {"ok": False, "reply": "", **out}
-        if r["why"] == "typing":
-            return {"ok": False, "why": "typing", "reply": out["error"]}
         if r["why"] == "dialog":
             self._cache.pop("sessions", None)
             typed = " It was typed but not entered — look at its input line in the console before you send it " \
@@ -2899,6 +2960,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, self.app.here_view())
         if path == "/api/hands":   # the hands extension's door (CFG-1328)
             return self._hands_ws()
+        if path == "/api/hands/ext":   # CFG-1443: the version the paired browser runs (versions only) — serve.sh's restart line asks it
+            h = self.app.hands_ext()
+            return self._send(200, {"paired": False} if h is None else {"paired": True, **h})
         if path == "/api/hands/status":   # a caller's look: is a browser paired, which tabs did the user stop
             if not self.app.hands.caller_ok(self._hands_key()):
                 return self._send(401, {"error": "hands key required"})
@@ -3184,6 +3248,13 @@ class Handler(BaseHTTPRequestHandler):
             if ok and op == "remove" and tab == dock.TAB:   # a browser widget: its websites close — or his drag gave them to the chat
                 out["closed" if body.get("keep") != dock.CHAT else "moved"] = app.dock_pane_gone(body.get("id"), body.get("keep"))
             return self._send(200, out) if ok else self._send(400, {"ok": False, "error": why})
+        elif path == "/api/chatw":   # a chat widget's tabs and the one it shows, as the page has them now (CFG-1455)
+            cid = body.get("id")
+            if body.get("op") != "tabs" or not (chatwidgets.is_id(cid) and cid in chatwidgets.of(app.learned())):
+                return self._send(400, {"ok": False, "error": "a chat widget on this desktop and its tabs, please"})
+            with app.lock:
+                save_json(app._dp("learned.json"), chatwidgets.set_tabs(app.learned(), cid, body.get("tabs"), body.get("active")))
+            return self._send(200, {"ok": True})
         elif path == "/api/empty":   # an empty widget: free real estate (UN-073)
             with app.lock:
                 learned, op = app.learned(), body.get("op")
@@ -3250,6 +3321,9 @@ class Handler(BaseHTTPRequestHandler):
                 if browsers:
                     keep[panes.KEY] = browsers
                 save_json(app._dp("learned.json"), keep)
+                gone_chatw = list(chatwidgets.of(learned))   # the chat widgets go with the layout (CFG-1455) …
+            for cid in gone_chatw:   # … their websites are the chat's then, never closed by a reset
+                app.dock.move_place(app.desks.active(), cid, dock.CHAT)
         elif path == "/api/onboarded":
             open(app._p("onboarded"), "w").close()
         elif path == "/api/firstrun":   # the first run's steps (CFG-1327 S2): skip, read, desk, restart

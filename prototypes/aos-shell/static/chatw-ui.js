@@ -1,0 +1,164 @@
+"use strict";
+// Chat widgets beside the chat (CFG-1455, UN-045) — the DOM half; static/chatw.js is the pure half, aos/chatwidgets.py the server's.
+// The user 2026-12-11, verbatim: "strictly i dont need a mirror of the coordinator, i need a mirror of the chat widget, so i can have
+// two consoles ore chats of different projects side by side"; "it is nice that it supports mirroring the coordinator chat, but this
+// should be an exception with a warning: are you sure you want to open \"project xy\" in a second window? it is already open in
+// \"position\", tab nr. x."; "the widget type should not be chat (coordinator) but just \"Chat\" and it should be the first in the
+// list"; "coordinator mirroring is buggy. questions go to the secondary mirror even when the primary is focused. lets keep that
+// experimental, non dupliocated sessions are more important."
+// "Chat" in an empty widget's picker puts a chat widget there: its own tab row — any project's session (chat or console, the one
+// switch the chat has), a persona's chat, its own websites (a place of the docked browser, dock-ui.js) and its own "+" — below it
+// the tab's log and input box as a pane draws them (panes-ui.js paneChatBody, so the queue, the question card and the reader's
+// place behave the same). A session that only came by itself into the chat's tab row opens here without a word and leaves that
+// row; a tab he opened himself elsewhere (the chat's Home included) asks first, naming the place and its tab number; Yes opens it
+// a second time. A tile of a session open here shows it here. Its tabs are kept with the desktop (POST /api/chatw). Loads before
+// app.js and touches its globals (S, el, api, render, views, tabs, …) only when called.
+const isChatW = (k) => ChatW.isId(k);
+const chatwIds = () => ChatW.ids(typeof S !== "undefined" && S ? S.chatw : null);
+const chatwRec = (k) => (S && S.chatw && S.chatw[k]) || { tabs: [], active: null };
+const chatwName = (k) => ChatW.name(S && S.chatw, k);
+const chatwOf = (t) => chatwIds().find((k) => chatwRec(k).tabs.includes(t)) || null;   // the first chat widget holding that tab
+const chatwShowing = (t) => chatwIds().filter((k) => chatwRec(k).active === t);   // the widgets showing it now
+const chatwInput = (k) => `.area.chatw[data-w='${k}'] .pane-in`;
+
+function chatwSet(k, rec, redraw = true) {   // its tabs and the one it shows: here at once, and kept with the desktop on the server
+  S.chatw = { ...(S.chatw || {}), [k]: { tabs: [...(rec.tabs || [])], active: rec.active ?? null } };
+  api("/api/chatw", { op: "tabs", id: k, tabs: S.chatw[k].tabs, active: S.chatw[k].active });
+  if (redraw) render();
+}
+function chatwShow(k, t, focus) {   // a tab of the widget shown — his click puts the caret into its input box (as CFG-1450 in the chat)
+  const r = chatwRec(k);
+  if (!r.tabs.includes(t) && !Dock.isDock(t)) return;
+  if (!Dock.isDock(t)) touch(isPersonaTab(t) ? PChat.personaOf(t) : "project:" + Machines.project(t));
+  chatwSet(k, { ...r, active: t });
+  if (focus) focusInput(chatwInput(k));
+}
+function chatwCloseTab(k, t) { chatwSet(k, ChatW.close(chatwRec(k), t)); }
+async function chatwOpen(k, t) {   // "+" › Project session…, a live session's button: the question first when it is open elsewhere
+  const r = chatwRec(k);
+  if (r.tabs.includes(t)) return chatwShow(k, t, true);
+  if (!(await askSecond(t, k))) return;
+  touch(isPersonaTab(t) ? PChat.personaOf(t) : "project:" + Machines.project(t));
+  chatwSet(k, ChatW.open(chatwRec(k), t));
+  focusInput(chatwInput(k));
+}
+function chatwFocus(k, t) {   // a tile or a question of a session open here: shown here, the widget flashes
+  chatwShow(k, t, false);
+  requestAnimationFrame(() => {
+    const a = document.querySelector(`.area.chatw[data-w='${k}']`);
+    if (!a) return;
+    a.scrollIntoView({ block: "nearest" });
+    a.classList.add("flash");
+    setTimeout(() => a.classList.remove("flash"), 900);
+  });
+}
+
+// ---- the widget ----
+function chatwArea(key) {
+  const head = el("h2", { class: "chatw-hd", onmousedown: (e) => startDrag(e, key),   // the handle under Ctrl, as every widget's (UN-073)
+    title: "a chat widget of its own: its tabs, its websites — drag its header under Ctrl to move it" },
+    el("span", { class: "ctitle", text: chatwName(key) }),
+    el("span", { class: "tools" }, edgeTool(key),
+      el("button", { class: "mini chatw-x", text: "✕", title: "close this chat widget — its sessions go on, its websites close; an empty widget keeps the place",
+        onclick: (e) => { e.stopPropagation(); closeWidget(key); } })),
+    el("button", { class: "mini wx", text: "✕", title: "close: an empty widget keeps this place", onclick: () => closeWidget(key) }));
+  const body = el("div", { class: "body" }, el("div", { class: "chat chatw-chat" }, chatwTabs(key), chatwContent(key)));
+  return el("section", { class: "area chatw", "data-w": key, style: { flexGrow: "1", viewTransitionName: vt("area:" + key) } }, head, body);
+}
+function chatwContent(key) {
+  const a = chatwRec(key).active;
+  if (Dock.isDock(a)) return paneDockBody(key);   // one of its websites: the slot its Chrome window covers, the Coordinator's input below
+  if (a && (!isPersonaTab(a) || byId(PChat.personaOf(a)))) return paneChatBody(a, key);   // the tab's log and input box, as a pane's
+  const live = S.items.projects.filter((p) => p.live && !p.hidden).slice(0, 16);
+  return el("div", { class: "chatw-none" },
+    el("p", { text: "No tab here yet — + opens a project's chat or console, or a website." }),
+    live.length ? el("div", { class: "chatw-live" }, live.map((p) => el("button", { class: "soft chatw-pick", "data-p": p.name, title: `open ${p.name}'s session here`,
+      onclick: () => chatwOpen(key, p.name) }, el("span", { class: "dot " + liveDot(p.live) }), aliased(p.name)))) : null);
+}
+function chatwTabs(key) {   // its tab row: its tabs, its websites, "+", chat | console (one switch for every chat)
+  const r = chatwRec(key), sess = r.tabs.filter((t) => !isPersonaTab(t));
+  const shorts = ChatHead.names([...S.items.projects.map((x) => x.name), ...sess.map(Machines.project)].map(aliased));
+  return el("div", { class: "tabs chatw-tabs", "data-w": key }, r.tabs.map((t) => chatwTab(key, t, t === r.active, shorts)),
+    dockButtons(key),   // its websites: one button each, its own as the chat's are the chat's (CFG-1449)
+    el("button", { class: "tab tab-add", text: "+", title: "a new tab in this chat widget — a project's session, a website",
+      onclick: (e) => { e.stopPropagation(); newTabMenu(e.currentTarget, key); } }),
+    expertSeg(), expert ? conGear() : null);
+}
+function chatwTab(key, t, on, shorts) {
+  const x = el("button", { class: "x", text: "×", title: "close tab — the session goes on", onclick: (e) => { e.stopPropagation(); chatwCloseTab(key, t); } });
+  if (isPersonaTab(t)) {   // one of a persona's own chats (UN-060): her face and name
+    const who = byId(PChat.personaOf(t));
+    if (!who) return null;
+    return el("div", { class: "tab persona-tab" + (on ? " on" : ""), "data-tab": t, title: PChat.tabName(who.name, t), onclick: () => chatwShow(key, t, true) },
+      el("span", { class: "dot " + (views[t]?.pending ? "busy" : "idle") }), el("img", { class: "pf", src: art(PChat.personaOf(t)), alt: "" }),
+      el("span", { text: PChat.tabName(who.name, t) }), x);
+  }
+  const base = Machines.project(t), pr = S.items.projects.find((p) => p.name === base), lv = liveOf(t);
+  return el("div", { class: "tab" + (on ? " on" : ""), "data-tab": t, onclick: () => chatwShow(key, t, true),
+    title: (lv ? `${t} · ${lv.status} · ${lv.context} %` : `${t} · not running`) + ` — in ${chatwName(key)}` },
+    el("span", { class: "dot " + paneDot(t) }), pr ? el("img", { src: art(pr.id), alt: "" }) : null,
+    el("span", { class: "tname", text: t === S.coordinator ? "Home" : shorts[aliased(base)] || base }), x);
+}
+
+// ---- open a second time: the exception, after the question ----
+// every place a tab is open now, as drawn: the chat's row (Home and the tabs he opened — one that came by itself is not his; its
+// number still counts as drawn), each chat widget's row, each pane
+function openPlaces() {
+  const drawn = mainTabsDrawn().map((t) => (t === S.coordinator || tabs.includes(t) ? t : null));
+  const out = [{ place: "chat", name: "the main chat", tabs: drawn }];
+  for (const k of chatwIds()) out.push({ place: k, name: chatwName(k), tabs: chatwRec(k).tabs });
+  for (const [k, r] of Object.entries(S.panes || {})) if (r && r.tab && !Dock.isDock(r.tab)) out.push({ place: k, name: `the pane "${r.tab}"`, tabs: [r.tab] });
+  return out;
+}
+// a place's position on the desk as he sees it: its column from the left among the columns shown, its row when it shares the
+// column, or the edge panel it is folded into
+function placePos(place) {
+  const a = document.querySelector(`#desk .area[data-w='${place}'], #edges .area[data-w='${place}']`);
+  if (!a) return null;
+  const eg = a.closest("#edges .egroup");
+  if (eg) return { edge: eg.dataset.edge };
+  const mos = !!a.closest("#mosaic");
+  const boxes = (mos ? [...document.querySelectorAll("#mosaic > .mcol")] : [...document.querySelectorAll("#desk > .col")])
+    .filter((c) => !c.hidden && c.getClientRects().length).sort((x, y) => x.getBoundingClientRect().left - y.getBoundingClientRect().left);
+  const box = boxes.find((b) => b.contains(a));
+  if (!box) return null;
+  const tops = [...new Set([...box.querySelectorAll(".area[data-w]")].filter((w) => w.dataset.w !== "stage" && !w.parentElement.closest(".area"))
+    .map((w) => Math.round(w.getBoundingClientRect().top)))].sort((x, y) => x - y);
+  return { col: boxes.indexOf(box) + 1, cols: boxes.length, row: tops.indexOf(Math.round(a.getBoundingClientRect().top)) + 1, rows: tops.length };
+}
+function askSecond(t, target) {   // → true: open it (nowhere else, or he said Yes); false: he said No
+  const hit = ChatW.findOpen(t, openPlaces().filter((p) => p.place !== target));
+  if (!hit) return Promise.resolve(true);
+  return dupAsk(ChatW.question(t, hit, ChatW.position(placePos(hit.place))));
+}
+function dupAsk(text) {   // a small dialog over the desk: Yes / No; Enter is Yes, Esc is No
+  let d = document.querySelector("#askdup");
+  if (!d) { d = el("div", { id: "askdup", class: "askdup", role: "dialog", "aria-modal": "true", hidden: true }); document.body.append(d); }
+  return new Promise((done) => {
+    const end = (v) => { d.hidden = true; d.replaceChildren(); removeEventListener("keydown", key, true); dockSync(); done(v); };
+    const key = (e) => { if (e.key === "Escape") { e.preventDefault(); end(false); } else if (e.key === "Enter") { e.preventDefault(); end(true); } };
+    const yes = el("button", { class: "solid dup-yes", text: "Yes", onclick: () => end(true) });
+    d.replaceChildren(el("div", { class: "dupbox" }, el("p", { class: "dupq", text }),
+      el("div", { class: "duprow" }, el("button", { class: "soft dup-no", text: "No", onclick: () => end(false) }), yes)));
+    d.hidden = false;
+    addEventListener("keydown", key, true);
+    yes.focus({ preventScroll: true });
+    dockSync();   // a docked website's window under it steps aside
+  });
+}
+
+// ---- a session shown twice (the experimental duplicate): its question card in ONE copy — the one he worked in last ----
+function qHomeOf(p) {   // from the state, never from what is on the page halfway through a redraw
+  const shown = [...(activeTab === p && !S.areas?.chat?.hidden ? ["chat"] : []), ...chatwShowing(p),
+    ...Object.entries(S.panes || {}).filter(([, r]) => r && r.tab === p).map(([k]) => k)];
+  return ChatW.qHost(shown, TOUCHED.map(([k]) => k));
+}
+function qElsewhere(p, home) {   // where the card is not: one line naming where it is, and a click brings it here
+  const name = home === "chat" ? "the main chat" : isChatW(home) ? chatwName(home) : `the pane "${p}"`;
+  return el("div", { class: "sys qelse", title: "click: answer it here", onclick: (e) => {
+    const k = e.currentTarget.closest("section.area[data-w]")?.dataset.w || "chat";
+    TOUCHED.unshift([k, Date.now()]);
+    if (k === "chat") refreshTab(); else paneFetch(p);
+    if (home === "chat") refreshTab(); else paneFetch(p);
+  } }, `${p} asks — its question is in ${name}`);
+}

@@ -5,8 +5,9 @@ now, i want 4 colums with two coordinator tabs" — the server's half.
 - A column the user spawned (c<n>) whose last shown widget went — removed, dragged away, hidden, folded onto an edge — holds an
   empty widget, whose picker fills it: the state read gives it one (layout.unghost), so a ghost left by any path or an older
   file is filled too. Removing that empty widget removes the column.
-- "Chat (Coordinator)" picked in an empty widget while the chat is on the desk is a second Coordinator: the Coordinator's tab
-  as a pane in that place, the chat stays where it is with its own tab. One pane per tab."""
+- "Chat" picked in an empty widget while the chat is on the desk is a chat widget of its own in that place (CFG-1455, the user
+  2026-12-11: "i need a mirror of the chat widget, so i can have two consoles ore chats of different projects side by side") —
+  its own tabs, kept with the desktop; the chat stays where it is. (Before: CFG-1433's second Coordinator pane.)"""
 import json
 import threading
 import urllib.error
@@ -15,7 +16,7 @@ import urllib.request
 import pytest
 
 import server
-from aos import layout, panes
+from aos import chatwidgets, dock, layout, panes
 
 AREAS = set(layout.MOVABLE + layout.FIXED)
 COLS, MOS = "d-x", "default"   # a fork starts on Columns, the Mixed desktop on Mosaic
@@ -114,33 +115,63 @@ def test_a_column_removed_with_its_last_empty_widget_or_at_the_cap_rescales_the_
     assert out["__cols__"] == ["left", "center", "right"] and out["__widths__"] == {"left": 0.25, "center": 0.5, "right": 0.25}
 
 
-# ---- "Chat (Coordinator)" in an empty widget: a second Coordinator, the chat stays ----
+# ---- "Chat" in an empty widget: a chat widget of its own (CFG-1455, replacing CFG-1433's second Coordinator). The user
+# 2026-12-11, verbatim: "strictly i dont need a mirror of the coordinator, i need a mirror of the chat widget, so i can have two
+# consoles ore chats of different projects side by side" ----
 def _empty_in(col, start=None):
     l, eid = layout.add_empty(start or {"__cols__": ["left", "center", "c1", "right"]})
     return dict(l, __side__=dict(l.get("__side__", {}), **{eid: col})), eid
 
 
-def test_the_chat_picked_while_it_is_on_the_desk_is_a_second_coordinator_in_that_place():
+def test_the_chat_picked_while_it_is_on_the_desk_is_a_chat_widget_of_its_own_in_that_place():
     l, eid = _empty_in("c1")
     order = BASE_ORDER + [eid]
     ok, out = layout.fill_widget(l, {"id": eid, "key": "chat", "order": order, "side": "c1"}, AREAS, COLS, coordinator="cfg-agent-fleet")
     assert ok and out["__cols__"] == ["left", "center", "c1", "right"], "the chat stays in its column"
-    assert panes.panes_of(out) == {"pane-1": {"tab": "cfg-agent-fleet"}}
-    assert out["__side__"] == {"pane-1": "c1"} and out["__order__"] == BASE_ORDER + ["pane-1"] and out["__empty__"] == []
+    assert panes.panes_of(out) == {}, "no second Coordinator pane any more"
+    assert chatwidgets.of(out) == {"chatw-1": {"tabs": [], "active": None}}
+    assert out["__side__"] == {"chatw-1": "c1"} and out["__order__"] == BASE_ORDER + ["chatw-1"] and out["__empty__"] == []
     assert layout.view(layout.unghost(out, AREAS, COLS), COLS)["cols"] == ["left", "center", "c1", "right"]
-    # one pane per tab: picked again in another empty widget, the Coordinator's pane moves there
+    # picked again in another empty widget: another chat widget there — the first one stays where it is
     l2, e2 = _empty_in("left", out)
-    ok, out2 = layout.fill_widget(l2, {"id": e2, "key": "chat", "order": ["projects", e2] + BASE_ORDER[1:] + ["pane-1"], "side": "left"},
+    ok, out2 = layout.fill_widget(l2, {"id": e2, "key": "chat", "order": ["projects", e2] + BASE_ORDER[1:] + ["chatw-1"], "side": "left"},
                                   AREAS, COLS, coordinator="cfg-agent-fleet")
-    assert ok and panes.panes_of(out2) == {"pane-1": {"tab": "cfg-agent-fleet"}} and out2["__side__"]["pane-1"] == "left"
+    assert ok and set(chatwidgets.of(out2)) == {"chatw-1", "chatw-2"}
+    assert out2["__side__"]["chatw-1"] == "c1" and out2["__side__"]["chatw-2"] == "left"
 
 
-def test_a_second_coordinator_in_the_mosaic_takes_the_place_too():
+def test_a_chat_widget_in_the_mosaic_takes_the_place_too():
     l, eid = layout.add_empty({})
     seq = ["projects", "people", "chat", eid, "next", "topics", "entertainment"]
     ok, out = layout.fill_widget(l, {"id": eid, "key": "chat", "order": seq}, AREAS, MOS, coordinator="coord")
-    assert ok and panes.panes_of(out) == {"pane-1": {"tab": "coord"}}
-    assert out["__mosaic__"]["order"] == ["projects", "people", "chat", "pane-1", "next", "topics", "entertainment"]
+    assert ok and panes.panes_of(out) == {} and list(chatwidgets.of(out)) == ["chatw-1"]
+    assert out["__mosaic__"]["order"] == ["projects", "people", "chat", "chatw-1", "next", "topics", "entertainment"]
+
+
+def test_a_chat_widget_closed_is_gone_and_an_empty_widget_keeps_its_place():
+    l, eid = _empty_in("c1")
+    ok, out = layout.fill_widget(l, {"id": eid, "key": "chat", "order": BASE_ORDER + [eid], "side": "c1"}, AREAS, COLS, coordinator="c")
+    out = chatwidgets.set_tabs(out, "chatw-1", ["waity", "alpha"], "alpha")
+    ok, out2, e2 = layout.close_widget(out, {"key": "chatw-1", "order": BASE_ORDER + ["chatw-1"], "side": "c1"}, AREAS, COLS)
+    assert ok and e2 and chatwidgets.of(out2) == {} and out2["__side__"] == {e2: "c1"} and "chatw-1" not in out2["__order__"]
+    assert "area:chatw-1" not in (out2.get("__hidden__") or []), "gone for good, not hidden: the picker makes new ones"
+
+
+def test_a_chat_widgets_tabs_are_kept_clean():
+    l, cid = chatwidgets.add({})
+    assert cid == "chatw-1"
+    out = chatwidgets.set_tabs(l, cid, ["waity", "waity", "persona:companion", "web:dock", "", "x" * 200, 7], "waity")
+    assert chatwidgets.of(out) == {cid: {"tabs": ["waity", "persona:companion"], "active": "waity"}}, "one of each, no browser, no junk"
+    assert chatwidgets.of(chatwidgets.set_tabs(out, cid, ["alpha"], "web:dock"))[cid] == {"tabs": ["alpha"], "active": "web:dock"}, \
+        "its websites show when the browser is its active tab"
+    assert chatwidgets.of(chatwidgets.set_tabs(out, cid, ["alpha"], "beta"))[cid]["active"] == "alpha", "an active tab it does not hold: its first"
+    assert chatwidgets.of(chatwidgets.set_tabs(out, cid, [], None))[cid] == {"tabs": [], "active": None}
+    assert chatwidgets.set_tabs(out, "chatw-9", ["a"], "a") == out, "no such widget: nothing changes"
+    full = {}
+    for _ in range(chatwidgets.MAX):
+        full, _c = chatwidgets.add(full)
+    assert chatwidgets.add(full) == (full, None)
+    assert chatwidgets.of({"__chatw__": {"chatw-x": {}, "pane-1": {}, "chatw-2": {"tabs": "nope"}}}) == {"chatw-2": {"tabs": [], "active": None}}
 
 
 def test_the_chat_closed_and_picked_comes_back_as_before():
@@ -187,11 +218,15 @@ def live(tmp_path):
     cfg = server.Config(fleet_root=str(fleet), home=str(tmp_path), state_dir=str(tmp_path / "state"),
                         port=0, model_url="http://127.0.0.1:9", brain="openai")
     httpd = server.make_server(cfg)
+    _APP["app"] = httpd.RequestHandlerClass.app
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{httpd.server_address[1]}"
     assert _post(base + "/api/mosaic", {"mode": "columns"}) == {"ok": True}
     yield base
     httpd.shutdown()
+
+
+_APP = {}   # the live fixture's App, for what has no HTTP door of its own (the docked browser's places)
 
 
 def _get(url):
@@ -229,15 +264,32 @@ def test_a_panes_x_over_http_leaves_an_empty_widget_and_its_x_removes_the_column
     assert st["layout"]["cols"] == ["left", "center", "right"] and st["layout"]["empty"] == []
 
 
-def test_chat_coordinator_picked_over_http_is_a_second_coordinator_pane(live):
+def test_chat_picked_over_http_is_a_chat_widget_whose_tabs_are_kept(live):
     assert _post(live + "/api/layout", {"cols": ["left", "center", "c1", "right"]}) == {"ok": True}
     st = _get(live + "/api/state")   # the read gave the new column its empty widget
     coord, eid = st["coordinator"], st["layout"]["empty"][0]
-    assert _post(live + "/api/widget", {"op": "fill", "id": eid, "key": "chat", "order": BASE_ORDER + [eid], "side": "c1"}) == {"ok": True}
+    assert _post(live + "/api/widget", {"op": "fill", "id": eid, "key": "chat", "order": BASE_ORDER + [eid], "side": "c1"}) == {"ok": True, "key": "chatw-1"}
     st = _get(live + "/api/state")
-    assert st["panes"] == {"pane-1": {"tab": coord}} and st["areas"]["pane-1"]["side"] == "c1"
+    assert st["panes"] == {} and st["chatw"] == {"chatw-1": {"tabs": [], "active": None}} and st["areas"]["chatw-1"]["side"] == "c1"
     assert st["layout"]["cols"] == ["left", "center", "c1", "right"] and st["layout"]["empty"] == [], "four columns, the chat in its own"
-    assert _post(live + "/api/panes", {"op": "add", "tab": coord})["ok"] is False, "its tab is still never dragged out of the chat"
+    assert _post(live + "/api/chatw", {"op": "tabs", "id": "chatw-1", "tabs": ["demo", coord], "active": "demo"}) == {"ok": True}
+    assert _get(live + "/api/state")["chatw"] == {"chatw-1": {"tabs": ["demo", coord], "active": "demo"}}
+    assert _post(live + "/api/chatw", {"op": "tabs", "id": "chatw-7", "tabs": ["demo"], "active": "demo"})["ok"] is False
+    assert _post(live + "/api/chatw", {"op": "nope", "id": "chatw-1"})["ok"] is False
+    # its websites live in it: the docked browser takes it as a place on this desktop
+    assert "chatw-1" in _APP["app"].dock_places()["panes"] and dock.PLACE_RX.match("chatw-1")
+    # ✕ under Ctrl: gone, an empty widget keeps the place
+    r = _post(live + "/api/widget", {"op": "close", "key": "chatw-1", "order": BASE_ORDER + ["chatw-1"], "side": "c1"})
+    st = _get(live + "/api/state")
+    assert r["ok"] and st["chatw"] == {} and st["areas"][r["id"]]["side"] == "c1"
+
+
+def test_reset_layout_lets_the_chat_widgets_go(live):
+    assert _post(live + "/api/layout", {"cols": ["left", "center", "c1", "right"]}) == {"ok": True}
+    eid = _get(live + "/api/state")["layout"]["empty"][0]
+    assert _post(live + "/api/widget", {"op": "fill", "id": eid, "key": "chat", "order": BASE_ORDER + [eid], "side": "c1"})["ok"]
+    _post(live + "/api/reset-layout", {})
+    assert _get(live + "/api/state")["chatw"] == {}
 
 
 def test_drops_onto_an_empty_widget_and_back_onto_the_chat_over_http(live):

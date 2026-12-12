@@ -40,17 +40,25 @@ const SendQ = (() => {
   function retry(q, id, seen) {   // "send again": on its way once more, matched against the transcript as it is now
     const it = find(q, id);
     if (!it) return null;
-    Object.assign(it, { state: "sending", why: null, detail: null, sent: null, send: null, quiet: null, seen0: [...(seen || [])], base: count(seen, it.text) });
+    Object.assign(it, { state: "sending", why: null, detail: null, sent: null, send: null, quiet: null, wait: null, seen0: [...(seen || [])], base: count(seen, it.text) });
     return it;
   }
   function unknown(q, id, send, sent) {   // the server's `timeout` (CFG-1379): the driver is still at work — `send` is its id there
     const it = find(q, id);
     if (!it) return null;
-    it.state = "unknown"; it.send = send; it.sent = norm(sent) || it.text; it.base = count(it.seen0, it.sent);
+    it.state = "unknown"; it.send = send; it.sent = norm(sent) || it.text; it.base = count(it.seen0, it.sent); it.wait = null;
     return it;
   }
-  // the driver's late reason, as the immediate refusal would read (app.js deliver)
-  const lateWhy = (s) => (s.why === "dialog" ? "waits for your answer" : s.why === "not-running" ? "not delivered — is the session running?" : "not delivered");
+  // CFG-1457 part 1: the server's `queued` — another line is being typed into that session; this one waits in AFOS's queue and
+  // the server sends it itself, in order. Followed like an unknown one (settle), "waits for the line before it" meanwhile
+  function queued(q, id, send, sent) {
+    const it = unknown(q, id, send, sent);
+    if (it) it.wait = "queued";
+    return it;
+  }
+  // the driver's late reason, as the immediate refusal would read (app.js deliver); "behind": the line before it was refused
+  const lateWhy = (s) => (s.why === "dialog" ? "waits for your answer" : s.why === "not-running" ? "not delivered — is the session running?"
+    : s.why === "behind" ? "not sent — the line before it was not delivered" : "not delivered");
   // the view's `sends` (the driver's verdicts) applied to the unknown lines: typing keeps them, delivered makes them sent (the
   // transcript lets them go), refused offers "send again" with the reason; a send the server no longer knows (restarted) is
   // his call, with the console to check. Call confirm() first: a line the transcript shows is in, whatever the verdict says.
@@ -60,8 +68,10 @@ const SendQ = (() => {
       if (it.state !== "unknown") continue;
       const s = sends.find((x) => x.id === it.send);
       if (!s) refuse(q, it.id, "not confirmed", "AFOS lost track of this line (restarted?) — look at the session's console before you send it again");
-      else if (s.state === "delivered") { it.state = "sent"; it.send = null; }
-      else if (s.state === "refused") refuse(q, it.id, lateWhy(s), s.detail || null);
+      else if (s.state === "queued") it.wait = "queued";   // still behind the line before it (CFG-1457)
+      else if (s.state === "typing") { if (it.wait) it.wait = "typing"; }   // a queued one's turn: being typed now
+      else if (s.state === "delivered") { it.state = "sent"; it.send = null; it.wait = null; }
+      else if (s.state === "refused") { it.wait = null; refuse(q, it.id, lateWhy(s), s.detail || null); }
     }
     return q;
   }
@@ -74,6 +84,7 @@ const SendQ = (() => {
   function stale(q, now, busy) {
     for (const it of q || []) {
       if (it.state !== "sent" && it.state !== "unknown") continue;
+      if (it.wait === "queued") { it.quiet = null; continue; }   // waiting in AFOS's own queue: the server's to decide (CFG-1457)
       if (busy || it.quiet == null) it.quiet = now;
       else if (now - it.quiet >= STALE_MIN * 60000) refuse(q, it.id, "not confirmed", `the session's transcript has not shown this line for ${STALE_MIN} minutes `
         + "while it was idle — look at its console before you send it again, or drop it with ×");
@@ -81,8 +92,9 @@ const SendQ = (() => {
     return q;
   }
   const dismiss = (q, id) => (q || []).filter((it) => it.id !== id);
-  const label = (it, busy) => (it.state === "refused" ? it.why : it.state === "unknown" ? "unknown, checking…"
+  const label = (it, busy) => (it.state === "refused" ? it.why : it.wait === "queued" ? "waits for the line before it"
+    : it.wait === "typing" ? "sending…" : it.state === "unknown" ? "unknown, checking…"
     : it.state === "sent" && busy ? "queued (session busy)" : "sending…");
-  return { STALE_MIN, add, took, refuse, retry, unknown, settle, confirm, stale, dismiss, label, norm };
+  return { STALE_MIN, add, took, refuse, retry, unknown, queued, settle, confirm, stale, dismiss, label, norm };
 })();
 if (typeof module !== "undefined") module.exports = SendQ;

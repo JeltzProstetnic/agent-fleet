@@ -78,6 +78,7 @@
 <div id="overlay" class="overlay" hidden></div>
 <div id="toast" class="toast" hidden></div>
 <div id="clstoast" class="toast clstoast" hidden></div>   <!-- the automatic cls's countdown in the notice spot, topmost (CFG-1242 S2, the DEV ~02:3x) -->
+<div id="extnote" class="toast extnote" role="status" hidden></div>   <!-- an older afos-hands than ships: stays until reloaded (CFG-1443, build-ui.js) -->
 <script src="/quiet.js"></script>   <!-- first: every poll's timer (hidden: no work) and its redraw (only what changed) — CFG-1392 -->
 <script src="/build.js"></script>
 <script src="/build-ui.js"></script>
@@ -139,6 +140,8 @@
 <script src="/calnow-ui.js"></script>   <!-- the calendar's 'now': the line, today's square, the next meeting lit and blinking (CFG-1374) -->
 <script src="/panes-ui.js"></script>   <!-- chat tabs as panes, and every drag on the desk with its placeholders (CFG-1373) -->
 <script src="/dnd-ui.js"></script>
+<script src="/chatw.js"></script>
+<script src="/chatw-ui.js"></script>   <!-- chat widgets beside the chat, each with its own tabs (CFG-1455) -->
 <script src="/app.js"></script>
 </body>
 </html>

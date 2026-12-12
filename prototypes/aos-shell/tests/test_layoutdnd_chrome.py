@@ -190,23 +190,6 @@ def test_stored_widths_that_sum_below_one_still_fill_the_desk(desk):  # noqa: F8
     assert abs(w["left"] / w["center"] - 0.1337 / 0.1746) < 0.05, f"the stored shares, scaled to the desk: {w}"
 
 
-@pytest.mark.parametrize("layout", ["columns", "mosaic"])
-def test_chat_coordinator_picked_in_an_empty_widget_is_a_second_coordinator_beside_the_chat(desk, layout):  # noqa: F811
-    out = run(desk, "coord", layout)
-    b, a, p, coord = out["before"], out["after"], out["pane"], "cfg-agent-fleet"
-    assert b["eid"], b
-    if layout == "columns":   # the column stored with nothing in it was read with an empty widget
-        assert b["cols"] == ["left", "center", "c1", "right"] and b["emptyCol"]["col"] == "c1", b
-    assert p and p["input"] and p["title"] == "Coordinator" and "on it" in p["log"], f"a second Coordinator with its own input: {p}"
-    assert a["panes"] == {p["key"]: {"tab": coord}} and a["empty"] == [], a
-    assert a["chat"] == b["chat"], f"the chat stays where it was: {b['chat']} -> {a['chat']}"
-    assert a["strip"][0] == coord and a["active"] == coord and a["inputs"] == 2, a   # the Home tab stays the chat's own
-    if layout == "columns":   # four columns: the chat's, the second Coordinator's and the two sides
-        assert a["cols"] == ["left", "center", "c1", "right"] and p["col"] == "c1" and sorted(a["shownCols"]) == ["c1", "center", "left", "right"], (a, p)
-    assert out["own"] == {"chat": "", "pane": "hello from the second coordinator"}, f"each its own input box: {out['own']}"
-    hello = [s for s in out["sent"] if s.get("text") == "hello from the second coordinator"]
-    assert len(hello) == 1 and set(hello[0]) == {"text", "ui"}, out["sent"]
-    assert hello[0]["ui"]["typed"] == f"pane Home ({coord})" and hello[0]["ui"]["chat"] == f"Home ({coord})", hello   # CFG-1441: typed in the pane
-    assert out["home"] == {"active": coord, "log": coord}, f"Home opens the chat's own view, not the pane: {out['home']}"
-    r = out["reload"]
-    assert r["pane"] and r["pane"]["key"] == p["key"] and r["chat"] == b["chat"] and r["strip"][0] == coord, r
+# (CFG-1433's "Chat (Coordinator)" picked in an empty widget made a second Coordinator pane; CFG-1455 replaced it — the user
+# 2026-12-11: "strictly i dont need a mirror of the coordinator, i need a mirror of the chat widget" — with a chat widget of its
+# own: tests/test_chatw_chrome.py measures that pick, the widget, and the Coordinator opened there only after the question)

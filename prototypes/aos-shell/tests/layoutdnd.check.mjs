@@ -278,9 +278,8 @@ async function edges() {
 // colums with two coordinator tabs" ----
 // ghost  a pane in a column of its own, its ✕: the column stays with an empty widget whose picker fills it; the widget
 //        dragged away again: an empty widget again; that empty widget's ✕: the column is gone
-// coord  an empty widget (on the Columns desk a fourth column stored with nothing in it: the read gives it one), its picker's
-//        "Chat (Coordinator)": a second Coordinator there as a pane, the chat stays with its Home tab; its own input box; a
-//        line from it goes to the Coordinator; Home still opens the chat's own view; a reload keeps both
+// (coord, CFG-1433's "Chat (Coordinator)" as a second Coordinator pane, is gone: CFG-1455 made the picker's "Chat" a chat widget
+//  of its own — tests/chatw.check.mjs measures it)
 async function ghost() {
   const rightmost = (t) => { const cs = t.ph.filter((p) => p.kind === "col"); return cs.length > 1 ? mid(cs[cs.length - 2]) : null; };
   await drag(".area.chat .tabs > .tab[data-tab='waity2']", rightmost);
@@ -300,42 +299,6 @@ async function ghost() {
   await page.evaluate((c) => document.querySelector(`#desk > .col[data-col='${c}'] .area.empty .wx`).click(), p.col);   // the empty widget's ✕
   await wait(1500);
   out.afterRemove = { col: await colInfo(p.col), cols: (await state()).layout.cols };
-}
-async function coord() {
-  const mos = layout === "mosaic", coordTab = await page.evaluate(() => S.coordinator);
-  if (mos) await post("/api/empty", { op: "add" });
-  else await post("/api/layout", { cols: ["left", "center", "c1", "right"] });   // a column stored with nothing in it
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await ready();
-  const eid = await page.evaluate(() => S.layout.empty[0] || null);
-  out.before = { cols: (await state()).layout.cols, eid, chat: await where("chat"), emptyCol: eid ? await where(eid) : null };
-  await page.click(`#desk .area.empty[data-w='${eid}'] .wpick-w[data-w='chat']`);   // "Chat (Coordinator)"
-  await wait(1800);
-  await page.waitForSelector(`#desk .area.pane[data-tab='${coordTab}'] .pane-log .msg`, { timeout: 10000 }).catch(() => {});
-  const st = await state();
-  out.pane = await paneInfo(coordTab);
-  out.after = { cols: st.layout.cols, panes: st.panes, empty: st.layout.empty, chat: await where("chat"), strip: await strip(),
-    active: await page.evaluate(() => activeTab), inputs: await page.evaluate(() => document.querySelectorAll("#desk .area.chat #chat-in, #desk .area.pane .pane-in").length),
-    shownCols: mos ? null : await page.evaluate(() => [...document.querySelectorAll("#desk > .col:not([hidden])")].map((c) => c.dataset.col)) };
-  if (shotDir) await page.screenshot({ path: join(shotDir, `cfg1210-two-coordinators-${layout}.png`) });
-  const sent = [];
-  page.on("request", (r) => { if (r.method() === "POST" && r.url().endsWith("/api/chat")) sent.push(r.postDataJSON()); });
-  const pin = `#desk .area.pane[data-tab='${coordTab}'] .pane-in`;
-  await page.click(pin);
-  await page.keyboard.type("hello from the second coordinator");
-  out.own = await page.evaluate(() => { render(); return { chat: document.querySelector("#chat-in")?.value ?? null, pane: document.querySelector("#desk .area.pane .pane-in")?.value ?? null }; });
-  await page.focus(pin);
-  await page.keyboard.press("Enter");
-  await wait(1500);
-  out.sent = sent;
-  await page.click(".area.chat .tabs > .tab[data-tab='waity2']");   // another tab, then Home: the chat's own view of the Coordinator
-  await wait(600);
-  await page.click(`.area.chat .tabs > .tab[data-tab='${coordTab}']`);
-  await wait(800);
-  out.home = await page.evaluate(() => ({ active: activeTab, log: document.querySelector("#chat-log")?.dataset.tab || null }));
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await ready();
-  out.reload = { pane: await paneInfo(coordTab), chat: await where("chat"), strip: await strip() };
 }
 // back   the user ~18:1x/~18:2x: "dragging the session tab back INTO the original coordinator chat widget didnt work and left behind
 //        a ghost area again", "it went into an additional new row in the layout" — a pane's header let go on the chat's log (the
@@ -391,7 +354,7 @@ const colInfo = (id) => page.evaluate((id) => {
     picker: !!c.querySelector(":scope > .area.empty .wpick") };
 }, id);
 // a step that throws still prints what was measured up to it
-const PHASES = { panes, widgets, edges, ghost, coord, widths, back };
+const PHASES = { panes, widgets, edges, ghost, widths, back };
 if (PHASES[phase]) {
   try { await PHASES[phase](); } catch (e) {
     out.fatal = String(e.message || e).slice(0, 400);

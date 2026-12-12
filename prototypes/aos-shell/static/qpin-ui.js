@@ -13,7 +13,8 @@
 let PIN_SEL = null;    // the project the user picked in the switch row, shown while it still waits
 let PIN_DONE = null;   // { project, id, at }: the question just answered from a card, hidden until the server stops listing it
 // a session that is a pane on the desk (CFG-1373) shows its card in its pane, as its own tab would — never pinned a second time
-function pinQueue() { return QPin.queue(FS?.questions, activeTab).filter((q) => !QPin.hidden(q, PIN_DONE) && !paneOfTab(q.project)); }
+// … and one a chat widget shows (CFG-1455) has its card in that widget's log
+function pinQueue() { return QPin.queue(FS?.questions, activeTab).filter((q) => !QPin.hidden(q, PIN_DONE) && !paneOfTab(q.project) && !chatwShowing(q.project).length); }
 function pinAnswered(p, id) {   // the own-tab card's answer path says so too: the block moves on at once, the poll follows
   PIN_DONE = { project: p, id: id || null, at: Date.now() };
   renderPinned();

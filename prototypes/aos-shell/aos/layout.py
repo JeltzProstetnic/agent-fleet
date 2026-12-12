@@ -25,10 +25,12 @@ No ghost columns (the user 2026-12-10, verbatim: "removing last widget from a co
 the column stays as a ghost and can neither be used nor filled"): a spawned column whose last shown widget went holds an
 empty widget (unghost, on every state read); removing that empty widget removes the column (remove_empty). "Chat
 (Coordinator)" picked while the chat is on the desk is a second Coordinator ("creating a new coordinator just moves it"): the
-Coordinator's tab as a pane in that place, the chat stays (fill_widget)."""
+Coordinator's tab as a pane in that place, the chat stays (fill_widget) — since CFG-1455 a chat widget of its own there (the
+user 2026-12-11: "i need a mirror of the chat widget, so i can have two consoles ore chats of different projects side by side";
+aos/chatwidgets.py, __chatw__): a widget like any other here."""
 import re
 
-from aos import baskets, edges, panes, websites
+from aos import baskets, chatwidgets, edges, panes, websites
 from aos.weights import STEP
 
 COLS = ("left", "center", "right")
@@ -56,7 +58,7 @@ MOSAIC_EMPTY = {"order": [], "ratios": {}, "hover": {}}
 
 def widgets(areas, learned):
     return set(areas) | set(learned.get("__empty__", [])) | set(websites.webs(learned)) | set(baskets.drops(learned)) \
-        | set(panes.panes_of(learned))
+        | set(panes.panes_of(learned)) | set(chatwidgets.of(learned))   # the chat widgets beside the chat (CFG-1455)
 
 
 def cols_of(learned):
@@ -386,14 +388,15 @@ def close_widget(learned, body, areas, did=DEFAULT_DESKTOP):
     key = body.get("key") if isinstance(body, dict) else None
     web = websites.is_web_id(key) and key in websites.webs(learned)   # a website widget (CFG-1230)
     drop = baskets.is_drop_id(key) and key in baskets.drops(learned)   # a Drop area (CFG-1273)
-    if (not isinstance(body, dict) or (key not in DESK and not web and not drop) or "area:" + key in hidden
+    chatw = chatwidgets.is_id(key) and key in chatwidgets.of(learned)   # a chat widget (CFG-1455)
+    if (not isinstance(body, dict) or (key not in DESK and not web and not drop and not chatw) or "area:" + key in hidden
             or not _placed_ok(body, learned, areas, did, key)):
         return False, learned, None
-    # a website widget or a Drop area is gone for good (the picker makes new ones; a Drop area's basket stays, CFG-1273);
-    # the others are hidden
+    # a website widget, a Drop area or a chat widget is gone for good (the picker makes new ones; a Drop area's basket stays,
+    # CFG-1273); the others are hidden
     done = (lambda o: websites.forget(o, key)) if web else (lambda o: forget_places(baskets.without_drop(o, key), key)) \
-        if drop else (lambda o: o)   # noqa: E731
-    out, eid = add_empty(learned if web or drop else dict(learned, __hidden__=sorted(hidden | {"area:" + key})))
+        if drop else (lambda o: forget_places(chatwidgets.without(o, key), key)) if chatw else (lambda o: o)   # noqa: E731
+    out, eid = add_empty(learned if web or drop or chatw else dict(learned, __hidden__=sorted(hidden | {"area:" + key})))
     if eid is None:
         return True, done(out), None
     seq = _swap(body["order"], key, eid)
@@ -437,20 +440,23 @@ def _chat_to(out, side):
 def fill_widget(learned, body, areas, did=DEFAULT_DESKTOP, coordinator=None):
     """The picker in an empty widget: the picked widget takes the empty widget's place — a hidden one is shown there, one
     on the desk, a hover panel or an edge panel (CFG-1346) moves there (duplicates come with unified tabs, CFG-1204) — and
-    the empty widget is gone. The chat while it is on the desk is the exception (the user 2026-12-10: "creating a new coordinator
-    just moves it", "i want 4 colums with two coordinator tabs"): a second Coordinator, the Coordinator's tab as a pane
-    there — the one it has, if any (one pane per tab) — and the chat stays where it is. (ok, learned)"""
+    the empty widget is gone. The chat while it is on the desk is the exception: a NEW chat widget there, with its own tabs
+    (CFG-1455, aos/chatwidgets.py; it replaced CFG-1433's second Coordinator pane), and the chat stays where it is. `coordinator`
+    is no longer used here (kept for the callers). (ok, learned)"""
     key = body.get("key") if isinstance(body, dict) else None
     known = key in PICKABLE or (websites.is_web_id(key) and key in websites.webs(learned)) \
         or (baskets.is_drop_id(key) and key in baskets.drops(learned)) \
-        or (panes.is_pane_id(key) and key in panes.panes_of(learned))   # a new website widget (CFG-1230) or Drop area (CFG-1273); a pane dropped onto it (the user 2026-12-10)
+        or (panes.is_pane_id(key) and key in panes.panes_of(learned)) \
+        or (chatwidgets.is_id(key) and key in chatwidgets.of(learned))   # a new website widget (CFG-1230) or Drop area (CFG-1273); a pane or chat widget dropped onto it
     if (not isinstance(body, dict) or not isinstance(body.get("id"), str) or body["id"] not in learned.get("__empty__", [])
             or not known or not _placed_ok(body, learned, areas, did, body["id"])):
         return False, learned
     eid, key, start = body["id"], body["key"], learned
-    if key == "chat" and coordinator and "area:chat" not in (learned.get("__hidden__") or []):
-        learned, key = panes.add(learned, coordinator)
-        if key is None:   # at the panes' cap
+    # "Chat" while the chat is on the desk: a chat widget of its own there (CFG-1455, the user 2026-12-11: "i need a mirror of the
+    # chat widget, so i can have two consoles ore chats of different projects side by side") — a new one each time
+    if key == "chat" and "area:chat" not in (learned.get("__hidden__") or []):
+        learned, key = chatwidgets.add(learned)
+        if key is None:   # at the chat widgets' cap
             return False, start
     out = edges.without(dict(learned, __hidden__=[h for h in learned.get("__hidden__", []) if h != "area:" + key]), key)
     if mode_of(out, did) == "mosaic":

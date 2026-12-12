@@ -66,8 +66,24 @@ start() {
 # CFG-1443 (the user: "when afos has update, indicate also if the browser extension was included in the update and which browser
 # extension"): after a restart ONE line names each extension and whether the copy the browser loads is behind what ships
 # (aos/extcheck.py; the copies: AFOS_EXT_LOADED_DIR, else C:\AFOS on WSL). It never fails the restart.
+# CFG-1443 reopened (it said "afos-hands 0.13 unchanged" — the copy — while Chrome still ran 0.12): the server on $PORT is
+# asked which afos-hands the paired browser RUNS (GET /api/hands/ext) and the line names it beside the copy. After a restart
+# the extension comes back on its own backoff, so the question is repeated once a second until it has paired, for at most
+# AFOS_EXT_PAIR_WAIT seconds (default 20); no server answering: the line without the browser's part.
+paired_browser() {
+    local wait="${AFOS_EXT_PAIR_WAIT:-20}" i=0 j
+    while :; do
+        j=$(curl -s --max-time 2 "http://127.0.0.1:$PORT/api/hands/ext" 2>/dev/null) || j=""
+        [ -n "$j" ] || return 0
+        case "$j" in *'"paired": true'*|*'"paired":true'*) break ;; esac
+        [ "$i" -lt "$wait" ] || break
+        sleep 1; i=$((i + 1))
+    done
+    printf '%s' "$j"
+}
 extensions() {
-    "$(server_python)" -I "$HERE/aos/extcheck.py" "$HERE/extension" 2>/dev/null || echo "Extensions: could not be compared"
+    local h; h=$(paired_browser)
+    "$(server_python)" -I "$HERE/aos/extcheck.py" "$HERE/extension" ${h:+--hands "$h"} 2>/dev/null || echo "Extensions: could not be compared"
 }
 
 case "$CMD" in

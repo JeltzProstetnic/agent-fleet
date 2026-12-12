@@ -53,14 +53,14 @@ function acBar(p) {
 // ---------- the notice spot, topmost ----------
 function renderAcToast() {
   // every value set, the button replaced only when it differs (CFG-1392): this runs on every fleet-state change
-  const t = $("#clstoast"), p = Autocls.soonest(FS), main = $("#toast");
+  const t = $("#clstoast"), p = Autocls.soonest(FS);
   if (!t) return;
-  if (!p) { Quiet.attr(t, "hidden", true); main?.classList.toggle("lift", false); return; }   // toggle: no write when nothing changes
+  if (!p) { Quiet.attr(t, "hidden", true); noticeStack(); return; }   // toggles in noticeStack: no write when nothing changes
   Quiet.attr(t, "data-tab", p);
   Quiet.kids(t, el("button", { class: "ac-toast", "data-tab": p, text: Autocls.toastText(p, acLeft(p)),
     title: `${p}: a click postpones the automatic cls to the end of its next turn`, onclick: () => acPostpone(p) }));
   Quiet.attr(t, "hidden", false);
-  main?.classList.toggle("lift", true);   // an ordinary notice sits above the countdown meanwhile
+  noticeStack();   // the extension's notice (CFG-1443) and an ordinary notice sit above the countdown meanwhile (build-ui.js)
 }
 function renderAc() {   // after a change of the fleet state: the open tab's bar and the notice spot (the tabs' marks: tabState)
   const old = document.querySelector(".area.chat .acbar");
