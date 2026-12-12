@@ -295,7 +295,9 @@ def test_care_lines():
     assert nc.care_line(True, ["alpha", "lab"], 80, live) == ("care alpha lab 80", None)
     assert nc.care_line(True, ["alpha"], "", live) == ("care alpha", None)
     assert nc.care_line(False, ["alpha"], 80, live) == ("care off", None)
-    for projects, t in ((["nope"], None), (["alpha; rm"], None), ([], 59), ([], 91), ([], "x")):
+    assert nc.care_line(True, ["alpha"], 50, live) == ("care alpha 50", None), "CFG-1458: the range starts at 50"
+    assert nc.care_line(True, [], "55", live) == ("care 55", None)
+    for projects, t in ((["nope"], None), (["alpha; rm"], None), ([], 49), ([], 91), ([], "x")):
         line, why = nc.care_line(True, projects, t, live)
         assert line is None and why, f"{projects} {t} gave {line!r}"
 

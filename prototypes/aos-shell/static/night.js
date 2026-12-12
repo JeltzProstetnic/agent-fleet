@@ -63,7 +63,7 @@ const Night = (() => {
     if (!on) return "care off";
     if (!projects.every((p) => /^[A-Za-z0-9._-]{1,60}$/.test(p))) return null;
     const t = threshold === "" || threshold == null ? null : +threshold;
-    if (t != null && !(Number.isInteger(t) && t >= 60 && t <= 90)) return null;
+    if (t != null && !(Number.isInteger(t) && t >= 50 && t <= 90)) return null;   // 50–90 since CFG-1458
     return ["care", ...new Set(projects), ...(t ? [String(t)] : [])].join(" ");
   }
 

@@ -222,12 +222,12 @@ function fillNightMenu() {
   const every = el("input", { type: "radio", name: "nm-scope", checked: !careOn || !scoped.size, onchange: () => boxes.forEach((b) => { b.disabled = true; }) });
   const chosen = el("input", { type: "radio", name: "nm-scope", checked: careOn && !!scoped.size, onchange: () => boxes.forEach((b) => { b.disabled = false; }) });
   const boxes = live.map((n) => el("input", { type: "checkbox", "data-project": n, checked: scoped.has(n), disabled: !careOn || !scoped.size }));
-  const limit = el("input", { type: "number", min: "60", max: "90", step: "5", value: careOn ? String(care.threshold) : "",
+  const limit = el("input", { type: "number", min: "50", max: "90", step: "5", value: careOn ? String(care.threshold) : "",
     placeholder: fs.care_default ? String(fs.care_default) : "default" });
   const careWords = () => ({ projects: chosen.checked ? boxes.filter((b) => b.checked).map((b) => b.dataset.project) : [], threshold: limit.value.trim() });
   const careSend = async (on) => {
     const w = careWords();
-    if (on && Night.careLine(true, w.projects, w.threshold) === null) return toast("A restart limit from 60 to 90 %, please");
+    if (on && Night.careLine(true, w.projects, w.threshold) === null) return toast("A restart limit from 50 to 90 %, please");
     return nightPost({ op: "care", on, ...w }, (r) => `Typing ${typed(r.lines)} into the Coordinator — it is the caretaker`);
   };
   const parked = fs.parked || [];
@@ -242,7 +242,7 @@ function fillNightMenu() {
       el("label", { class: "nm-every" }, every, "every live session"),
       el("label", { class: "nm-chosen" }, chosen, "only:"),
       el("div", { class: "nm-scope" }, live.length ? live.map((n, i) => el("label", {}, boxes[i], n)) : el("span", { class: "w", text: "no other live session" })),
-      el("label", { class: "nm-limit", title: "care's restart limit: a session restarts at this context share (60–90 %); empty = this machine's default" }, "restart at", limit, "%"),
+      el("label", { class: "nm-limit", title: "care's restart limit: a session restarts at this context share (50–90 %); empty = this machine's default" }, "restart at", limit, "%"),
       el("button", { class: "soft nm-apply", text: careOn ? "Apply" : "Start care", onclick: async (e) => { e.stopPropagation(); $("#nightmenu").hidden = true; await careSend(true); } })),
     el("div", { class: "dm-hd nm-parked-hd", text: `Parked decisions (${parked.length})` }),
     ...(parked.length ? parked.map((d) => el("button", { class: "dm nm-pk", "data-project": d.project, title: `open ${d.project}: its session asks it when DND ends or the user is back`,

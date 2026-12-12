@@ -70,6 +70,6 @@ test("the Settings texts name the DEV's numbers and care's default", () => {
   const s = A.settingsText({ on: false, care_threshold: null }, 80);
   console.log(JSON.stringify(s));
   assert.match(s.auto, /60 %.*15 min.*80 %.*10.second.*90 %/s); assert.match(s.auto, /care.*loop/i);
-  assert.equal(s.care, "care's restart limit: a session under care restarts at this context share (60–90 %); the fleet's `care` and `loop` read it — this machine's default is 80 %");
+  assert.equal(s.care, "care's restart limit: a session under care restarts at this context share (50–90 %); the fleet's `care` and `loop` read it — this machine's default is 80 %");   // CFG-1458
   assert.match(A.settingsText({ on: true, care_threshold: 85 }, null).care, /no machine default/);
 });

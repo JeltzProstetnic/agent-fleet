@@ -129,11 +129,25 @@ def test_settings_default_off_and_validate(tmp_path):
     assert why is None and s == {"auto_cls": True, "care_threshold": 85}
     s, why = ac.save_settings(p, {"care_threshold": None})
     assert why is None and s["care_threshold"] is None
-    for bad in ({"care_threshold": 95}, {"care_threshold": 59}, {"care_threshold": "x"}, {"auto_cls": "yes"}, [], {"bogus": 1}):
+    for bad in ({"care_threshold": 95}, {"care_threshold": 49}, {"care_threshold": "x"}, {"auto_cls": "yes"}, [], {"bogus": 1}):
         s, why = ac.save_settings(p, bad)
         assert s is None and why, bad
     (tmp_path / "autocls.json").write_text("garbage")
     assert ac.load_settings(p) == {"auto_cls": False, "care_threshold": None}
+
+
+def test_the_care_limit_range_starts_at_50(tmp_path):
+    """CFG-1458: care's restart limit is 50–90, as lib-care.sh takes it."""
+    p, f = str(tmp_path / "autocls.json"), str(tmp_path / ".afd-care-default")
+    got = {v: ac.save_settings(p, {"care_threshold": v}) for v in (50, "55", 49)}
+    print(got)
+    assert got[50] == ({"auto_cls": False, "care_threshold": 50}, None) and got["55"][0]["care_threshold"] == 55
+    assert got[49][0] is None and "50 to 90" in got[49][1]
+    assert ac.read_care_default(f, {"CARE_DEFAULT_THRESHOLD": "50"}) == 50, "the machine's 50 is care's default"
+    ac.write_care_default(f, 50)
+    assert ac.read_care_default(f, {"CARE_DEFAULT_THRESHOLD": "80"}) == 50, "AFOS's 50 beats the machine's 80"
+    (tmp_path / ".afd-care-default").write_text("49\n")
+    assert ac.read_care_default(f, {"CARE_DEFAULT_THRESHOLD": "80"}) == 80, "49 is out of range: the machine's 80 rules"
 
 
 def test_cares_default_file_wins_over_the_env(tmp_path):
@@ -315,6 +329,10 @@ def test_the_care_limit_setting_writes_the_fleets_default_file(shell):
     assert code == 400 and not r["ok"]
     code, r = _post(shell["base"] + "/api/autocls/settings", {"auto_cls": "yes"})
     assert code == 400
+    code, r = _post(shell["base"] + "/api/autocls/settings", {"care_threshold": 50})   # CFG-1458: 50–90
+    assert code == 200 and (shell["tmp"] / ".afd-care-default").read_text() == "50\n", r
+    code, r = _post(shell["base"] + "/api/autocls/settings", {"care_threshold": 49})
+    assert code == 400 and not r["ok"], r
 
 
 def test_a_test_copy_refuses_the_settings_and_the_postpone(shell):

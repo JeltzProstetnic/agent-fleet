@@ -58,11 +58,14 @@ test("a tab's loop control: what it says on hover and the lines it types", () =>
     assert.equal(N.loopLine(bad), null, JSON.stringify(bad));
 });
 
-test("care's line: scope and limit, as the fleet's `care [projects] [60-90]`", () => {
+test("care's line: scope and limit, as the fleet's `care [projects] [50-90]`", () => {
   assert.equal(N.careLine(true, [], ""), "care");
   assert.equal(N.careLine(true, ["alpha", "lab"], 80), "care alpha lab 80");
   assert.equal(N.careLine(false, ["alpha"], 80), "care off");
   assert.equal(N.careLine(true, [], 95), null); assert.equal(N.careLine(true, ["a b"], ""), null);
+  // CFG-1458: the range starts at 50
+  assert.equal(N.careLine(true, ["alpha"], 50), "care alpha 50"); assert.equal(N.careLine(true, [], "55"), "care 55");
+  assert.equal(N.careLine(true, [], 49), null);
 });
 
 test("the moon: on while DND is on; its title says what a click does (its look: CFG-1383 below)", () => {

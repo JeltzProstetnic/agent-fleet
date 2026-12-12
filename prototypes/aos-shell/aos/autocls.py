@@ -39,14 +39,14 @@ def care_default_path(home, env=None):
 
 
 def _limit(v):
-    """60–90 as an int, else None (lib-care.sh's rule)."""
+    """50–90 as an int, else None (lib-care.sh's rule; 50 since CFG-1458)."""
     s = str(v).strip() if v is not None else ""
-    return int(s) if s.isdigit() and 60 <= int(s) <= 90 else None
+    return int(s) if s.isdigit() and 50 <= int(s) <= 90 else None
 
 
 def read_care_default(path, env=None):
     """care's bare default as the fleet resolves it: the AFOS file (CARE_DEFAULT_FILE) first, else the machine's env; None
-    when neither holds 60–90 (lib-care.sh then uses 75)."""
+    when neither holds 50–90 (lib-care.sh then uses 75)."""
     try:
         with open(path, encoding="utf-8") as fh:
             v = _limit(fh.readline())
@@ -56,7 +56,7 @@ def read_care_default(path, env=None):
 
 
 def write_care_default(path, value):
-    """The number the user set (60–90), or None = no AFOS default (the file goes; the machine's env rules again)."""
+    """The number the user set (50–90), or None = no AFOS default (the file goes; the machine's env rules again)."""
     if value is None:
         try:
             os.remove(path)
@@ -78,9 +78,9 @@ def load_settings(path):
 
 
 def save_settings(path, body):
-    """(settings, None) after a partial update, or (None, why): auto_cls a bool, care_threshold 60–90 or None/''."""
+    """(settings, None) after a partial update, or (None, why): auto_cls a bool, care_threshold 50–90 or None/''."""
     if not isinstance(body, dict) or not body or not set(body) <= set(SETTINGS):
-        return None, "a setting: auto_cls (true/false) or care_threshold (60–90, or empty)"
+        return None, "a setting: auto_cls (true/false) or care_threshold (50–90, or empty)"
     cur = load_settings(path)
     if "auto_cls" in body:
         if not isinstance(body["auto_cls"], bool):
@@ -91,7 +91,7 @@ def save_settings(path, body):
         if t in (None, ""):
             cur["care_threshold"] = None
         elif _limit(t) is None or isinstance(t, bool):
-            return None, "a restart limit from 60 to 90 %"
+            return None, "a restart limit from 50 to 90 %"
         else:
             cur["care_threshold"] = _limit(t)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)

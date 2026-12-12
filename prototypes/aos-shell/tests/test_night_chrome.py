@@ -93,6 +93,7 @@ def test_the_moon_the_account_chip_and_the_session_tabs_in_chrome(desk):
     m = out["menu"]
     assert m["sw"] == ["dnd:on", "afk:on", "care:on"] and m["scope"] == ["alpha:true"] and m["every"] is False, m   # the caretaker never in its own scope
     assert m["limit"] == "80" and m["parkedHd"] == "Parked decisions (2)" and len(m["parked"]) == 2 and "Q-ALPHA-1" in m["parked"][0], m
+    assert m["limitRange"] == "50-90" and "(50–90 %)" in m["limitTitle"], m   # CFG-1458
     assert out["parkedOpens"] == "alpha"
     assert "Good morning" in out["moonToast"], out["moonToast"]
     assert out["loopMenu"] == ["on", "count", "until", "items", "off"] and out["loopMenuClosed"], out

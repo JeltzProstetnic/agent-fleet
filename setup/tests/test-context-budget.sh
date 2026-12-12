@@ -245,17 +245,37 @@ test_old_session_markers_are_swept() {
 }
 run_test "session markers older than 7 days are swept (CFG-1242)" test_old_session_markers_are_swept
 
+# CFG-1459 (complaints analysis 2026-12-11: 59 % of the agent's "MG ~HH:Mx" labels were in the future, median +15 min):
+# the budget line carries the local time, HH:MM, right after the context figures, so a session reads the clock instead
+# of guessing it. CONTEXT_BUDGET_NOW (an epoch) pins the clock for tests; TZ decides what "local" is.
+CB_NOW=1797063240   # 2026-12-12 08:14 UTC = 09:14 in Vienna
+test_budget_line_carries_the_local_time() {
+    local o_utc o_vie o_live t0 t1 got
+    printf '{"pct":41,"remaining":59,"size":1000000,"used_k":410}' > "$SIDECAR"
+    o_utc=$(printf '{"session_id":"s-clock"}' | env TZ=UTC CONTEXT_BUDGET_NOW=$CB_NOW CONTEXT_BUDGET_PATH="$SIDECAR" CARE_FILE="$TMPDIR_CB/no-care" bash "$HOOK_PATH" 2>/dev/null)
+    o_vie=$(printf '{"session_id":"s-clock"}' | env TZ=Europe/Vienna CONTEXT_BUDGET_NOW=$CB_NOW CONTEXT_BUDGET_PATH="$SIDECAR" CARE_FILE="$TMPDIR_CB/no-care" bash "$HOOK_PATH" 2>/dev/null)
+    t0=$(date +%H:%M)
+    o_live=$(printf '{"session_id":"s-clock"}' | env -u CONTEXT_BUDGET_NOW CONTEXT_BUDGET_PATH="$SIDECAR" CARE_FILE="$TMPDIR_CB/no-care" bash "$HOOK_PATH" 2>/dev/null)
+    t1=$(date +%H:%M)
+    got=$(grep -oE '^CONTEXT_BUDGET: 41% used \(410k/1000k\) \| [0-9]{2}:[0-9]{2} \|' <<< "$o_live" | grep -oE '[0-9]{2}:[0-9]{2}')
+    echo "    UTC: ${o_utc%% | AFK*} | Vienna: ${o_vie%% | AFK*} | live: $got (date said $t0..$t1)"
+    assert_contains "$o_utc" "CONTEXT_BUDGET: 41% used (410k/1000k) | 08:14 | AFK: off, DND: off" "the time sits after the figures, before AFK/DND" &&
+    assert_contains "$o_vie" "CONTEXT_BUDGET: 41% used (410k/1000k) | 09:14 | AFK:" "local time follows TZ (Vienna: UTC+1 in December)" &&
+    assert_eq "1" "$([[ -n "$got" && ( "$got" == "$t0" || "$got" == "$t1" ) ]] && echo 1 || echo 0)" "without the knob it is the clock now (measured $got, date $t0..$t1)"
+}
+run_test "CFG-1459: the budget line carries the local time HH:MM" test_budget_line_carries_the_local_time
+
 test_budget_line_shows_afk_dnd() {   # CFG-1400: the measured AFK/DND state, so no session parks on a peer's claim
     local h="$TMPDIR_CB/home-afk" o_off o_afk o_both
     mkdir -p "$h/.claude"
     printf '{"pct":20,"remaining":80,"size":1000000,"used_k":200}' > "$SIDECAR"
-    o_off=$(printf '{"session_id":"s-afk"}' | env HOME="$h" CONTEXT_BUDGET_PATH="$SIDECAR" CARE_FILE="$TMPDIR_CB/no-care" bash "$HOOK_PATH" 2>/dev/null)
+    o_off=$(printf '{"session_id":"s-afk"}' | env TZ=UTC CONTEXT_BUDGET_NOW=$CB_NOW HOME="$h" CONTEXT_BUDGET_PATH="$SIDECAR" CARE_FILE="$TMPDIR_CB/no-care" bash "$HOOK_PATH" 2>/dev/null)
     touch "$h/.afd-afk"
     o_afk=$(printf '{"session_id":"s-afk"}' | env HOME="$h" CONTEXT_BUDGET_PATH="$SIDECAR" CARE_FILE="$TMPDIR_CB/no-care" bash "$HOOK_PATH" 2>/dev/null)
     touch "$h/.afd-dnd"
     o_both=$(printf '{"session_id":"s-afk"}' | env HOME="$h" CONTEXT_BUDGET_PATH="$SIDECAR" CARE_FILE="$TMPDIR_CB/no-care" bash "$HOOK_PATH" 2>/dev/null)
     echo "    off: $(grep -o 'CONTEXT_BUDGET:.*' <<< "$o_off" | head -1) | afk: $(grep -o 'AFK: [a-z]*, DND: [a-z]*' <<< "$o_afk") | both: $(grep -o 'AFK: [a-z]*, DND: [a-z]*' <<< "$o_both")"
-    assert_contains "$o_off" "CONTEXT_BUDGET: 20% used (200k/1000k) | AFK: off, DND: off" "nothing on: both off, on the budget line" &&
+    assert_contains "$o_off" "CONTEXT_BUDGET: 20% used (200k/1000k) | 08:14 | AFK: off, DND: off" "nothing on: both off, on the budget line" &&
     assert_contains "$o_afk" "AFK: on, DND: off" "~/.afd-afk present: AFK on" &&
     assert_contains "$o_both" "AFK: on, DND: on" "~/.afd-dnd present: DND on"
 }
@@ -269,7 +289,7 @@ cb_hold() {   # cb_hold <home> [VAR=value…] — one hook run at 20 % with HOME
     local h="$1"; shift
     printf '{"pct":20,"remaining":80,"size":1000000,"used_k":200}' > "$SIDECAR"
     printf '{"session_id":"s-hold"}' | env -u AFD_ASK_HOLD -u AFD_AFOS_WINDOW HOME="$h" AFD_MSG_DIR="$h/.afd-msgs" \
-        CONTEXT_BUDGET_PATH="$SIDECAR" CARE_FILE="$TMPDIR_CB/no-care" "$@" bash "$HOOK_PATH" 2>/dev/null
+        TZ=UTC CONTEXT_BUDGET_NOW=$CB_NOW CONTEXT_BUDGET_PATH="$SIDECAR" CARE_FILE="$TMPDIR_CB/no-care" "$@" bash "$HOOK_PATH" 2>/dev/null
 }
 test_afos_hold_segment_while_the_hold_is_in_force() {
     local h="$TMPDIR_CB/home-hold" seg o_hold o_env o_nosc
@@ -287,7 +307,7 @@ test_afos_hold_segment_while_the_hold_is_in_force() {
     assert_contains "$seg" "numbered 1. to N. by exact label" "what to print" &&
     assert_contains "$seg" "call again with the same input" "and the retry, unchanged" &&
     assert_not_contains "$seg" " | " "no segment separator inside the segment" &&
-    assert_contains "$o_hold" "CONTEXT_BUDGET: 20% used (200k/1000k) | AFK: off, DND: off | $seg" "the segment follows AFK/DND on the budget line" &&
+    assert_contains "$o_hold" "CONTEXT_BUDGET: 20% used (200k/1000k) | 08:14 | AFK: off, DND: off | $seg" "the segment follows AFK/DND on the budget line" &&
     assert_contains "$o_env" "| $seg" "AFD_ASK_HOLD=1 is the switch too, as in afd-ask.sh" &&
     assert_eq "$seg" "$o_nosc" "without a sidecar the segment stands alone"
 }
@@ -306,7 +326,7 @@ test_no_afos_hold_segment_without_the_hold() {
     touch "$h/.afd-msgs/.ask/.afos" "$h/.afd-dnd"
     o_dnd=$(cb_hold "$h")                                                          # switch on, fresh beat, DND parks questions
     echo "    switch off: $(has "$o_off" 'AFOS holds') | stale beat: $(has "$o_stale" 'AFOS holds') | no beat: $(has "$o_gone" 'AFOS holds') | DND: $(has "$o_dnd" 'AFOS holds') — $(grep -o 'DND: [a-z]*' <<< "$o_dnd")"
-    assert_eq "CONTEXT_BUDGET: 20% used (200k/1000k) | AFK: off, DND: off" "$o_off" "switch off: the line as before" &&
+    assert_eq "CONTEXT_BUDGET: 20% used (200k/1000k) | 08:14 | AFK: off, DND: off" "$o_off" "switch off: the line as before" &&
     assert_not_contains "$o_stale" "AFOS holds questions" "no page polled for 200 s (window 150): AFOS is not running" &&
     assert_not_contains "$o_gone" "AFOS holds questions" "heartbeat gone: AFOS is not running" &&
     assert_not_contains "$o_dnd" "AFOS holds questions" "under DND questions are parked, not held" &&

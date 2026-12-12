@@ -27,7 +27,7 @@
 #   fleet-session.sh send <project> "<text>" --ordered "<words>"   one line (newlines become spaces)
 #   fleet-session.sh read <project|pid> [--wait S]             its latest finished reply (read-only, no --ordered)
 #   fleet-session.sh stop <project> --ordered "<words>" [--end-wait S]   remote-session.sh end-exit
-#   fleet-session.sh care on [<project>…] [<60-90>] --ordered "<words>"   + afd afk on
+#   fleet-session.sh care on [<project>…] [<50-90>] --ordered "<words>"   + afd afk on
 #   fleet-session.sh care off --ordered "<words>"
 #   fleet-session.sh care status
 # Output: plain text, one fact per line, speakable; a reply longer than FLEET_SESSION_MAX_CHARS (4000) is cut and
@@ -64,7 +64,7 @@ VERB="" TARGET="" TEXT="" ORDERED="" WAIT="" END_WAIT="" WORDS=() FS_TMP="" HEAD
 FS_PID="" FS_CWD="" FS_HITS=0 FS_REASON="" FS_NAME="" RS_RC=0 RS_OUT="" RS_ERR=""
 
 die()   { echo "fleet-session: ${1:-failed with no reason recorded — a bug in fleet-session.sh}" >&2; exit "${2:-2}"; }
-usage() { die "usage: fleet-session.sh list | start <project> [--headless|--window] --ordered W | show <project> | send <project> \"<text>\" --ordered W | read <project|pid> [--wait S] | stop <project> --ordered W [--end-wait S] | care on [<project>…] [<60-90>] [--headless|--window] --ordered W | care off --ordered W | care status${1:+ — $1}" 2; }
+usage() { die "usage: fleet-session.sh list | start <project> [--headless|--window] --ordered W | show <project> | send <project> \"<text>\" --ordered W | read <project|pid> [--wait S] | stop <project> --ordered W [--end-wait S] | care on [<project>…] [<50-90>] [--headless|--window] --ordered W | care off --ordered W | care status${1:+ — $1}" 2; }
 
 parse_args() {
     local pos=()
@@ -311,13 +311,13 @@ do_stop() {
     echo "stopped $TARGET: pid ${pid:-?} gone"
 }
 
-# care_line — CARE_LINE: `care [<registry names>] [<60-90>]` from WORDS, each word checked before anything runs
+# care_line — CARE_LINE: `care [<registry names>] [<50-90>]` from WORDS, each word checked before anything runs
 care_line() {
     local w thr="" names=()
     for w in ${WORDS[@]+"${WORDS[@]}"}; do
         if [[ "$w" =~ ^[0-9]+$ ]]; then
             [[ -z "$thr" ]] || die "care on takes ONE restart threshold (got $thr and $w)" 2
-            case "$w" in 6[0-9]|7[0-9]|8[0-9]|90) thr="$w" ;; *) die "the restart threshold is 60-90 (got $w)" 2 ;; esac
+            case "$w" in 5[0-9]|6[0-9]|7[0-9]|8[0-9]|90) thr="$w" ;; *) die "the restart threshold is 50-90 (got $w)" 2 ;; esac
         else fs_registry_name "$w" || die "$FS_REASON" 2; names+=("$FS_NAME"); fi
     done
     CARE_LINE="care${names[*]+ ${names[*]}}${thr:+ $thr}"

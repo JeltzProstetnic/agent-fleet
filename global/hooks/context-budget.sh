@@ -6,6 +6,7 @@
 # Outputs plain text lines for injection (UserPromptSubmit uses stdout, not JSON)
 # CFG-1242 S2: reads AFOS's automatic-cls flag for this session (lib-autocls.sh) — AUTO_CLS_DUE / AUTO_CLS_POSTPONED
 # CFG-1438: while AFOS holds questions, the send-back rule of afd-ask.sh (lib-afd-askslot.sh afd_askslot_hint)
+# CFG-1459: the budget line carries the local time HH:MM after the context figures
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib-portable.sh" 2>/dev/null || true
 # _python3 (lib-portable, CFG-1087): on native Windows a bare python3 can be the Store stub. Fallback without the lib.
@@ -42,7 +43,10 @@ except Exception:
         # CFG-1400: the measured AFK/DND state, so a peer's "the user is away" never stands unchecked
         _afk=off; [[ -f "$HOME/.afd-afk" ]] && _afk=on
         _dnd=off; [[ -f "$HOME/.afd-dnd" ]] && _dnd=on
-        OUTPUT="CONTEXT_BUDGET: ${PCT}% used (${USED_K}k/${SIZE_K}k) | AFK: ${_afk}, DND: ${_dnd}"
+        # CFG-1459: the local time, so a session reads the clock instead of guessing it (pure bash; CONTEXT_BUDGET_NOW = an
+        # epoch, for tests)
+        printf -v _hhmm '%(%H:%M)T' "${CONTEXT_BUDGET_NOW:--1}" 2>/dev/null || _hhmm=$(date +%H:%M 2>/dev/null)   # bash < 4.2
+        OUTPUT="CONTEXT_BUDGET: ${PCT}% used (${USED_K}k/${SIZE_K}k)${_hhmm:+ | $_hhmm} | AFK: ${_afk}, DND: ${_dnd}"
     fi
 fi
 # CFG-1438: while AFOS holds questions — as afd-ask.sh decides it: DND off (DND parks them), the hold switch on, an AFOS page

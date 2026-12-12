@@ -8,7 +8,12 @@
 # The identical call (same session, same tool_input) within 10 minutes goes through, once. The wording
 # names no person (the owner, 2026-12-11: "Neutral wording, ship it to the template").
 #
-# Fail open: missing / unreadable / malformed status file, no active account, no 7-day pct, a state
+# CFG-1452 (Q-PRIO-1211B, 2026-12-11): it also refuses once at >= 60 % of the active account's 5-hour window
+# (naming its reset), and when 2 or more of THIS session's subagents already run — counted from Claude Code's own
+# files beside the session's transcript (agent meta + transcript, task-notifications, foreground results) plus the
+# launches it let through whose agents have no files yet (calls of one message); a subagent's own launch is not capped.
+#
+# Fail open: missing / unreadable / malformed status file (no budget reason), no active account, no 7-day pct, a state
 # dir it cannot write, malformed stdin or a broken python → exit 0, silent.
 #
 # The status fixture is the real file's shape (`cswap list --json`, schemaVersion 1, read-only
@@ -24,40 +29,56 @@ HOOK="$REPO_ROOT/global/hooks/agent-budget-gate.sh"
 SAFE_RUN="$REPO_ROOT/global/hooks/safe-run.sh"
 SETTINGS="$REPO_ROOT/setup/config/settings.json"
 
-suite_header "agent-budget-gate.sh (CFG-1435: no builder launch at >= 90 % of the weekly limit without asking)"
+suite_header "agent-budget-gate.sh (CFG-1435/1452: no builder launch at >= 90 % weekly, >= 60 % 5-hour or 2 running without asking)"
 
 SID="sess-budget-1435"
 
-# payload <prompt> [tool_name] [session_id] — the PreToolUse JSON for an Agent launch.
+# payload <prompt> [tool_name] [session_id] — the PreToolUse JSON for an Agent launch. PL_TUID adds the
+# call's tool_use_id, PL_AGENT an agent_id (the call comes from inside a subagent), PL_TRANSCRIPT the session's
+# transcript_path (default: a file that does not exist, so the session has no subagents).
 payload() {
-    python3 - "${1:-Build slice 1}" "${2:-Agent}" "${3:-$SID}" "$TEST_TMPDIR" <<'PY'
+    python3 - "${1:-Build slice 1}" "${2:-Agent}" "${3:-$SID}" "$TEST_TMPDIR" "${PL_TUID:-}" "${PL_AGENT:-}" \
+        "${PL_TRANSCRIPT:-}" <<'PY'
 import json, sys
-prompt, tool, sid, cwd = sys.argv[1:5]
+prompt, tool, sid, cwd, tuid, agent, tr = sys.argv[1:8]
 ti = {"description": "Build slice", "prompt": prompt, "subagent_type": "general-purpose",
       "run_in_background": False}
-print(json.dumps({"session_id": sid, "transcript_path": cwd + "/t.jsonl", "cwd": cwd,
-                  "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": ti}))
+d = {"session_id": sid, "transcript_path": tr or cwd + "/t.jsonl", "cwd": cwd,
+     "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": ti}
+if tuid:
+    d["tool_use_id"] = tuid
+if agent:
+    d["agent_id"], d["agent_type"] = agent, "general-purpose"
+print(json.dumps(d))
 PY
 }
 
-# write_status <active pct|null> [path] [clock|-] — status.json in the real file's shape; `null` writes
-# "pct": null, a clock of `-` drops the clock field (resetsAt stays).
+# write_status <active pct|null> [path] [clock|-] [5-hour pct] [5-hour clock|-] — status.json in the real
+# file's shape; `null` writes "pct": null, a clock of `-` drops the clock field (resetsAt stays). A 5-hour
+# pct adds the active account's fiveHour block as cswap writes it (pct, resetsAt, countdown, clock).
 write_status() {
     local p="${2:-$TEST_TMPDIR/status.json}"
     mkdir -p "$(dirname "$p")"
-    python3 - "$1" "$p" "${3:-Dec 17 20:00}" <<'PY'
+    python3 - "$1" "$p" "${3:-Dec 17 20:00}" "${4:-}" "${5:-14:00}" <<'PY'
 import json, sys
-pct, path, clock = sys.argv[1], sys.argv[2], sys.argv[3]
+pct, path, clock, five, fclock = sys.argv[1:6]
 seven = {"pct": None if pct == "null" else float(pct), "resetsAt": "2026-12-17T19:00:00.934518+00:00",
          "countdown": "6d 23h", "clock": clock}
 if clock == "-":
     del seven["clock"]
+usage = {"sevenDay": seven}
+if five:
+    usage["fiveHour"] = {"pct": None if five == "null" else float(five), "resetsAt": "2026-12-12T13:00:00.112233+00:00",
+                         "countdown": "2h 10m", "clock": fclock}
+    if fclock == "-":
+        del usage["fiveHour"]["clock"]
 d = {"schemaVersion": 1, "activeAccountNumber": 2, "accounts": [
     {"number": 1, "email": "a@example.test", "active": False, "usageStatus": "ok", "alias": "ultra",
      "threshold": 95.0, "usage": {"sevenDay": {"pct": 100.0, "resetsAt": "2026-12-15T21:00:00+00:00",
-                                               "countdown": "5d 1h", "clock": "Dec 15 22:00"}}},
+                                               "countdown": "5d 1h", "clock": "Dec 15 22:00"},
+                                  "fiveHour": {"pct": 100.0, "clock": "12:00"}}},
     {"number": 2, "email": "b@example.test", "active": True, "usageStatus": "ok", "alias": "max",
-     "threshold": None, "usage": {"sevenDay": seven}}]}
+     "threshold": None, "usage": usage}]}
 with open(path, "w") as fh:
     json.dump(d, fh)
 PY
@@ -66,6 +87,7 @@ PY
 state_dir() { printf '%s' "$TEST_TMPDIR/gate-state"; }
 
 # run_hook <payload-json> — with the status file and state dir inside the sandbox; sets RC, OUT, ERR.
+# AGENT_BUDGET_GATE_SINCE (the session process's start) passes through when a test sets it.
 run_hook() {
     local errf="$TEST_TMPDIR/err.txt"
     RC=0
@@ -75,9 +97,69 @@ run_hook() {
     ERR=$(cat "$errf")
 }
 
-measured() { echo "    measured: rc=$RC stdout=[${OUT:0:60}] stderr=[${ERR:0:200}]"; }
+measured() { echo "    measured: rc=$RC stdout=[${OUT:0:60}] stderr=[${ERR:0:300}]"; }
 
-markers() { find "$(state_dir)" -type f 2>/dev/null | wc -l | tr -d ' '; }
+# markers — the refusal markers (the state dir's top level); launches — the launch records (CFG-1452).
+markers() { find "$(state_dir)" -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' '; }
+launches() { find "$(state_dir)/launches" -type f 2>/dev/null | wc -l | tr -d ' '; }
+
+# The session's transcript and its subagents, in the formats Claude Code writes them (measured 2026-12-12):
+#   <dir>/<sid>.jsonl                               the session's transcript
+#   <dir>/<sid>/subagents/agent-<id>.meta.json      {agentType, description, toolUseId, spawnDepth, requestShape[, parentAgentId]}
+#   <dir>/<sid>/subagents/agent-<id>.jsonl          the agent's own transcript (its last write = its latest activity)
+TR_DIR() { printf '%s' "$TEST_TMPDIR/proj"; }
+TR() { printf '%s' "$TEST_TMPDIR/proj/$SID.jsonl"; }
+
+# mkagent <id> <description> [toolUseId] [parentAgentId] — a subagent of this session, written now.
+mkagent() {
+    local d
+    d="$(TR_DIR)/$SID/subagents"
+    mkdir -p "$d"; [[ -f "$(TR)" ]] || : > "$(TR)"
+    python3 - "$d" "$1" "$2" "${3:-toolu_$1}" "${4:-}" <<'PY'
+import json, sys
+d, aid, desc, tuid, parent = sys.argv[1:6]
+m = {"agentType": "general-purpose", "description": desc, "toolUseId": tuid, "spawnDepth": 2 if parent else 1,
+     "requestShape": "background", "requestNonInteractive": True, "model": "opus"}
+if parent:
+    m["parentAgentId"] = parent
+with open(f"{d}/agent-{aid}.meta.json", "w") as fh:
+    json.dump(m, fh)
+with open(f"{d}/agent-{aid}.jsonl", "w") as fh:
+    fh.write(json.dumps({"parentUuid": None, "isSidechain": True, "agentId": aid, "type": "user",
+                         "message": {"role": "user", "content": "Build it"}, "timestamp": "2026-12-12T07:00:00.000Z"}) + "\n")
+PY
+}
+
+# notice <id> [epoch] — the <task-notification> that ends agent <id>: the queue-operation enqueue entry Claude
+# Code writes into the session's transcript (measured 2026-12-12), stamped <epoch> (default now).
+notice() {
+    python3 - "$(TR)" "$1" "${2:-$(date +%s)}" "$SID" <<'PY'
+import datetime, json, sys
+tr, aid, ep, sid = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4]
+ts = datetime.datetime.fromtimestamp(ep, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+text = (f"<task-notification>\n<task-id>{aid}</task-id>\n<tool-use-id>toolu_{aid}</tool-use-id>\n"
+        f"<status>completed</status>\n<summary>Agent \"x\" finished</summary>\n</task-notification>")
+with open(tr, "a") as fh:
+    fh.write(json.dumps({"type": "queue-operation", "operation": "enqueue", "timestamp": ts, "sessionId": sid,
+                         "content": text}) + "\n")
+PY
+}
+
+# fg_result <id> — a FOREGROUND agent's end: its tool result in the session's transcript, status completed.
+fg_result() {
+    python3 - "$(TR)" "$1" <<'PY'
+import json, sys
+tr, aid = sys.argv[1], sys.argv[2]
+with open(tr, "a") as fh:
+    fh.write(json.dumps({"type": "user", "timestamp": "2026-12-12T07:30:00.000Z",
+                         "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_" + aid,
+                                                                  "content": [{"type": "text", "text": "done"}]}]},
+                         "toolUseResult": {"status": "completed", "agentId": aid, "totalDurationMs": 1000}}) + "\n")
+PY
+}
+
+# age_agent <id> <touch -d spec> — the agent's own transcript was last written then.
+age_agent() { touch -d "$2" "$(TR_DIR)/$SID/subagents/agent-$1.jsonl"; }
 
 # ── BLOCK ONCE, PASS THE IDENTICAL RETRY ─────────────────────────────────────
 
@@ -233,6 +315,221 @@ test_default_paths() {
 run_test "default paths: status from ~/.local/state/cswap-fleet, state in ~/.local/state/agent-budget-gate" \
     test_default_paths
 
+# ── THE 5-HOUR WINDOW (CFG-1452) ─────────────────────────────────────────────
+# 2026-12-11 11:4x four builders went out after a look at the 7-day figure alone (36 %); with two other sessions
+# they filled the 5-hour window from 9 % to 100 % in ~40 min and every session stopped for hours.
+
+test_5h_at_60_blocks_with_reset() {
+    write_status 20 "" "" 60
+    run_hook "$(payload)"
+    measured
+    assert_eq "2" "$RC" "the active account's 5-hour window at exactly 60 % refuses the launch" || return 1
+    assert_contains "$ERR" "max" "names the active account" || return 1
+    assert_contains "$ERR" "60% of its 5-hour window" "names the window and its percentage" || return 1
+    assert_contains "$ERR" "resets 14:00" "names the 5-hour reset clock" || return 1
+    assert_not_contains "$ERR" "7-day" "the 7-day figure (20 %) is not a reason" || return 1
+    assert_contains "$ERR" "start only what the user explicitly ordered; ask the user first" "the instruction, verbatim" || return 1
+    run_hook "$(payload)"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "the identical retry goes through, silently"
+}
+run_test "CFG-1452: the 5-hour window at 60 %: refused once with its reset time; the identical retry passes" \
+    test_5h_at_60_blocks_with_reset
+
+test_5h_below_60_passes() {
+    write_status 20 "" "" 59.9
+    run_hook "$(payload)"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "59.9 % of the 5-hour window passes silently" || return 1
+    rm -rf "$(state_dir)/launches"      # each case starts with no launch on its way (two would cap the third)
+    write_status 20 "" "" null
+    run_hook "$(payload "other")"
+    assert_eq "0||" "$RC|$OUT|$ERR" "a 5-hour pct of null passes" || return 1
+    rm -rf "$(state_dir)/launches"
+    write_status 3
+    run_hook "$(payload "third")"
+    assert_eq "0||" "$RC|$OUT|$ERR" "no fiveHour block on the active account (the inactive one is at 100 %): pass"
+}
+run_test "CFG-1452: the 5-hour window below 60 %, null or absent (inactive account full): silent" test_5h_below_60_passes
+
+test_5h_reset_falls_back_to_resets_at() {
+    write_status 20 "" "" 75 -
+    run_hook "$(payload)"
+    measured
+    assert_eq "2" "$RC" || return 1
+    assert_contains "$ERR" "75% of its 5-hour window (resets 2026-12-12T13:00" "no clock: the reset comes from resetsAt"
+}
+run_test "CFG-1452: no 5-hour clock: the reset time comes from resetsAt" test_5h_reset_falls_back_to_resets_at
+
+test_7d_and_5h_one_refusal() {
+    write_status 92 "" "" 70
+    run_hook "$(payload)"
+    measured
+    assert_eq "2" "$RC" "both limits reached: refused" || return 1
+    assert_contains "$ERR" "92% of its 7-day limit (resets Dec 17 20:00)" "names the 7-day figure" || return 1
+    assert_contains "$ERR" "70% of its 5-hour window (resets 14:00)" "and the 5-hour figure, in the same line" || return 1
+    run_hook "$(payload)"
+    assert_eq "0||" "$RC|$OUT|$ERR" "one identical retry passes both" || return 1
+    run_hook "$(payload)"
+    assert_eq "2" "$RC" "and the next identical launch is refused again"
+}
+run_test "CFG-1452: 7-day and 5-hour both reached: one refusal names both, one retry passes" test_7d_and_5h_one_refusal
+
+# ── RUNNING SUBAGENTS (CFG-1452: at most 2 of this session's at once) ────────
+
+test_two_running_blocks_once() {
+    write_status 20
+    mkagent a1 "Build slice A"; mkagent a2 "Build slice B"
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new payload "Build slice C")"
+    measured
+    assert_eq "2" "$RC" "two of this session's subagents run: the third launch is refused" || return 1
+    assert_contains "$ERR" "this session already runs 2 subagents" "says how many run" || return 1
+    assert_contains "$ERR" "Build slice A" "names the first by its description" || return 1
+    assert_contains "$ERR" "Build slice B" "and the second" || return 1
+    assert_contains "$ERR" "start only what the user explicitly ordered; ask the user first" "the instruction, verbatim" || return 1
+    assert_not_contains "$ERR" "5-hour" "no budget figure is a reason here" || return 1
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new payload "Build slice C")"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "the identical retry goes through, silently"
+}
+run_test "CFG-1452: two running subagents: the third launch is refused once, naming them; the retry passes" \
+    test_two_running_blocks_once
+
+test_one_running_passes() {
+    write_status 20
+    mkagent a1 "Build slice A"
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new payload "Build slice C")"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "one running subagent: the second launch passes" || return 1
+    echo "    measured: launch records=$(launches)"
+    assert_eq "1" "$(launches)" "the passing launch is recorded (for launches still on their way)"
+}
+run_test "CFG-1452: one running subagent: a launch passes and is recorded" test_one_running_passes
+
+test_finished_agents_do_not_count() {
+    write_status 20
+    mkagent a1 "Build slice A"; mkagent a2 "Build slice B"; mkagent a3 "Build slice D"
+    notice a1; fg_result a3
+    age_agent a3 "2026-12-12 07:29:59 UTC"
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new payload "Build slice C")"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "a1 ended with a notice, a3 with its foreground result: one runs, the launch passes"
+}
+run_test "CFG-1452: an agent with its task-notification, or a foreground agent with its result, has ended" \
+    test_finished_agents_do_not_count
+
+test_resumed_agent_counts_again() {
+    write_status 20
+    mkagent a1 "Build slice A"; mkagent a2 "Build slice B"
+    notice a1 "$(( $(date +%s) - 300 ))"
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new payload "Build slice C")"
+    measured
+    assert_eq "2" "$RC" "a1 wrote 5 minutes after its notice (an interim report, then more work): it runs" || return 1
+    assert_contains "$ERR" "Build slice A" "and is named"
+}
+run_test "CFG-1452: an agent that writes again after its notice is running again" test_resumed_agent_counts_again
+
+test_earlier_process_agents_do_not_count() {
+    write_status 20
+    mkagent a1 "Build slice A"; mkagent a2 "Build slice B"
+    age_agent a1 "2 hours ago"; age_agent a2 "2 hours ago"
+    AGENT_BUDGET_GATE_SINCE=$(( $(date +%s) - 600 )) run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new payload "Build slice C")"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "agents last written before this session's process started ran in an earlier one: none counts" || return 1
+    AGENT_BUDGET_GATE_SINCE=$(( $(date +%s) - 3 * 3600 )) run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new2 payload "Build slice E")"
+    measured
+    assert_eq "2" "$RC" "the same agents with the process started before them (and no notice): both run"
+}
+run_test "CFG-1452: agents from an earlier process of the session (no notice) do not count" \
+    test_earlier_process_agents_do_not_count
+
+test_nested_agents_do_not_count() {
+    write_status 20
+    mkagent a1 "Build slice A"; mkagent n1 "Find the hook" "" a1; mkagent n2 "Find the test" "" a1
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new payload "Build slice C")"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "one builder with two helpers of its own: the session runs one, the launch passes"
+}
+run_test "CFG-1452: a subagent's own helpers (parentAgentId) are not the session's builders" \
+    test_nested_agents_do_not_count
+
+test_launch_from_a_subagent_not_capped() {
+    write_status 20
+    mkagent a1 "Build slice A"; mkagent a2 "Build slice B"
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new PL_AGENT=a1 payload "Find the hook")"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "a builder's own helper launch is not capped" || return 1
+    assert_eq "0" "$(launches)" "and is not recorded as a launch of the session" || return 1
+    write_status 20 "" "" 80
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new2 PL_AGENT=a1 payload "Find the test")"
+    measured
+    assert_eq "2" "$RC" "the 5-hour window still gates it" || return 1
+    assert_not_contains "$ERR" "already runs" "with the budget reason only"
+}
+run_test "CFG-1452: a launch from inside a subagent (agent_id) is not capped; the budget still gates it" \
+    test_launch_from_a_subagent_not_capped
+
+test_launches_on_their_way_count() {
+    write_status 20
+    mkagent a1 "Build slice A"
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_b payload "Build slice B")"
+    assert_eq "0" "$RC" "one runs: the launch of B passes (err: $ERR)" || return 1
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_c payload "Build slice C")"
+    measured
+    assert_eq "2" "$RC" "B has no files yet but was let through: it counts, C is refused" || return 1
+    assert_contains "$ERR" "Build slice A" "naming the running agent" || return 1
+    assert_contains "$ERR" "Build slice" "and the launch on its way"
+}
+run_test "CFG-1452: a launch let through whose agent has no files yet counts (parallel calls in one message)" \
+    test_launches_on_their_way_count
+
+test_launch_record_not_counted_twice() {
+    write_status 20
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_b payload "Build slice B")"
+    assert_eq "0" "$RC" "nothing runs: B passes (err: $ERR)" || return 1
+    mkagent b1 "Build slice" toolu_b
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_c payload "Build slice C")"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "B's agent now has its files (toolUseId toolu_b): one runs, not two; C passes"
+}
+run_test "CFG-1452: a launch record is matched to its agent by tool_use_id, never counted twice" \
+    test_launch_record_not_counted_twice
+
+test_old_launch_records_expire() {
+    write_status 20
+    mkagent a1 "Build slice A"
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_b payload "Build slice B")"
+    assert_eq "0" "$RC" || return 1
+    local f
+    f=$(find "$(state_dir)/launches" -type f | head -1)
+    [[ -n "$f" ]] || { echo "    no launch record" >&2; return 1; }
+    touch -d '3 minutes ago' "$f"
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_c payload "Build slice C")"
+    measured
+    assert_eq "0" "$RC" "a launch record 3 minutes old (its agent never appeared) no longer counts" || return 1
+    assert_file_not_exists "$f" "and is pruned"
+}
+run_test "CFG-1452: launch records expire after 2 minutes and are pruned" test_old_launch_records_expire
+
+test_parallel_launches_serialised() {
+    write_status 20
+    : > "$(TR)"
+    local i pids=() rcs=""
+    for i in 1 2 3; do
+        ( printf '%s' "$(PL_TRANSCRIPT="$(TR)" PL_TUID="toolu_p$i" payload "Build slice P$i")" \
+            | CSWAP_STATUS_FILE="$TEST_TMPDIR/status.json" AGENT_BUDGET_GATE_STATE_DIR="$(state_dir)" \
+              bash "$HOOK" >/dev/null 2>"$TEST_TMPDIR/perr$i"; echo $? > "$TEST_TMPDIR/prc$i" ) &
+        pids+=($!)
+    done
+    wait "${pids[@]}"
+    for i in 1 2 3; do rcs="$rcs$(cat "$TEST_TMPDIR/prc$i")"; done
+    echo "    measured: exit codes of three simultaneous launches=[$rcs] launch records=$(launches)"
+    assert_eq "002" "$(printf '%s' "$rcs" | fold -w1 | sort | tr -d '\n')" "three at once with nothing running: two pass, one is refused" || return 1
+    assert_eq "2" "$(launches)" "the two that passed are recorded"
+}
+run_test "CFG-1452: three simultaneous launches (one message): two pass, the third is refused" \
+    test_parallel_launches_serialised
+
 # ── PASS SILENTLY ────────────────────────────────────────────────────────────
 
 test_below_90_passes() {
@@ -240,7 +537,7 @@ test_below_90_passes() {
     run_hook "$(payload)"
     measured
     assert_eq "0||" "$RC|$OUT|$ERR" "89.9 % passes silently" || return 1
-    assert_eq "0" "$(markers)" "and below the line no state is written"
+    assert_eq "0" "$(markers)" "and below the line no refusal marker is written"
 }
 run_test "active account below 90 % (89.9): silent, exit 0, no state written" test_below_90_passes
 
@@ -320,11 +617,11 @@ test_no_pct_passes() {
 import json, sys
 p = sys.argv[1]
 d = json.load(open(p))
-d["accounts"][1]["usage"] = {"fiveHour": {"pct": 99.0}}
+d["accounts"][1]["usage"] = {"fiveHour": {"pct": 10.0}}
 json.dump(d, open(p, "w"))
 PY
     run_hook "$(payload)"
-    assert_eq "0||" "$RC|$OUT|$ERR" "no sevenDay block (a 5-hour pct does not count): pass" || return 1
+    assert_eq "0||" "$RC|$OUT|$ERR" "no sevenDay block (and the 5-hour window below 60 %): pass" || return 1
     python3 - "$TEST_TMPDIR/status.json" <<'PY'
 import json, sys
 p = sys.argv[1]

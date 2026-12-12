@@ -15,7 +15,7 @@ cls's flag and care's default file are aos/autocls.py's, CFG-1242 S2):
                                        parked-answer-record.sh) — no longer counted here, as lib-parked.sh no longer asks it
 Paths follow the HOME given (tests: a temp dir) and the fleet's own knobs (CARE_FILE, CARE_AFK_FILE, LOOP_STATE_DIR,
 LOOP_STATUS_FILE, CONTEXT_BUDGET_DIR, GPI_STATE). The lines are the fleet's quick commands (global/CLAUDE.md):
-`dnd` / `dnd off`, `care [projects] [60-90]` / `care off`, `loop [N] [HH:MM] [PRJ-NN…]` / `loop off` — each typed as the
+`dnd` / `dnd off`, `care [projects] [50-90]` / `care off`, `loop [N] [HH:MM] [PRJ-NN…]` / `loop off` — each typed as the
 WHOLE message, so the prompt hook of the session that gets it acts on it.
 """
 import glob
@@ -410,8 +410,8 @@ def loop_line(body):
 
 
 def care_line(on, projects=(), threshold=None, live=()):
-    """`care off`, or `care [projects] [60-90]`: the scope among the live sessions (none = every live session), the restart
-    limit (empty = the machine's default)."""
+    """`care off`, or `care [projects] [50-90]`: the scope among the live sessions (none = every live session), the restart
+    limit (empty = the machine's default; 50 since CFG-1458)."""
     if not on:
         return "care off", None
     if not isinstance(projects, (list, tuple)) or not all(isinstance(p, str) and _WORD.match(p) and p in live for p in projects):
@@ -420,10 +420,10 @@ def care_line(on, projects=(), threshold=None, live=()):
         t = None
     elif isinstance(threshold, int) or (isinstance(threshold, str) and threshold.isdigit()):
         t = int(threshold)
-        if not 60 <= t <= 90:
-            return None, "a restart limit from 60 to 90 %"
+        if not 50 <= t <= 90:
+            return None, "a restart limit from 50 to 90 %"
     else:
-        return None, "a restart limit from 60 to 90 %"
+        return None, "a restart limit from 50 to 90 %"
     return " ".join(["care", *dict.fromkeys(projects), *([str(t)] if t else [])]), None
 
 

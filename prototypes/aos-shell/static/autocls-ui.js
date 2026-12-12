@@ -101,7 +101,7 @@ function autoclsPanel() {
   const sw = el("button", { class: "nm-sw ac-sw" + (st.on ? " on" : ""), "data-sw": "autocls", title: st.on ? "switch the automatic cls off" : "switch the automatic cls on",
     onclick: () => post({ auto_cls: !st.on }, (s) => `Automatic cls is ${s.auto_cls ? "on" : "off"}`) },
     el("span", { class: "tg" }), el("b", { text: `Automatic cls — ${st.on ? "on" : "off"}` }), el("small", { text: t.auto }));
-  const limit = el("input", { class: "ac-limit", type: "number", min: "60", max: "90", step: "5", value: st.care_threshold ?? "",
+  const limit = el("input", { class: "ac-limit", type: "number", min: "50", max: "90", step: "5", value: st.care_threshold ?? "",
     placeholder: FS?.care_default ? String(FS.care_default) : "75" });
   const apply = () => { const v = limit.value.trim(); post({ care_threshold: v === "" ? null : +v },
     (s) => s.care_threshold ? `care restarts a session at ${s.care_threshold} % by default` : "care's default limit: this machine's again"); };

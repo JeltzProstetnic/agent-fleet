@@ -526,8 +526,8 @@ test_care_on_needs_ordered_and_valid_words() {
     assert_eq 3 "$RC" "care on without --ordered → exit 3"; assert_eq "" "$(f_calls)" "nothing driven"
     f_run care on nosuch --ordered "yes"
     assert_eq 2 "$RC" "an unknown project → exit 2"; assert_contains "$ERR" "nosuch" "named"
-    f_run care on beta 50 --ordered "yes"
-    assert_eq 2 "$RC" "a threshold outside 60-90 → exit 2"
+    f_run care on beta 49 --ordered "yes"
+    assert_eq 2 "$RC" "a threshold outside 50-90 → exit 2"
     f_run care on beta 80 85 --ordered "yes"
     assert_eq 2 "$RC" "two thresholds → exit 2"
     f_run care on co --ordered "yes"
@@ -555,6 +555,19 @@ test_care_on_live_cfg_session() {
     f_teardown
 }
 run_test "care on: a live fleet-x session gets the care line by send" test_care_on_live_cfg_session
+
+# CFG-1458 (MG Q-CTX-THRESH 2026-12-11 "At 50 %"): the restart threshold range starts at 50 — 50 goes on the care line.
+test_care_on_threshold_50() {
+    f_setup; local c
+    c=$(f_session "$HOME/fleet-x" idle)
+    f_session "$HOME/beta" idle /dev/pts/41 >/dev/null
+    f_stub 0 "" "remote-session: submitted to pid $c (confirmed in its transcript after 1 Enter press(es)): care beta 50"
+    f_run care on beta 50 --ordered "yes"
+    assert_eq 0 "$RC" "care on beta 50 exits 0 (measured $RC; err: $ERR)"
+    assert_eq "$c|send|care beta 50|--ordered|yes|" "$(f_calls)" "50 is a restart threshold: the care line carries it"
+    f_teardown
+}
+run_test "care on: a restart threshold of 50 is taken (CFG-1458)" test_care_on_threshold_50
 
 test_care_on_no_cfg_session() {
     f_setup

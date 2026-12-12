@@ -46,7 +46,7 @@ const Autocls = (() => {
   function settingsText(st, careDefault) {
     return { auto: "cls by itself: at 60 % once the session has been idle 15 min, at 80 % after a 10-second countdown (a click postpones it to the end of the session's next turn), at 90 % at once. " +
       "A session under care is left to care's limit, a looping one to its loop. Nothing is typed into a session: its own hooks run the cls, then /clear and startup follow.",
-      care: `care's restart limit: a session under care restarts at this context share (60–90 %); the fleet's \`care\` and \`loop\` read it — ${careDefault ? `this machine's default is ${careDefault} %` : "no machine default (75 %)"}` };
+      care: `care's restart limit: a session under care restarts at this context share (50–90 %); the fleet's \`care\` and \`loop\` read it — ${careDefault ? `this machine's default is ${careDefault} %` : "no machine default (75 %)"}` };
   }
   return { WARN, IDLE, mark, reasonText, secondsLeft, chat, toastText, soonest, settingsText };
 })();

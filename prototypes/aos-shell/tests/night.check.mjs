@@ -53,7 +53,8 @@ await page.waitForSelector("#nightmenu:not([hidden]) .nm-sw", { timeout: 5000 })
 out.menu = await page.evaluate(() => { const m = document.querySelector("#nightmenu");
   return { sw: [...m.querySelectorAll(".nm-sw")].map((b) => `${b.dataset.sw}:${b.classList.contains("on") ? "on" : "off"}`),
     scope: [...m.querySelectorAll(".nm-scope input[data-project]")].map((i) => `${i.dataset.project}:${i.checked}`), every: m.querySelector(".nm-every input")?.checked,
-    limit: m.querySelector(".nm-limit input")?.value, parkedHd: m.querySelector(".nm-parked-hd")?.textContent, parked: [...m.querySelectorAll(".nm-pk")].map((r) => r.textContent.trim()) }; });
+    limit: m.querySelector(".nm-limit input")?.value, limitRange: `${m.querySelector(".nm-limit input")?.min}-${m.querySelector(".nm-limit input")?.max}`,
+    limitTitle: m.querySelector(".nm-limit")?.title, parkedHd: m.querySelector(".nm-parked-hd")?.textContent, parked: [...m.querySelectorAll(".nm-pk")].map((r) => r.textContent.trim()) }; });
 // AFK alone, then care with a scope and a limit (Apply)
 await page.click("#nightmenu .nm-sw[data-sw='afk']");
 await page.waitForTimeout(400);
