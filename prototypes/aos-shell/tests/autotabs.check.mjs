@@ -65,8 +65,16 @@ edit = (j) => { j.background.lab.jobs.push({ ...j.background.lab.jobs[0], key: "
 await page.waitForSelector(".area.chat .tabs .tab[data-tab='lab']", { timeout: 15000 });
 await page.waitForTimeout(300);
 out.newJob = await tabsNow();
-// closing life's tab: hidden while this session (pid 31, session id s-31) runs; a new session id brings it back
+// life's × — a LIVE session — asks before anything (CFG-1451: the × ENDS a live session, it never only hides its tab); No keeps it
 await page.click(".area.chat .tabs .tab[data-tab='life'] .x");
+await page.waitForSelector("#askdup:not([hidden]) .dupq", { timeout: 10000 });
+out.lifeAsked = await page.evaluate(() => document.querySelector("#askdup .dupq").textContent);
+await page.click("#askdup .dup-no");
+await page.waitForTimeout(300);
+out.lifeNo = await tabsNow();
+// its tab goes once the session has exited (app.js tabGone → hideTab): hidden while this session (pid 31, session id s-31) is
+// still listed; a new session id brings it back
+await page.evaluate(() => hideTab("life"));
 await page.waitForFunction(() => !document.querySelector(".area.chat .tabs .tab[data-tab='life']"), null, { timeout: 10000 });
 await page.waitForTimeout(300);
 out.closedLife = await tabsNow();

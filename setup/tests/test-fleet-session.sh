@@ -519,6 +519,30 @@ remote-session: end-exit: pid 777 gone. last output: bye|"
 }
 run_test "stop: needs --ordered; remote-session end-exit; reports the pid gone; 3/4 pass through" test_stop
 
+# ── interrupt (CFG-1451) ─────────────────────────────────────────────────────
+test_interrupt() {
+    f_setup
+    f_run interrupt alpha
+    assert_eq 3 "$RC" "interrupt without --ordered → exit 3"; assert_eq "" "$(f_calls)" "nothing driven"
+    f_stub 0 "" "remote-session: interrupt: ended the end-exit driver (pid 900) of pid 777
+remote-session: interrupt: Esc into pid 777; idle after 1s
+remote-session: interrupt done: pid 777 stays; told it the shutdown was interrupted"
+    f_run interrupt alpha --ordered "yes, interrupt alpha's shutdown"
+    assert_eq 0 "$RC" "exit 0: $ERR"
+    assert_eq "alpha|interrupt|--ordered|yes, interrupt alpha's shutdown|" "$(f_calls)" "remote-session <project> interrupt --ordered <words>"
+    assert_eq "interrupted alpha's shutdown: pid 777 stays; told it the shutdown was interrupted" "$OUT" "one line: the driver's done line"
+    f_run interrupt alpha extra --ordered "yes"
+    assert_eq 2 "$RC" "interrupt takes one project → exit 2"
+    f_stub 3 "" "remote-session: no shutdown is running in pid 777 (not busy, no driver, no watcher) — nothing typed"
+    f_run interrupt alpha --ordered "yes"
+    assert_eq 3 "$RC" "a refusal → exit 3"; assert_contains "$ERR" "no shutdown is running" "the reason passes through"
+    f_stub 4 "" "remote-session: interrupt: Esc went into pid 777, but it is still busy 15s later — the line NOT sent. Read its transcript (/x) before running this again — never repeat blind"
+    f_run interrupt alpha --ordered "yes"
+    assert_eq 4 "$RC" "a failed interrupt → exit 4"; assert_contains "$ERR" "still busy" "the full message passes through"
+    f_teardown
+}
+run_test "interrupt: needs --ordered; remote-session interrupt; reports the done line; 2/3/4 pass through" test_interrupt
+
 # ── care on ──────────────────────────────────────────────────────────────────
 test_care_on_needs_ordered_and_valid_words() {
     f_setup

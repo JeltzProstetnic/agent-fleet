@@ -5,7 +5,8 @@ lab, no session but a running job (the Z8 queue); secret, a live session of the 
 any other since CFG-1339); quiet, nothing going.
 Measured by tests/autotabs.check.mjs on the DEV's layout (columns) and the mosaic: a tab for life, pilot, lab and secret by
 themselves, none for quiet, the Coordinator's tab still the active one; the automatic tabs are not written into the desktop's
-tab list; closing lab's hides it, a reload keeps it hidden, a new job key brings it back; closing life's hides it until a
+tab list; closing lab's hides it, a reload keeps it hidden, a new job key brings it back; life's × asks before ending the live
+session (CFG-1451) and No keeps the tab; the tab an ended session leaves (hideTab) stays hidden until a
 new session id; a hand-opened tab of a quiet project closes as today; clicking an automatic tab adopts it as a hand tab. The
 screenshots land in shots/ (gitignored) or $CFG1333_SHOTS. No real session or file of the user's is touched."""
 import json
@@ -103,7 +104,10 @@ def test_live_sessions_and_running_jobs_get_their_tabs_by_themselves(desk, layou
     # a job key not seen when it was closed: the tab is back, the memory spent; the active tab untouched
     b = out["newJob"]
     assert "lab" in b["tabs"] and b["auto"] == ["lab", "life", "pilot", "secret"] and b["closed"] == {} and b["activeTab"] == "cfg-agent-fleet", b
-    # closing life's tab: hidden for this session (pid + session id); a new session id brings it back
+    # life's × asks first — a live session is ENDED, never only hidden (CFG-1451); No keeps the tab; the tab an ended session leaves
+    # (hideTab, as tabGone runs it) is hidden for this session (pid + session id); a new session id brings it back
+    assert out["lifeAsked"] == "Do you want to end this session?", out["lifeAsked"]
+    assert "life" in out["lifeNo"]["tabs"] and out["lifeNo"]["closed"] == {}, out["lifeNo"]
     l = out["closedLife"]
     assert "life" not in l["tabs"] and l["closed"] == {"life": {"sid": "31:s-31", "jobs": []}}, l
     assert "life" not in out["sameSession"]["tabs"], "the same session, a poll later: still closed"

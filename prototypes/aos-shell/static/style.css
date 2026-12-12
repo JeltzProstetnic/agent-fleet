@@ -617,6 +617,9 @@ html.phone .extnote { white-space: normal; max-width: 92vw; }
 .tab img { width: 16px; height: 16px; border-radius: 4px; }
 .tab .x { background: transparent; border: 0; color: var(--ink3); padding: 0 0 0 2px; font-size: 14px; line-height: 1; }
 .tab .x:hover { color: var(--warn); }
+/* CFG-1451 (the user: "on yes the x should go red and blink"): the × of a session that shuts down — red, blinking, until the session has exited or the shutdown was interrupted */
+.tab .x.ending { color: #e5534b; animation: blink 1s step-start infinite; }
+.tab .x.ending:hover { color: #ff7b72; animation: none; }
 .tab.tab-add { flex: none; padding: 4px 11px; font-size: 14px; line-height: 1; color: var(--ink2); }   /* the chat's "+" (UN-090) */
 /* CFG-1321: where the session runs — a chip on every session tab, one hue per machine (Q-1321-1); a tab whose machine has not
    answered goes grey until it does (Q-1321-3) */

@@ -93,6 +93,12 @@
 #   chat-about [question "<text>"]  (CFG-1322, gated) Enter on the question's own `Chat about this` line: the round
 #                  closes and the prompt is the user's (his line goes in with `send`); the session reads Claude Code's
 #                  "The user wants to clarify these questions"; refused / stopped as decline
+#   interrupt      (CFG-1451, gated) stop a shutdown RUNNING in the session — AFOS's session tab × clicked again while it
+#                  blinks red: end a live end-exit/cls-restart/relaunch driver (SIGTERM; its marker goes with it), cancel a
+#                  pending shutdown-follow watcher (its record), ONE Esc while the session is busy, then submit one line
+#                  telling it the user interrupted the shutdown and it must not resume it. Refused (3) at a dialog or when
+#                  no shutdown is running; 4 when the driver stays, the Esc did not stop the turn (no second Esc) or the
+#                  line was not submitted. remote-session-interrupt-lib.sh
 #   answer-dialog <folder-trust|mcp-server|external-imports> <N | "N M …">  (CFG-1023, gated like every key) answer
 #                  that dialog with the option number the user picked — a checklist with the boxes to keep ticked —
 #                  one arrow/Space key at a time, each verified on screen, then Enter once; done when the dialog is
@@ -153,6 +159,10 @@ source "$SCRIPT_DIR/remote-session-held-lib.sh" 2>/dev/null || true   # the answ
 source "$SCRIPT_DIR/afleet-lib.sh"   # parse_registry: the registry rows af resolves project names from
 # shellcheck source=remote-session-launch.sh
 source "$SCRIPT_DIR/remote-session-launch.sh"   # launch_cmd / launch_opener / launch_reachable, --headless (CFG-1151)
+# shellcheck source=remote-session-interrupt-lib.sh
+source "$SCRIPT_DIR/remote-session-interrupt-lib.sh"   # interrupt: stop a running shutdown (CFG-1451)
+# shellcheck source=remote-session-plan-lib.sh
+source "$SCRIPT_DIR/remote-session-plan-lib.sh"   # print_plan, the --dry-run report
 
 TARGET="" ACTION="" TEXT="" DRY=0 SELF=0 MAX_WAIT=90 END_WAIT=1200 EXIT_GRACE="${RS_EXIT_GRACE:-120}"
 ACCOUNT="" START_WAIT=180 STEP="" CALLER=0 AFCMD="" LAUNCH=() NEW=""
@@ -186,7 +196,7 @@ parse_args() {
     (( ${#pos[@]} >= 2 )) || die "usage: remote-session.sh <project|pid> <action> [options] | start <project> [options]"
     if [[ "${pos[0]}" == start ]]; then ACTION=start; TARGET="${pos[1]}"
     else TARGET="${pos[0]}"; ACTION="${pos[1]}"; fi
-    case "$ACTION" in send|exit|end-exit|cls-restart|relaunch|start|dialog|answer-dialog|answer|answer-all|decline|chat-about) ;; *) die "unknown action '$ACTION'";; esac
+    case "$ACTION" in send|exit|end-exit|cls-restart|relaunch|start|dialog|answer-dialog|answer|answer-all|decline|chat-about|interrupt) ;; *) die "unknown action '$ACTION'";; esac
     RS_GATE_WHAT="$ACTION"
     take_text "${pos[@]:2}"
     [[ -n "$ACCOUNT" && "$ACTION" != relaunch && "$ACTION" != start ]] && die "--account applies to relaunch and start only"
@@ -504,35 +514,7 @@ do_start() {
     echo "start done: new pid $NEW in $dir on ${ACCOUNT:-the default lineage} (af --hotswap$(headless_note)); $(submit_word): $START_LINE"
 }
 
-print_plan() {  # <tty> <project> <dir>
-    local plan sub="submit (text, Enter, confirm in its transcript):" first="type nothing into it (not caretaking, no --then: CFG-1028)"
-    [[ -z "$START_LINE" ]] || first="$sub $START_LINE into the NEW pid"
-    case "$ACTION" in
-        send)        plan="$sub $TEXT" ;;
-        exit)        plan="type: /exit ; wait ${MAX_WAIT}s for exit" ;;
-        end-exit)    plan="type: end ; wait shutdown ; type: /exit ; wait exit" ;;
-        cls-restart) plan="type: cls ; wait shutdown ; type: /clear ; wait reset ; $sub startup" ;;
-        relaunch)    plan="type: end ; wait shutdown ; type: /exit ; wait exit ; $( (( HEADLESS )) && echo "start a detached tmux session $(headless_name "$PROJ_NAME") (no window) in $3 running: $AFCMD" || echo "open a new terminal in $3 running: $AFCMD") ; wait ${START_WAIT}s for a new claude there + its idle prompt ; $sub startup into the NEW pid" ;;
-        start)       plan="$( (( HEADLESS )) && echo "start a detached tmux session $(headless_name "$2") (no window) in $3 running: $AFCMD" || echo "open a new terminal in $3 running: $AFCMD") ; wait ${START_WAIT}s for a new claude there + its idle prompt ; $first" ;;
-        answer-dialog) plan="answer the $ANS_LABEL dialog with ${ANS_OPTS[*]}: one verified arrow/space key at a time, then Enter once"
-                     rs_dialog_report "$PID" || echo "  (no dialog with options on its screen now — a real run refuses, exit 3)" ;;
-        answer)      plan="answer the question${ANS_QUESTION:+ '$ANS_QUESTION'} with ${ANS_OPTS[*]:-no option}${ANS_TEXT:+ and text '$ANS_TEXT'}: verified keys, Enter once per page"
-                     rs_answer_dry "$PID" ;;
-        answer-all)  plan="answer the $RS_ROUND_N-question round, each question pinned to its text: verified keys, Enter once per page"
-                     rs_round_dry "$PID" ;;
-        decline)     plan="decline the open question${ANS_QUESTION:+ '$ANS_QUESTION'}: Esc once, then the question must be gone"
-                     rs_answer_dry "$PID" ;;
-        chat-about)  plan="close the open question${ANS_QUESTION:+ '$ANS_QUESTION'} with its 'Chat about this': verified arrow keys, Enter once, then the question must be gone"
-                     rs_answer_dry "$PID" ;;
-    esac
-    case "$ACTION" in answer|answer-all|decline|chat-about) declare -F rs_held_dry >/dev/null && rs_held_dry "$PID" ;; esac
-    if [[ "$ACTION" == start ]]; then echo "remote-session DRY-RUN: project=$2 dir=$3 action=start"
-    else echo "remote-session DRY-RUN: project=$2 pid=$PID tty=$1 action=$ACTION"; fi
-    echo "  would $plan"
-    [[ "$ACTION" == relaunch || "$ACTION" == start ]] || return 0
-    if (( ${#LAUNCH[@]} )); then echo "  launch command: $(printf '%q ' "${LAUNCH[@]}")"
-    else echo "  launch command: none on this platform — a real run refuses (exit 4) before touching anything"; fi
-}
+# print_plan <tty> <project> <dir> — the --dry-run report: remote-session-plan-lib.sh (moved there at the 600-line limit, CFG-1451)
 
 main() {
     parse_args "$@"
@@ -582,6 +564,7 @@ main() {
         end-exit)    do_end_exit ;;
         cls-restart) do_cls_restart ;;
         relaunch)    do_relaunch "$dir" ;;
+        interrupt)   rs_interrupt "$PID" || die "$RS_REASON" "$?" ;;   # CFG-1451: stop a running shutdown (interrupt lib)
         answer|answer-dialog|answer-all|decline|chat-about)
                        case "$ACTION" in answer) rs_answer_ask "$PID" ;; answer-all) rs_answer_round "$PID" ;;
                                          decline) rs_decline_ask "$PID" ;; chat-about) rs_chat_ask "$PID" ;;

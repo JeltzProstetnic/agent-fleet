@@ -97,19 +97,23 @@ function chatwTabs(key) {   // its tab row: its tabs, its websites, "+", its own
     expertSeg(key), viewGear(key));
 }
 function chatwTab(key, t, on, shorts) {
-  const x = el("button", { class: "x", text: "×", title: "close tab — the session goes on", onclick: (e) => { e.stopPropagation(); chatwCloseTab(key, t); } });
+  // the × of a live session's tab ENDS the session after the question, as the chat's does (CFG-1451, app.js closeTab), red and
+  // blinking while it shuts down; a persona's chat or a project without a session: the tab alone leaves this widget
+  const x = (title, ending = false) => el("button", { class: "x" + (ending ? " ending" : ""), text: "×", title,
+    onclick: (e) => { e.stopPropagation(); closeTab(t, () => chatwCloseTab(key, t)); } });
   if (isPersonaTab(t)) {   // one of a persona's own chats (UN-060): her face and name
     const who = byId(PChat.personaOf(t));
     if (!who) return null;
     return el("div", { class: "tab persona-tab" + (on ? " on" : ""), "data-tab": t, title: PChat.tabName(who.name, t), onclick: () => chatwShow(key, t, true) },
       el("span", { class: "dot " + (views[t]?.pending ? "busy" : "idle") }), el("img", { class: "pf", src: art(PChat.personaOf(t)), alt: "" }),
-      el("span", { text: PChat.tabName(who.name, t) }), x);
+      el("span", { text: PChat.tabName(who.name, t) }), x("close tab"));
   }
-  const base = Machines.project(t), pr = S.items.projects.find((p) => p.name === base), lv = liveOf(t);
+  const base = Machines.project(t), pr = S.items.projects.find((p) => p.name === base), lv = liveOf(t), ends = tabEndable(t);   // never Home's session
   return el("div", { class: "tab" + (on ? " on" : ""), "data-tab": t, onclick: () => chatwShow(key, t, true),
     title: (lv ? `${t} · ${lv.status} · ${lv.context} %` : `${t} · not running`) + ` — in ${chatwName(key)}` },
     el("span", { class: "dot " + paneDot(t) }), pr ? el("img", { src: art(pr.id), alt: "" }) : null,
-    el("span", { class: "tname", text: t === S.coordinator ? "Home" : shorts[aliased(base)] || base }), x);
+    el("span", { class: "tname", text: t === S.coordinator ? "Home" : shorts[aliased(base)] || base }),
+    x(ends ? EndTab.xTitle(tabEnding(t)) : "close tab", ends && tabEnding(t)));
 }
 
 // ---- open a second time: the exception, after the question ----

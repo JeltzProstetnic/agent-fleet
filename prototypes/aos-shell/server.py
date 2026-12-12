@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-from aos import agents, art, attachments, autocls, baskets, board, brains, build, chatcolours, confidential, console, constatus, corrections, deps, desktops, dock, edges, endpoint, extcheck, facets, firstrun, hands, handspolicy, here, infra, machines, office, insight, layout, learner, lmstudio, logo, messages, msgmail, nightcare, origins, overlay, personachat, places, pstate, sends, sources, transcript, voices, websites, weights, wsock  # noqa: F401
+from aos import agents, art, attachments, autocls, baskets, board, brains, build, chatcolours, confidential, console, constatus, corrections, deps, desktops, dock, edges, ending, endpoint, extcheck, facets, firstrun, hands, handspolicy, here, infra, machines, office, insight, layout, learner, lmstudio, logo, messages, msgmail, nightcare, origins, overlay, personachat, places, pstate, sends, sources, transcript, voices, websites, weights, wsock  # noqa: F401
 # Owner modules (CFG-1327 S1, Q-1327-13): imported only where present — the public template has none. The remote-windows
 # seam (AFOS on another machine driving the PC's helpers over a key, CFG-1302 S1); the owner's voice assistant arrives
 # through the overlay (voice_assistant below).
@@ -68,7 +68,11 @@ NIGHT_SETTLE, NIGHT_POLL, NIGHT_WAIT = 4, 2, 180   # s: the last line's turn sta
 # The automatic cls (CFG-1242 S2, aos/autocls.py): its Settings (the switch, care's default limit — a file the fleet's
 # lib-care.sh reads) and the postpone click write into the real HOME, so a test copy refuses them too; the ticker that
 # writes the sessions' flags runs on the live shell only.
-CONTROL_ACTIONS = ("/api/night", "/api/autocls/settings")   # + POST /api/session/<p>/loop, /api/session/<p>/autocls
+CONTROL_ACTIONS = ("/api/night", "/api/autocls/settings")   # + POST /api/session/<p>/loop, /api/session/<p>/autocls, /api/session/<p>/end
+# CFG-1451: the × on a session tab runs fleet-session.sh stop (remote-session.sh end-exit: `end`, up to END_WAIT 1200 s for
+# "Shutdown complete", /exit, MAX_WAIT 90 + EXIT_GRACE 120 s for the pid) in its own thread — this is how long AFOS waits for
+# its verdict before it calls the job failed; an interrupt (remote-session.sh interrupt) is bounded by its own waits
+END_TIMEOUT, INTERRUPT_TIMEOUT = 1800, 120
 AUTOCLS_TICK = 2                                   # s between two runs of the rules on the live shell
 # The top row at a glance (UN-121), on the 5 s fleet-state poll: nvidia-smi (~0.2 s) at most every VRAM_TTL s (CFG-1284);
 # the machines probed (3 s, longer on a cold mDNS name) and the dependency versions read OFF the request thread, every
@@ -498,6 +502,7 @@ class App:
         # care / loop / AFK / DND and the usage (CFG-1259, CFG-1269): tmux and AFD are asked on a real host only; the files
         # follow cfg.home (tests: a temp dir). The Coordinator's lines run one after the other in their own thread.
         self.sleep, self._night = time.sleep, None
+        self._ending = {}   # project → AFOS's own end / interrupt job (aos/ending.py, CFG-1451), under self.lock
         self.tmux_live = nightcare.tmux_sessions if cfg.platform else (lambda: None)
         self.lease_raw = lambda: nightcare.read_leases(self.night_paths()["afd_env"], os.environ if cfg.platform else None)
         self.remote_lease_raw = lambda res: nightcare.read_leases(self.night_paths()["afd_env"],
@@ -1914,7 +1919,7 @@ class App:
         for name in sorted(set(live) | set(parked)):
             lv, s = live.get(name), {"live": False, "loop": None, "care": False, "ctx": None, "parked": parked.get(name, []),
                                      "autocls": None, "idle_s": None, "question": False, "persona": None, "state": "off", "asked_at": None,
-                                     "sid": None}
+                                     "sid": None, "ending": None}
             if lv:
                 rec = recs[name] = self.session_record(lv["pid"]) or {}
                 path = self.transcript_for(lv["pid"])
@@ -1934,6 +1939,9 @@ class App:
                          caretaker=bool(care) and care["project"] == name,
                          ctx=nightcare.ring(lv.get("context"), nightcare.read_sidecar(p["sidecars"], rec.get("sessionId"))),
                          autocls=autocls.view(autocls.read_flag(flags, lv["pid"]), now), idle_s=autocls.idle_seconds(rec, now))
+                # shutting down? (CFG-1451): AFOS's own job, a live remote-session driver, the user's own `end` armed as a watcher —
+                # the tab's × blinks red from this, so a reloaded page shows it too
+                s["ending"] = ending.of(p["follow"], lv["pid"], now, self._ending.get(name))
             sessions[name] = s
         # the other machines' sessions (CFG-1321), keyed project@machine — the same project here and there is two tabs
         # (Q-1321-2) — and every session says where it runs (Q-1321-1: a chip on each); the remote reads run off this thread
@@ -1965,6 +1973,7 @@ class App:
                 "parked": [dict(d, project=n) for n in sorted(parked) for d in parked[n]],
                 "parked_total": sum(len(v) for v in parked.values()), "coordinator": self.cfg.coordinator,
                 "sending": self.night_job(), "background": bg, "glance": self.glance(),
+                "ending": self.ending_view(now),   # AFOS's own end / interrupt jobs: running, interrupting, done, failed, interrupted (CFG-1451)
                 # each persona's dots (CFG-1289) and the order the page sorts and collapses them in (Q-1289-ONEDOT)
                 "personas": self.personas_view(sessions), "urgency": list(pstate.URGENCY),
                 "build": self.build,   # the served code (CFG-1342): another one than the page's → its Reload notice
@@ -2214,6 +2223,88 @@ class App:
         if not r["ok"]:
             out.update(why=r["why"], error=r["detail"])
         return 200, out
+
+    # ---- the × on a session tab (CFG-1451; aos/ending.py) ----
+    def end_op(self, project, body):
+        """POST /api/session/<p>/end {"op": "end" | "interrupt"}. end (his Yes to "Do you want to end this session?"): the
+        session's OWN `end` — fleet-session.sh stop = remote-session.sh end-exit: `end`, the full shutdown with its handover
+        pushed, then /exit once "Shutdown complete" is in its transcript — through the typing gate with the click as --ordered,
+        in its own thread; the page watches `ending` in the fleet state and drops the tab once the driver reports the pid gone.
+        The window is never killed. interrupt (his Yes to "Session is already shutting down. Interrupt the shutdown?"):
+        fleet-session.sh interrupt — the driver ended, a pending watcher cancelled, ONE Esc, the session told — for a shutdown
+        AFOS started or any other the fleet state shows (a driver's, the console's own `end`). A session on another machine
+        (CFG-1321): its end goes over the hop as `stop`; its interrupt is not done over the hop yet (the job says so)."""
+        op = body.get("op") if isinstance(body, dict) else None
+        if op not in ("end", "interrupt"):
+            return 400, {"ok": False, "error": "an op, please: end or interrupt"}
+        if self.cfg.brain != "fleet":
+            return 409, {"ok": False, "error": "AFOS talks to a model endpoint here, not to the sessions, so nothing can end one"}
+        remote = self.machines.is_remote(project)
+        lv = (self.remote_view(project) or {}).get("live") if remote else self.sessions().get(project)
+        if not lv:
+            return 409, {"ok": False, "error": f"{project} is not running — nothing to end"}
+        now = time.time()
+        with self.lock:
+            job = self._ending.get(project)
+            under_way = ending.active(job) or (not remote and ending.of(self.night_paths()["follow"], lv["pid"], now) is not None)
+            if op == "end":
+                if under_way:
+                    return 409, {"ok": False, "error": f"{project} is already shutting down"}
+                job = self._ending[project] = ending.new_job(now)
+                self.spawn(lambda: self._run_end(project, job))
+                return 200, {"ok": True, "op": "end"}
+            if not under_way:
+                return 409, {"ok": False, "error": f"no shutdown is running in {project} — nothing to interrupt"}
+            if not ending.active(job):   # a shutdown AFOS did not start: the interrupt alone is the job
+                job = self._ending[project] = ending.new_job(now, end=False)
+            if job["interrupt"] == "running":
+                return 409, {"ok": False, "error": f"{project}'s shutdown is being interrupted already — a moment"}
+            ending.interrupt_started(job, now)
+        self.spawn(lambda: self._run_interrupt(project, job))
+        return 200, {"ok": True, "op": "interrupt"}
+
+    def end_client(self, project, timeout=END_TIMEOUT):
+        """The fleet-session client for an end / interrupt: the local script with a wait long enough for a whole shutdown, or
+        the other machine's hop (CFG-1321)."""
+        if self.machines.is_remote(project):
+            proj, mid = machines.split_key(project)
+            return machines.RemoteFleetClient(self.machines, mid, proj)
+        return FleetClient(self.fleet_client.script, project, timeout)
+
+    def _run_end(self, project, job):
+        client = self.end_client(project)
+        try:
+            rc, _out, err = client._call("stop", machines.split_key(project)[0], "--ordered", ending.words("end", project))
+            v = client.verdict(rc, err)
+        except Exception as e:  # noqa: BLE001 — the job must end, whatever a script does
+            v = {"ok": False, "detail": f"{type(e).__name__}: {e}"}
+        with self.lock:
+            ending.end_result(job, v["ok"], v.get("detail", ""), time.time())
+        self._cache.pop("sessions", None)
+
+    def _run_interrupt(self, project, job):
+        client = self.end_client(project, INTERRUPT_TIMEOUT)
+        try:
+            rc, out, err = client._call("interrupt", machines.split_key(project)[0], "--ordered", ending.words("interrupt", project))
+            ok = rc == 0
+            detail = ((out or "").strip().splitlines() or [""])[-1] if ok else client.verdict(rc, err)["detail"]
+        except Exception as e:  # noqa: BLE001
+            ok, detail = False, f"{type(e).__name__}: {e}"
+        with self.lock:
+            ending.interrupt_result(job, ok, detail, time.time())
+        self._cache.pop("sessions", None)
+
+    def ending_view(self, now):
+        """`ending` in the fleet state: each project's job as the page reads it; a finished one is kept KEEP s, then dropped."""
+        out = {}
+        with self.lock:
+            for name, job in list(self._ending.items()):
+                v = ending.job_view(job, now)
+                if v:
+                    out[name] = v
+                elif not ending.active(job):
+                    del self._ending[name]
+        return out
 
     # ---- attachments (CFG-1265, UN-116, Q-ATTACH-HOW) and baskets (CFG-1273) ----
     def attach_root(self):
@@ -3219,10 +3310,10 @@ class Handler(BaseHTTPRequestHandler):
         if path in HOST_ACTIONS and not app.cfg.host_actions:
             print(f"refused on a test copy: {path} {json.dumps(body)[:200]}", flush=True)
             return self._send(200, {"ok": False, "error": f"test copy: {path} acts on the PC only from the live :{DEFAULT_PORT}"})
-        loop = re.fullmatch(r"/api/session/([^/]+)/(loop|autocls)", path)
-        if (path in CONTROL_ACTIONS or loop) and not app.cfg.host_actions:   # the user's real night: DND, AFK, care, loops, the automatic cls (CFG-1259, CFG-1242)
+        loop = re.fullmatch(r"/api/session/([^/]+)/(loop|autocls|end)", path)
+        if (path in CONTROL_ACTIONS or loop) and not app.cfg.host_actions:   # the user's real night: DND, AFK, care, loops, the automatic cls (CFG-1259, CFG-1242), ending a session (CFG-1451)
             print(f"refused on a test copy: {path} {json.dumps(body)[:200]}", flush=True)
-            return self._send(200, {"ok": False, "error": f"test copy: care, loop, AFK, DND and the automatic cls switch only from the live :{DEFAULT_PORT}"})
+            return self._send(200, {"ok": False, "error": f"test copy: care, loop, AFK, DND, the automatic cls switch and ending a session only from the live :{DEFAULT_PORT}"})
         if path == "/api/here":   # the one click back to the Z8 (CFG-1302 S2, Q-1302-7): recorded for the watcher
             return self._send(*app.here_op(body))
         if path == "/api/night":   # the moon and its ▾ (Q-AFOS-NIGHT)
@@ -3240,6 +3331,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, app.assistant.set_device(kind, name))
         if loop and loop.group(2) == "autocls":   # the countdown clicked: postpone (Q-1242-CANCEL)
             return self._send(*app.autocls_op(unquote(loop.group(1)), body))
+        if loop and loop.group(2) == "end":   # the × on a session tab (CFG-1451): end it after his Yes, or interrupt its shutdown
+            return self._send(*app.end_op(unquote(loop.group(1)), body))
         if loop:   # a session tab's ↻▾ (Q-AFOS-TABSTATE)
             return self._send(*app.loop_op(unquote(loop.group(1)), body))
         if path.startswith("/api/desktops/"):   # the desktop strip's verbs (UN-079)

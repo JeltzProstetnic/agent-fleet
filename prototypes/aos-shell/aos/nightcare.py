@@ -60,7 +60,9 @@ def paths(home, env=None):
             "dnd": h(".afd-dnd"), "loops": loops, "answered": os.path.join(loops, "parked-answered"),
             "sidecars": env.get("CONTEXT_BUDGET_DIR") or h(".claude"),
             "cswap": env.get("LOOP_STATUS_FILE") or h(".local", "state", "cswap-fleet", "status.json"),
-            "gpi": env.get("GPI_STATE") or h(".claude", ".gpi-state.json"), "afd_env": h(".afd-env")}
+            "gpi": env.get("GPI_STATE") or h(".claude", ".gpi-state.json"), "afd_env": h(".afd-env"),
+            # the shutdown-follow hooks' state dir (CFG-1451, aos/ending.py): driver markers and watcher records
+            "follow": env.get("SHUTDOWN_FOLLOW_DIR") or h(".local", "state", "shutdown-follow")}
 
 
 def _first_line(path):

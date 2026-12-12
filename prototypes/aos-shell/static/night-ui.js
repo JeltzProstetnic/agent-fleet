@@ -30,6 +30,7 @@ async function loadFS() {
   jobDone(fs.sending);
   sessWarn(fs);   // too many sessions at once, counted over every machine (CFG-1321 Q-1321-10, CFG-1326)
   if (typeof renderAutoTabs === "function") renderAutoTabs();   // a tab for every live session and running job (CFG-1333, app.js) — before the marks below are drawn
+  if (typeof endSweep === "function") endSweep();   // a session AFOS ended has exited: its tab goes; a failed or interrupted end is said once (CFG-1451, app.js)
   if (sig !== fsSig) { fsSig = sig; bgSig = bsig; renderNight(); } else if (bsig !== bgSig) { bgSig = bsig; renderBg(); }
   renderGlance();
   return FS;
@@ -280,6 +281,7 @@ function tabState(p) {
   return kids;
 }
 function decorateTabs() {   // each tab's marks, replaced only where they changed (CFG-1392)
+  if (typeof endPaint === "function") endPaint();   // the × red and blinking while its session shuts down — the chat's row and the widgets' (CFG-1451, app.js)
   for (const t of fsTabs()) {
     Quiet.kids(t, tabState(t.dataset.tab));
     const tab = t.closest(".tab");   // CFG-1321 Q-1321-3: grey while its machine has not answered, back when it does

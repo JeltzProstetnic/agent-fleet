@@ -27,6 +27,7 @@
 #   fleet-session.sh send <project> "<text>" --ordered "<words>"   one line (newlines become spaces)
 #   fleet-session.sh read <project|pid> [--wait S]             its latest finished reply (read-only, no --ordered)
 #   fleet-session.sh stop <project> --ordered "<words>" [--end-wait S]   remote-session.sh end-exit
+#   fleet-session.sh interrupt <project> --ordered "<words>"   remote-session.sh interrupt: stop its running shutdown (CFG-1451)
 #   fleet-session.sh care on [<project>…] [<50-90>] --ordered "<words>"   + afd afk on
 #   fleet-session.sh care off --ordered "<words>"
 #   fleet-session.sh care status
@@ -50,6 +51,8 @@ source "$SCRIPT_DIR/remote-session-lib.sh"   # discovery across every config dir
 source "$SCRIPT_DIR/afleet-lib.sh"           # parse_registry: the rows af resolves project names from
 # shellcheck source=remote-session-launch.sh
 source "$SCRIPT_DIR/remote-session-launch.sh"  # headless_name: the tmux session a --headless start made (CFG-1151)
+# shellcheck source=fleet-session-read-lib.sh
+source "$SCRIPT_DIR/fleet-session-read-lib.sh"  # the read verb and its reply judge (moved out at the 400-line limit, CFG-1451)
 
 FS_RS="${FLEET_SESSION_RS:-$SCRIPT_DIR/remote-session.sh}"
 FS_CARE="${FLEET_SESSION_CARE:-$SCRIPT_DIR/care.sh}"
@@ -64,7 +67,7 @@ VERB="" TARGET="" TEXT="" ORDERED="" WAIT="" END_WAIT="" WORDS=() FS_TMP="" HEAD
 FS_PID="" FS_CWD="" FS_HITS=0 FS_REASON="" FS_NAME="" RS_RC=0 RS_OUT="" RS_ERR=""
 
 die()   { echo "fleet-session: ${1:-failed with no reason recorded — a bug in fleet-session.sh}" >&2; exit "${2:-2}"; }
-usage() { die "usage: fleet-session.sh list | start <project> [--headless|--window] --ordered W | show <project> | send <project> \"<text>\" --ordered W | read <project|pid> [--wait S] | stop <project> --ordered W [--end-wait S] | care on [<project>…] [<50-90>] [--headless|--window] --ordered W | care off --ordered W | care status${1:+ — $1}" 2; }
+usage() { die "usage: fleet-session.sh list | start <project> [--headless|--window] --ordered W | show <project> | send <project> \"<text>\" --ordered W | read <project|pid> [--wait S] | stop <project> --ordered W [--end-wait S] | interrupt <project> --ordered W | care on [<project>…] [<50-90>] [--headless|--window] --ordered W | care off --ordered W | care status${1:+ — $1}" 2; }
 
 parse_args() {
     local pos=()
@@ -85,9 +88,9 @@ parse_args() {
     VERB="${pos[0]}"; TARGET="${pos[1]:-}"
     case "$VERB" in
         list)  (( ${#pos[@]} == 1 )) || usage "list takes no argument"; (( ! ${#HOW[@]} )) || usage "--headless / --window belong to start and care on" ;;
-        start|stop|read|show) (( ${#pos[@]} == 2 )) && [[ -n "$TARGET" ]] || usage "$VERB takes one project" ;;&
+        start|stop|read|show|interrupt) (( ${#pos[@]} == 2 )) && [[ -n "$TARGET" ]] || usage "$VERB takes one project" ;;&
         start) ;;
-        stop|read|show) (( ! ${#HOW[@]} )) || usage "--headless / --window belong to start and care on" ;;
+        stop|read|show|interrupt) (( ! ${#HOW[@]} )) || usage "--headless / --window belong to start and care on" ;;
         send)  (( ${#pos[@]} == 3 )) || usage "send takes a project and ONE quoted text"; (( ! ${#HOW[@]} )) || usage "--headless / --window belong to start and care on"; take_text "${pos[2]}" ;;
         care)  WORDS=("${pos[@]:2}")
                case "$TARGET" in on) ;; off|status) (( ${#pos[@]} == 2 )) || usage "care $TARGET takes no words"
@@ -218,24 +221,7 @@ fs_wait_idle() {
     done
 }
 
-# The reply judge: the text blocks written after the latest real user prompt (not a meta line) and after the last
-# tool result — the final assistant text of that turn. Tool output, a preamble before a tool call, earlier turns
-# and thinking never count. Cut at FS_MAX characters, saying how much is missing.
-FS_READ_PY='import json, os, sys
-cap, texts = int(os.environ.get("FS_MAX", "4000")), []
-for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
-    try: d = json.loads(line)
-    except Exception: continue
-    t, c = d.get("type"), (d.get("message") or {}).get("content")
-    if t == "user":
-        if not d.get("isMeta"): texts = []
-    elif t == "assistant":
-        if isinstance(c, str): c = [{"type": "text", "text": c}]
-        for b in c or []:
-            if isinstance(b, dict) and b.get("type") == "text" and (b.get("text") or "").strip(): texts.append(b["text"].strip())
-out = "\n".join(texts)
-if len(out) > cap: print(out[:cap]); print("(cut after %d characters; %d more in its transcript)" % (cap, len(out) - cap))
-elif out: print(out)'
+# The reply judge FS_READ_PY and do_read: fleet-session-read-lib.sh (moved there at the 400-line limit, CFG-1451)
 
 # ── verbs ────────────────────────────────────────────────────────────────────
 do_list() {
@@ -287,21 +273,6 @@ do_show() {
     echo "showing $FS_NAME: a Windows Terminal tab attached to tmux session $name"
 }
 
-# do_read — read-only: nothing is typed, so no --ordered. The confidential family (D6) → status only (E49).
-do_read() {
-    fs_resolve "$TARGET" || die "$FS_REASON" 2
-    local label status tr text; label=$(fs_label "$FS_CWD"); fs_conf
-    [[ -z "$WAIT" ]] || fs_wait_idle "$FS_PID" "$WAIT" || true
-    status=$(rs_session_field "$FS_PID" status); status="${status:-unknown}"
-    if fs_confidential "$FS_CWD"; then echo "$label: $status (a confidential session: its content stays there, status only)"; return 0; fi
-    if [[ "$status" == busy ]]; then
-        echo "$label: ${WAIT:+still }busy${WAIT:+ after $WAIT s}, no finished reply yet"; return 0
-    fi
-    tr=$(rs_transcript_of "$FS_PID") && text=$(FS_MAX="$FS_MAX" python3 -I -c "$FS_READ_PY" "$tr" 2>/dev/null) || text=""
-    [[ "$status" != waiting ]] || echo "$label: waiting at a dialog (a question or a permission prompt is up); its last finished reply:"
-    if [[ -n "$text" ]]; then echo "$text"; else echo "$label: $status, no reply yet"; fi
-}
-
 do_stop() {
     need_ordered stop
     local extra=(); [[ -z "$END_WAIT" ]] || extra=(--end-wait "$END_WAIT")
@@ -309,6 +280,16 @@ do_stop() {
     (( RS_RC == 0 )) || pass_through
     local pid=""; [[ "$RS_ERR" =~ pid\ ([0-9]+)\ gone ]] && pid="${BASH_REMATCH[1]}"
     echo "stopped $TARGET: pid ${pid:-?} gone"
+}
+
+# do_interrupt — CFG-1451: AFOS's session tab × clicked again while the session shuts down → remote-session.sh interrupt
+# (the driver ended, the watcher cancelled, ONE Esc, the session told); its done line is the answer
+do_interrupt() {
+    need_ordered interrupt
+    run_rs "$TARGET" interrupt --ordered "$ORDERED"
+    (( RS_RC == 0 )) || pass_through
+    local done; done=$(grep -v '^$' <<< "$RS_ERR" | tail -1)
+    echo "interrupted $TARGET's shutdown: ${done#interrupt done: }"
 }
 
 # care_line — CARE_LINE: `care [<registry names>] [<50-90>]` from WORDS, each word checked before anything runs
@@ -391,6 +372,7 @@ main() {
         read)  do_read ;;
         show)  do_show ;;
         stop)  do_stop ;;
+        interrupt) do_interrupt ;;
         care)  case "$TARGET" in on) do_care_on ;; off) do_care_off ;; status) do_care_status ;; esac ;;
     esac
 }

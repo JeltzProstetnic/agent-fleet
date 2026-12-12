@@ -1620,11 +1620,59 @@ function focusInput(sel = "#chat-in") {
   });
 }
 const tabClick = (p) => { openTab(p); focusInput(); };
-function closeTab(p) {   // a project with a live session or running jobs: remembered, so the tab stays away until something new (CFG-1333)
+function hideTab(p) {   // the tab alone goes — a project with a live session or running jobs: remembered, so the tab stays away until something new (CFG-1333)
   const rec = AutoTabs.closing(FS, p, S.coordinator);
   if (rec) closed[p] = rec; else delete closed[p];
   delete tabSeen[p]; tabLinger = tabLinger.filter((t) => t !== p);   // closed by him: it does not linger as an automatic tab (CFG-1391)
   tabs = tabs.filter((t) => t !== p); if (activeTab === p) activeTab = S.coordinator; saveTabs(); render(); refreshTab();
+}
+// ---- CFG-1451: the × on a session tab ENDS the session (the user 2026-12-11: "click on close on a session tab should end the
+// session, not kill the window. and the user should be asked: do you want to end this session yes no"; "on yes the x should go red
+// and blink and on repeated click a messagebox telling user "session is already shutting down, interrupt shutdown yes no"").
+// Yes → the session runs its own `end` (fleet-session.sh stop = remote-session.sh end-exit: the full shutdown, its handover pushed,
+// then /exit) through the typing gate with the click as the order; the tab goes once the session has really exited (endSweep);
+// the window is never killed. While it shuts down the × is red and blinking — from the fleet state, so a reload keeps it — and a
+// further click offers to interrupt (remote-session.sh interrupt). A persona's chat, a window, a document, a project with no
+// live session: the tab alone goes, as before. `hide`: how THIS row hides the tab (a chat widget's own close, chatw-ui.js).
+// The pure half is static/endtab.js; the state the server's (aos/ending.py).
+const ENDING = {}, ENDED = {}, ENDED_I = {};   // when he said Yes here; the outcomes and the failed interrupts already said
+const tabEnding = (p) => EndTab.ending(FS, p, ENDING);
+const tabLive = (p) => !!(liveOf(p) || FS?.sessions?.[p]?.live);
+const tabEndable = (p) => EndTab.endable(tabLive(p), isPersonaTab(p), Dock.isDock(p) || Dock.isDoc(p) || Msgs.isTab(p), p === S.coordinator);
+async function closeTab(p, hide = () => hideTab(p)) {
+  if (!tabEndable(p)) return hide();
+  if (tabEnding(p)) { if (await dupAsk(EndTab.INTERRUPT_Q)) await endOp(p, "interrupt"); return; }
+  if (!(await dupAsk(EndTab.END_Q))) return;
+  ENDING[p] = Date.now(); endPaint();   // red at once; the fleet state confirms it with its next polls
+  await endOp(p, "end");
+}
+async function endOp(p, op) {
+  let r = null;
+  try { r = await api(`/api/session/${encodeURIComponent(p)}/end`, { op }); } catch { /* r stays null */ }
+  if (r && r.ok) { if (typeof fsPollSoon === "function") fsPollSoon(); return; }
+  delete ENDING[p]; endPaint();
+  toast(r?.error || `${p}: AFOS did not answer — nothing was ended`, 6000);
+}
+function endPaint() {   // every session tab's × — the chat's row and the chat widgets' rows — red and blinking while its session shuts down
+  for (const x of document.querySelectorAll(".tabs .tab[data-tab] .x")) {
+    const p = x.closest(".tab").dataset.tab;
+    if (!tabEndable(p)) continue;
+    const on = tabEnding(p);
+    x.classList.toggle("ending", on);
+    const t = EndTab.xTitle(on); if (x.title !== t) x.title = t;
+  }
+}
+function endSweep() {   // on every fleet-state poll: a job that finished — the tab goes once the session has exited; a failure or an interruption is said once
+  for (const p of Object.keys(FS?.ending || {})) {
+    const f = EndTab.finished(FS, p, ENDED);
+    if (f) { ENDED[p] = f.at; delete ENDING[p]; toast(EndTab.toast(p, f), 6000); if (f.state === "done") tabGone(p); }
+    const i = EndTab.interruptFailed(FS, p, ENDED_I);
+    if (i) { ENDED_I[p] = i.key; toast(`${p}: the shutdown could not be interrupted — ${i.detail}`, 7000); }
+  }
+}
+function tabGone(p) {   // the session has exited: its tab leaves the chat's row and every chat widget (as a closed tab: it comes back with the project's next session)
+  for (const k of chatwIds()) if (chatwRec(k).tabs.includes(p)) chatwSet(k, ChatW.close(chatwRec(k), p), false);
+  hideTab(p);
 }
 // the hand tabs, then the automatic ones (CFG-1333) and those that stopped a moment ago (CFG-1391)
 const tabList = () => AutoTabs.list(tabs, FS, closed, S.coordinator, tabLinger);
@@ -1698,7 +1746,9 @@ function tabBar() {   // the chat's tab row: the Coordinator first, then the han
       // names the session
       pr ? el("img", { src: art(pr.id), alt: "" }) : null, el("span", { class: "tname", text: p === coord ? "Home" : shorts[aliased(base)] || base }), mchip,
       el("span", { class: "tst", "data-tab": p }, tabState(p)),
-      p === coord ? null : el("button", { class: "x", text: "×", title: "close tab", onclick: (e) => { e.stopPropagation(); closeTab(p); } }));
+      // the × ends a live session after the question, red and blinking while it shuts down (CFG-1451, closeTab); a project without a session: the tab alone goes
+      p === coord ? null : el("button", { class: "x" + (lv || fsLive ? (tabEnding(p) ? " ending" : "") : ""), text: "×",
+        title: lv || fsLive ? EndTab.xTitle(tabEnding(p)) : "close tab", onclick: (e) => { e.stopPropagation(); closeTab(p); } }));
   }),
   // the docked browser's websites (CFG-1328, CFG-1401): one button per website AFOS opened — a docked window each — the rest
   // under "+N ▾" (dock-ui.js dockFit);
