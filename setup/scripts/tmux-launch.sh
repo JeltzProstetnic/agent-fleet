@@ -10,13 +10,18 @@
 # <log>.exit (atomically, one line) once the job really ended, after the log's `EXIT_CODE: <rc>` line:
 #   exit <rc>              the command ended with <rc> (128+N: it died of signal N — 137 is the memory cap's kill)
 #   exit <rc> after <SIG>  the same, but the pane shell got SIG while the job ran (HUP: tmux kill-session or
-#                          kill-server, TERM, INT). Measured on tmux 3.4: kill-session signals only the pane shell
-#                          and drops the session at once, while the job runs on; the pane's trap just notes the
-#                          signal, so the shell still writes the file — and the EXIT_CODE line — at the true end
+#                          kill-server, TERM, INT). tmux hangs up only the pane shell and drops the session at once;
+#                          the kernel hangs up the job's process group when that shell (the session leader) exits.
+#                          So the pane runs the job in the background and waits: its trap forwards SIG (HUP: + CONT,
+#                          as the kernel does) to the job's process group — the job ends as it did before exit files
+#                          — and the shell writes the EXIT_CODE line and the file once the job has ended, then exits.
+#                          (CFG-1463: a trap that only noted the signal kept the leader alive, the job never got the
+#                          hang-up, and kill-session stopped nothing — that "the job runs on" came from the trap.)
 #   died at launch         the session and its pane were gone a second after the start, nothing written
 # No file and the pane shell gone: it was SIGKILLed, or the machine went down. A launch clears an earlier run's
-# file first, and only the newest launch on a log may write it (launch_id in <log>.meta). The pane shell's pid
-# and start time go into the record, so a waiter can tell it is alive after its session is gone.
+# file first, and only the newest launch on a log may write it or the log's EXIT_CODE line (launch_id in
+# <log>.meta). The pane shell's pid and start time go into the record, so a waiter can tell it is alive after its
+# session is gone. A relaunch under the same name ends the old job (relaunch_end_old, below).
 # Wait for jobs with `afx await-jobs <name>…` (await-jobs.sh, Q-1437-NAME), which reads only this file.
 #
 # CFG-1122: --on-release CMD is handed to lease-run, which runs it after the job and BEFORE the
@@ -169,21 +174,62 @@ pane_alive() {
     else kill -0 "$PANE_PID" 2>/dev/null; fi
 }
 
-# exit_file_prelude <absolute log> <launch id> — pane code run before the job: _tlx writes <log>.exit atomically,
-# and only while <log>.meta still names this launch (a relaunch on the same log supersedes the old pane, whose
-# job runs on and ends after the new launch cleared the file). The HUP/TERM/INT traps only note the first signal:
-# bash runs them once the job's pipeline returned, and the shell then goes on to write the file.
+# exit_file_prelude <absolute log> <launch id> — pane code run before the job. _tlx <rc> appends the log's
+# EXIT_CODE line and writes <log>.exit atomically, and only while <log>.meta still names this launch (a relaunch on
+# the same log supersedes the old pane; a job that ignores the hang-up ends after the new launch cleared the log).
+# _tlh <SIG> (the HUP/TERM/INT traps): note the first signal, ignore the rest in this shell, forward it to the
+# process group — the job, tee, the wrapper around the job (which survives it) — HUP with CONT as the kernel does.
+# The traps run at once because the pane WAITS for the job in the background (bash defers a trap until a
+# foreground command returns); the shell then writes the file when the job has ended.
 exit_file_prelude() {
-    local x m; x=$(printf '%q' "$1.exit"); m=$(printf '%q' "$1.meta")
-    printf '_tlx() { grep -qxF "launch_id: %s" %s 2>/dev/null || return 0; printf "%%s\\n" "$1" > %s.tmp && mv -f %s.tmp %s; }; ' \
-        "$2" "$m" "$x" "$x" "$x"
-    printf '_tls=""; trap "_tls=\${_tls:-HUP}" HUP; trap "_tls=\${_tls:-TERM}" TERM; trap "_tls=\${_tls:-INT}" INT; '
+    local l x m; l=$(printf '%q' "$1"); x=$(printf '%q' "$1.exit"); m=$(printf '%q' "$1.meta")
+    printf '_tlx() { grep -qxF "launch_id: %s" %s 2>/dev/null || return 0; echo "EXIT_CODE: $1" >> %s; ' "$2" "$m" "$l"
+    printf 'printf "%%s\\n" "exit $1${_tls:+ after $_tls}" > %s.tmp && mv -f %s.tmp %s; }; ' "$x" "$x" "$x"
+    printf '_tls=""; _tlh() { [ -n "$_tls" ] && return 0; _tls=$1; trap "" HUP TERM INT; kill -s "$1" 0 2>/dev/null; '
+    printf '[ "$1" = HUP ] && kill -s CONT 0 2>/dev/null; return 0; }; '
+    printf 'trap "_tlh HUP" HUP; trap "_tlh TERM" TERM; trap "_tlh INT" INT; '
 }
 
-# Kill existing session with same name
-# `-t=` forces EXACT match. Plain `-t` falls back to PREFIX match, so launching
-# "job" while "job2" runs would kill "job2" (measured WSL 2026-09-17). CFG-616 family.
-tmux kill-session -t="$SESSION" 2>/dev/null || true
+# relaunch_end_old — a relaunch ends the old job, not just its session (CFG-1463). kill-session hangs up the old
+# pane, which forwards the hang-up to its job; a pane whose trap only noted it (tmux-launch from CFG-1437 to
+# CFG-1463) kept its job alive, so the old pane's process group gets HUP + CONT here as well — what the kernel sends
+# when a pane shell dies. Then up to TMUX_LAUNCH_RELAUNCH_WAIT s (default 5) for the old pane to write its last lines
+# and go, before this launch clears and reuses the log. A job that ignores the hang-up runs on, as it always did.
+relaunch_end_old() {
+    local p panes=() pid start i left
+    # `<name>:` — measured on tmux 3.4: `list-panes -t=<name>` for a session that does not exist answers with ANOTHER
+    # session's panes (a prefix-sharing sibling's: this launch would hang up a stranger's job); `-t=<name>:` fails.
+    while read -r p; do
+        [[ "$p" =~ ^[0-9]+$ ]] && panes+=("$p $(proc_start "$p")")
+    done < <(tmux list-panes -s -t="$SESSION:" -F '#{pane_pid}' 2>/dev/null || true)
+    # `-t=` forces EXACT match. Plain `-t` falls back to PREFIX match, so launching
+    # "job" while "job2" runs would kill "job2" (measured WSL 2026-09-17). CFG-616 family.
+    tmux kill-session -t="$SESSION" 2>/dev/null || true
+    [[ ${#panes[@]} -gt 0 ]] || return 0
+    _same_proc() {   # <pid> <start> — still that process, and no zombie
+        local s
+        [[ -n "$2" ]] || { kill -0 "$1" 2>/dev/null; return; }
+        s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+        s=${s##*) }; set -- "$2" $s
+        [[ "$2" != Z && "${21:-}" == "$1" ]]
+    }
+    local wait_s="${TMUX_LAUNCH_RELAUNCH_WAIT:-5}"; [[ "$wait_s" =~ ^[0-9]+$ ]] || wait_s=5
+    for p in "${panes[@]}"; do
+        read -r pid start <<< "$p"
+        _same_proc "$pid" "$start" || continue
+        kill -s HUP -- "-$pid" 2>/dev/null || true
+        kill -s CONT -- "-$pid" 2>/dev/null || true
+    done
+    for (( i = 0; i < wait_s * 5; i++ )); do
+        left=0
+        for p in "${panes[@]}"; do read -r pid start <<< "$p"; _same_proc "$pid" "$start" && left=1; done
+        (( left )) || return 0
+        sleep 0.2
+    done
+    return 0
+}
+
+relaunch_end_old
 rm -f "$JOBS_DIR/$SESSION.log-path" 2>/dev/null || true
 
 # Pre-create log file with header (before tmux starts)
@@ -277,9 +323,14 @@ command -v setsid >/dev/null 2>&1 && TMUX_CMD=(setsid tmux)
 launch_session() {
     local session="$1" command="$2" log_path="$3"
     if [[ -n "$log_path" ]]; then
-        # Capture real exit code via PIPESTATUS before tee masks it; the exit file comes last (CFG-1437)
+        # The job runs in a background group the pane waits for, so the pane's traps run at once (CFG-1463). The group
+        # passes on the job's exit code, which PIPESTATUS takes before tee masks it; it survives the forwarded signal
+        # (its traps only note it; its children get the default dispositions back, and the job INT/QUIT, which bash
+        # ignores in background commands) and keeps the pane's terminal as stdin (<&0: no /dev/null). The pane waits
+        # again while a trapped signal interrupted wait (status > 128, group alive) — never on 127, "not a child", so
+        # it cannot spin — then the EXIT_CODE line and the exit file (CFG-1437).
         "${TMUX_CMD[@]}" new-session -d -s "$session" ${SESSION_ENV[@]+"${SESSION_ENV[@]}"} \
-            "$(exit_file_prelude "$ABS_LOG" "$LAUNCH_ID")($command) 2>&1 | tee -a $log_path; _rc=\${PIPESTATUS[0]}; echo \"EXIT_CODE: \$_rc\" >> $log_path; _tlx \"exit \$_rc\${_tls:+ after \$_tls}\"$GPI_DONE"
+            "$(exit_file_prelude "$ABS_LOG" "$LAUNCH_ID"){ trap : HUP TERM INT; trap - QUIT; (trap - HUP TERM INT QUIT; $command) 2>&1 | tee -a $log_path; exit \${PIPESTATUS[0]}; } <&0 & _tlp=\$!; while :; do wait \$_tlp; _rc=\$?; [ \$_rc -gt 128 ] && kill -0 \$_tlp 2>/dev/null || break; done; _tlx \$_rc$GPI_DONE"
     else
         "${TMUX_CMD[@]}" new-session -d -s "$session" ${SESSION_ENV[@]+"${SESSION_ENV[@]}"} "($command)$GPI_DONE"
     fi
@@ -337,7 +388,7 @@ fi
 
 launch_session "$SESSION" "$COMMAND" "$LOG_PATH"
 if [[ -n "$LOG_PATH" ]]; then
-    PANE_PID=$(tmux list-panes -t="$SESSION" -F '#{pane_pid}' 2>/dev/null | head -1 || true)
+    PANE_PID=$(tmux list-panes -t="$SESSION:" -F '#{pane_pid}' 2>/dev/null | head -1 || true)
     [[ -n "$PANE_PID" ]] && PANE_START=$(proc_start "$PANE_PID")
     record_job_log "$SESSION" "$ABS_LOG"
 fi
@@ -375,7 +426,7 @@ RELEASE_ON_EXIT=0   # the pane (lease-run) owns the lease now
 # ownership is still known. Best-effort: a failure here must never fail a launch.
 _registry="${CONFIG_REPO:-$HOME/cfg-agent-fleet}/setup/scripts/launch-registry.sh"
 if [[ -f "$_registry" ]]; then
-    _pane_pid=$(tmux list-panes -t="$SESSION" -F '#{pane_pid}' 2>/dev/null | head -1)
+    _pane_pid=$(tmux list-panes -t="$SESSION:" -F '#{pane_pid}' 2>/dev/null | head -1)
     [[ -n "$_pane_pid" ]] && bash "$_registry" add "$_pane_pid" "tmux:$SESSION" "$COMMAND" 2>/dev/null || true
 fi
 

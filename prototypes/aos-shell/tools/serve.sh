@@ -1,20 +1,35 @@
 #!/usr/bin/env bash
 # serve.sh start|stop|restart [port] [state-dir] — run aos-shell as a fleet tmux service on 127.0.0.1.
-# stop ends the systemd scope tmux-launch put the server in (killing the tmux session alone leaves it running). restart ends
+# stop ends the systemd scope tmux-launch put the server in and the tmux session, then SIGTERMs any server left (one
+# started by the tmux-launch of CFG-1437, whose pane kept the hang-up from its job; CFG-1463). restart ends
 # with one line on the browser extensions (extensions, below); `serve.sh extensions` prints that line alone.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 CMD="${1:-start}" PORT="${2:-8431}" STATE="${3:-}"
 NAME="aos-shell"; [ "$PORT" = 8431 ] || NAME="aos-shell-$PORT"
 
+# The server process itself: "<python> server.py --port <PORT> …". A bare "server.py --port <PORT>" also matches the pane
+# shell, which outlives the server for a moment, and a tmux server whose first client was this launch (its command line
+# holds the command) — stopping that one's scope or reading it as "still running" would be wrong.
+server_pids() { pgrep -f "^[^ ]*python[^ ]* server\.py --port $PORT( |\$)" || true; }
+
 stop() {
-    local pid scope
-    for pid in $(pgrep -f "[s]erver.py --port $PORT" || true); do
+    local pid scope left i
+    for pid in $(server_pids); do
         scope=$(sed -n 's#.*/\(run-[^/]*\.scope\)$#\1#p' "/proc/$pid/cgroup" 2>/dev/null || true)
         [ -n "$scope" ] && systemctl --user stop "$scope"
     done
     tmux kill-session -t "=$NAME" 2>/dev/null || true
-    pgrep -f "[s]erver.py --port $PORT" >/dev/null && { echo "still running on $PORT" >&2; return 1; }
+    # Outside a scope (no user systemd: a container, the template's E2E) only the session's hang-up ends the server, and a
+    # server launched by the tmux-launch of CFG-1437 never got it (its pane trapped it; CFG-1463). So SIGTERM whatever is
+    # left (server.py exits normally on it), SIGKILL it after 10 s — stop never depends on how tmux ends a job.
+    left=$(server_pids)
+    if [ -n "$left" ]; then
+        kill -TERM $left 2>/dev/null || true
+        for i in $(seq 1 20); do left=$(server_pids); [ -z "$left" ] && break; sleep 0.5; done
+        [ -n "$left" ] && { kill -KILL $left 2>/dev/null || true; sleep 0.5; }
+    fi
+    [ -n "$(server_pids)" ] && { echo "still running on $PORT" >&2; return 1; }
     echo "stopped $PORT"
 }
 

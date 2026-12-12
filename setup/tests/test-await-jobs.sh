@@ -6,8 +6,9 @@
 # job really ended, and await-jobs reads ONLY that file to decide a job is over. Q-1437-NAME "Own command afx
 # await-jobs": waiting left tmux-launch, so no job name is reserved.
 #
-# Liveness is the pane shell (pid + start time from the record), never tmux's session list: measured on tmux
-# 3.4, `tmux kill-session` removes the session at once while the pane shell waits for its job to end.
+# Liveness is the pane shell (pid + start time from the record), never tmux's session list: `tmux kill-session`
+# removes the session at once, while the pane shell forwards the hang-up to its job and waits for the job to end
+# before it writes the exit file (CFG-1463).
 # Most cases run against fake records and exit files with a throwaway `sleep` process as the pane; the "real
 # launch" cases start tmux on a PRIVATE server, with jobs of a few seconds.
 source "$(dirname "$0")/test-helpers.sh"
@@ -341,18 +342,21 @@ test_real_launch_then_await() {
 run_test "real launch: await-jobs reports the job's exit code, not its printed EXIT_CODE lines" test_real_launch_then_await
 
 test_real_kill_session_waits_for_the_job() {
+    # CFG-1463: kill-session ends the job again (the pane forwards the hang-up); the pane writes its end first
     _have_tmux || { skip_test "real kill-session" "no tmux here"; return 0; }
     _real_env; local s="taj-kill-$$" t0
-    _launch "$s" "kill test" --mem none --log "$TEST_TMPDIR/kill.log" "sleep 3; echo job-end"
+    _launch "$s" "kill test" --mem none --log "$TEST_TMPDIR/kill.log" "sleep 20; echo job-end"
+    sleep 0.5
     _real tmux kill-session -t="$s"
     t0=$SECONDS
     _real_await "$s" --timeout 20
     _real_done
     echo "    measured: '$OUT' rc=$RC after $((SECONDS - t0)) s"
-    assert_eq 0 "$RC" "the job ran on to its end with 0" || return 1
-    assert_eq "$s: OK (exit 0; its pane got SIGHUP while it ran)" "$OUT" "never DIED while the job still ran"
+    assert_eq 1 "$RC" "the job ended of the hang-up: a failure" || return 1
+    assert_eq "$s: FAILED (exit 129 = SIGHUP; its pane got SIGHUP while it ran)" "$OUT" "never DIED: the pane wrote the job's end" || return 1
+    assert_file_not_contains "$TEST_TMPDIR/kill.log" "job-end" "the job did not run on to its end"
 }
-run_test "real launch: tmux kill-session → waits for the job that runs on, then 'OK (…SIGHUP…)'" test_real_kill_session_waits_for_the_job
+run_test "real launch: tmux kill-session ends the job → 'FAILED (exit 129 = SIGHUP; …SIGHUP…)'" test_real_kill_session_waits_for_the_job
 
 test_real_sigkilled_pane_is_died() {
     _have_tmux || { skip_test "real SIGKILL" "no tmux here"; return 0; }

@@ -16,9 +16,10 @@
 # The summary is the suite's own count line in the log, read once the exit file says the job ended (e2e-podman
 # "E2E Summary: …", run.sh / test suite "Passed: N" + "Failed: N", pytest "N passed, M failed in Xs").
 # Without an exit file a job is DIED only when its pane shell — the process that writes the file — is gone (pid
-# and start time from the record: a reused pid is gone too). Not tmux's session list: measured on tmux 3.4,
-# `tmux kill-session` drops the session at once while the pane shell waits for its job to end. The pane is
-# checked BEFORE its exit file is read: a pane gone at that moment has written everything it ever will.
+# and start time from the record: a reused pid is gone too). Not tmux's session list: `tmux kill-session` drops
+# the session at once, while the pane shell forwards the hang-up to its job and writes the file once the job has
+# ended (CFG-1463). The pane is checked BEFORE its exit file is read: a pane gone at that moment has written
+# everything it ever will.
 #
 # Resolving a name: the record tmux-launch.sh writes at launch ($TMUX_LAUNCH_JOBS_DIR/<name>.log-path: the log,
 # its exit file, `pane <pid> <start>`). A record without the exit-file line comes from a tmux-launch older than
