@@ -588,6 +588,15 @@ html.phone .extnote { white-space: normal; max-width: 92vw; }
 .msg.ai[data-pc] .pplx-sources { color: var(--pc-muted, var(--ink3)); }
 .msg.ai[data-pc] .pplx-sources a { color: var(--pc-link, var(--acc)); }
 .msg.ai[data-pc] .psuggest button { color: var(--ink); }
+/* CFG-1357: the chat view's look from this device's settings — chatprefs-ui.js sets --chat-* on a log drawing a chat view (class
+   chatlook); unset, each falls back to the look above. A persona's own colours (CFG-1396) stay hers */
+.chat .log.chatlook { background: var(--chat-bg, transparent); border-radius: 10px; }
+.log.chatlook .msg:is(.me, .ai) { font-size: var(--chat-size, 14px); }   /* the messages; an answered round keeps its 13 px */
+.log.chatlook .msg.me { background: var(--chat-me-bg, #2b3a52); color: var(--chat-me, inherit); }
+.log.chatlook .msg.ai { background: var(--chat-ai-bg, var(--bg2)); }
+.log.chatlook .msg.ai > .tx { color: var(--chat-ai, inherit); }
+.log.chatlook .msg.ai[data-pc] { background: var(--pc-bg, var(--chat-ai-bg, var(--bg2))); }
+.log.chatlook .msg.ai[data-pc] > .tx { color: var(--pc-text, var(--chat-ai, inherit)); }
 /* Settings › Personas: her name in her colours, her two swatches, Reset; the same controls in the Colour section of her ▾ */
 .personas-set > .w { font-size: 12px; color: var(--ink3); margin-bottom: 4px; }
 .personas-set .pc-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; font-size: 13px; }
@@ -622,16 +631,17 @@ html.phone .extnote { white-space: normal; max-width: 92vw; }
 .chatbar button.solid:disabled { background: var(--ink3); color: var(--bg1); cursor: not-allowed; }
 /* the chat's header (UN-093, CFG-1228; chathead-ui.js): "Coordinator", and on hover his bookmarks bar in its place — icons
    only, his order, folders as folder icons; as many as fit (bmFit), the rest under the ▾; an open folder keeps it up */
-.area.chat > h2 .bmbar { display: none; align-items: center; gap: 2px; flex: 1 1 auto; min-width: 0;
+/* CFG-1454: the same in a chat widget's header and a Website widget's (h2.favhead: its name or its site gives way to the bar) */
+h2.favhead .bmbar { display: none; align-items: center; gap: 2px; flex: 1 1 auto; min-width: 0;
   height: var(--bmbar-h); overflow: hidden; text-transform: none; letter-spacing: 0; font-weight: 400; }
 /* CFG-1372 (the DEV: "hovering over the coordinator title area uncovering the favorites link makes the chat ui jump due to a few
    pixels height difference. use the upper of the two values"): the header always holds the bar's height, the taller of the two
    (the title's row is 20 px), so the chat below never moves. 25 px, not the bar's 24: at Chrome's 80 % zoom of the AFOS tab
    24 px is 19.2 device px, and that fraction put the docked browser window 1 px short of its slot (test_dock_chrome);
    25 px is a whole 20 */
-.area.chat > h2 { --bmbar-h: 24px; min-height: 25px; }
-.area.chat > h2:hover .ctitle, .area.chat > h2:hover .why, .area.chat > h2.bm-open .ctitle, .area.chat > h2.bm-open .why { display: none; }
-.area.chat > h2:hover .bmbar, .area.chat > h2.bm-open .bmbar { display: flex; }
+h2.favhead { --bmbar-h: 24px; min-height: 25px; }
+.area > h2.favhead:hover :is(.ctitle, .webhead, .why), .area > h2.favhead.bm-open :is(.ctitle, .webhead, .why) { display: none; }   /* over .area.web > h2 .webhead */
+h2.favhead:hover .bmbar, h2.favhead.bm-open .bmbar { display: flex; }
 .bmbar .bmitem, .bmbar .bmmore { display: grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border-radius: 6px;
   border: 0; background: none; color: var(--ink2); cursor: pointer; font-size: 11px; }
 .bmbar .bmitem:hover, .bmbar .bmmore:hover { background: #ffffff18; color: var(--ink); }
@@ -887,10 +897,10 @@ html.phone .extnote { white-space: normal; max-width: 92vw; }
 .cl.status .ss.week, .cl.status .ss.gpi, .cl.status .ss.status { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .cl.status .ss.gpi { flex-shrink: 100; } .cl.status .ss.status { flex-shrink: 50; }
 /* the gear beside chat | console, its popover, and the controls it shares with Settings › Console (CFG-1324, Q-1324-WHERE) */
-.congear { flex: none; align-self: center; margin-left: 4px; width: 24px; height: 24px; display: grid; place-items: center; padding: 0;
-  background: none; border: 1px solid transparent; border-radius: 8px; color: var(--ink3); }
-.congear:hover { color: var(--ink); border-color: var(--line); background: #ffffff0c; }
-.congear svg { width: 15px; height: 15px; }
+.congear, .chatgear { flex: none; align-self: center; margin-left: 4px; width: 24px; height: 24px; display: grid; place-items: center; padding: 0;
+  background: none; border: 1px solid transparent; border-radius: 8px; color: var(--ink3); }   /* .chatgear: the chat view's (CFG-1357) */
+.congear:hover, .chatgear:hover { color: var(--ink); border-color: var(--line); background: #ffffff0c; }
+.congear svg, .chatgear svg { width: 15px; height: 15px; }
 .conpop { position: fixed; z-index: 75; width: 330px; background: #12161ef7; border: 1px solid #ffffff1a; border-radius: 12px; padding: 4px 12px 12px;
   box-shadow: 0 18px 50px #000a; backdrop-filter: blur(14px); }
 .conpop .dm-hd { font-size: 11px; color: var(--ink3); text-transform: uppercase; letter-spacing: 1px; padding: 6px 0 6px; }
@@ -1434,8 +1444,8 @@ html.phone .tabs::-webkit-scrollbar { display: none; }
 html.phone .tab { flex: none; min-height: 42px; padding: 6px 12px; font-size: 13.5px; }
 html.phone .tab .x { font-size: 20px; padding: 0 2px 0 8px; }
 html.phone .seg.expert button { min-height: 40px; padding: 0 12px; font-size: 12.5px; }
-html.phone .congear { width: 40px; height: 40px; }
-html.phone .congear svg { width: 18px; height: 18px; }
+html.phone .congear, html.phone .chatgear { width: 40px; height: 40px; }
+html.phone .congear svg, html.phone .chatgear svg { width: 18px; height: 18px; }
 /* the input box and its buttons for thumbs (≥ 44 px): the attach and mic split buttons wider, Send an arrow */
 html.phone .chatbar { gap: 6px; }
 html.phone .chatbar input { min-width: 0; min-height: 46px; padding: 10px 14px; font-size: 16px; }   /* 16 px: no zoom on focus */

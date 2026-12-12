@@ -86,7 +86,7 @@ out.pane = await page.evaluate(() => {
   document.body.append(log);
   fillPaneLog(log, "cfg-agent-fleet");
   for (const n of log.querySelectorAll(":scope > [data-key]")) n.__m = 1;
-  views["cfg-agent-fleet"] = { ...views["cfg-agent-fleet"], messages: [...views["cfg-agent-fleet"].messages, { role: "assistant", text: "pane news", id: "a9" }] };
+  keepView("cfg-agent-fleet", { ...views["cfg-agent-fleet"], messages: [...views["cfg-agent-fleet"].messages, { role: "assistant", text: "pane news", id: "a9" }] });   // the view drawn (per kind, Q-1455-B1)
   fillPaneLog(log, "cfg-agent-fleet");
   const nodes = [...log.querySelectorAll(":scope > [data-key]")];
   const r = { keys: nodes.map((n) => n.dataset.key), kept: nodes.filter((n) => n.__m === 1).map((n) => n.dataset.key) };

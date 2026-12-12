@@ -6,8 +6,8 @@
 // \"position\", tab nr. x."; "the widget type should not be chat (coordinator) but just \"Chat\" and it should be the first in the
 // list"; "coordinator mirroring is buggy. questions go to the secondary mirror even when the primary is focused. lets keep that
 // experimental, non dupliocated sessions are more important."
-// "Chat" in an empty widget's picker puts a chat widget there: its own tab row — any project's session (chat or console, the one
-// switch the chat has), a persona's chat, its own websites (a place of the docked browser, dock-ui.js) and its own "+" — below it
+// "Chat" in an empty widget's picker puts a chat widget there: its own tab row — any project's session (chat or console, by its own
+// switch: Q-1455-B1 "Switch per widget"), a persona's chat, its own websites (a place of the docked browser, dock-ui.js) and its own "+" — below it
 // the tab's log and input box as a pane draws them (panes-ui.js paneChatBody, so the queue, the question card and the reader's
 // place behave the same). A session that only came by itself into the chat's tab row opens here without a word and leaves that
 // row; a tab he opened himself elsewhere (the chat's Home included) asks first, naming the place and its tab number; Yes opens it
@@ -22,10 +22,20 @@ const chatwShowing = (t) => chatwIds().filter((k) => chatwRec(k).active === t); 
 const chatwInput = (k) => `.area.chatw[data-w='${k}'] .pane-in`;
 
 function chatwSet(k, rec, redraw = true) {   // its tabs and the one it shows: here at once, and kept with the desktop on the server
-  S.chatw = { ...(S.chatw || {}), [k]: { tabs: [...(rec.tabs || [])], active: rec.active ?? null } };
+  const was = chatwRec(k).view, view = rec.view ?? was;   // its own chat | console switch stays (Q-1455-B1)
+  S.chatw = { ...(S.chatw || {}), [k]: { tabs: [...(rec.tabs || [])], active: rec.active ?? null, ...(view ? { view } : {}) } };
   api("/api/chatw", { op: "tabs", id: k, tabs: S.chatw[k].tabs, active: S.chatw[k].active });
+  if (rec.view && rec.view !== was) api("/api/chatw", { op: "view", id: k, view: rec.view });
   if (redraw) render();
 }
+// Q-1455-B1 (the user: "Switch per widget"): its own chat | console switch, kept with its tabs on the server; a widget that has
+// never been switched (made before, or just now) takes the chat's view the first time it is drawn, and keeps it from then on
+const chatwView = (k) => (chatwRec(k).view === "console" ? "console" : "chat");
+function chatwSetView(k, m) {
+  S.chatw = { ...(S.chatw || {}), [k]: { ...chatwRec(k), view: m } };
+  api("/api/chatw", { op: "view", id: k, view: m });
+}
+function chatwViewInit(k) { if (S?.chatw?.[k] && !S.chatw[k].view) chatwSetView(k, placeView("chat")); }
 function chatwShow(k, t, focus) {   // a tab of the widget shown — his click puts the caret into its input box (as CFG-1450 in the chat)
   const r = chatwRec(k);
   if (!r.tabs.includes(t) && !Dock.isDock(t)) return;
@@ -55,9 +65,11 @@ function chatwFocus(k, t) {   // a tile or a question of a session open here: sh
 
 // ---- the widget ----
 function chatwArea(key) {
-  const head = el("h2", { class: "chatw-hd", onmousedown: (e) => startDrag(e, key),   // the handle under Ctrl, as every widget's (UN-073)
+  chatwViewInit(key);   // never switched: the chat's view, from now on its own (Q-1455-B1)
+  const head = el("h2", { class: "chatw-hd favhead", onmousedown: (e) => startDrag(e, key),   // the handle under Ctrl, as every widget's (UN-073)
     title: "a chat widget of its own: its tabs, its websites — drag its header under Ctrl to move it" },
-    el("span", { class: "ctitle", text: chatwName(key) }),
+    // its name, and his bookmarks bar in its place on hover, as the chat's (CFG-1454): a bookmark opens a website in this widget
+    el("span", { class: "ctitle", text: chatwName(key) }), favBar((url) => openSite(url, key)),
     el("span", { class: "tools" }, edgeTool(key),
       el("button", { class: "mini chatw-x", text: "✕", title: "close this chat widget — its sessions go on, its websites close; an empty widget keeps the place",
         onclick: (e) => { e.stopPropagation(); closeWidget(key); } })),
@@ -75,14 +87,14 @@ function chatwContent(key) {
     live.length ? el("div", { class: "chatw-live" }, live.map((p) => el("button", { class: "soft chatw-pick", "data-p": p.name, title: `open ${p.name}'s session here`,
       onclick: () => chatwOpen(key, p.name) }, el("span", { class: "dot " + liveDot(p.live) }), aliased(p.name)))) : null);
 }
-function chatwTabs(key) {   // its tab row: its tabs, its websites, "+", chat | console (one switch for every chat)
+function chatwTabs(key) {   // its tab row: its tabs, its websites, "+", its own chat | console switch (Q-1455-B1) and that view's gear
   const r = chatwRec(key), sess = r.tabs.filter((t) => !isPersonaTab(t));
   const shorts = ChatHead.names([...S.items.projects.map((x) => x.name), ...sess.map(Machines.project)].map(aliased));
   return el("div", { class: "tabs chatw-tabs", "data-w": key }, r.tabs.map((t) => chatwTab(key, t, t === r.active, shorts)),
     dockButtons(key),   // its websites: one button each, its own as the chat's are the chat's (CFG-1449)
     el("button", { class: "tab tab-add", text: "+", title: "a new tab in this chat widget — a project's session, a website",
       onclick: (e) => { e.stopPropagation(); newTabMenu(e.currentTarget, key); } }),
-    expertSeg(), expert ? conGear() : null);
+    expertSeg(key), viewGear(key));
 }
 function chatwTab(key, t, on, shorts) {
   const x = el("button", { class: "x", text: "×", title: "close tab — the session goes on", onclick: (e) => { e.stopPropagation(); chatwCloseTab(key, t); } });

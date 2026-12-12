@@ -198,7 +198,9 @@ def test_chat_other_refusal_names_the_reason_not_not_running(shell):
 def test_tab_send_at_a_question_says_why(shell):
     base, tmp, _, _ = shell
     refuse(tmp, 3, DIALOG_REFUSAL.replace("pid 11", "pid 14"))
-    assert _post(base + "/api/session/waity/send", {"text": "go on"}) == {"ok": False, "why": "dialog"}
+    r = _post(base + "/api/session/waity/send", {"text": "go on"})
+    # CFG-1457 hold: a refused line names its send, so "send again" can say which line it is (as `again`)
+    assert set(r) == {"ok", "why", "send"} and (r["ok"], r["why"]) == (False, "dialog") and isinstance(r["send"], int), r
 
 
 def test_question_in_the_transcript_shows_while_the_record_says_busy(shell):

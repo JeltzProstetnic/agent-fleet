@@ -174,6 +174,33 @@ def test_a_chat_widgets_tabs_are_kept_clean():
     assert chatwidgets.of({"__chatw__": {"chatw-x": {}, "pane-1": {}, "chatw-2": {"tabs": "nope"}}}) == {"chatw-2": {"tabs": [], "active": None}}
 
 
+# CFG-1455 follow-up (the user, Q-1455-B1: "Switch per widget"): each chat widget has a chat | console switch of its own, kept with
+# its tabs; a record without one has never been switched (the page gives it the main chat's view once it draws it)
+def test_a_chat_widget_keeps_its_own_chat_or_console_view():
+    l, cid = chatwidgets.add({})
+    out = chatwidgets.set_tabs(l, cid, ["waity"], "waity")
+    assert chatwidgets.of(out)[cid] == {"tabs": ["waity"], "active": "waity"}, "never switched: no view of its own yet"
+    out = chatwidgets.set_view(out, cid, "console")
+    assert chatwidgets.of(out)[cid] == {"tabs": ["waity"], "active": "waity", "view": "console"}
+    out = chatwidgets.set_tabs(out, cid, ["waity", "alpha"], "alpha")
+    assert chatwidgets.of(out)[cid] == {"tabs": ["waity", "alpha"], "active": "alpha", "view": "console"}, "its tabs change, its view stays"
+    assert chatwidgets.of(chatwidgets.set_view(out, cid, "chat"))[cid]["view"] == "chat"
+    assert chatwidgets.set_view(out, cid, "loud") == out and chatwidgets.set_view(out, "chatw-9", "chat") == out, "a junk view, no such widget: nothing"
+    assert chatwidgets.of({"__chatw__": {"chatw-1": {"tabs": [], "view": "x"}}}) == {"chatw-1": {"tabs": [], "active": None}}, "a junk stored view: none"
+
+
+def test_a_chat_widgets_view_is_kept_over_http(live):
+    assert _post(live + "/api/layout", {"cols": ["left", "center", "c1", "right"]}) == {"ok": True}
+    eid = _get(live + "/api/state")["layout"]["empty"][0]
+    assert _post(live + "/api/widget", {"op": "fill", "id": eid, "key": "chat", "order": BASE_ORDER + [eid], "side": "c1"})["ok"]
+    assert _post(live + "/api/chatw", {"op": "view", "id": "chatw-1", "view": "console"}) == {"ok": True}
+    assert _get(live + "/api/state")["chatw"] == {"chatw-1": {"tabs": [], "active": None, "view": "console"}}
+    assert _post(live + "/api/chatw", {"op": "tabs", "id": "chatw-1", "tabs": ["demo"], "active": "demo"}) == {"ok": True}
+    assert _get(live + "/api/state")["chatw"]["chatw-1"]["view"] == "console", "a tab change keeps the view"
+    assert _post(live + "/api/chatw", {"op": "view", "id": "chatw-1", "view": "nope"})["ok"] is False
+    assert _post(live + "/api/chatw", {"op": "view", "id": "chatw-5", "view": "chat"})["ok"] is False
+
+
 def test_the_chat_closed_and_picked_comes_back_as_before():
     l, eid = layout.add_empty({"__cols__": ["left", "center", "right"], "__hidden__": ["area:chat"]})
     l = dict(l, __side__={eid: "right"})

@@ -74,6 +74,12 @@ def hook_persona(events, names):
     return found
 
 
+def head_persona(path, names, head=HEAD):
+    """The PERSONA the SessionStart hook injected into the transcript at `path` (its head), as a persona key, or None — whom the
+    session started with (CFG-1456: the replies before any bold name are hers)."""
+    return hook_persona(_events(_lines(path, 0, head)), names) if path else None
+
+
 def _first_text(e):
     content = (e.get("message") or {}).get("content")
     if not isinstance(content, list):

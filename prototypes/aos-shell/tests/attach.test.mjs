@@ -89,6 +89,9 @@ test("the view line and the docked page's line at the end of a line are not draw
   assert.deepEqual(A.splitLine(`fill this [attached: \`/a/b.png\`] ${pg} ${v}`), { text: "fill this", files: [{ path: "/a/b.png", name: "b.png" }] });
   assert.deepEqual(A.splitLine(`summarize ${doc} ${v}`), { text: "summarize", files: [] });
   assert.deepEqual(A.splitLine(`fill the form ${pg}`), { text: "fill the form", files: [] });
+  // the page line without the title (CFG-1441 follow-up: "full url yes, title no"), as lines carry it now; old lines keep theirs
+  const pg2 = "[AFOS: he is looking at https://example.org/form?a=1 (the docked browser's tab 101 — the hands act there: tools/hands.py read 101)]";
+  assert.deepEqual(A.splitLine(`fill the form ${pg2} ${v}`), { text: "fill the form", files: [] });
   // only at the end, where AFOS puts them: his own words quoting one stay as he wrote them
   assert.deepEqual(A.splitLine(`why does ${v} say Work?`), { text: `why does ${v} say Work?`, files: [] });
 });

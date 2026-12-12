@@ -173,7 +173,9 @@ async function panes() {
     const r = await route.fetch(), s = await r.json();
     return route.fulfill({ response: r, body: JSON.stringify({ ...s, dock: mirror }) });
   });
-  await page.setViewportSize({ width: 2600, height: 1000 });   // room in the tab row: the website button is not under "+N ▾"
+  // room in the tab row: the website button is not under "+N ▾" — 2700, since CFG-1357 the chat view's row carries its settings
+  // gear (28 px) as the console view's always did, which at 2600 put the one website button under "+N ▾"
+  await page.setViewportSize({ width: 2700, height: 1000 });
   // the page looks at the docked window's tabs at once after it opened one (dockOpen); with none docked before, its own look
   // comes only every 30 s (CFG-1392) — the mocked window here appeared without this page opening it
   await page.evaluate(() => dockTabsLoad());

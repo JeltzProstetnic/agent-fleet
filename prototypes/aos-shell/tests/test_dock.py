@@ -826,15 +826,17 @@ def test_a_line_typed_on_the_browser_tab_tells_the_coordinator_which_page_he_is_
     assert st == 200 and r.get("pending") is True, r
     print(lines[-1])
     # CFG-1441 (the user: "also when i tell the chat to look at a paper or page and close the tab afterwards, if i see that correctly
-    # it would be gone and unfindable because you seem to put internal id into the context instead of url"): the page's full address
-    # and its title, so it stays findable after he closed the tab — and the tab id for the hands
-    assert lines[-1] == ('fill the rest of this form [AFOS: he is looking at "Order – Example" https://www.example.org/form?step=2 '
+    # it would be gone and unfindable because you seem to put internal id into the context instead of url"): the page's full address,
+    # so it stays findable after he closed the tab — and the tab id for the hands. Its follow-up (the user: "full url yes, title no,
+    # why would the title be required to identify an url??? why make wasteful choices with no benefit at all???"): no title
+    assert lines[-1] == ("fill the rest of this form [AFOS: he is looking at https://www.example.org/form?step=2 "
                          "(the docked browser's tab 5 — the hands act there: tools/hands.py read 5)]"), lines[-1]
-    app.dock.event({"event": "dock.tabs", "window": 3, "tabs": [   # a title or an address that would end the line early: made harmless
+    assert "Order" not in lines[-1], f"the page's title is no part of the line: {lines[-1]}"
+    app.dock.event({"event": "dock.tabs", "window": 3, "tabs": [   # an address that would end the line early: made harmless
         {"id": 7, "url": "https://x.example/a[1]?q=\"b\"", "title": "Paper [v2] \"draft\"\nsecond", "active": True}]})
     _post(port, "/api/chat", {"text": "read this", "page": {"tab": 7}})
     print(lines[-1])
-    assert lines[-1] == ('read this [AFOS: he is looking at "Paper (v2) \'draft\' second" https://x.example/a%5B1%5D?q=%22b%22 '
+    assert lines[-1] == ("read this [AFOS: he is looking at https://x.example/a%5B1%5D?q=%22b%22 "
                          "(the docked browser's tab 7 — the hands act there: tools/hands.py read 7)]"), lines[-1]
     app.dock.event({"event": "dock.tabs", "window": 3, "tabs": [{"id": 8, "url": "chrome://newtab/", "title": "New Tab", "active": True}]})
     _post(port, "/api/chat", {"text": "open orf", "page": {"tab": 8}})

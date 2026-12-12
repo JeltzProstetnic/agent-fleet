@@ -149,22 +149,118 @@ def test_lines_queued_behind_a_driver_that_outlives_the_wait_go_in_one_after_the
         assert [x for x in tl if x[0] == "start"][i][1] >= [x for x in tl if x[0] == "end"][i - 1][1], tl
 
 
-def test_a_line_behind_a_real_refusal_is_not_typed_and_says_why(shell):
+# ---- CFG-1457 hold (decided on the user's "i should not need to press send again for something easily automatable and
+# predictable"): a real refusal of a line (the session waits at a question, or is not running) no longer refuses the lines queued
+# behind it — they are HELD, never typed while it is refused, and AFOS sends them itself, in order, once the refused line goes in
+# (his "send again", which carries `again`: the refused line's send id) or once he drops it (POST …/release). A line he sends
+# meanwhile goes behind them, held too ----
+def _refuse_long(sh):
+    (sh["tmp"] / "send.rc").write_text("3")   # a long line meets a dialog: a real refusal (LEN_STUB refuses only lines > 1,000)
+    (sh["tmp"] / "send.why").write_text("refused: pid 14 shows a dialog — nothing typed")
+
+
+def _done(sh):
+    p = sh["tmp"] / "done"
+    return p.read_text().splitlines() if p.exists() else []
+
+
+def test_lines_behind_a_real_refusal_are_held_and_go_in_by_themselves_once_it_is_sent_again(shell):
     base = shell["base"]
     _len_stub(shell, timeout=0.6)
-    (shell["tmp"] / "send.rc").write_text("3")   # the long line meets a dialog: a real refusal
-    (shell["tmp"] / "send.why").write_text("refused: pid 14 shows a dialog — nothing typed")
+    _refuse_long(shell)
     r1 = _post(base + "/api/session/waity/send", {"text": "y" * 1500})
     r2 = _post(base + "/api/session/waity/send", {"text": "behind it"})
     assert (r1["why"], r2["why"]) == ("timeout", "queued"), (r1, r2)
-    s = _until(lambda: (x := _sends(base, "waity")) and all(e["state"] != "typing" and e["state"] != "queued" for e in x) and x, 15)
-    print("sends:", s)
-    assert s[0]["state"] == "refused" and s[0]["why"] == "dialog", s
-    assert s[1]["state"] == "refused" and s[1]["why"] == "behind" and "before it" in s[1]["detail"], s
-    assert (shell["tmp"] / "done").read_text().splitlines() == ["y" * 1500], "the line behind a refusal was never typed"
-    # the next line he sends goes in at once: nothing is left queued
+    s = _until(lambda: (x := _sends(base, "waity")) and x[0]["state"] == "refused" and x[1]["state"] != "queued" and x, 15)
+    print("after the refusal:", s)
+    assert (s[0]["id"], s[0]["state"], s[0]["why"]) == (r1["send"], "refused", "dialog") and s[0]["detail"].startswith("refused: pid 14"), s
+    assert s[1] == {"id": r2["send"], "state": "held", "why": None, "detail": None}, f"held, not refused: {s}"
+    # a line he sends now goes behind the held one — held too, never typed past them
+    r3 = _post(base + "/api/session/waity/send", {"text": "a third"})
+    print("a third:", r3)
+    assert r3["ok"] is False and r3["why"] == "held" and r3["send"] > r2["send"] and r3["sent"] == "a third" and "error" not in r3, r3
+    time.sleep(1.0)
+    assert _done(shell) == ["y" * 1500], f"a held line was typed while the line before it is refused: {_done(shell)}"
+    assert [x["state"] for x in _sends(base, "waity")] == ["refused", "held", "held"], _sends(base, "waity")
+    # he answered the question and sends the refused line again: it goes in first, the held ones follow by themselves, in order
     (shell["tmp"] / "send.rc").unlink()
+    r1b = _post(base + "/api/session/waity/send", {"text": "y" * 1500, "again": r1["send"]})
+    print("sent again:", r1b)
+    assert r1b["why"] in ("timeout", None) and r1b.get("why") != "held", f"the line sent again waits behind the held ones: {r1b}"
+    got = _until(lambda: len(_done(shell)) == 4 and _done(shell), 20)
+    print("done:", [d[:12] for d in got or _done(shell)])
+    assert _done(shell) == ["y" * 1500, "y" * 1500, "behind it", "a third"], [d[:12] for d in _done(shell)]
+    s = _until(lambda: (x := _sends(base, "waity")) and all(e["state"] in ("delivered", "refused") for e in x) and x, 10)
+    assert [(e["id"], e["state"]) for e in s if e["id"] in (r2["send"], r3["send"])] == [(r2["send"], "delivered"), (r3["send"], "delivered")], s
+    tl = _timeline(shell)
+    starts, ends = [x for x in tl if x[0] == "start"], [x for x in tl if x[0] == "end"]
+    for i in range(1, len(starts)):   # each driver after the one before it ended
+        assert starts[i][1] >= ends[i - 1][1], tl
+    # nothing held any more: the next line goes in at once
     assert _post(base + "/api/session/waity/send", {"text": "fresh"})["ok"] is True
+
+
+def test_a_refusal_inside_the_request_names_its_send_and_holds_the_line_queued_meanwhile(shell):
+    """The refused line's own request answers (the client's 30-s wait outlives the driver): it names the send, so "send again"
+    can say which line it is; the line queued while it was typed is held."""
+    base = shell["base"]
+    _len_stub(shell)   # the client's real wait: the long line's request answers once it is refused
+    _refuse_long(shell)
+    got = {}
+    a = _post_bg(base + "/api/session/waity/send", {"text": "z" * 1500}, got, "a")
+    time.sleep(1.0)
+    r2 = _post(base + "/api/session/waity/send", {"text": "queued meanwhile"})
+    assert r2["why"] == "queued", r2
+    a.join(15)
+    r1 = got["a"][0]
+    print("refused in the request:", r1)
+    assert r1["ok"] is False and r1["why"] == "dialog" and isinstance(r1.get("send"), int), r1
+    s = _until(lambda: (x := _sends(base, "waity")) and x[-1]["state"] == "held" and x, 5)
+    assert s == [{"id": r2["send"], "state": "held", "why": None, "detail": None}], s
+    (shell["tmp"] / "send.rc").unlink()
+    other = _post(base + "/api/session/waity/send", {"text": "not the refused one", "again": 99999})
+    assert other["why"] == "held", f"another send's id goes nowhere first: {other}"
+    r1b = _post(base + "/api/session/waity/send", {"text": "z" * 1500, "again": r1["send"]})
+    assert r1b["ok"] is True, r1b
+    _until(lambda: len(_done(shell)) == 4, 10)
+    d = _done(shell)
+    print("done:", [x[:16] for x in d])
+    assert d == ["z" * 1500, "z" * 1500, "queued meanwhile", "not the refused one"], [x[:16] for x in d]
+
+
+def test_dropping_the_refused_line_lets_the_held_lines_go_in(shell):
+    base = shell["base"]
+    _len_stub(shell, timeout=0.6)
+    _refuse_long(shell)
+    r1 = _post(base + "/api/session/waity/send", {"text": "y" * 1500})
+    r2 = _post(base + "/api/session/waity/send", {"text": "behind it"})
+    _until(lambda: (x := _sends(base, "waity")) and x[-1]["state"] == "held", 15)
+    (shell["tmp"] / "send.rc").unlink()
+    no = _post(base + "/api/session/waity/release", {"send": r2["send"]})
+    assert no["ok"] is False and "error" in no and _sends(base, "waity")[-1]["state"] == "held", f"only the refused line's id releases: {no}"
+    rr = _post(base + "/api/session/waity/release", {"send": r1["send"]})
+    print("released:", rr)
+    assert rr == {"ok": True, "released": [r2["send"]]}, rr
+    _until(lambda: "behind it" in _done(shell), 10)
+    assert _done(shell) == ["y" * 1500, "behind it"], _done(shell)
+    rows = [(x["result"], x["why"]) for x in _rows(shell)]
+    assert ("held", None) in rows and ("delivered", None) in rows, rows
+
+
+def test_the_coordinator_tab_holds_and_sends_again_the_same_way(shell):
+    base = shell["base"]
+    _len_stub(shell, timeout=0.6)
+    _refuse_long(shell)
+    r1 = _post(base + "/api/chat", {"text": "w" * 1500})
+    r2 = _post(base + "/api/chat", {"text": "after it"})
+    assert (r1["why"], r2["why"]) == ("timeout", "queued"), (r1, r2)
+    _until(lambda: (x := _sends(base, "cfg-agent-fleet")) and x[-1]["state"] == "held", 15)
+    r3 = _post(base + "/api/chat", {"text": "and later"})
+    assert r3["ok"] is False and r3["why"] == "held" and "pending" not in r3 and not r3.get("reply"), r3
+    (shell["tmp"] / "send.rc").unlink()
+    _post(base + "/api/chat", {"text": "w" * 1500, "again": r1["send"]})
+    _until(lambda: len(_done(shell)) == 4, 20)
+    assert _done(shell) == ["w" * 1500, "w" * 1500, "after it", "and later"], [d[:10] for d in _done(shell)]
 
 
 def test_the_coordinator_tab_queues_the_same_way(shell):

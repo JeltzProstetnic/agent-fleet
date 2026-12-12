@@ -127,12 +127,14 @@ out.render = await page.evaluate(() => {
   const persona = { text: box.textContent, kids: box.children.length, ans: box.querySelectorAll(".msg.ans").length,
     ansText: box.querySelector(".msg.ans")?.textContent || "" };
   const p = activeTab, log = document.querySelector("#chat-log");
-  views[p] = { live: { status: "idle", context: 10 }, messages: ENTRIES };
+  keepView(p, { live: { status: "idle", context: 10 }, messages: ENTRIES });   // the view the chat draws (per kind since Q-1455-B1)
   fillLog(log);
   const session = { text: log.textContent, kids: log.children.length, ans: log.querySelectorAll(".msg.ans").length };
-  views[p] = { view: "console", live: { status: "idle", context: 10 }, messages: [{ kind: "user", text: "hi" }, { kind: "assistant" },
-    { kind: "brand-new-kind" }, { kind: "brand-new-kind", text: "zz-unknown-zz" }, { kind: "toString" }, { kind: "tool", text: "Bash(ls)" }] };
+  expert = true;   // the chat's console view
+  keepView(p, { view: "console", live: { status: "idle", context: 10 }, messages: [{ kind: "user", text: "hi" }, { kind: "assistant" },
+    { kind: "brand-new-kind" }, { kind: "brand-new-kind", text: "zz-unknown-zz" }, { kind: "toString" }, { kind: "tool", text: "Bash(ls)" }] });
   fillLog(log);   // the console view: fillLog draws by the view's own `view`
+  expert = false;
   const con = log.querySelector(".console"), lines = [...con.querySelectorAll(":scope > .cl:not(.status)")];   // not its status line
   const consoleV = { text: lines.map((n) => n.textContent).join("|"), lines: lines.length };
   return { persona, session, console: consoleV };

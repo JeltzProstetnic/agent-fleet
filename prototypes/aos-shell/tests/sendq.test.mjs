@@ -238,7 +238,7 @@ test("a queued line waits for the line before it, then is sent by AFOS itself �
   assert.deepEqual(q, [], "both shown by the transcript: the queue is empty, nothing was his to do");
 });
 
-test("a queued line never turns 'not confirmed' while it waits; behind a real refusal it says so", () => {
+test("a queued line never turns 'not confirmed' while it waits", () => {
   const MIN = 60000, t0 = 7_000_000, q = [];
   const a = Q.add(q, "first", []), b = Q.add(q, "second", []);
   Q.unknown(q, a.id, 1, "first");
@@ -248,11 +248,42 @@ test("a queued line never turns 'not confirmed' while it waits; behind a real re
   assert.equal(b.state, "unknown", "waiting in AFOS's queue is the server's to decide, not the idle clock's");
   assert.equal(Q.label(b, false), "waits for the line before it");
   assert.equal(a.why, "not confirmed", "the line being typed keeps CFG-1442's idle clock");
-  const q2 = [], c = Q.add(q2, "first", []), d = Q.add(q2, "second", []);
-  Q.unknown(q2, c.id, 3, "first");
-  Q.queued(q2, d.id, 4, "second");
-  Q.settle(q2, [{ id: 3, state: "refused", why: "dialog", detail: "pid 14 shows a dialog" },
-    { id: 4, state: "refused", why: "behind", detail: "not sent — the line before it was not delivered" }]);
-  assert.deepEqual([c.state, c.why], ["refused", "waits for your answer"]);
-  assert.deepEqual([d.state, d.why, d.wait], ["refused", "not sent — the line before it was not delivered", null]);
+});
+
+// CFG-1457 hold (decided on the user's "i should not need to press send again for something easily automatable and predictable"):
+// a real refusal of a line no longer refuses the lines queued behind it — the server holds them (`held`) and sends them itself, in
+// order, once the refused line went in. The page: a held line waits without a button and never turns "not confirmed"; the
+// refused line keeps its send id, and "send again" carries it as `again`, so the server types it before the held ones
+test("lines behind a real refusal are held — no buttons, never stale — and send again names the refused line", () => {
+  const MIN = 60000, t0 = 9_000_000;
+  let q = [];
+  const a = Q.add(q, "first", []), b = Q.add(q, "second", []), c = Q.add(q, "third", []);
+  Q.unknown(q, a.id, 1, "first");
+  Q.queued(q, b.id, 2, "second");
+  Q.settle(q, [{ id: 1, state: "refused", why: "dialog", detail: "pid 14 shows a dialog" }, { id: 2, state: "held", why: null, detail: null }]);
+  assert.deepEqual([a.state, a.why, a.send], ["refused", "waits for your answer", 1], "refused, its send id kept for send again");
+  assert.deepEqual([b.state, b.wait], ["unknown", "held"]);
+  assert.equal(Q.label(b, false), "held — goes in by itself after the line before it");
+  assert.equal(Q.held(q, c.id, 3, "third"), c, "a line sent while lines are held: the server answered `held`");
+  assert.deepEqual([c.state, c.send, c.sent, c.wait], ["unknown", 3, "third", "held"]);
+  Q.stale(q, t0, false);
+  Q.stale(q, t0 + 10 * MIN, false);
+  assert.deepEqual([b.state, c.state], ["unknown", "unknown"], "held is the server's to decide, never 'not confirmed'");
+  // "send again": the refused line's id goes with it as `again`
+  Q.retry(q, a.id, []);
+  assert.deepEqual([a.state, a.again, a.send], ["sending", 1, null]);
+  // a refusal inside the request names its send too (the server's `send`)
+  const q2 = [], d = Q.add(q2, "x", []);
+  Q.refuse(q2, d.id, "waits for your answer", null, 7);
+  assert.equal(d.send, 7);
+  Q.retry(q2, d.id, []);
+  assert.equal(d.again, 7);
+  // it went in: the held ones are queued again, typed, delivered — by AFOS, in order
+  Q.took(q, a.id, "first");
+  Q.settle(q, [{ id: 2, state: "typing" }, { id: 3, state: "queued" }]);
+  assert.deepEqual([b.wait, c.wait], ["typing", "queued"]);
+  assert.deepEqual([Q.label(b, false), Q.label(c, false)], ["sending…", "waits for the line before it"]);
+  Q.settle(q, [{ id: 2, state: "delivered" }, { id: 3, state: "delivered" }]);
+  q = Q.confirm(q, ["first", "second", "third"]);
+  assert.deepEqual(q, [], "all three in: nothing was his to do but the one send again");
 });

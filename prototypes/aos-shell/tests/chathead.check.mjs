@@ -25,7 +25,9 @@ const errors = [], out = {}, docks = [];
 const step = async (name, f) => { try { await f(); } catch (e) { errors.push(`${name}: ${String(e.stack || e).slice(0, 400)}`); } };
 
 const ctx = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), "afos-chathead-")),
-  { executablePath: exe, headless: true, chromiumSandbox: true, viewport: { width: 2200, height: 1100 } });
+  // 2300 px: since CFG-1357 the chat view's row carries its settings gear (28 px) as the console view's always did — at 2200 px
+  // that left room for one website button only, and the fit below is measured with at least two shown
+  { executablePath: exe, headless: true, chromiumSandbox: true, viewport: { width: 2300, height: 1100 } });
 const page = await ctx.newPage();
 page.on("pageerror", (e) => errors.push("page: " + String(e.message || e).slice(0, 200)));
 const chats = [];
@@ -160,5 +162,43 @@ await step("the chat input stays below the browser and tells the Coordinator whi
 });
 out.geo_ok = opens().every(geoOk);
 out.opens_and_shows = docks.filter((d) => d.op === "open" || d.op === "show");   // CFG-1409: each carries AFOS's area between its bars
+// CFG-1454 (the user 2026-12-11: "the normal website widget still missing the favorites in the title bar (should be equivalent to
+// coordinator title bar)"): a Website widget's header and a chat widget's — the same bar on hover in place of the site or the
+// name, the header's height unchanged (CFG-1372); a bookmark opens in that widget: the Website widget goes there, the chat widget
+// opens it as a website of its own
+await step("a Website widget's and a chat widget's header: his bar on hover, a bookmark opens there", async () => {
+  const webs = [];
+  page.on("request", (q) => { if (q.url().endsWith("/api/web") && q.method() === "POST") webs.push(JSON.parse(q.postData() || "{}")); });
+  const ids = await page.evaluate(async () => {
+    const add = async (key) => { const r = await api("/api/empty", { op: "add" }); await load(); return (await api("/api/widget", { op: "fill", id: r.id, key, ...placed(r.id) })).key; };
+    const web = await add("web"), cw = await add("chat");
+    await load();
+    return { web, cw };
+  });
+  await sleep(600);
+  const look = (sel, title) => page.$eval(sel, (h, title) => {
+    const t = h.querySelector(title), bar = h.querySelector(".bmbar");
+    return { title: t ? getComputedStyle(t).display : null, bar: bar ? getComputedStyle(bar).display : null, height: Math.round(h.getBoundingClientRect().height * 10) / 10,
+      order: bar ? [...bar.querySelectorAll(":scope > .bmitem")].map((b) => b.dataset.url || "folder:" + b.dataset.folder) : [] };
+  }, title);
+  const W = `#desk .area[data-w='${ids.web}'] > h2`, C = `#desk .area[data-w='${ids.cw}'] > h2`;
+  await page.mouse.move(5, 5);
+  out.fav = { ids, webBefore: await look(W, ".webhead"), chatwBefore: await look(C, ".ctitle") };
+  await page.hover(W, { position: { x: 6, y: 6 } });
+  await sleep(300);
+  out.fav.webHover = await look(W, ".webhead");
+  await page.click(`${W} .bmbar .bmlink[data-url='https://github.com/']`);
+  for (let i = 0; i < 30 && !webs.length; i++) await sleep(100);
+  out.fav.webGo = webs.at(-1) || null;
+  await page.mouse.move(5, 5);
+  await sleep(200);
+  await page.hover(C, { position: { x: 6, y: 6 } });
+  await sleep(300);
+  out.fav.chatwHover = await look(C, ".ctitle");
+  const before = docks.length;
+  await page.click(`${C} .bmbar .bmlink[data-url='https://github.com/']`);
+  for (let i = 0; i < 30 && docks.length === before; i++) await sleep(100);
+  out.fav.chatwOpen = docks.slice(before).find((d) => d.op === "open") || null;
+});
 console.log(JSON.stringify({ ...out, errors }));
 await ctx.close();

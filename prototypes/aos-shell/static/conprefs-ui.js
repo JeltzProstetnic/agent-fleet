@@ -45,12 +45,12 @@ function conQueue(node) {
   node.style.setProperty("--con-bg", v["--con-bg"]);
   return node;
 }
-const conConsoles = () => document.querySelectorAll("#chat-log .console");
+const conConsoles = () => document.querySelectorAll(".log .console");   // the chat's, its panes' and the chat widgets' (Q-1455-B1)
 const conQueues = () => document.querySelectorAll(".sendq.con");
 function conRestyle() {   // the look and every open set of controls follow the device's settings
   conConsoles().forEach(conStyle);
   conQueues().forEach(conQueue);
-  document.querySelectorAll(".conset").forEach(conFill);
+  document.querySelectorAll(".conset:not(.chatset)").forEach(conFill);   // the chat's controls are chatprefs-ui.js's (CFG-1357)
 }
 function conPreview(body) {   // while a colour or the slider moves: the console follows at once; kept on change
   if (!body) return;
@@ -109,18 +109,19 @@ function conGear() {
 }
 function conToggle(anchor) {
   const m = document.querySelector("#conpop");
-  if (!m.hidden) return conClose();
+  if (!m.hidden && !m._chat) return conClose();
+  m._chat = false;   // the popover is the chat gear's too (CFG-1357, chatprefs-ui.js)
   m.replaceChildren(el("div", { class: "dm-hd", text: "Console" }), conControls());
   m.hidden = false;
   const r = anchor.getBoundingClientRect(), w = m.offsetWidth;
   m.style.left = `${Math.max(8, Math.min(r.right - w, innerWidth - w - 8))}px`;
   m.style.top = `${r.bottom + 6}px`;
 }
-function conClose() { const m = document.querySelector("#conpop"); if (m && !m.hidden) { m.hidden = true; m.replaceChildren(); } }
+function conClose() { const m = document.querySelector("#conpop"); if (m && !m.hidden) { m.hidden = true; m._chat = false; m.replaceChildren(); } }
 function consolePanel() {   // Settings › Console
   return [el("div", { class: "isec console-set" }, el("h4", { text: "Console" }),
     el("div", { class: "w", text: "The console view's look on this device — each machine keeps its own. The gear in the console's header opens the same controls. The text is the input box's size unless you set one." }),
     conControls())];
 }
-document.addEventListener("click", (e) => { const m = document.querySelector("#conpop"); if (m && !m.hidden && !m.contains(e.target) && !e.target.closest(".congear")) conClose(); });
+document.addEventListener("click", (e) => { const m = document.querySelector("#conpop"); if (m && !m.hidden && !m.contains(e.target) && !e.target.closest(".congear, .chatgear")) conClose(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") conClose(); });

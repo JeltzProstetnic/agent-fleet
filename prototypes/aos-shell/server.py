@@ -1687,8 +1687,16 @@ class App:
             view["dialog"] = self.question(project, live, view["confidential"], path)
         if live and not view["confidential"] and path:
             view["messages"] = transcript.console_view(path) if console else \
-                transcript.conversation(path, limit=60, busy=live["status"] in ("busy", "shell"))
+                transcript.conversation(path, limit=60, busy=live["status"] in ("busy", "shell"), **self.reply_personas(path))
         return view
+
+    def reply_personas(self, path):
+        """CFG-1456 (the user: "it should be the persona in all session chats"): what the chat view needs to name each reply's
+        persona — the names a session's reply opens with ({lower-case name: "persona:<key>"}) and whom it started with: the
+        SessionStart hook's PERSONA (its head never changes: read once per transcript), else the Coordinator, as its dot."""
+        names = self.persona_names()
+        key = self._cached(f"hookp-{path}", 3600, lambda: pstate.head_persona(path, names))
+        return {"names": {n: "persona:" + k for n, k in names.items()}, "start": "persona:" + key if key else self.PERSONAS[0]}
 
     def statusline(self, project, live):
         """The console's status line (CFG-1271, UN-129): the statusline's sidecar of this session (model, exact tokens, the
@@ -1711,7 +1719,11 @@ class App:
         view = self.session_view(project)
         if view is None:
             return 404, {"error": "unknown project"}
+        if verb == "release":   # he dropped the refused line: the lines held behind it go in (CFG-1457 hold)
+            return self.release_held(project, body)
         client, out = self.fleet_client.at(project), {}
+        again = body.get("again")   # "send again" of a refused line: its send id (CFG-1457 hold)
+        blocker = again if isinstance(again, int) and not isinstance(again, bool) and again == self.sends.blocker(project) else None
         if verb == "answer" and (isinstance(body.get("answers"), list) or body.get("decline") or "chat" in body):   # a whole round (CFG-1283 / CFG-1322)
             if not view["live"] or view["confidential"]:
                 return 200, {"ok": False, "why": "closed", "error": "this session takes no answers from here"}
@@ -1730,11 +1742,12 @@ class App:
                 # CFG-1395: the hook holds a question for the card; a chat line typed now would become its console answer
                 # (lib-afd-console.sh), so it is refused as at any dialog — the page says "waits for your answer"
                 self.log_send(project, "refused", "dialog", str(body.get("text", ""))[:2000])
-                return 200, {"ok": False, "why": "dialog"}
+                # the refused line the held ones wait for, sent again too early: still that line (its id back, for the next try)
+                return 200, {"ok": False, "why": "dialog", **({"send": blocker} if blocker else {})}
             line = attachments.session_line(str(body.get("text", ""))[:2000].strip(), files)
             line = uictx.attach(line, body.get("ui"), self.desk_name())   # what he is looking at, last (CFG-1441)
             try:
-                r, out = self.send_line(client, project, line) if line else ({"ok": False, "why": "empty"}, {})
+                r, out = self.send_line(client, project, line, again=again) if line else ({"ok": False, "why": "empty"}, {})
             except Exception as e:  # noqa: BLE001 — CFG-1366: logged and answered with its reason, never a dropped line
                 self.log_send(project, "error", f"{type(e).__name__}: {e}"[:200], line)
                 return 500, {"ok": False, "error": f"AFOS could not handle the line ({type(e).__name__}) — it was not sent"}
@@ -2778,7 +2791,7 @@ class App:
         """The widget's header (title, icon) and, without the AFOS frames extension, whether the site lets AFOS frame it."""
         return self.sites.info(str(body.get("url") or ""), set(self.origins_for(self.cfg.port).hands_origins), fresh=bool(body.get("fresh")))
 
-    def chat(self, text, files=(), page=None, ui=None):
+    def chat(self, text, files=(), page=None, ui=None, again=None):
         """A line in the Coordinator tab: every line goes to the Coordinator — AFOS never takes one as a layout or desktop-
         filter command itself (CFG-1367, the DEV 2026-12-08: "make the team smaller" was applied as "Done — team shrink." and
         never sent). With attachments (CFG-1265) the session gets their paths. Typed below the docked browser (CFG-1328), it
@@ -2790,7 +2803,7 @@ class App:
         text = f"{text} {ctx}" if ctx else text
         text = uictx.attach(text, ui, self.desk_name())   # what he is looking at (CFG-1441)
         if self.cfg.brain == "fleet":
-            return self.chat_fleet(text)
+            return self.chat_fleet(text, again)   # again: the refused line sent again goes before the held ones (CFG-1457 hold)
         if self.model_available():
             try:
                 reply = self.model.chat([
@@ -2812,7 +2825,7 @@ class App:
         except Exception:  # noqa: BLE001 — a desktop state that cannot be read leaves the desktop out, never the line
             return None
 
-    def send_line(self, client, project, line):
+    def send_line(self, client, project, line, again=None):
         """One line into `project`'s session through its fleet client, logged (CFG-1366): (the client's verdict, the answer's
         extra fields). CFG-1379: while a driver is still typing into that session the line is refused as `typing` — a second
         driver's clear would wipe the first's text; a driver that outlives the client's wait makes the send `unknown`: the
@@ -2820,8 +2833,16 @@ class App:
         CFG-1457 part 1 (the user: "it is a common use case to type two lines in short succession, cant be so hard, thats what
         i ordered the queue for"): a line sent while another is typing into that session — or while lines wait for it — is
         `queued` (answer `why: "queued"` with its id, never a refusal) and sent by the server itself once the line before it
-        has its verdict (_send_next), strictly in order; a real refusal refuses the ones behind it (aos/sends.py)."""
+        has its verdict (_send_next), strictly in order. CFG-1457 hold: a real refusal holds the lines queued behind it; a
+        refused answer names its send (`send`), and a line sent while lines are held is held behind them (`why: "held"`) —
+        unless it is the refused line sent again (`again`: that send's id), which goes in first (aos/sends.py)."""
         norm = " ".join(line.split())   # what the session gets, as its console shows it
+        first = isinstance(again, int) and not isinstance(again, bool) and again == self.sends.blocker(project)
+        if not first and self.sends.held(project):   # behind the held lines, never past them
+            sid = self.sends.hold(project, norm)
+            self._outbox[sid] = (client, line)
+            self.log_send(project, "held", None, line)
+            return {"ok": False, "why": "held", "rc": None, "detail": ""}, {"why": "held", "send": sid, "sent": norm}
         if self.sends.busy(project) or self.sends.waiting(project):
             sid = self.sends.queue(project, norm)
             self._outbox[sid] = (client, line)
@@ -2836,27 +2857,39 @@ class App:
             return r, {"why": "timeout", "send": sid, "sent": norm}
         self.sends.settle(sid, r)   # answered in time: the entry goes, the answer says it all
         self.log_send(project, "delivered" if r["ok"] else "refused", None if r["ok"] else r.get("why"), line)
-        self._after_send(project, r)
-        return r, ({"sent": norm} if r["ok"] else {})
+        self._after_send(project, r, sid)
+        return r, ({"sent": norm} if r["ok"] else {"send": sid})   # refused: its id, which "send again" carries as `again`
 
     def send_late(self, project, sid, line, verdict):
         """The driver's verdict for a send that was answered `timeout` (from the fleet client's reaper thread)."""
         self.sends.settle(sid, verdict)
         self.log_send(project, "delivered" if verdict["ok"] else "refused", None if verdict["ok"] else verdict.get("why"), line, late=True)
         self._cache.pop("sessions", None)
-        self._after_send(project, verdict)
+        self._after_send(project, verdict, sid)
 
-    BEHIND = "not sent — the line before it was not delivered; send them again in your order once it is"
-
-    def _after_send(self, project, verdict):
-        """A line's verdict is in: delivered → the next queued line goes in; refused → the queued ones behind it are refused
-        too, so none overtakes it (CFG-1457)."""
+    def _after_send(self, project, verdict, sid):
+        """A line's verdict is in: delivered → the lines held behind a refused one go back into the queue (while lines are held,
+        only the refused line sent again is typed), then the next queued line goes in; refused → the queued ones behind it are
+        held, it is the line they wait for (CFG-1457 hold)."""
         if verdict.get("ok"):
+            for h in self.sends.release(project) if self.sends.held(project) else []:
+                self.log_send(project, "released", None, (self._outbox.get(h) or (None, ""))[1], late=True)
             self._send_next(project)
             return
-        for sid in self.sends.refuse_behind(project, "behind", self.BEHIND):
-            _client, line = self._outbox.pop(sid, (None, ""))
-            self.log_send(project, "refused", "behind", line, late=True)
+        for h in self.sends.hold_behind(project, sid):
+            self.log_send(project, "held", None, (self._outbox.get(h) or (None, ""))[1], late=True)
+
+    def release_held(self, project, body):
+        """POST /api/session/<p>/release {"send": id}: he dropped the refused line the held ones wait for — they go in now, in
+        order, as if it had gone in (CFG-1457 hold). Only that line's id releases them."""
+        sid = body.get("send") if isinstance(body, dict) else None
+        if not isinstance(sid, int) or isinstance(sid, bool) or sid != self.sends.blocker(project):
+            return 200, {"ok": False, "error": "no lines are held behind that line"}
+        ids = self.sends.release(project)
+        for h in ids:
+            self.log_send(project, "released", None, (self._outbox.get(h) or (None, ""))[1], late=True)
+        self._send_next(project)
+        return 200, {"ok": True, "released": ids}
 
     def _send_next(self, project):
         """The oldest queued line of `project` goes in now, on a thread of its own — only while no line is typing there."""
@@ -2866,7 +2899,7 @@ class App:
         client, line = self._outbox.pop(sid, (None, None))
         if client is None:   # nothing to send it with (cannot happen: queued always files it) — refused, never stuck
             self.sends.settle(sid, {"ok": False, "why": "other", "detail": "AFOS lost this line"})
-            return self._after_send(project, {"ok": False})
+            return self._after_send(project, {"ok": False}, sid)
         threading.Thread(target=self._deliver_queued, args=(project, sid, client, line), daemon=True,
                          name=f"send-{project}-{sid}").start()
 
@@ -2880,7 +2913,7 @@ class App:
         self.sends.settle(sid, r)
         self.log_send(project, "delivered" if r["ok"] else "refused", None if r["ok"] else r.get("why"), line, late=True)
         self._cache.pop("sessions", None)
-        self._after_send(project, r)
+        self._after_send(project, r, sid)
 
     def log_send(self, project, result, why, text, late=False):
         """CFG-1366 (2026-12-08: a line the user sent from AFOS never reached the typing gate, and AFOS logged nothing): one line
@@ -2901,28 +2934,29 @@ class App:
         except OSError:
             pass
 
-    def chat_fleet(self, text):
+    def chat_fleet(self, text, again=None):
         """The line goes to the Coordinator session. A refusal says why: a session waiting at a question is not "not
-        running" (CFG-1218, the DEV 2026-12-03)."""
+        running" (CFG-1218, the DEV 2026-12-03); it names its send, for "send again" (CFG-1457 hold)."""
         c = self.cfg.coordinator
         before = self.fleet_client.read()
-        r, out = self.send_line(self.fleet_client, c, text)
+        r, out = self.send_line(self.fleet_client, c, text, again=again)
         if r["ok"]:
             self._pending = {"since": before}
             return {"pending": True, "reply": "", "sent": " ".join(text.split())}
-        if r["why"] in ("timeout", "queued"):   # CFG-1379 unknown / CFG-1457 queued, never refused — the page follows the view's `sends`
+        if r["why"] in ("timeout", "queued", "held"):   # CFG-1379 unknown / CFG-1457 queued or held, never refused — the page follows the view's `sends`
             return {"ok": False, "reply": "", **out}
+        sent = {"send": out["send"]} if out.get("send") else {}
         if r["why"] == "dialog":
             self._cache.pop("sessions", None)
             typed = " It was typed but not entered — look at its input line in the console before you send it " \
                     "again." if r["rc"] == 4 else ""
-            return {"waiting": True,
+            return {"waiting": True, **sent,
                     "reply": f"The Coordinator ({c}) is waiting for your answer to a question, so your line was not "
                              f"sent. Answer it in the question card below (or in its console), then send your line "
                              f"again.{typed}"}
         if r["why"] == "not-running":
-            return {"reply": f"The Coordinator session ({c}) is not running, so nobody can answer yet. Start it with: af {c}"}
-        return {"reply": f"The Coordinator session ({c}) did not take your line: {r['detail']}"}
+            return {**sent, "reply": f"The Coordinator session ({c}) is not running, so nobody can answer yet. Start it with: af {c}"}
+        return {**sent, "reply": f"The Coordinator session ({c}) did not take your line: {r['detail']}"}
 
     def chat_reply(self):
         """The Coordinator's next finished reply after the last line sent, or not yet."""
@@ -3231,7 +3265,7 @@ class Handler(BaseHTTPRequestHandler):
             tr = load_json(app._p("traits.json"), {})
             tr[str(body.get("item"))] = body.get("traits") or {}
             save_json(app._p("traits.json"), tr)
-        elif path.startswith("/api/session/") and path.endswith(("/send", "/start", "/answer")):   # the key may be project%40machine (CFG-1321)
+        elif path.startswith("/api/session/") and path.endswith(("/send", "/start", "/answer", "/release")):   # the key may be project%40machine (CFG-1321)
             return self._send(*app.session_verb(*unquote(path[len("/api/session/"):]).rsplit("/", 1), body))
         elif path == "/api/open":
             ident = str(body.get("id", ""))
@@ -3310,12 +3344,16 @@ class Handler(BaseHTTPRequestHandler):
             if ok and op == "remove" and tab == dock.TAB:   # a browser widget: its websites close — or his drag gave them to the chat
                 out["closed" if body.get("keep") != dock.CHAT else "moved"] = app.dock_pane_gone(body.get("id"), body.get("keep"))
             return self._send(200, out) if ok else self._send(400, {"ok": False, "error": why})
-        elif path == "/api/chatw":   # a chat widget's tabs and the one it shows, as the page has them now (CFG-1455)
-            cid = body.get("id")
-            if body.get("op") != "tabs" or not (chatwidgets.is_id(cid) and cid in chatwidgets.of(app.learned())):
-                return self._send(400, {"ok": False, "error": "a chat widget on this desktop and its tabs, please"})
+        elif path == "/api/chatw":   # a chat widget's tabs and the one it shows, as the page has them now (CFG-1455); its own
+            # chat | console switch (op "view", Q-1455-B1)
+            cid, op = body.get("id"), body.get("op")
+            if op not in ("tabs", "view") or not (chatwidgets.is_id(cid) and cid in chatwidgets.of(app.learned())) or \
+                    (op == "view" and body.get("view") not in chatwidgets.VIEWS):
+                return self._send(400, {"ok": False, "error": "a chat widget on this desktop and its tabs or its view, please"})
             with app.lock:
-                save_json(app._dp("learned.json"), chatwidgets.set_tabs(app.learned(), cid, body.get("tabs"), body.get("active")))
+                learned = app.learned()
+                save_json(app._dp("learned.json"), chatwidgets.set_view(learned, cid, body["view"]) if op == "view"
+                          else chatwidgets.set_tabs(learned, cid, body.get("tabs"), body.get("active")))
             return self._send(200, {"ok": True})
         elif path == "/api/empty":   # an empty widget: free real estate (UN-073)
             with app.lock:
@@ -3397,7 +3435,7 @@ class Handler(BaseHTTPRequestHandler):
                 app.log_send(app.cfg.coordinator, "refused", "attachment", text)
                 return self._send(400, {"ok": False, "error": err, "reply": err})
             try:
-                return self._send(200, app.chat(text, files, body.get("page"), body.get("ui")))   # page: the docked tab he views; ui: his view (CFG-1441)
+                return self._send(200, app.chat(text, files, body.get("page"), body.get("ui"), body.get("again")))   # page: the docked tab he views; ui: his view (CFG-1441); again (CFG-1457 hold)
             except Exception as e:  # noqa: BLE001 — CFG-1366: a failure inside AFOS answers with its reason, never a dropped line
                 why = f"{type(e).__name__}: {e}"[:200]
                 app.log_send(app.cfg.coordinator, "error", why, text)

@@ -77,12 +77,13 @@ function paneChatBody(tab, place = paneOfTab(tab)) {
   if (old) { old.remove(); was.taken = true; }
   const log = old || el("div", { class: "log pane-log", "data-tab": tab, "data-place": place || "", onscroll: () => { PANE_POS[tab] = { top: log.scrollTop, stick: log.scrollHeight - log.scrollTop - log.clientHeight < 80 }; } });
   const persona = isPersonaTab(tab), who = persona ? byId(PChat.personaOf(tab)) : null, draft = isChatW(place) ? `${place}:${tab}` : paneDraft(tab);
-  const sq = conQueue(el("div", { class: "sendq" + (expert && !persona ? " con" : ""), "data-tab": tab, hidden: true }));   // CFG-1405, as the chat's
+  const kind = placeView(place);   // a chat widget's own chat | console switch; a pane follows the chat's (Q-1455-B1)
+  const sq = conQueue(el("div", { class: "sendq" + (kind === "console" && !persona ? " con" : ""), "data-tab": tab, hidden: true }));   // CFG-1405, as the chat's
   const input = paneInput(tab, persona ? `Write to ${who?.name || "her"}` : tab === S.coordinator ? "Write to the Coordinator" : `Write to the ${tab} session`,
     () => paneSend(input, tab, sq), draft);
   fillPaneLog(log, tab);
   renderSendQ(sq);
-  if (!views[tab]) paneFetch(tab);
+  if (!viewIn(tab, kind)) paneFetch(tab, kind);   // its log is not on the page yet: the kind is said
   return el("div", { class: "chat pane-chat" }, log, sq, el("div", { class: "chatbar" }, input, sendButton(draft, () => paneSend(input, tab, sq))));
 }
 function paneDockBody(key) {   // the slot its Chrome window covers (dock-ui.js places it there; its launcher when it has none), the Coordinator's input below
@@ -93,9 +94,10 @@ function paneDockBody(key) {   // the slot its Chrome window covers (dock-ui.js 
 }
 function fillPaneLog(log, p) {   // the tab's log as the chat draws it: its lines, its work, its question card
   const at = log.dataset.place || "", was = PANE_LOGS[logKey(at, p)], kept = !log.isConnected && was?.el === log ? was : null;   // the same log render() found
-  const v = views[p], pos = log.isConnected ? { top: log.scrollTop, stick: log.scrollHeight - log.scrollTop - log.clientHeight < 80 } : kept || PANE_POS[p] || { top: 0, stick: true };
+  chatLook(log, isPersonaTab(p) || placeView(at) !== "console");   // the chat view's look from this device's settings (CFG-1357)
+  const v = viewIn(p, placeView(at)), pos = log.isConnected ? { top: log.scrollTop, stick: log.scrollHeight - log.scrollTop - log.clientHeight < 80 } : kept || PANE_POS[p] || { top: 0, stick: true };
   const anchor = pos.stick ? null : log.isConnected ? readerAt(log) : kept ? kept.anchor : null;   // the line he reads (CFG-1323)
-  const pr = isCoordPane(p) ? null : S.items.projects.find((x) => x.name === p), face = pr ? art(pr.id) : art(COORD), kids = [];   // the Coordinator's face, as in the chat
+  const face = sessionFace(p), kids = [];   // the persona answering there, as in the chat (CFG-1456)
   if (v && SENDQ[p]) SENDQ[p] = SendQ.settle(SendQ.confirm(SENDQ[p], (v.messages || []).filter(isUser).map(msgText)), v.sends);   // a sent line the transcript shows leaves the queue; an unknown one takes the driver's late verdict (CFG-1379)
   if (!v) kids.push(el("div", { class: "sys", text: "Loading " + paneTitle(paneOfTab(p) || "") + " …" }));
   else if (isPersonaTab(p)) kids.push(...personaLog(p, v, log));
@@ -114,23 +116,30 @@ function fillPaneLog(log, p) {   // the tab's log as the chat draws it: its line
   const place = () => { log.scrollTop = pos.stick ? log.scrollHeight : pos.top; if (!pos.stick) readerBack(log, anchor); };
   if (log.isConnected) place(); else requestAnimationFrame(place);
 }
-async function paneFetch(p) {   // the tab's view, as refreshTab fetches the chat's: into every pane showing it
+// the tab's view, as refreshTab fetches the chat's: into every pane and chat widget showing it — once per kind they show it in
+// (Q-1455-B1: one may show it as a chat, another as a console); kind: only that one
+async function paneFetch(p, kind) {
   if (!p || Dock.isDock(p)) return;
-  const persona = isPersonaTab(p);
-  let v;
-  try {
-    const r = await fetch(persona ? "/api/persona-chat/" + encodeURIComponent(PChat.chatOf(p)) : "/api/session/" + encodeURIComponent(p) + (expert ? "?view=console" : ""));
-    if (!r.ok) return;
-    v = await r.json();
-  } catch { return; }
-  if (!persona && (v.view === "console") !== expert) return;   // a reply from before the chat | console switch
-  views[p] = v;
-  if (!persona) queueFresh(p, v);   // an entry the view just fetched never shows turns "not confirmed" (CFG-1442)
-  for (const log of document.querySelectorAll(".pane-log")) if (log.dataset.tab === p) {   // its panes' and the chat widgets showing it (CFG-1455)
-    fillPaneLog(log, p);
-    const sq = log.parentElement?.querySelector(":scope > .sendq");
-    if (sq) renderSendQ(sq);
-  }
+  const persona = isPersonaTab(p), logs = [...document.querySelectorAll(".pane-log")].filter((l) => l.dataset.tab === p);
+  const shown = [...new Set(logs.map((l) => placeView(l.dataset.place || "")))];
+  const kinds = persona ? ["chat"] : kind ? [kind] : shown.length ? shown : [placeView("chat")];   // none drawn: its queue still follows it
+  await Promise.all(kinds.map(async (k) => {
+    let v;
+    try {
+      const r = await fetch(persona ? "/api/persona-chat/" + encodeURIComponent(PChat.chatOf(p)) : "/api/session/" + encodeURIComponent(p) + (k === "console" ? "?view=console" : ""));
+      if (!r.ok) return;
+      v = await r.json();
+    } catch { return; }
+    if (persona) views[p] = v; else keepView(p, v);
+    if (!persona) queueFresh(p, v);   // an entry the view just fetched never shows turns "not confirmed" (CFG-1442)
+    // its panes' and the chat widgets showing it (CFG-1455) — those that show it in this kind, as they are now (a switch since
+    // the request went out: not theirs)
+    for (const log of document.querySelectorAll(".pane-log")) if (log.dataset.tab === p && (persona || placeView(log.dataset.place || "") === (v.view === "console" ? "console" : "chat"))) {
+      fillPaneLog(log, p);
+      const sq = log.parentElement?.querySelector(":scope > .sendq");
+      if (sq) renderSendQ(sq);
+    }
+  }));
 }
 // every 4 s while a pane or a chat widget is on the desk (the tab each shows), no timer while none is, none while the page is hidden
 // (CFG-1392; render calls paneTicks)

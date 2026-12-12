@@ -231,6 +231,24 @@ def test_the_dot_moves_to_the_companion_while_she_speaks_and_back(desk):
     assert fs["sessions"]["cfg-agent-fleet"]["persona"] == "persona:coordinator"
 
 
+# CFG-1456 (the user 2026-12-12: "the coordinator / <its project's> chat shows <the coordinator persona's> icon in chat view, but the other projects show the project
+# icon. thats wrong. it should be the persona in all session chats"): a session's chat view names, per reply, the persona that wrote
+# it — the page draws her face beside it
+def test_each_reply_of_a_sessions_chat_view_names_the_persona_that_wrote_it(desk):
+    app, trs = desk["app"], desk["trs"]
+    write(trs[21], hook("Coordinator"), user("hi"), reply("plain start"), user("I am tired"), reply("**Companion** — then rest a while."),
+          user("and?"), reply("rest more"))
+    app._cache.clear()
+    v = _get(desk["base"] + "/api/session/life")
+    got = [(m["text"][:11], m.get("persona")) for m in v["messages"] if m["role"] == "assistant"]
+    print(got)
+    assert got == [("plain start", "persona:coordinator"), ("**Companion", "persona:companion"), ("rest more", "persona:companion")], got
+    write(trs[14], user("x"), reply("ok"))   # no hook persona, no name: the Coordinator, as the fleet state's dot has it
+    app._cache.clear()
+    v = _get(desk["base"] + "/api/session/waity")
+    assert [(m["text"], m.get("persona")) for m in v["messages"] if m["role"] == "assistant"] == [("ok", "persona:coordinator")], v["messages"]
+
+
 def test_the_gpu_queue_the_automatic_cls_and_a_failed_job_colour_a_session(desk, monkeypatch):
     app, tmp = desk["app"], desk["tmp"]
     # life waits in AFD's GPU queue (CFG-1284's lease data); hushed's automatic cls runs (CFG-1242); the Coordinator's job failed

@@ -32,9 +32,9 @@ if (target === "pane") {   // the tab as a pane in an empty widget's place (CFG-
   await page.waitForSelector(".area.pane[data-tab='waity'] .pane-log [data-key]", { timeout: 15000 });
 }
 if (target === "chatw") {   // a chat widget (CFG-1455) in an empty widget's place, showing the session
-  await page.evaluate(async () => { const r = await api("/api/empty", { op: "add" }); await load();
+  await page.evaluate(async (mode) => { const r = await api("/api/empty", { op: "add" }); await load();
     const f = await api("/api/widget", { op: "fill", id: r.id, key: "chat", ...placed(r.id) }); await load();
-    chatwSet(f.key, { tabs: ["waity"], active: "waity" }); });
+    chatwSet(f.key, { tabs: ["waity"], active: "waity", view: mode }); }, mode);   // its own chat | console switch (Q-1455-B1)
   await page.waitForSelector(".area.chatw .pane-log[data-tab='waity'] [data-key]", { timeout: 15000 });
 }
 await page.waitForTimeout(600);

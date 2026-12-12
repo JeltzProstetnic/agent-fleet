@@ -219,18 +219,26 @@ def _row_id(line, e, seen):
     return f"h{h}" + (f"#{seen[h]}" if seen[h] > 1 else "")
 
 
-def conversation(path, limit=40, busy=False):
+_BOLD = re.compile(r"^\s*\*\*([^*\n]{1,40}?)\*\*")   # a reply opening with a persona's bold name (aos/pstate.py's)
+
+
+def conversation(path, limit=40, busy=False, names=None, start=None):
     """The chat view (UN-002). CFG-1371: every entry carries a stable `id` as the console's do (CFG-1368) — his line its row's,
     a reply the id of its turn's first row with text, so a growing turn keeps its id — and a row the tail holds twice shows
     once; the page updates the chat in place by it, so a selection there survives the next refresh. An answered round keeps
-    its question's id."""
+    its question's id. CFG-1456 (the user: "it should be the persona in all session chats"): with `names` ({lower-case name:
+    who}) each reply carries `persona` — who wrote it: the persona whose bold name opened a text of its turn, else the last one
+    that did before it (a persona names herself once, then answers on), else `start` (whom the session started with)."""
     raw = _tail_lines(path)
     out, turn, last_ts, tools = [], [], None, {}   # tools: id → the tool_use block (an AskUserQuestion's questions, a tool's label)
     seen, rows, turn_id = {}, set(), None   # seen: a row hash's count; rows: the ids read so far; turn_id: the open turn's id
+    speaker = start   # who answers now (CFG-1456)
 
     def close_turn(working=False):
         if turn:
             m = {"role": "assistant", "text": turn[-1], "ts": last_ts, "id": turn_id}
+            if names is not None:
+                m["persona"] = speaker
             if working:
                 m["working"] = True
             out.append(m)
@@ -291,6 +299,9 @@ def conversation(path, limit=40, busy=False):
             if texts:
                 if not turn:
                     turn_id = rid
+                if names:
+                    m = _BOLD.match(texts[0])
+                    speaker = names.get(m.group(1).strip().lower(), speaker) if m else speaker
                 turn.extend(texts)
                 last_ts = e.get("timestamp")
     close_turn(working=busy)

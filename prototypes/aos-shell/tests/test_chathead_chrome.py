@@ -148,3 +148,15 @@ def test_chat_header_short_names_bookmark_favicons_and_the_docked_browsers_butto
     assert out["chat"]["ui"]["typed"] == "the chat" and out["chat"]["ui"]["chat"] == "browser www.youtube.com: Video 1 – YouTube", out["chat"]
     # CFG-1409: AFOS's area between its bars travels with every placement (CSS px, full width)
     assert all(d.get("area") and d["area"]["left"] == 0 and d["area"]["height"] > 100 for d in out["opens_and_shows"]), out["opens_and_shows"][:2]
+    # CFG-1454 (the user: "the normal website widget still missing the favorites in the title bar (should be equivalent to coordinator
+    # title bar)"): a Website widget's and a chat widget's header show his bar on hover in place of the site or the name, in the
+    # chat's order, at the same height (CFG-1372: nothing below moves); a bookmark opens in that widget
+    f = out["fav"]
+    print("favourites:", {k: (v["title"], v["bar"], v["height"]) for k, v in f.items() if isinstance(v, dict) and "bar" in v})
+    for before, hover in (("webBefore", "webHover"), ("chatwBefore", "chatwHover")):
+        assert f[before]["bar"] == "none" and f[before]["title"] != "none", f[before]
+        assert f[hover]["bar"] == "flex" and f[hover]["title"] == "none", f[hover]
+        assert f[hover]["order"] == h["order"], (hover, f[hover]["order"][:4])
+        assert f[hover]["height"] == f[before]["height"], f"{hover}: the header jumped {f[before]['height']} -> {f[hover]['height']} px"
+    assert f["webGo"] == {"op": "go", "id": f["ids"]["web"], "text": "https://github.com/"}, f["webGo"]
+    assert f["chatwOpen"] and f["chatwOpen"]["text"] == "https://github.com/" and f["chatwOpen"]["place"] == f["ids"]["cw"], f["chatwOpen"]

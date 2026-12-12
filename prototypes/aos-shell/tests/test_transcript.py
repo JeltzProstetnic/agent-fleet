@@ -49,6 +49,31 @@ def test_conversation_keeps_prompts_and_final_replies(tmp_path):
         ("user", "text with  kept"), ("assistant", "Done.")]
 
 
+# CFG-1456 (the user 2026-12-11: "the chat mesages should show not the project icon but the persona icon"; 2026-12-12: "the
+# coordinator / <its project's> chat shows <the coordinator persona's> icon in chat view, but the other projects show the project icon. thats wrong. it should be the
+# persona in all session chats"): each reply carries who wrote it — the persona whose bold name opened the turn, or the last one
+# that did before it (the fleet's rule: a persona names herself once, then answers on), else the one the session started with
+def test_each_reply_carries_the_persona_that_wrote_it(tmp_path):
+    f = tmp_path / "t.jsonl"
+    _w(f, [
+        U("go"), A(T("Done, as planned.")),                                         # before any name: the one it started with
+        U("next"), A(T("**Companion** — I am here."), TOOL), U([RESULT]), A(T("All set.")),   # her turn, its last text shown
+        U("and?"), A(T("Still on it.")),                                              # she answers on, unnamed
+        U("back to work"), A(T("**Kai** — the build is green.")),
+        U("thanks"), A(T("**Somebody** — not a persona here.")),                      # an unknown bold name changes nobody
+    ])
+    names = {"companion": "persona:companion", "kai": "persona:coder"}
+    conv = transcript.conversation(str(f), names=names, start="persona:coordinator")
+    got = [(m["text"][:14], m.get("persona")) for m in conv if m["role"] == "assistant"]
+    print(got)
+    assert got == [("Done, as plann", "persona:coordinator"), ("All set.", "persona:companion"), ("Still on it.", "persona:companion"),
+                   ("**Kai** — the ", "persona:coder"), ("**Somebody** —", "persona:coder")], got
+    assert all("persona" not in m for m in conv if m["role"] == "user")
+    assert all("persona" not in m for m in transcript.conversation(str(f))), "without names: as before, nobody named"
+    assert [m.get("persona") for m in transcript.conversation(str(f), names=names) if m["role"] == "assistant"][0] is None, \
+        "no start and no name yet: nobody (the page then shows the session's)"
+
+
 def test_console_view_shows_the_full_stream(tmp_path):
     """CFG-1380: as Claude Code's normal view — an `ls` is a collapsed "Listed 1 directory" line, its output not shown; a command
     that changed a file (its result carries a bashEditDiff) is its ● header, its ⎿ result folded to three lines and the file it

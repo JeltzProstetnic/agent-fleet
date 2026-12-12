@@ -4,7 +4,11 @@ ore chats of different projects side by side". "Chat" picked in an empty widget 
 any project's chat or console, a persona's chat, and its own websites (the docked browser's place, aos/dock.py) — placed, moved,
 sized and put onto an edge like any other widget, and kept with the desktop:
 
-    learned.json  __chatw__  {"chatw-<n>": {"tabs": ["<session or persona chat tab>", …], "active": "<tab>" | "web:dock" | null}}
+    learned.json  __chatw__  {"chatw-<n>": {"tabs": ["<session or persona chat tab>", …], "active": "<tab>" | "web:dock" | null,
+                                            "view": "chat" | "console"}}
+
+`view` (the user, Q-1455-B1: "Switch per widget"): the widget's own chat | console switch, kept with its tabs; absent until the
+page first draws the widget, which gives it the main chat's view then (static/chatw-ui.js).
 
 A tab may be open in the chat and in a chat widget at once only after the page asked him (the exception, "are you sure you want
 to open \"project xy\" in a second window? it is already open in \"position\", tab nr. x."); the server keeps what it is sent. The
@@ -17,6 +21,7 @@ MAX = 4
 TABS_MAX = 24
 TAB_MAX = 80   # as a desktop's tab (aos/desktops.py TAB_MAX)
 BROWSER = "web:dock"   # the docked browser's tab (aos/dock.py TAB): never a hand tab, the active one while a website shows
+VIEWS = ("chat", "console")
 _ID = re.compile(r"^chatw-\d{1,4}$")
 
 
@@ -36,7 +41,8 @@ def _clean(rec):
             tabs.append(t)
     act = rec.get("active") if isinstance(rec, dict) else None
     active = act if act in tabs or act == BROWSER else (tabs[0] if tabs else None)
-    return {"tabs": tabs, "active": active}
+    view = rec.get("view") if isinstance(rec, dict) else None
+    return {"tabs": tabs, "active": active, **({"view": view} if view in VIEWS else {})}
 
 
 def of(learned):
@@ -66,7 +72,15 @@ def set_tabs(learned, cid, tabs, active):
     have = of(learned)
     if cid not in have:
         return learned
-    return dict(learned, **{KEY: dict(have, **{cid: _clean({"tabs": tabs, "active": active})})})
+    return dict(learned, **{KEY: dict(have, **{cid: _clean({"tabs": tabs, "active": active, "view": have[cid].get("view")})})})
+
+
+def set_view(learned, cid, view):
+    """The widget's own chat | console switch (Q-1455-B1); an unknown widget or a view that is neither changes nothing."""
+    have = of(learned)
+    if cid not in have or view not in VIEWS:
+        return learned
+    return dict(learned, **{KEY: dict(have, **{cid: dict(have[cid], view=view)})})
 
 
 def without(learned, cid):

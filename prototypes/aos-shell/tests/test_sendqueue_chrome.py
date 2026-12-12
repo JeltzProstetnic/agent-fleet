@@ -87,3 +87,41 @@ def test_two_lines_in_short_succession_go_in_by_themselves_in_order(desk):
     users = [json.loads(l)["message"]["content"] for l in desk["tr"].read_text().splitlines() if '"user"' in l]
     print("transcript user lines:", [u[:30] for u in users])
     assert len(users) == 3 and users[1].startswith("a long line") and users[2].startswith("and the second line"), users
+
+
+# the same fake driver, except that it refuses a long line (a dialog, as remote-session.sh says it) while <stub>/refuse exists
+HOLD_STUB = STUB.replace('  send) echo "start', '  send) if [ -f "$STUB/refuse" ] && [ "${#3}" -gt 1000 ]; then sleep 3; '
+                         'echo "remote-session: refused: pid 21 shows a dialog — nothing typed" >&2; exit 3; fi\n        echo "start')
+
+
+def test_lines_behind_a_refused_line_are_held_and_one_send_again_sends_them_all(desk):
+    """CFG-1457 hold (decided on the user's "i should not need to press send again for something easily automatable and
+    predictable"): before, the line queued behind a refused one was refused too ("not sent — the line before it was not
+    delivered") and needed its own "send again"."""
+    assert HOLD_STUB != STUB
+    fs = desk["tmp"] / "fs.sh"
+    fs.write_text(HOLD_STUB)
+    (desk["tmp"] / "refuse").write_text("")
+    shot = os.environ.get("CFG1457_HOLD_SHOT") or str(desk["tmp"] / "sendhold.png")
+    r = subprocess.run(["node", os.path.join(HERE, "sendhold.check.mjs"), desk["base"], str(desk["tmp"]), shot], capture_output=True, text=True, timeout=180)
+    assert r.returncode == 0, r.stderr[-3000:]
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    print(json.dumps(out, indent=1)[:5000])
+    assert out["errors"] == [], out["errors"]
+    q = out["queued"]
+    assert [x["state"] for x in q][1:] == ["waits for the line before it"], q
+    ref = out["refused"]
+    assert ref[0]["state"] == "waits for your answer" and ref[0]["again"] and ref[0]["x"], ref
+    held = "held — goes in by itself after the line before it"
+    assert ref[1] == {"text": "and the second line", "state": held, "again": False, "x": False}, f"held, no button: {ref}"
+    h = out["held"]
+    assert [(x["text"], x["state"], x["again"]) for x in h[1:]] == [("and the second line", held, False), ("a third one", held, False)], h
+    assert out["after"] == [] and out["emptyMs"] is not None and out["emptyMs"] < 15000, f"the queue did not empty by itself: {out['after']}"
+    sends = [p for p in out["posts"] if p["url"].endswith("/send")]
+    print("posts:", sends)
+    assert [p["text"] for p in sends] == ["a long line to t", "and the second l", "a third one", "a long line to t"], sends
+    assert sends[-1]["again"] is not None and all(p["again"] is None for p in sends[:-1]), f"send again names the refused send: {sends}"
+    users = [json.loads(l)["message"]["content"] for l in desk["tr"].read_text().splitlines() if '"user"' in l]
+    print("transcript user lines:", [u[:30] for u in users])
+    assert len(users) == 4 and users[1].startswith("a long line") and users[2].startswith("and the second line") \
+        and users[3].startswith("a third one"), users   # each with its [AFOS view: …] line (CFG-1441)

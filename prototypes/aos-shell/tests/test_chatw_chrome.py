@@ -36,7 +36,8 @@ def test_a_second_chat_widget_beside_the_chat(desk, layout):  # noqa: F811
     c = out["created"]
     w, m = c["widget"], c["main"]
     assert w and w["title"] == "Chat 2" and w["tabs"] == [] and w["add"] and w["empty"], w
-    assert c["stored"] == {"chatw-1": {"tabs": [], "active": None}} and c["empty"] == [], c
+    # its own chat | console switch (Q-1455-B1), starting as the chat's is when it was made
+    assert c["stored"] == {"chatw-1": {"tabs": [], "active": None, "view": "chat"}} and c["empty"] == [], c
     assert m["rect"] == out["mainBefore"]["rect"] or layout == "mosaic", f"the chat stays where it was: {out['mainBefore']['rect']} -> {m['rect']}"
     assert m["strip"][0] == coord, m
     assert w["rect"]["x"] + w["rect"]["w"] <= m["rect"]["x"] or m["rect"]["x"] + m["rect"]["w"] <= w["rect"]["x"], f"side by side: {w['rect']} {m['rect']}"
@@ -73,9 +74,24 @@ def test_a_second_chat_widget_beside_the_chat(desk, layout):  # noqa: F811
     # a reload brings it back as it was
     rl = out["reload"]
     assert rl["widget"]["tabs"] == ["alpha", "waity", "waity2"] and rl["widget"]["on"] == "alpha" and "on it" in rl["widget"]["log"], rl
-    assert rl["stored"] == {"chatw-1": {"tabs": ["alpha", "waity", "waity2"], "active": "alpha"}}, rl["stored"]
-    cs = out["consoles"]   # two consoles side by side
+    assert rl["stored"] == {"chatw-1": {"tabs": ["alpha", "waity", "waity2"], "active": "alpha", "view": "chat"}}, rl["stored"]
+    # Q-1455-B1 "Switch per widget": the widget's console leaves the chat in its chat view, its gear is the console's, the chat's is
+    # not; kept with the widget over a reload
+    o = out["ownSwitch"]
+    print("own switch:", {"widget": (o["widget"]["console"], o["widget"]["seg"]), "main": (o["main"]["console"], o["mainSeg"]), "gears": o["gears"]})
+    assert o["widget"]["console"] and o["widget"]["seg"] == ["chat", "console*"], o["widget"]
+    assert o["main"]["console"] is False and o["mainSeg"] == ["chat*", "console"], (o["main"], o["mainSeg"])
+    assert o["stored"]["chatw-1"]["view"] == "console" and o["gears"] == {"widget": True, "main": False}, (o["stored"], o["gears"])
+    rr = out["ownSwitchReload"]
+    assert rr["widget"]["console"] and rr["main"]["console"] is False and rr["mainSeg"] == ["chat*", "console"], rr
+    cs = out["consoles"]   # two consoles side by side: the chat's own switch too
     assert cs["widget"]["console"] and cs["main"]["console"] and cs["widget"]["seg"] == ["chat", "console*"], cs
+    mb = out["mainBackToChat"]   # the chat back to its chat view: the widget's console stays
+    assert mb["main"]["console"] is False and mb["widget"]["console"] and mb["widget"]["seg"] == ["chat", "console*"], mb
+    st = out["sameTwoViews"]   # one session in both: each keeps its own view through the polls
+    print("same session, two views:", {"widget": (st["widget"]["logTab"], st["widget"]["console"]), "main": (st["main"]["active"], st["main"]["console"])})
+    assert st["widget"]["logTab"] == "waity2" and st["widget"]["console"], st["widget"]
+    assert st["main"]["active"] == "waity2" and st["main"]["console"] is False, st["main"]
     ws = out["website"]   # a website in the widget: posted for this place, its button and its slot in the widget, none in the chat
     assert [p["place"] for p in ws["posted"]] == ["chatw-1"] and ws["posted"][0]["blank"] is True, ws["posted"]
     assert ws["widget"]["sites"] == ["chatw-1"] and ws["widget"]["slot"] and ws["mainSites"] == 0, ws

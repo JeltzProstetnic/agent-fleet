@@ -132,12 +132,38 @@ await page.reload({ waitUntil: "domcontentloaded" });
 await ready();
 await page.waitForSelector(`${W} .pane-log .msg`, { timeout: 10000 }).catch(() => {});
 out.reload = { widget: await widget(), main: await main(), stored: (await state()).chatw };
-// 11. two consoles side by side
+// 11. each chat widget its own chat | console switch (Q-1455-B1 "Switch per widget"): the widget's console leaves the chat as it
+// is; kept over a reload; the chat's own switch then makes two consoles side by side, and the chat's chat view again leaves the
+// widget's console alone
+const mainSeg = () => page.evaluate(() => [...document.querySelectorAll(".area.chat .tabs .seg.expert button")].map((b) => b.textContent + (b.classList.contains("on") ? "*" : "")));
 await page.click(`${W} .chatw-tabs .seg.expert button:last-child`);
 await page.waitForSelector(`${W} .pane-log .console`, { timeout: 10000 }).catch(() => {});
+await wait(1500);
+out.ownSwitch = { widget: await widget(), main: await main(), mainSeg: await mainSeg(), stored: (await state()).chatw,
+  gears: await page.evaluate((W) => ({ widget: !!document.querySelector(`${W} .chatw-tabs .congear`), main: !!document.querySelector(".area.chat .tabs .congear") }), W) };
+await page.reload({ waitUntil: "domcontentloaded" });
+await ready();
+await page.waitForSelector(`${W} .pane-log .console`, { timeout: 10000 }).catch(() => {});
+await wait(600);
+out.ownSwitchReload = { widget: await widget(), main: await main(), mainSeg: await mainSeg() };
+await page.click(".area.chat .tabs .seg.expert button:last-child");
 await page.waitForSelector("#chat-log .console", { timeout: 10000 }).catch(() => {});
+await wait(600);
 out.consoles = { widget: await widget(), main: await main() };
 if (shotDir) await page.screenshot({ path: join(shotDir, `cfg1455-two-consoles-${layout}.png`) });
+await page.click(".area.chat .tabs .seg.expert button:first-child");
+await wait(1500);
+out.mainBackToChat = { widget: await widget(), main: await main() };
+// the same session in both (the experimental duplicate): the chat's chat view and the widget's console, each kept through the
+// polls (4 s for the widget, the tab's refresh for the chat) — one view never replaces the other
+await page.click(`${W} .chatw-tabs > .tab[data-tab='waity2']`);
+await page.click(".area.chat .tabs > .tab[data-tab='waity2']");
+await page.waitForSelector(`${W} .pane-log[data-tab='waity2'] .console`, { timeout: 10000 }).catch(() => {});
+await wait(4500);
+await page.evaluate(async () => { await refreshTab(); await paneFetch("waity2"); });
+await wait(500);
+out.sameTwoViews = { widget: await widget(), main: await main() };
+await page.click(`${W} .chatw-tabs > .tab[data-tab='alpha']`);
 await page.click(`${W} .chatw-tabs .seg.expert button:first-child`);
 await wait(800);
 // 12. a website in the widget, as in the chat (the docked browser mocked: no Chrome here) — its button and its slot are the widget's

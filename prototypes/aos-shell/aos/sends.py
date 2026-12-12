@@ -14,8 +14,13 @@ CFG-1457 part 1 (the user 2026-12-11: "oh and wait until thit shows in the conso
 automation i would have expected in 2026"; "it is a common use case to type two lines in short succession, cant be so hard,
 thats what i ordered the queue for"): a line sent while another is typing into the same project is no longer refused — it is
 `queued` here (listed for the page like a late send) and the server sends it itself once the line before it has its verdict
-(`take_next`: the oldest queued one, only while none is typing), strictly in order. A real refusal of a line refuses the ones
-queued behind it (`refuse_behind`): none overtakes it, and he sends them again in his order.
+(`take_next`: the oldest queued one, only while none is typing), strictly in order.
+
+CFG-1457 hold (decided on the user's "i should not need to press send again for something easily automatable and predictable"):
+a real refusal of a line (the session waits at a question, or is not running) HOLDS the lines queued behind it (`hold_behind`:
+state `held`, that line their `blocker`) — none overtakes it, none is refused with it. A line sent while lines are held is held
+behind them (`hold`). They go back into the queue, in order (`release`), once the refused line went in (his "send again") or he
+dropped it; the server then sends them itself as any queued line.
 """
 import threading
 import time
@@ -25,7 +30,7 @@ KEEP = 1800   # s a settled late verdict stays listed for the page
 
 class Sends:
     def __init__(self, now=time.time):
-        self._now, self._lock, self._seq, self._by = now, threading.Lock(), 0, {}
+        self._now, self._lock, self._seq, self._by, self._blocker = now, threading.Lock(), 0, {}, {}
 
     def open(self, project, line):
         """A send on its way into `project`: its id. State `typing` until settled."""
@@ -60,13 +65,51 @@ class Sends:
         with self._lock:
             return next((e["id"] for e in self._by.values() if e["project"] == project and e["state"] == "typing"), None)
 
-    def queue(self, project, line):
+    def queue(self, project, line, state="queued"):
         """A line that waits for the one typing into `project` (CFG-1457): its id, listed for the page (state `queued`)."""
         with self._lock:
             self._seq += 1
-            self._by[self._seq] = {"id": self._seq, "project": project, "line": line, "state": "queued", "why": None,
+            self._by[self._seq] = {"id": self._seq, "project": project, "line": line, "state": state, "why": None,
                                    "detail": None, "late": True, "at": self._now()}
             return self._seq
+
+    def hold(self, project, line):
+        """A line sent while lines of `project` are held: held behind them (its id)."""
+        return self.queue(project, line, state="held")
+
+    def held(self, project):
+        """Whether lines of `project` are held behind a refused one."""
+        with self._lock:
+            return any(e["project"] == project and e["state"] == "held" for e in self._by.values())
+
+    def blocker(self, project):
+        """The send id of the refused line the held lines of `project` wait for, else None."""
+        with self._lock:
+            return self._blocker.get(project)
+
+    def hold_behind(self, project, sid):
+        """A real refusal of send `sid`: every line queued for `project` is held behind it, and while any line is held, `sid` is
+        the one they wait for. The ids newly held, oldest first."""
+        with self._lock:
+            out = []
+            for e in sorted(self._by.values(), key=lambda e: e["id"]):
+                if e["project"] == project and e["state"] == "queued":
+                    e.update(state="held", at=self._now())
+                    out.append(e["id"])
+            if any(e["project"] == project and e["state"] == "held" for e in self._by.values()):
+                self._blocker[project] = sid
+            return out
+
+    def release(self, project):
+        """The refused line went in, or he dropped it: the held lines of `project` are queued again, in order (their ids)."""
+        with self._lock:
+            self._blocker.pop(project, None)
+            out = []
+            for e in sorted(self._by.values(), key=lambda e: e["id"]):
+                if e["project"] == project and e["state"] == "held":
+                    e.update(state="queued", at=self._now())
+                    out.append(e["id"])
+            return out
 
     def waiting(self, project):
         """Whether a line of `project` waits in the queue — a new one goes behind it, never past it."""
@@ -85,22 +128,11 @@ class Sends:
             q[0].update(state="typing", at=self._now())
             return q[0]["id"]
 
-    def refuse_behind(self, project, why, detail):
-        """Every line still queued for `project` refused with that why — a real refusal of the line before them: none
-        overtakes it. Their ids, oldest first."""
-        with self._lock:
-            out = []
-            for e in sorted(self._by.values(), key=lambda e: e["id"]):
-                if e["project"] == project and e["state"] == "queued":
-                    e.update(state="refused", why=why, detail=detail, at=self._now())
-                    out.append(e["id"])
-            return out
-
     def of(self, project):
-        """For the view: the late sends of `project` — queued, typing, or settled within KEEP seconds — oldest first."""
+        """For the view: the late sends of `project` — queued, held, typing, or settled within KEEP seconds — oldest first."""
         with self._lock:
             cut = self._now() - KEEP
-            for k in [k for k, e in self._by.items() if e["state"] not in ("typing", "queued") and e["at"] < cut]:
+            for k in [k for k, e in self._by.items() if e["state"] not in ("typing", "queued", "held") and e["at"] < cut]:
                 del self._by[k]
             return [{"id": e["id"], "state": e["state"], "why": e["why"], "detail": e["detail"]}
                     for e in self._by.values() if e["project"] == project and e["late"]]

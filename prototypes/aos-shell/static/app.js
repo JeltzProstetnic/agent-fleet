@@ -190,7 +190,7 @@ async function load(quiet) {   // quiet: the 60-s timer — no redraw when only 
   if (quiet && same && !first && !switched) return;
   // under Ctrl the user arranges by hand: redraw at once, no morph that would swallow the next drag (UN-073)
   if (!quiet && document.startViewTransition && !ctrlHeld()) document.startViewTransition(render); else if (quiet) pollRender(); else render();
-  if (first || switched || !views[activeTab]) refreshTab();
+  if (first || switched || !viewIn(activeTab, placeView("chat"))) refreshTab();
   // a first start no longer opens the five cards over the desk: render() draws the first run (CFG-1327 S2, Q-1327-6)
 }
 // CFG-1440: a pane that left the desk without this page asking (a session removed it through POST /api/panes): its session's or
@@ -976,10 +976,11 @@ function area(key) {
   const x = key === "chat" ? null : el("button", { class: "mini wx", text: "✕", onclick: () => closeWidget(key),
     title: web || lab ? "close: an empty widget keeps this place" : drop ? "close: an empty widget keeps this place; the basket stays under Documents › baskets"
       : `close: an empty widget keeps this place — pick ${titleOf(key)} there again, or say "show ${key}"` });
-  const head = el("h2", { onmousedown: (e) => startDrag(e, key),   // the handle under Ctrl (UN-073); shift-click copies the widget onto a desktop (UN-079)
+  const head = el("h2", { class: key === "chat" || web ? "favhead" : null, onmousedown: (e) => startDrag(e, key),   // the handle under Ctrl (UN-073); shift-click copies the widget onto a desktop (UN-079)
     onclick: (e) => { if (e.shiftKey && key !== "chat" && !e.target.closest("button, input, select")) deskPicker(e, { kind: "widget", id: key, name: titleOf(key) }); } },
-    // the chat: "Coordinator", and Chrome's bookmarks bar in its place on hover (UN-093, CFG-1228; chathead-ui.js)
-    web ? webHead(key) : drop ? dropHead(key) : lab ? labHead(key) : key === "chat" ? chatHead() : AREA_TITLES[key],
+    // the chat: "Coordinator", and Chrome's bookmarks bar in its place on hover (UN-093, CFG-1228; chathead-ui.js); a Website widget:
+    // its site, and the same bar in its place on hover — a bookmark opens in this widget (CFG-1454)
+    web ? [webHead(key), favBar((url) => webGo(key, url))] : drop ? dropHead(key) : lab ? labHead(key) : key === "chat" ? chatHead() : AREA_TITLES[key],
     key === "topics" ? topicSeg() : key === "projects" ? projectsSeg() : key === "people" ? peopleSeg() : null,
     nLive ? el("span", { class: "livecount", text: `● ${nLive} live` }) : null,
     el("span", { class: "why", text: "sized by how much you use it" }), el("span", { class: "tools" }, tools), x);
@@ -1132,7 +1133,7 @@ const BUILD = {
     const pin = el("div", { class: "qpin", id: "qpin", hidden: true });
     // right above the input box: the lines sent from this tab that its console does not show yet (CFG-1366, renderSendQ) —
     // in the console view in his console lines' colours (CFG-1405, "con"; conQueue), else in the input box's (style.css)
-    const sq = conQueue(el("div", { class: "sendq" + (expert && !isPersonaTab(tab) ? " con" : ""), id: "sendq", "data-tab": tab, hidden: true }));
+    const sq = conQueue(el("div", { class: "sendq" + (placeView("chat") === "console" && !isPersonaTab(tab) ? " con" : ""), id: "sendq", "data-tab": tab, hidden: true }));
     const main = attDropZone(el("div", { class: "chat", style: { display: "flex", flexDirection: "column", height: "100%" } }, tabbar, log,
       isPersonaTab(tab) ? null : bgBar(tab), isPersonaTab(tab) ? null : acBar(tab), pin, attRow(tab), sq,
       el("div", { class: "chatbar" }, input, attachButton(), micButton(), sendButton(tab, go))));
@@ -1562,8 +1563,15 @@ function nextCard(n) {
 // unsent draft or chips; `tabSeen` is when each one's project was last seen going, `tabLinger` the automatic tabs that stopped
 // less than a grace ago (autotabs.js sweep, on every fleet-state poll).
 let tabs = [], closed = {}, activeTab = null, deskSeen = null, autoSig = "", tabSeen = {}, tabLinger = [];
+// chat | console (UN-048): the chat's own switch — its panes follow it — kept in this browser; each chat widget has its own, kept
+// with its tabs (Q-1455-B1 "Switch per widget"; chatw-ui.js)
 let expert = !!localStorage.getItem("aos.expert");
-const views = {}, notes = {};
+const placeView = (place = "chat") => (isChatW(place) ? chatwView(place) : expert ? "console" : "chat");
+// views: each tab's latest view (its live state, its question, its sends — the same in either kind); VIEWS: the one drawn, per
+// kind — one session may show as a chat in one widget and as a console in another
+const views = {}, notes = {}, VIEWS = { chat: {}, console: {} };
+const viewIn = (p, kind) => (isPersonaTab(p) ? views[p] : VIEWS[kind === "console" ? "console" : "chat"][p]);
+function keepView(p, v) { views[p] = v; VIEWS[v.view === "console" ? "console" : "chat"][p] = v; }
 const drafts = {};   // what the user typed but has not sent, per chat tab: survives every redraw (the DEV ~19:5x)
 let CHAT_KEEP = null;   // [selectionStart, selectionEnd] of a focused chat box, taken at the start of render()
 const liveOf = (p) => S.items.projects.find((x) => x.name === p)?.live || (views[p] && views[p].live) || null;
@@ -1627,10 +1635,29 @@ function mainTabsDrawn(tl = tabList()) {
   return [coord, ...tl.tabs.filter((t) => t !== coord && (!isPersonaTab(t) || byId(PChat.personaOf(t))) && !Dock.isDock(t) && !Dock.isLegacy(t) && !Dock.isDoc(t)
     && !paneOfTab(t) && !(!tabs.includes(t) && chatwOf(t)))];
 }
-// chat | console: one switch for every chat — the chat's row and each chat widget's (CFG-1455: two chats or two consoles side by side)
-const expertSeg = () => el("span", { class: "seg expert", title: "Chat: the plain conversation. Console: everything the real console shows — in every chat on the desk." },
-  ["chat", "console"].map((m) => el("button", { class: (expert ? "console" : "chat") === m ? "on" : "", text: m,
-    onclick: () => { expert = m === "console"; localStorage.setItem("aos.expert", expert ? "1" : ""); conClose(); for (const k in views) delete views[k]; render(); refreshTab(); } })));
+// chat | console: a switch of its own in the chat's row and in each chat widget's (Q-1455-B1, the user: "Switch per widget") — two
+// chats, two consoles, or one of each side by side (CFG-1455); the chat's panes follow the chat's
+const expertSeg = (place = "chat") => el("span", { class: "seg expert", "data-place": place,
+  title: `Chat: the plain conversation. Console: everything the real console shows — in ${place === "chat" ? "this chat and its panes" : "this chat widget"}.` },
+  ["chat", "console"].map((m) => el("button", { class: placeView(place) === m ? "on" : "", text: m, onclick: () => setView(place, m) })));
+function setView(place, m) {   // one place's switch: its tabs drawn anew in that kind (a fresh fetch, "Loading …" until it is in)
+  if (placeView(place) === m) return;
+  conClose();   // the console's or the chat's settings popover (one popover, CFG-1324 / CFG-1357)
+  if (isChatW(place)) {
+    chatwSetView(place, m);
+    const t = chatwRec(place).active;
+    if (t && !isPersonaTab(t)) delete VIEWS[m][t];
+    render();
+    if (t) paneFetch(t);
+    return;
+  }
+  expert = m === "console"; localStorage.setItem("aos.expert", expert ? "1" : "");
+  for (const t of [activeTab, ...Object.values(S.panes || {}).map((r) => r && r.tab)]) if (t && !isPersonaTab(t)) delete VIEWS[m][t];
+  render(); refreshTab();
+  for (const r of Object.values(S.panes || {})) if (r && r.tab) paneFetch(r.tab);
+}
+// the settings gear beside a place's switch: the console's in its console view (CFG-1324), the chat's in its chat view (CFG-1357)
+const viewGear = (place = "chat") => (placeView(place) === "console" ? conGear() : chatGear());
 function tabBar() {   // the chat's tab row: the Coordinator first, then the hand-opened and the automatic tabs, "+", chat | console
   const coord = S.coordinator, tl = tabList(), list = mainTabsDrawn(tl);
   autoSig = AutoTabs.sig(tl);
@@ -1680,9 +1707,10 @@ function tabBar() {   // the chat's tab row: the Coordinator first, then the han
   // "+" right of the last tab (UN-090, CFG-1219): a new tab — a website, a project's session; person or mixed chat and
   // scratchpad still placeholders (chathead-ui.js)
   el("button", { class: "tab tab-add", text: "+", title: "a new tab", onclick: (e) => { e.stopPropagation(); newTabMenu(e.currentTarget); } }),
-  expertSeg(),
-  // the console's gear (CFG-1324, Q-1324-WHERE): its text size, colours and background, here and under Settings › Console
-  expert ? conGear() : null);
+  expertSeg("chat"),
+  // the console's gear (CFG-1324, Q-1324-WHERE): its text size, colours and background, here and under Settings › Console; in the
+  // chat view the chat's gear (CFG-1357): its look, here and under Settings › Chat
+  viewGear("chat"));
 }
 function renderAutoTabs() {   // on every fleet-state poll (night-ui.js loadFS): the tab row in place when the automatic tabs changed
   if (!S) return;
@@ -1708,7 +1736,7 @@ async function refreshTab() {
     const r = await fetch("/api/persona-chat/" + encodeURIComponent(PChat.chatOf(p)));
     if (!r.ok) return;
     const v = await r.json(), was = views[p]?.pending;
-    views[p] = v;
+    views[p] = v;   // a persona's chat has one kind of view
     const log = $("#chat-log");
     if (log && p === activeTab) fillLog(log);
     if (!!was !== !!v.pending) pollRender();   // the tab's dot
@@ -1720,7 +1748,7 @@ async function refreshTab() {
   if (!r.ok) return;
   const v = await r.json();
   if ((v.view === "console") !== expert) return;   // a reply from before the switch
-  views[p] = v;
+  keepView(p, v);
   queueFresh(p, v);   // the queue follows the view just fetched; an entry it never shows turns "not confirmed" (CFG-1442)
   const log = $("#chat-log");
   if (log && p === activeTab) fillLog(log);
@@ -1754,13 +1782,19 @@ function personaMsg(m, face, pc) {   // one entry of a persona's own chat, or nu
   if (m.role === "note") return el("div", { class: "sys", text: msgText(m) });   // the shell's notes
   return null;
 }
+// CFG-1456 (the user 2026-12-11: "the chat mesages should show not the project icon but the persona icon"; 2026-12-12: "it should be
+// the persona in all session chats"): a session's reply wears the face of the persona that wrote it — the server names her per
+// reply (aos/transcript.py conversation) — else the face of the one answering in that session now (the fleet state's), else the
+// Coordinator's; in every session's chat, the Coordinator's as any other
+const sessionFace = (p) => art(FS?.sessions?.[p]?.persona || COORD);
+const replyFace = (m, face) => (typeof m?.persona === "string" && m.persona.startsWith("persona:") ? art(m.persona) : face);
 function sessionMsg(m, face, workOpen) {   // one entry of a session's chat view, or null
   if (m.role === "user") return userMsg(msgText(m));   // a line with "[attached: `p`, …]" shows its words and a chip per file (CFG-1265)
   if (m.role === "answers") return answersMsg(m);   // an answered round, where it happened (CFG-1322)
   if (m.role !== "assistant") return null;
   // a reply that opens with a persona's bold name ("**Companion** — …") is hers: her colours (CFG-1396, pcolours.js)
-  return el("div", { class: "msg ai" + (m.working ? " working" : ""), "data-pc": PColours.speaker(msgText(m), S.chat_colours) },
-    el("img", { src: face, alt: "" }), el("div", { class: "tx" }, rich(msgText(m))), m.working ? workOpen() : null);
+  return el("div", { class: "msg ai" + (m.working ? " working" : ""), "data-pc": PColours.speaker(msgText(m), S.chat_colours), "data-who": m.persona || null },
+    el("img", { src: replyFace(m, face), alt: "" }), el("div", { class: "tx" }, rich(msgText(m))), m.working ? workOpen() : null);
 }
 // one entry of the console view as Claude Code's normal view draws it (CFG-1380, static/conview.js) — ● ⎿ ❯, the output's
 // colours, the fold, an Update's numbered diff, the collapsed reads and searches, CFG-1369's labelled notices — or null for a
@@ -1810,14 +1844,13 @@ function fillLog(log) {
   // With no log on the page (render() emptied the columns), the place render() saved for this tab (CFG-1323).
   const ref = log.isConnected ? log : $("#chat-log"), saved = !ref && CHAT_POS?.tab === activeTab ? CHAT_POS : null;
   const top = ref ? ref.scrollTop : saved ? saved.top : 0;
-  const p = activeTab, v = views[p], stick = ref ? ref.scrollHeight - ref.scrollTop - ref.clientHeight < 80 : saved ? saved.stick : true;
+  const p = activeTab, v = viewIn(p, placeView("chat")), stick = ref ? ref.scrollHeight - ref.scrollTop - ref.clientHeight < 80 : saved ? saved.stick : true;
   // the first line he reads, put back to the pixel after the update (CFG-1323 reopened) — on the page, or as render() found it;
   // a log of another tab (ref is the old one, render() not yet run) has nothing of his to keep
   const anchor = stick ? null : ref ? (ref.dataset.tab === p ? readerAt(ref) : null) : saved ? saved.anchor : null;
   Quiet.attr(log, "data-tab", p);   // whose log this is: a redraw after a tab switch must not carry the old tab's place over
-  const pr = S.items.projects.find((x) => x.name === Machines.project(p));   // a Z8 tab wears its project's face (CFG-1321)
-  const face = p === S.coordinator ? art(COORD) : pr ? art(pr.id) : art(COORD);
-  const kids = [];
+  chatLook(log, isPersonaTab(p) || placeView("chat") !== "console");   // the chat view's look from this device's settings (CFG-1357)
+  const face = sessionFace(p), kids = [];   // the persona answering there (CFG-1456), never the project's face
   // CFG-1366: a sent line leaves the queue above the input box once the transcript shows it (sendq.js); CFG-1379: an unknown one takes the driver's late verdict
   if (v && SENDQ[p]) SENDQ[p] = SendQ.settle(SendQ.confirm(SENDQ[p], (v.messages || []).filter(isUser).map(msgText)), v.sends);   // chat or console view
   // the question is gone (answered here or in the console): the draft with it — an answer that did not get through goes to
@@ -2157,7 +2190,8 @@ async function post(path, body) {   // api() that never throws: a failed request
 async function deliver(p, id, text, files) {   // → true once the session took the line
   const withFiles = files.length ? { files } : {}, coord = p === S.coordinator, mine = (SENDQ[p] || []).find((x) => x.id === id);
   // the entry's page (below a docked window) and his view (CFG-1441) go with it — "send again" too
-  const extra = { ...(mine?.page ? { page: mine.page } : {}), ...(mine?.ui ? { ui: mine.ui } : {}) }, chips = mine?.chips ?? p;
+  const extra = { ...(mine?.page ? { page: mine.page } : {}), ...(mine?.ui ? { ui: mine.ui } : {}),
+    ...(mine?.again != null ? { again: mine.again } : {}) }, chips = mine?.chips ?? p;   // again: the refused send's id (CFG-1457 hold)
   if (mine) mine.inflight = true;
   const r = await post(coord ? "/api/chat" : `/api/session/${encodeURIComponent(p)}/send`, { text, ...withFiles, ...extra });
   if (mine) mine.inflight = false;
@@ -2168,9 +2202,10 @@ async function deliver(p, id, text, files) {   // → true once the session took
   } else if (r.why === "timeout") {   // CFG-1379: the driver is still typing — unknown, never refused; the transcript or its late verdict (settle) decides
     attClear(chips, files);   // the chips went with the line (it is most likely in); a late refusal resends them from the entry
     SendQ.unknown(q, id, r.send, r.sent || text);
-  } else if (r.why === "queued") {   // CFG-1457: another line is being typed into it — this one waits in AFOS's queue and goes in by itself, in order
+  } else if (r.why === "queued" || r.why === "held") {   // CFG-1457: another line is being typed into it — this one waits in AFOS's queue and goes
+    // in by itself, in order; held: behind a refused line, it goes in by itself once that one went in
     attClear(chips, files);
-    SendQ.queued(q, id, r.send, r.sent || text);
+    SendQ.queued(q, id, r.send, r.sent || text, r.why);
   } else if (coord && r.ok !== false && !r.waiting && S.brain?.kind !== "fleet") {   // no fleet: the model's own answer IS the reply
     SENDQ[p] = SendQ.dismiss(q, id);
     (notes[p] ||= []).push(r.reply); render(); return true;
@@ -2178,7 +2213,8 @@ async function deliver(p, id, text, files) {   // → true once the session took
     // refused: the session waits at a question (CFG-1218) — fetch its card now, not on the next 4-s poll; the chips stay
     const waits = !!r.waiting || r.why === "dialog";
     SendQ.refuse(q, id, waits ? "waits for your answer" : r.error || r.reply || "not delivered — is the session running?",
-      waits ? `${p} waits for your answer to its question — answer it in its card, then send the line again` : r.error || r.reply || null);
+      waits ? `${p} waits for your answer to its question — answer it in its card, then send the line again` : r.error || r.reply || null,
+      r.send ?? null);   // its send id: "send again" names it, so the lines held behind it follow it (CFG-1457 hold)
     if (waits) refreshTab();
   }
   renderQueues(p);
@@ -2285,7 +2321,19 @@ function renderSendQ(box = $("#sendq")) {   // small and dim above the input box
     it.sent ? userMsg(it.sent, null, "sq-text") : el("span", { class: "sq-text", text: it.text || "(attachments)" }),   // its words and chips, never the paths (CFG-1265)
     el("span", { class: "sq-state", text: SendQ.label(it, busy) }),
     it.state === "refused" ? el("button", { class: "soft sq-again", text: "send again", onclick: () => resend(p, it.id) }) : null,
-    it.state === "refused" ? el("button", { class: "sq-x", text: "×", title: "drop this line", onclick: () => { SENDQ[p] = SendQ.dismiss(SENDQ[p], it.id); renderSendQ(); } }) : null)));
+    it.state === "refused" ? el("button", { class: "sq-x", text: "×", title: "drop this line — the lines held behind it go in by themselves",
+      onclick: () => dropLine(p, it) }) : null)));
+}
+// × on a refused line: gone from the queue; the lines the server holds behind it (CFG-1457 hold) go in now, in order — the server
+// knows them by its send id
+function dropLine(p, it) {
+  SENDQ[p] = SendQ.dismiss(SENDQ[p], it.id);
+  renderQueues(p);
+  if (it.send == null) return;
+  post(`/api/session/${encodeURIComponent(p)}/release`, { send: it.send }).then((r) => {
+    if (!r.ok) return;   // nothing was held behind it
+    setTimeout(() => { if (activeTab === p) refreshTab(); paneFetch(p); }, 600);
+  });
 }
 // CFG-1365 (the DEV 2026-12-08: "answer sending failed", "copy paste from question box empty"): a round whose answer did not get
 // through, gone before he could send it again (closed at the console, or another round came): his words go into that
@@ -2545,7 +2593,7 @@ function gpuSection(title, g, L) {   // one card: its load, and the AFD lease on
     L ? L.queue.map((q) => el("div", { class: "iline q", text: `◌ queued #${q.position}: ${q.project} · ${q.job} · ${q.amount} ${L.unit}` })) : null);
 }
 const PANELS = {
-  settings: async () => [...autoclsPanel(), ...appearancePanel(), ...personasPanel(), ...consolePanel(), ...voicesPanel(), ...depsPanel(), ...auditPanel()],   // Appearance: CFG-1289, pstate-ui.js; Personas: CFG-1396, pcolours-ui.js; Console: CFG-1324, conprefs-ui.js; Voices: CFG-1238, voices-ui.js; Versions: CFG-1286, glance-ui.js
+  settings: async () => [...autoclsPanel(), ...appearancePanel(), ...personasPanel(), ...chatPanel(), ...consolePanel(), ...voicesPanel(), ...depsPanel(), ...auditPanel()],   // Appearance: CFG-1289, pstate-ui.js; Personas: CFG-1396, pcolours-ui.js; Chat: CFG-1357, chatprefs-ui.js; Console: CFG-1324, conprefs-ui.js; Voices: CFG-1238, voices-ui.js; Versions: CFG-1286, glance-ui.js
   account: async () => accountPanel(),
   performance: async () => {
     const d = await (await fetch("/api/performance")).json(), secs = [];

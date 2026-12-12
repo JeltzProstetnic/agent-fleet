@@ -18,19 +18,26 @@ const bmIcon = (f) => el("img", { src: f.icon ? `/api/icon/${f.id}.png` : WEB_GL
 const bmFolderIcon = () => { const s = el("span", { class: "bmfi" }); s.innerHTML = BM_FOLDER; return s; };   // a constant, no user text
 const bmCount = (items) => items.reduce((n, x) => n + (x.kind === "link" ? 1 : bmCount(x.items)), 0);
 function chatHead() {   // the chat's header: "Coordinator", and his bookmarks bar that takes its place on hover
-  const items = ChatHead.tree(APPS.favourites);
-  const bar = el("span", { class: "bmbar" }, items.length ? items.map(bmItem) : el("span", { class: "bmnone", text: "no bookmarks found in Chrome" }));
-  if (items.length) bar.append(el("button", { class: "bmmore", hidden: true, title: "more of your bookmarks", text: "▾",
-    onclick: (e) => { e.stopPropagation(); bmMenu([...bar.querySelectorAll(":scope > .bmitem[hidden]")].map((b) => b._bm), e.currentTarget); } }));
-  requestAnimationFrame(() => bar.closest("h2")?.addEventListener("mouseenter", () => bmFit(bar)));
-  return [el("span", { class: "ctitle", text: AREA_TITLES.chat }), bar];
+  return [el("span", { class: "ctitle", text: AREA_TITLES.chat }), favBar((url) => openSite(url))];
 }
-function bmItem(x) {   // an icon only; the name (and the address) in the tooltip
+// CFG-1454 (the user 2026-12-11: "the normal website widget still missing the favorites in the title bar (should be equivalent to
+// coordinator title bar)"): the same bar in every header that has a title and can show a website — the chat's, a chat widget's
+// (CFG-1455), a Website widget's (CFG-1230) — the same reveal and the same height reserved (CFG-1372, h2.favhead in style.css).
+// go(url): where a bookmark opens — the chat's docked browser, the chat widget's, the Website widget itself
+function favBar(go) {
+  const items = ChatHead.tree(APPS.favourites);
+  const bar = el("span", { class: "bmbar" }, items.length ? items.map((x) => bmItem(x, go)) : el("span", { class: "bmnone", text: "no bookmarks found in Chrome" }));
+  if (items.length) bar.append(el("button", { class: "bmmore", hidden: true, title: "more of your bookmarks", text: "▾",
+    onclick: (e) => { e.stopPropagation(); bmMenu([...bar.querySelectorAll(":scope > .bmitem[hidden]")].map((b) => b._bm), e.currentTarget, go); } }));
+  requestAnimationFrame(() => bar.closest("h2")?.addEventListener("mouseenter", () => bmFit(bar)));
+  return bar;
+}
+function bmItem(x, go) {   // an icon only; the name (and the address) in the tooltip
   const b = x.kind === "link"
     ? el("button", { class: "bmitem bmlink", "data-url": x.fav.url, title: `${x.fav.name} — ${x.fav.url}`, "aria-label": x.fav.name,
-      onclick: (e) => { e.stopPropagation(); touch(x.fav.id); openSite(x.fav.url); } }, bmIcon(x.fav))
+      onclick: (e) => { e.stopPropagation(); touch(x.fav.id); go(x.fav.url); } }, bmIcon(x.fav))
     : el("button", { class: "bmitem bmfolder", "data-folder": x.name, title: `${x.name} — ${bmCount(x.items)} bookmark(s)`, "aria-label": x.name,
-      onclick: (e) => { e.stopPropagation(); bmMenu(x.items, e.currentTarget); } }, bmFolderIcon());
+      onclick: (e) => { e.stopPropagation(); bmMenu(x.items, e.currentTarget, go); } }, bmFolderIcon());
   b._bm = x;
   return b;
 }
@@ -45,22 +52,22 @@ function bmFit(bar) {   // on hover: as many as the header holds, in his order; 
   items.slice(n).forEach((b) => { b.hidden = true; });
   more.hidden = false;
 }
-function bmRows(items) {   // a folder's items: links open, sub-folders open in place (nested)
+function bmRows(items, go) {   // a folder's items: links open (where its bar's go says), sub-folders open in place (nested)
   return items.map((x) => {
     if (x.kind === "link") return el("button", { class: "dm bmrow", "data-url": x.fav.url, title: x.fav.url,
-      onclick: (e) => { e.stopPropagation(); bmClose(); touch(x.fav.id); openSite(x.fav.url); } }, bmIcon(x.fav), el("span", { text: x.fav.name }));
-    const sub = el("div", { class: "bmsub", hidden: true }, bmRows(x.items)), arr = el("span", { class: "arr", text: " ▸" });
+      onclick: (e) => { e.stopPropagation(); bmClose(); touch(x.fav.id); go(x.fav.url); } }, bmIcon(x.fav), el("span", { text: x.fav.name }));
+    const sub = el("div", { class: "bmsub", hidden: true }, bmRows(x.items, go)), arr = el("span", { class: "arr", text: " ▸" });
     const row = el("button", { class: "dm bmrow bmf", "data-folder": x.name,
       onclick: (e) => { e.stopPropagation(); sub.hidden = !sub.hidden; arr.textContent = sub.hidden ? " ▸" : " ▾"; } }, bmFolderIcon(), el("span", { text: x.name }), arr);
     return [row, sub];
   });
 }
-function bmMenu(items, anchor) {   // under its icon; the bar stays up while it is open
+function bmMenu(items, anchor, go = (url) => openSite(url)) {   // under its icon; the bar stays up while it is open
   let m = $("#bmmenu");
   if (!m) { m = el("div", { id: "bmmenu", class: "dmenu bmmenu", hidden: true }); document.body.append(m); }
   if (!m.hidden && m._anchor === anchor) return bmClose();
   m._anchor = anchor;
-  m.replaceChildren(...bmRows(items).flat());
+  m.replaceChildren(...bmRows(items, go).flat());
   m.hidden = false;
   anchor.closest("h2")?.classList.add("bm-open");
   const r = anchor.getBoundingClientRect();

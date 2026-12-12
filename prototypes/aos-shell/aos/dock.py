@@ -799,9 +799,10 @@ class Dock:
         you should fill out a form on the page i am viewing right now?"): the docked Chrome tab he views, from the mirror (never the
         page's word) — CFG-1441 (the user: "also when i tell the chat to look at a paper or page and close the tab afterwards, if i
         see that correctly it would be gone and unfindable because you seem to put internal id into the context instead of url"):
-        its title and its full address (without the #fragment the mirror never keeps), so the page stays findable after he
-        closed the tab, and its id, the hands broker's, for the hands. Nothing in it can end the line early: brackets in the
-        address are percent-encoded, in the title made round; None for anything that is not one of the docked tabs."""
+        its full address (without the #fragment the mirror never keeps), so the page stays findable after he closed the tab,
+        and its id, the hands broker's, for the hands — never its title (the user: "full url yes, title no, why would the title
+        be required to identify an url??? why make wasteful choices with no benefit at all???"). Nothing in it can end the line
+        early: brackets in the address are percent-encoded; None for anything that is not one of the docked tabs."""
         tab = page.get("tab") if isinstance(page, dict) else None
         if not isinstance(tab, int) or isinstance(tab, bool):
             return None
@@ -813,8 +814,7 @@ class Dock:
         if not t["url"]:
             return f"[AFOS: he is looking at his new-tab page {hands}]"
         url = urllib.parse.quote(t["url"], safe=":/?#&=%+@,;!$'()*~.-_")   # [ ] " and the like percent-encoded; the rest as it is
-        title = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", t["title"]).replace("[", "(").replace("]", ")").replace('"', "'").split())[:160]
-        return f"[AFOS: he is looking at {chr(34) + title + chr(34) + ' ' if title else ''}{url} {hands}]"
+        return f"[AFOS: he is looking at {url} {hands}]"
 
     # ---- what the extension reports -----------------------------------------------------------------------------------
     def _set_mirror(self, wins, current):

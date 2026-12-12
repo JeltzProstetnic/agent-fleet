@@ -84,7 +84,7 @@ def test_a_coordinator_send_puts_the_view_line_after_the_attachments_and_the_doc
     r = _post(base + "/api/chat", {"text": "fill the rest of this form", "page": {"tab": 101}, "ui": ui})
     assert r["pending"] is True, r
     line = _sends(tmp, "cfg-agent-fleet")[-1]
-    page = "[AFOS: he is looking at \"A\" https://example.org/a (the docked browser's tab 101 — the hands act there: tools/hands.py read 101)]"
+    page = "[AFOS: he is looking at https://example.org/a (the docked browser's tab 101 — the hands act there: tools/hands.py read 101)]"   # no title (CFG-1441)
     assert line == f"fill the rest of this form {page} [AFOS view: desktop Mixed · typed in the chat · chat tab browser]", line
     assert r["sent"] == line, r   # what the page's queue matches against the transcript (static/sendq.js confirm)
     print(json.dumps({"sent": r["sent"]}))
