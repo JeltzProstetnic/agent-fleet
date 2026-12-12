@@ -27,7 +27,8 @@ const Mosaic = (() => {
   // the DEV, Q-073T-MOSAICSHAPE; a website widget (CFG-1230) starts landscape, 4 : 3, as a browser window is; a Drop area (CFG-1273)
   // a little wider than tall: its chips flow in rows
   // a pane (a chat tab dragged out, CFG-1373) a chat's shape
-  const KIND_RATIO = { people: 0.7, chat: 0.7, next: 0.7, projects: 1, topics: 1, board: 1.8, month: 1.8, stage: 1.8, web: 1.33, drop: 1.2, pane: 0.7 };
+  const KIND_RATIO = { people: 0.7, chat: 0.7, next: 0.7, projects: 1, topics: 1, board: 1.8, month: 1.8, stage: 1.8, web: 1.33, drop: 1.2, pane: 0.7,
+    lab: 1.33 };   // a lab's brain and wiring (CFG-1313): pictures, shaped like a website
   const TYPES = { H: 1, S2: 2, S3: 3, N3a: 3, N3b: 3 };   // hero; stack of 2, of 3; nested: a pair above a single, a single above a pair
   const CLUSTERS = [2, 4], ROW_ITEMS = 9, MIN_HANDLE = 60, HANDLE = 12;
   // weights of the search: the height fit first (a stretched desk is the worst outcome), then the no-repeat rule, then

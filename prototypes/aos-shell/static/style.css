@@ -1186,6 +1186,18 @@ body.ctrl .area > h2 .tools .hide { display: none; }
 body.ctrl .webview iframe, body.dragging .webview iframe { pointer-events: none; }
 /* where a website's frame waits, alive, while the desk is redrawn */
 #webpark { position: fixed; left: -20000px; top: 0; width: 800px; height: 600px; visibility: hidden; pointer-events: none; }
+/* A lab's widgets (UN-128, CFG-1313): the brain = the display server's wall at full size; the wiring = a row of tabs, one per
+   export, newest first, and the viewer picked below it; one line while the display server is off */
+.area.lab .body { overflow: hidden; display: flex; flex-direction: column; gap: 6px; }
+.labtabs { display: flex; gap: 4px; flex: none; overflow-x: auto; scrollbar-width: thin; }
+.labtabs button { flex: none; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: inherit; font-size: 11.5px;
+  padding: 2px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg1); color: var(--ink2); cursor: pointer; }
+.labtabs button.on { color: var(--ink); border-color: var(--acc); }
+.labview { flex: 1; min-height: 0; position: relative; border-radius: 10px; overflow: hidden; background: #07080b; }
+.labview iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.labnote { padding: 8px 10px; font-size: 12px; color: var(--ink2); }
+body.ctrl .labview iframe, body.dragging .labview iframe { pointer-events: none; }
+#labpark { position: fixed; left: -20000px; top: 0; width: 800px; height: 600px; visibility: hidden; pointer-events: none; }
 #desk .col > .area.sized { flex: var(--f) 1 0px !important; max-height: none !important; }   /* dragged heights win over use */
 
 /* The tiled mosaic (UN-084): gapless cells to the pixel (static/mosaic.js), each widget set 4 px inside its cell so the

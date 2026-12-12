@@ -21,7 +21,7 @@ import re
 import secrets
 import shutil
 
-from aos import facets, layout, websites
+from aos import facets, labwall, layout, websites
 from aos.seeds import load_json, save_json
 
 INDEX = "desktops.json"
@@ -115,6 +115,11 @@ def copy_widget(src, dst, widget):
     if websites.is_web_id(widget):   # a website widget (CFG-1230): a new one there on the same address, in the same column
         w = websites.webs(src).get(widget)
         out, wid = websites.add(dst, w.get("preset"), w["url"]) if w else (dst, None)
+        side = src.get("__side__", {}).get(widget)
+        return layout.place(out, wid, side) if wid and side else out
+    if labwall.is_lab_id(widget):   # a lab widget (CFG-1313): a new one of its kind there, in the same column
+        kind = labwall.labs(src).get(widget)
+        out, wid = labwall.add(dst, kind) if kind else (dst, None)
         side = src.get("__side__", {}).get(widget)
         return layout.place(out, wid, side) if wid and side else out
     if widget not in layout.MOVABLE:

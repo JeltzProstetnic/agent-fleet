@@ -10,13 +10,13 @@ let MOSAIC_RO = null, MOSAIC_LAST = null;   // the ResizeObserver; the last pack
 const mosaicMode = () => !!S && S.layout.mode === "mosaic";
 const mosaicEl = () => $("#mosaic");
 const MOSAIC_KNOWN = () => [...SIDE_DEFAULT.map(([k]) => k), ...S.layout.empty, ...Object.keys(S.web?.widgets || {}), ...Object.keys(S.drops || {}),
-  ...Object.keys(S.panes || {}), ...chatwIds(), "chat"];   // a chat tab dragged out as a pane (CFG-1373); a chat widget (CFG-1455)
+  ...Object.keys(S.panes || {}), ...chatwIds(), ...Object.keys(S.lab?.widgets || {}), "chat"];   // a chat tab dragged out as a pane (CFG-1373); a chat widget (CFG-1455); a lab's brain and wiring (CFG-1313)
 
 function mosaicRatio(k) {   // the user's dragged ratio, else the kind's; the chat with a stage above it is one stacked cell
   const own = S.layout.mosaic.ratios[k];
   if (own != null) return own;
   if (k === "chat" && STAGE) return 1 / (1 / Mosaic.kindRatio("stage") + 1 / Mosaic.kindRatio("chat"));
-  return Mosaic.kindRatio(isWebW(k) ? "web" : isDropW(k) ? "drop" : isPaneW(k) || isChatW(k) ? "pane" : k);   // every website widget / Drop area / pane / chat widget starts with its kind's shape (CFG-1230, CFG-1273, CFG-1373, CFG-1455)
+  return Mosaic.kindRatio(isWebW(k) ? "web" : isDropW(k) ? "drop" : isPaneW(k) || isChatW(k) ? "pane" : isLabW(k) ? "lab" : k);   // every website widget / Drop area / pane / chat widget / lab widget starts with its kind's shape (CFG-1230, CFG-1273, CFG-1373, CFG-1455, CFG-1313)
 }
 function mosaicSeq() {   // the desktop's whole sequence, closed widgets and hover panels included (else today's order with the chat in the middle)
   const M = S.layout.mosaic, known = MOSAIC_KNOWN(), inCols = mosaicCols().flatMap((c) => c.rows.flat());
@@ -174,8 +174,10 @@ function renderHovers() {
   if (!host) return;
   const hv = mosaicMode() ? Object.entries(S.layout.mosaic.hover).filter(([k]) => MOSAIC_KNOWN().includes(k) && !S.areas[k]?.hidden) : [];
   webPark(host);   // a website as a hover panel keeps its site across this redraw (CFG-1230, web-ui.js)
+  labPark(host);   // … and a lab widget its brain or viewer (CFG-1313, lab-ui.js)
   host.replaceChildren(...hv.map(([k, hd]) => hoverGroup(k, hd, W, H)));
   webAdopt();
+  labAdopt();
 }
 function hoverGroup(key, hd, W, H) {
   const px = (r) => ({ left: r.x + "px", top: r.y + "px", width: r.w + "px", height: r.h + "px" });

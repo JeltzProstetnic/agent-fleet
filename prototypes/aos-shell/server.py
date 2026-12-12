@@ -37,6 +37,7 @@ from aos.dialog import _question as question_of   # one question of a round, nor
 from aos import panes   # chat tabs as panes on the desk (CFG-1373)
 from aos import chatwidgets   # chat widgets beside the chat, each with its own tabs (CFG-1455)
 from aos import uictx   # the view line: what he is looking at, carried with his line (CFG-1441)
+from aos import labwall   # a lab's display server, proxied, as the brain and wiring widgets (CFG-1313, UN-128)
 from aos.apps import Apps, windows_apps
 from aos.tree import Tree, windows_roots
 from aos.voice import Transcriber, suffix as voice_suffix, trigger as voice_trigger
@@ -183,6 +184,7 @@ def desk_aliases():
 # a Website widget's share of its column, as empty widgets have 0.25 (CFG-1230): a site needs room
 WEB_WEIGHT = 0.5
 DROP_WEIGHT = 0.35   # a Drop area's (CFG-1273): a row or two of chips
+LAB_WEIGHT = 0.6     # a lab widget's (CFG-1313): a picture to look at, like a website
 # attachments on a persona's own brain (CFG-1265): how many characters of text files go inline with one message — within
 # the brain's chat budget above, so the question itself is never cut away
 LOCAL_FILES_CAP, AZURE_FILES_CAP = 6000, 40000
@@ -252,6 +254,8 @@ class Config:
     #                                 its worker line and runs it locally (CFG-1302 S1, voices.localize); AOS_VOICE_HOST / --voice-host
     here_file: str = ""             # the fallback switch's state (CFG-1302 S2, aos/here.py): default ~/.local/state/afos/here.json on
     #                                 the live shell only (here_file_for); a test copy reads none unless given one; AOS_HERE_FILE / --here-file
+    lab_url: str = ""               # a lab's display server (CFG-1313, aos/labwall.py): default the overlay's "lab" url; none = no
+    #                                 lab widgets (the public AFOS). Tests point it at a fake one
 
 
 class NoAssistant:
@@ -450,6 +454,9 @@ class App:
         self.media = Media(cfg.platform)
         # Website widgets (UN-094, CFG-1230): a site's title, icon and framing headers (memory only), and Chrome to open it in
         self.sites, self.opener = websites.Sites(), websites.Opener(cfg.platform)   # no platform (tests): nothing opens
+        # a lab's display server (CFG-1313): its state for the brain and wiring widgets and the proxy under a secret path
+        lab = labwall.url_of(cfg.lab_url)
+        self.lab = labwall.Display(lab) if lab else None
         if self.pc is not None:   # the PC's media keys, its Chrome and the assistant's tray API over the key (CFG-1302 S1)
             self.media, self.opener, self.assistant = remote_parts(self.pc)
         # the hands (CFG-1328): the afos-hands extension's broker — its two 0600 tokens under state/hands/, the policy it
@@ -710,10 +717,13 @@ class App:
         return load_json(self._dp("learned.json"), {})
 
     def settle_layout(self):
-        """No ghost columns (the user 2026-12-10): a spawned column whose last widget went gets an empty widget, kept (layout.unghost)."""
+        """No ghost columns (the user 2026-12-10): a spawned column whose last widget went gets an empty widget, kept (layout.unghost).
+        The lab's desktop gets the brain and the wiring in What's next's and People's places, once (CFG-1313)."""
         with self.lock:
-            learned = self.learned()
-            out = layout.unghost(learned, AREA_BASE, self.desks.active())
+            learned, did = self.learned(), self.desks.active()
+            out = layout.unghost(learned, AREA_BASE, did)
+            if self.lab is not None and (self.desk_name() or "").casefold() == labwall.desk_name().casefold():
+                out = labwall.seed(out, did, AREA_BASE)
             if out != learned:
                 save_json(self._dp("learned.json"), out)
 
@@ -1033,6 +1043,9 @@ class App:
         chatw = chatwidgets.of(learned)
         for w in chatw:   # and the chat widgets beside the chat (CFG-1455)
             areas[w] = {"weight": 1.0, "hidden": False, "side": sides.get(w)}
+        labs = labwall.labs(learned)
+        for w in labs:   # and a lab's widgets: the brain, the wiring (CFG-1313)
+            areas[w] = {"weight": round(LAB_WEIGHT * float(learned.get("area:" + w, 1.0)), 4), "hidden": False, "side": sides.get(w)}
         return {
             "now": now, "first_run": not os.path.exists(self._p("onboarded")),
             # the first run's step, its art, its sources and the desk proposal (CFG-1327 S2, UN-091); {"active": false} after it
@@ -1067,7 +1080,18 @@ class App:
             "dock": self.dock_view(),   # the docked browser's tabs (CFG-1328) and the docked LibreOffice documents (CFG-1348)
             # this desktop's baskets and the Drop area showing each (CFG-1273): Documents › baskets, the 📎's ▾, the Drop areas
             "baskets": baskets.view(self.basket_data(), drops), "drops": drops,
+            # the lab widgets on this desktop, their names, the proxy's secret path and — only while one is here — the wall's state (CFG-1313)
+            "lab": self.lab_view(labs),
         }
+
+    def lab_view(self, labs):
+        """{on, base, widgets, titles} and, while this desktop holds a lab widget, {up, viewers, note}: the display server's
+        state.json is read only then — every read tells it someone watches."""
+        d = self.lab
+        out = {"on": d is not None, "base": d.base if d else None, "widgets": labs, "titles": labwall.titles()}
+        if labs:
+            out.update(d.state() if d else {"up": False, "viewers": [], "note": labwall.UNSET_NOTE})
+        return out
 
     # ---- recent documents: Windows' order, sized and pinned like people (UN-050, UN-057) ----
     def pinned_docs(self, learned=None):
@@ -2517,7 +2541,8 @@ class App:
         """Shift-click on a widget's header: the widget as shown here, onto the picked desktop, which then opens."""
         src = self.learned()
         known = widget in layout.MOVABLE or (desktops.is_empty_id(widget) and widget in src.get("__empty__", [])) \
-            or (websites.is_web_id(widget) and widget in websites.webs(src))   # a website widget: a new one there (CFG-1230)
+            or (websites.is_web_id(widget) and widget in websites.webs(src)) \
+            or (labwall.is_lab_id(widget) and widget in labwall.labs(src))   # a website or lab widget: a new one there (CFG-1230, CFG-1313)
         drop = baskets.is_drop_id(widget) and widget in baskets.drops(src)   # a Drop area: a new one with a copy of its basket
         if not (known or drop) or did not in {x["id"] for x in self.desks.view()["list"]}:
             return 400, {"ok": False, "error": "unknown desktop or widget"}
@@ -2533,6 +2558,8 @@ class App:
         op, eid, ok, wid = body.get("op") if isinstance(body, dict) else None, None, False, None
         if op == "fill" and body.get("key") == "drop":
             return self.fill_drop(body)
+        if op == "fill" and str(body.get("key")).startswith("lab:"):
+            return self.fill_lab(body)
         with self.lock:
             learned, did = self.learned(), self.desks.active()
             if op == "close":
@@ -2562,6 +2589,22 @@ class App:
                 return {"ok": False, "error": "no Home Assistant address is set yet"}   # Q-1327-17: the preset waits for it
             return {"ok": False, "error": f"that is enough website widgets ({websites.MAX_WEB})"}
         return {"ok": ok}
+
+    def fill_lab(self, body):
+        """The picker's lab brain / lab wiring (CFG-1313): a NEW one in the empty widget's place."""
+        kind = labwall.PICKS.get(body.get("key"))
+        if self.lab is None or kind is None:
+            return {"ok": False, "error": "no lab display server is set up here" if self.lab is None else "no such lab widget"}
+        with self.lock:
+            learned, did = self.learned(), self.desks.active()
+            learned, wid = labwall.add(learned, kind)
+            if not wid:
+                return {"ok": False, "error": f"that is enough lab widgets ({labwall.MAX_LAB})"}
+            ok, learned = layout.fill_widget(learned, dict(body, key=wid), AREA_BASE, did)
+            if not ok:
+                return {"ok": False}
+            save_json(self._dp("learned.json"), learned)
+        return {"ok": True, "key": wid}
 
     def fill_drop(self, body):
         """The picker's "Drop area" (CFG-1273): a NEW Drop area in the empty widget's place, showing a new basket of its own."""
@@ -2933,6 +2976,23 @@ class Handler(BaseHTTPRequestHandler):
             key = self.headers["Authorization"][len("Bearer "):].strip()
         return key
 
+    def _lab(self, raw):
+        """GET /lab/<token>/<rest> (CFG-1313, aos/labwall.py): the display server's answer, sandboxed — an opaque origin that
+        reaches neither AFOS's API nor the page around it; frameable (a frame inside the sandboxed wall has no origin 'self'
+        could match), so the secret path is what guards it. Anything else: 404, and the display server is never asked."""
+        tok, sep, rest = raw[len("/lab/"):].partition("/")
+        r = self.app.lab.proxy(tok, rest) if self.app.lab is not None and sep else None
+        if r is None:
+            return self._send(404, {"error": "not found"})
+        code, ctype, body, extra = r
+        self.send_response(code)
+        for k, v in (("Content-Type", ctype), ("Content-Length", str(len(body))), ("X-Content-Type-Options", "nosniff"),
+                     ("Content-Security-Policy", "sandbox allow-scripts"), ("Cache-Control", "no-store"),
+                     ("Referrer-Policy", "no-referrer"), *extra):
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
     def _hands_ws(self):
         """GET /api/hands: the afos-hands extension's WebSocket (CFG-1328) — its own origin only (a web page never gets the
         door), then the pairing and the link's whole life on this thread; nothing else is served on this connection."""
@@ -3068,6 +3128,8 @@ class Handler(BaseHTTPRequestHandler):
             view = self.app.session_view(path[len("/api/session/"):],
                                          console="view=console" in (urlparse(self.path).query or ""))
             return self._send(200, view) if view else self._send(404, {"error": "unknown project"})
+        if path.startswith("/lab/"):   # a lab's wall and viewers under the secret path (CFG-1313): the raw path, never unquoted
+            return self._lab(urlparse(self.path).path)
         rel = "index.html" if path == "/" else path.lstrip("/")
         full = os.path.realpath(os.path.join(STATIC, rel))
         if not full.startswith(os.path.realpath(STATIC) + os.sep) or not os.path.isfile(full):

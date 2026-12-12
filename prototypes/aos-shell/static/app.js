@@ -224,7 +224,7 @@ function syncColEls(ids) {   // the spawned columns' containers on the desk: the
 }
 const isEmptyW = (k) => /^empty-\d+$/.test(k);
 const titleOf = (k) => (isEmptyW(k) ? "Empty" : isWebW(k) ? webTitle(k) : isDropW(k) ? "Drop area" : isPaneW(k) ? paneTitle(k)
-  : isChatW(k) ? chatwName(k) : AREA_TITLES[k] || k);   // a website: its site (CFG-1230); a pane: its tab (CFG-1373); a chat widget: Chat 2 … (CFG-1455)
+  : isChatW(k) ? chatwName(k) : isLabW(k) ? labTitle(k) : AREA_TITLES[k] || k);   // a website: its site (CFG-1230); a pane: its tab (CFG-1373); a chat widget: Chat 2 … (CFG-1455); a lab's brain, wiring (CFG-1313)
 const colOf = (c) => (typeof c === "string" ? colEl(c) : c);   // a column by key, or any stack of widgets (the mosaic's chat cell)
 const widgetsIn = (c) => [...colOf(c).querySelectorAll(":scope > .area[data-w]")];
 const movableIn = (c) => widgetsIn(c).filter((s) => s.dataset.w !== "stage");   // the stage resizes but never moves
@@ -253,6 +253,7 @@ function render() {
   const PKEEP = ae && ae.classList?.contains("pane-in") ? { draft: ae.dataset.draft, sel: [ae.selectionStart, ae.selectionEnd] } : null;   // a pane's input box (CFG-1373; by its own draft — CFG-1449: browser widgets share a tab)
   unpeek();   // the hovered name is about to be replaced, and a replaced node never reports the mouse leaving
   webPark();   // the website widgets' frames wait, still alive, while the desk is rebuilt (CFG-1230, web-ui.js)
+  labPark();   // … and a lab's widgets' (CFG-1313, lab-ui.js)
   // where the user reads in the log, taken before the columns are emptied: the rebuilt log finds no old one on the page
   // and jumped to the end on every redraw (CFG-1323, the DEV: "every half minute or so the console auto jumped to the end")
   const oldLog = $("#chat-log");
@@ -278,6 +279,7 @@ function render() {
   else { $("#mosaic").hidden = true; $("#mosaic").replaceChildren(); $("#hovers").replaceChildren(); renderColumns(); }
   renderEdges(phone || first);   // the auto-collapse panels on the desk's edges, in either mode (CFG-1346, edges-ui.js)
   webAdopt();   // … and go back into their widgets
+  labAdopt();
   imgReuse(imgs);
   basketsOverPut();   // a drag still going on: Documents keeps its baskets on top (CFG-1273, attach-ui.js)
   if (ctrlHeld()) ctrlShow();
@@ -315,7 +317,7 @@ function imgReuse(pool) {
 }
 function columnPlan() {   // the widgets each column would hold, top to bottom — the mosaic's "today's order" comes from this too
   const A = S.areas, L = S.layout, keys = [...SIDE_DEFAULT.map(([k]) => k), ...L.empty, ...Object.keys(S.web?.widgets || {}), ...Object.keys(S.drops || {}),
-    ...Object.keys(S.panes || {}), ...chatwIds()];   // the chat tabs dragged out as panes (CFG-1373); the chat widgets (CFG-1455)
+    ...Object.keys(S.panes || {}), ...chatwIds(), ...Object.keys(S.lab?.widgets || {})];   // the chat tabs dragged out as panes (CFG-1373); the chat widgets (CFG-1455); a lab's brain and wiring (CFG-1313)
   const rank = (a) => { const i = L.order.indexOf(a); return i < 0 ? 100 + keys.indexOf(a) : i; };
   const shown = [...keys].sort((x, y) => rank(x) - rank(y)).filter((k) => !A[k]?.hidden && !onEdge(k));   // an edge panel keeps its place for its return (CFG-1346)
   return Object.fromEntries(colKeys().map((c) => [c, shown.filter((k) => sideOf(k) === c)]));
@@ -578,6 +580,11 @@ function widgetPicker(eid) {   // centred, shown without Ctrl too: every widget 
       // a Drop area (CFG-1273, Q-ATTACH-HOW): a NEW one here, with a new basket of its own — files, text and links to work with
       el("button", { class: "wpick-w drop", "data-w": "drop", text: "Drop area", title: "Drop area: a new basket here — drop or paste files, text and links into it, drag them into a chat",
         onclick: () => fillDrop(eid) }),
+      // a lab's brain (its display server's wall) and its wiring viewers (CFG-1313, UN-128) — only where a lab display server is set up
+      S.lab?.on ? [["lab:brain", "lab-brain-0", "the wall: is an experiment running, and the latest brain render"],
+        ["lab:wiring", "lab-wiring-0", "every exported 3D wiring viewer as a tab, newest first"]].map(([key, kind, what]) =>
+        el("button", { class: "wpick-w lab", "data-w": key, text: labTitle(kind), title: `${labTitle(kind)}: a new one here — ${what}`,
+          onclick: () => fillLab(eid, key) })) : null,
       // the widgets still to come (Q-073T-PICKER "the picker lists every widget"): Day, Week, Tasks, Month, Board, Recent …
       // (UN-073, CFG-1204/1224) — placeholders
       Nyi.GROUPS.picker.map((k) => nyi(k, { class: "wpick-w" }))));
@@ -608,6 +615,7 @@ async function closeWidget(key) {   // the widget leaves the desk (hidden); an e
   toast(!r.ok ? `${name} could not be closed` : isWebW(key) ? `${name} closed — the empty widget there takes a new website, or anything else`   // gone for good (CFG-1230)
     : isDropW(key) ? `${name} closed — its basket stays under Documents › baskets`   // CFG-1273
     : isChatW(key) ? `${name} closed — its sessions go on; the empty widget there takes a new chat widget`   // CFG-1455
+    : isLabW(key) ? `${name} closed — the empty widget there takes a new one, or anything else`   // CFG-1313
     : r.id ? `${name} closed — the empty widget there brings it back, or say "show ${key}"`
     : `${name} closed — that is enough empty widgets, so none took its place`);
 }
@@ -945,7 +953,8 @@ function area(key) {
   if (isChatW(key)) return chatwArea(key);   // a chat widget beside the chat, with its own tabs (CFG-1455, chatw-ui.js)
   const a = S.areas[key], web = isWebW(key);   // a Website widget: its site's header, its bar and the site (CFG-1230, web-ui.js)
   const drop = isDropW(key);   // a Drop area: its basket (CFG-1273, attach-ui.js)
-  const body = el("div", { class: "body" }, web ? webBody(key) : drop ? dropBody(key) : BUILD[key]());
+  const lab = isLabW(key);   // a lab's brain or wiring (CFG-1313, lab-ui.js)
+  const body = el("div", { class: "body" }, web ? webBody(key) : drop ? dropBody(key) : lab ? labBody(key) : BUILD[key]());
   const opacity = nyi("widget-opacity", { class: "mini", vars: { name: titleOf(key) } });   // every widget's opacity (UN-081): not built yet
   const tools = key === "chat" ? [   // the chat moves its whole column (UN-069)
     el("button", { class: "mini", title: "swap with the left column", text: "◀", onclick: () => swapCenter(-1) }),
@@ -956,24 +965,25 @@ function area(key) {
     el("button", { class: "mini", title: "bigger", text: "+", onclick: () => signal("area:" + key, "grow") }),
     el("button", { class: "mini", title: "smaller", text: "−", onclick: () => signal("area:" + key, "shrink") }), opacity,
     ...(drop ? dropTools(key) : []),   // a Drop area empties its basket (two clicks)
+    ...(lab ? labTools(key) : []),   // ↗: the brain or the viewer in a browser tab of its own (CFG-1313)
     edgeTool(key),   // ⇥: onto an edge as an auto-collapse panel, or back onto the desk (CFG-1346, edges-ui.js)
-    // a website widget or a Drop area is closed, not hidden: nothing would bring a hidden one back (CFG-1230, CFG-1273)
-    web || drop ? el("button", { class: "mini hide", title: drop ? "close: an empty widget keeps this place; the basket stays under Documents › baskets"
+    // a website widget, a Drop area or a lab widget is closed, not hidden: nothing would bring a hidden one back (CFG-1230, CFG-1273)
+    web || drop || lab ? el("button", { class: "mini hide", title: drop ? "close: an empty widget keeps this place; the basket stays under Documents › baskets"
       : "close: an empty widget keeps this place", text: "✕", onclick: () => closeWidget(key) })
       : el("button", { class: "mini hide", title: "hide (say \"show " + key + "\" to bring it back)", text: "✕", onclick: () => signal("area:" + key, "hide") })];
   const nLive = key === "projects" ? S.items.projects.filter((p) => p.live).length : 0;
   // under Ctrl a × at the top right closes the widget and an empty widget keeps its place (Q-073T-CLOSE); the chat stays
   const x = key === "chat" ? null : el("button", { class: "mini wx", text: "✕", onclick: () => closeWidget(key),
-    title: web ? "close: an empty widget keeps this place" : drop ? "close: an empty widget keeps this place; the basket stays under Documents › baskets"
+    title: web || lab ? "close: an empty widget keeps this place" : drop ? "close: an empty widget keeps this place; the basket stays under Documents › baskets"
       : `close: an empty widget keeps this place — pick ${titleOf(key)} there again, or say "show ${key}"` });
   const head = el("h2", { onmousedown: (e) => startDrag(e, key),   // the handle under Ctrl (UN-073); shift-click copies the widget onto a desktop (UN-079)
     onclick: (e) => { if (e.shiftKey && key !== "chat" && !e.target.closest("button, input, select")) deskPicker(e, { kind: "widget", id: key, name: titleOf(key) }); } },
     // the chat: "Coordinator", and Chrome's bookmarks bar in its place on hover (UN-093, CFG-1228; chathead-ui.js)
-    web ? webHead(key) : drop ? dropHead(key) : key === "chat" ? chatHead() : AREA_TITLES[key],
+    web ? webHead(key) : drop ? dropHead(key) : lab ? labHead(key) : key === "chat" ? chatHead() : AREA_TITLES[key],
     key === "topics" ? topicSeg() : key === "projects" ? projectsSeg() : key === "people" ? peopleSeg() : null,
     nLive ? el("span", { class: "livecount", text: `● ${nLive} live` }) : null,
     el("span", { class: "why", text: "sized by how much you use it" }), el("span", { class: "tools" }, tools), x);
-  const sec = el("section", { class: "area " + key + (web ? " web" : drop ? " drop" : ""), "data-w": key, style: { flexGrow: String(Math.max(0.25, a.weight * 4)), viewTransitionName: vt("area:" + key) } }, head, body);
+  const sec = el("section", { class: "area " + key + (web ? " web" : drop ? " drop" : lab ? " lab" : ""), "data-w": key, style: { flexGrow: String(Math.max(0.25, a.weight * 4)), viewTransitionName: vt("area:" + key) } }, head, body);
   if (COLLAPSIBLE.includes(key)) {   // for automation more than for people: folded by default (the DEV 2026-12-03)
     const folded = localStorage.getItem("aos.fold." + key) !== "0";
     sec.classList.toggle("folded", folded);
