@@ -28,7 +28,8 @@ def _serve(tmp_path, monkeypatch, **extra):
     app = httpd.RequestHandlerClass.app
     acted = []
     rec = lambda what: (lambda arg: acted.append((what, arg)) or True)   # noqa: E731
-    monkeypatch.setattr(app, "apps", types.SimpleNamespace(launch=rec("launch")))
+    # the apps seam App.launch uses: kind (CFG-1469: None = no chat dock, start as before) and launch
+    monkeypatch.setattr(app, "apps", types.SimpleNamespace(launch=rec("launch"), kind=lambda ident: None))
     monkeypatch.setattr(app, "open_doc", rec("open"))
     monkeypatch.setattr(app, "tree", types.SimpleNamespace(open=rec("fs-open")))
     monkeypatch.setattr(app, "media", types.SimpleNamespace(send=rec("media")))

@@ -160,15 +160,18 @@ def _post(url, body):
         return json.loads(r.read())
 
 
-def test_chat_at_a_question_says_the_coordinator_waits_for_your_answer(shell):
+def test_chat_at_a_question_is_held_for_its_answer(shell):
+    """CFG-1471 (the user 2026-12-12: "can message queue be stopped from sending text while a question is waiting … and only send
+    the text right after"): a line typed while the Coordinator waits at a question is HELD by the queue (aos/sends.py
+    hold_question) and goes in by itself once the question is answered — never typed into the dialog, never refused, no reply
+    (the queue entry says so). Before CFG-1471 the driver's refusal came back as a reply naming the question card."""
     base, tmp, trs, _ = shell
     write_transcript(trs[11], ask=True)            # the console shows the question; the record still says busy
     (tmp / "dialog-11.txt").write_text(QUESTION.format(pid=11))
     refuse(tmp, 3, DIALOG_REFUSAL)
     r = _post(base + "/api/chat", {"text": "move the dentist to friday"})
-    assert "not running" not in r["reply"] and not r.get("pending"), f"reply: {r['reply']!r}"
-    assert "waiting for your answer to a question" in r["reply"] and "question card" in r["reply"], f"reply: {r['reply']!r}"
-    assert r["waiting"] is True
+    assert r["ok"] is False and r["why"] == "held" and r["hold"] == "question", r
+    assert "pending" not in r and not r.get("reply") and "error" not in r, f"held, never refused: {r}"
     s = _get(base + "/api/session/cfg-agent-fleet")
     assert s["dialog"] and s["dialog"]["question"] == "Ship it?", f"the next /api/session answer: dialog={s['dialog']!r}"
 

@@ -7,7 +7,7 @@ send that came with the page's view. The session layer is the fake fleet client 
 import json
 
 from aos import uictx
-from test_dialog_round import _calls, _post, shell  # noqa: F401 — the fixture: fake driver, no real session
+from test_dialog_round import _calls, _post, shell, write_round  # noqa: F401 — the fixture: fake driver, no real session
 
 
 def test_the_view_line_names_the_desktop_where_he_typed_the_chats_tab_the_panes_and_the_last_widget():
@@ -63,6 +63,10 @@ def _sends(tmp, project):
 
 def test_a_session_send_with_the_pages_view_carries_the_view_line_at_its_very_end(shell):
     base, tmp = shell["base"], shell["tmp"]
+    # waity's open round answered: since CFG-1471 a line to a session waiting at a question is held, and this test is about the
+    # view line reaching the session (the held line carries it too, but the fake driver must see it)
+    write_round(shell["trs"][14], answered=True)
+    shell["app"]._cache.pop("sessions", None)
     ui = {"typed": "the chat", "chat": "waity", "panes": ["alpha"], "widget": "Projects"}
     r = _post(base + "/api/session/waity/send", {"text": "close this tab", "ui": ui})
     want = "close this tab [AFOS view: desktop Mixed · typed in the chat · chat tab waity · panes alpha · last widget Projects]"

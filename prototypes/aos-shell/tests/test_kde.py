@@ -74,6 +74,7 @@ def test_kde_apps_view_launch_and_icons_by_id_only(tmp_path):
     assert all("path" not in x and "exec" not in x for g in v.values() for x in g)
     assert a.launch(v["pinned"][1]["id"]) is True and calls[-1][0] == "kioclient" and calls[-1][-1].endswith("firefox.desktop")
     assert a.launch("app:000000000000") is False
+    assert a.kind(v["pinned"][1]["id"]) is None and a.kind("app:000000000000") is None, "Plasma docks no launch (CFG-1469): every app starts as before"
     assert a.icon(v["pinned"][1]["id"]) == b"\x89PNGff" and a.icon(v["pinned"][0]["id"]) is None
 
 

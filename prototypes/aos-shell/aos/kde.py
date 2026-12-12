@@ -195,6 +195,10 @@ class KdeApps:
             v["tray"].append({"id": i, "name": prop("Title") or svc, "icon": bool(find_icon(icon, self.icon_roots))})
         return v
 
+    def kind(self, ident):
+        """aos/apps.Apps.kind for Plasma: None — no chat dock here (CFG-1469 is the Windows shell's); every app starts as before."""
+        return None
+
     def launch(self, ident):
         sys_hit = winapps.system_target(ident)
         if sys_hit:   # Network, Volume, Bluetooth: Plasma's own settings module, on a left and a right click alike
