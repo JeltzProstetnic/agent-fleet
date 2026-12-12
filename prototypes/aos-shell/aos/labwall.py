@@ -134,7 +134,8 @@ def _viewer_path(u):
 
 
 def rewrite_state(body, base):
-    """state.json with every viewer's address under the token path (the wall frames `v.url` as it is); None if it is no state."""
+    """state.json with every viewer's and the brain's address under the token path (the wall frames them as they are);
+    None if it is no state."""
     try:
         st = json.loads(body)
     except (ValueError, UnicodeDecodeError):
@@ -144,11 +145,14 @@ def rewrite_state(body, base):
     if isinstance(st.get("viewers"), list):
         st["viewers"] = [dict(v, url=base + v["url"][1:]) if isinstance(v, dict) and _viewer_path(v.get("url")) else v
                          for v in st["viewers"]]
+    b = st.get("brain")
+    if isinstance(b, dict) and _viewer_path(b.get("url")):
+        st["brain"] = dict(b, url=base + b["url"][1:])
     return json.dumps(st).encode()
 
 
 def recordings(state, base):
-    """The wiring's tabs: every exported viewer (/viewer/<name>.html, a recording), newest first; the live frame is the wall's."""
+    """The wiring's tabs: only wiring-* exported viewers (/viewer/wiring-*.html, a recording), newest first."""
     out = []
     for v in (state or {}).get("viewers") or []:
         if not isinstance(v, dict) or v.get("provenance") != "recording":
@@ -156,6 +160,8 @@ def recordings(state, base):
         nm, mtime = v.get("name"), v.get("mtime")
         if not (isinstance(nm, str) and NAME.fullmatch(nm) and v.get("url") == "/viewer/" + nm
                 and isinstance(mtime, (int, float)) and not isinstance(mtime, bool)):
+            continue
+        if not nm.startswith("wiring-"):
             continue
         title = v.get("title") if isinstance(v.get("title"), str) and v["title"].strip() else nm
         out.append({"name": nm, "title": title, "mtime": mtime, "url": base + "viewer/" + nm})

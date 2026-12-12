@@ -73,8 +73,9 @@ class MessageStore:
                     "INSERT INTO messages (channel, id, ts, sender_name, sender_addr, subject, preview, text, unread, list_id, bulk, person) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT(channel, id) DO UPDATE SET "
-                    "unread=excluded.unread, sender_name=excluded.sender_name, subject=excluded.subject, "
-                    "preview=excluded.preview, text=excluded.text, person=excluded.person, bulk=excluded.bulk",
+                    "unread=excluded.unread, sender_name=excluded.sender_name, sender_addr=excluded.sender_addr, "
+                    "subject=excluded.subject, preview=excluded.preview, text=excluded.text, "
+                    "list_id=excluded.list_id, person=excluded.person, bulk=excluded.bulk",
                     (m["channel"], m["id"], m["ts"], m.get("sender_name", ""), m.get("sender_addr", ""),
                      m.get("subject", ""), m.get("preview", ""), m.get("text", ""),
                      1 if m.get("unread") else 0, m.get("list_id", ""), 1 if m.get("bulk") else 0,

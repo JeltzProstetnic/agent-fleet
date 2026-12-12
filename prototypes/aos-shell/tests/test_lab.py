@@ -51,3 +51,53 @@ def test_without_a_display_server_there_is_no_lab_anywhere(tmp_path):
         assert st["lab"]["widgets"] == {} and not st["areas"]["next"]["hidden"] and not st["areas"]["people"]["hidden"]
     finally:
         httpd.shutdown()
+
+
+def test_recordings_filters_to_wiring_viewers_only():
+    """recordings() returns only viewers whose name starts with 'wiring-', newest first."""
+    base = "/lab/TOKEN/"
+    state = {"viewers": [
+        {"name": "run237-creature-8k.html", "title": "run237 creature 8k", "mtime": 400,
+         "url": "/viewer/run237-creature-8k.html", "provenance": "recording"},
+        {"name": "wiring-creature.html", "title": "wiring creature", "mtime": 300,
+         "url": "/viewer/wiring-creature.html", "provenance": "recording"},
+        {"name": "wiring-topology.html", "title": "wiring topology", "mtime": 200,
+         "url": "/viewer/wiring-topology.html", "provenance": "recording"},
+        {"name": "run115-criticality-viewer.html", "title": "run115 criticality viewer", "mtime": 100,
+         "url": "/viewer/run115-criticality-viewer.html", "provenance": "recording"},
+    ]}
+    recs = labwall.recordings(state, base)
+    names = [r["name"] for r in recs]
+    assert names == ["wiring-creature.html", "wiring-topology.html"], f"expected only wiring-* viewers, got {names}"
+    # urls are rewritten under the base
+    assert recs[0]["url"] == base + "viewer/wiring-creature.html"
+    assert recs[1]["url"] == base + "viewer/wiring-topology.html"
+
+
+def test_rewrite_state_rewrites_brain_url_under_the_token_base():
+    """rewrite_state rewrites brain.url the same way it does viewers — the sandboxed wall loads it from the proxy."""
+    base = "/lab/TOK/"
+    state_with_brain = {"viewers": [
+        {"name": "wiring-creature.html", "url": "/viewer/wiring-creature.html", "provenance": "recording", "mtime": 100},
+    ], "brain": {"name": "cru237-creature-8k.html", "title": "cru237 creature 8k",
+                 "url": "/viewer/cru237-creature-8k.html", "mtime": 300, "provenance": "recording"}}
+    out = json.loads(labwall.rewrite_state(json.dumps(state_with_brain).encode(), base))
+    assert out["brain"]["url"] == base + "viewer/cru237-creature-8k.html", f"brain.url not rewritten: {out['brain']['url']}"
+    # the rest of brain is untouched
+    assert out["brain"]["name"] == "cru237-creature-8k.html"
+    assert out["brain"]["title"] == "cru237 creature 8k"
+
+    # brain null → state unchanged (no crash)
+    state_null_brain = {"viewers": [], "brain": None}
+    out2 = json.loads(labwall.rewrite_state(json.dumps(state_null_brain).encode(), base))
+    assert out2["brain"] is None
+
+    # brain absent → no brain key added
+    state_no_brain = {"viewers": []}
+    out3 = json.loads(labwall.rewrite_state(json.dumps(state_no_brain).encode(), base))
+    assert "brain" not in out3
+
+    # brain with a url outside allowed paths → untouched
+    state_bad_url = {"viewers": [], "brain": {"name": "x.html", "url": "/badpath/x.html", "mtime": 1}}
+    out4 = json.loads(labwall.rewrite_state(json.dumps(state_bad_url).encode(), base))
+    assert out4["brain"]["url"] == "/badpath/x.html", "brain.url with invalid path should not be rewritten"

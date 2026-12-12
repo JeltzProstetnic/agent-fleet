@@ -723,3 +723,198 @@ class TestBulkDetection:
             assert msgs[0]["bulk"] is False
         finally:
             srv.stop()
+
+
+class TestGmailLiteralOrder:
+    """Gmail sends BODY[TEXT] before BODY[HEADER.FIELDS] — _parse_group must handle any order."""
+
+    def _build_gmail_order_raw(self):
+        """Build a raw imaplib response list matching Gmail's literal order:
+        body literal first, header literal second, UID/FLAGS/INTERNALDATE on the first meta."""
+        header1 = b"From: Alice <alice@example.com>\r\nSubject: First message\r\n\r\n"
+        body1 = b"Hello from Alice, this is the body text."
+        header2 = b"From: Bob <bob@test.org>\r\nSubject: Second message\r\n\r\n"
+        body2 = b"Bob here, meeting at 10."
+
+        # Gmail order: body first, then headers
+        raw = [
+            # Message 1: body literal first
+            (b'1433 (UID 31880 INTERNALDATE "10-Dec-2026 01:34:34 +0000" FLAGS () '
+             b'BODY[TEXT]<0> {' + str(len(body1)).encode() + b'}', body1),
+            (b' BODY[HEADER.FIELDS (FROM SUBJECT)] {' + str(len(header1)).encode() + b'}', header1),
+            b')',
+            # Message 2: body literal first, with \Seen flag
+            (b'1434 (UID 31882 INTERNALDATE "10-Dec-2026 08:03:36 +0000" FLAGS (\\Seen) '
+             b'BODY[TEXT]<0> {' + str(len(body2)).encode() + b'}', body2),
+            (b' BODY[HEADER.FIELDS (FROM SUBJECT)] {' + str(len(header2)).encode() + b'}', header2),
+            b')',
+        ]
+        return raw
+
+    def test_parse_fetch_gmail_order_sender(self):
+        """Gmail order (body first): sender_name and sender_addr must be parsed."""
+        from aos.msgmail import GmailReader
+        reader = GmailReader.__new__(GmailReader)
+        raw = self._build_gmail_order_raw()
+        msgs = reader._parse_fetch(raw)
+        assert len(msgs) == 2
+        assert msgs[0]["sender_addr"] == "alice@example.com", f"got {msgs[0]['sender_addr']!r}"
+        assert msgs[0]["sender_name"] == "Alice", f"got {msgs[0]['sender_name']!r}"
+
+    def test_parse_fetch_gmail_order_subject(self):
+        """Gmail order: subject must be parsed from the HEADER literal."""
+        from aos.msgmail import GmailReader
+        reader = GmailReader.__new__(GmailReader)
+        raw = self._build_gmail_order_raw()
+        msgs = reader._parse_fetch(raw)
+        assert msgs[0]["subject"] == "First message", f"got {msgs[0]['subject']!r}"
+        assert msgs[1]["subject"] == "Second message", f"got {msgs[1]['subject']!r}"
+
+    def test_parse_fetch_gmail_order_body(self):
+        """Gmail order: text body must come from the BODY[TEXT] literal."""
+        from aos.msgmail import GmailReader
+        reader = GmailReader.__new__(GmailReader)
+        raw = self._build_gmail_order_raw()
+        msgs = reader._parse_fetch(raw)
+        assert "Hello from Alice" in msgs[0]["text"], f"got {msgs[0]['text']!r}"
+        assert "Bob here" in msgs[1]["text"], f"got {msgs[1]['text']!r}"
+
+    def test_parse_fetch_gmail_order_uid(self):
+        """Gmail order: UID must be extracted even when it sits on the body-literal meta."""
+        from aos.msgmail import GmailReader
+        reader = GmailReader.__new__(GmailReader)
+        raw = self._build_gmail_order_raw()
+        msgs = reader._parse_fetch(raw)
+        assert msgs[0]["uid"] == 31880, f"got {msgs[0]['uid']}"
+        assert msgs[1]["uid"] == 31882, f"got {msgs[1]['uid']}"
+
+    def test_parse_fetch_gmail_order_flags(self):
+        """Gmail order: FLAGS must be extracted from the meta containing them."""
+        from aos.msgmail import GmailReader
+        reader = GmailReader.__new__(GmailReader)
+        raw = self._build_gmail_order_raw()
+        msgs = reader._parse_fetch(raw)
+        assert msgs[0]["unread"] is True   # FLAGS ()
+        assert msgs[1]["unread"] is False  # FLAGS (\\Seen)
+
+    def test_parse_fetch_gmail_order_internaldate(self):
+        """Gmail order: INTERNALDATE must be extracted from whichever meta has it."""
+        from aos.msgmail import GmailReader
+        reader = GmailReader.__new__(GmailReader)
+        raw = self._build_gmail_order_raw()
+        msgs = reader._parse_fetch(raw)
+        assert msgs[0]["ts"] > 0, f"ts was {msgs[0]['ts']}"
+        assert msgs[1]["ts"] > msgs[0]["ts"], "second message should be later"
+
+
+class TestHeadersFirstOrder:
+    """The traditional order (headers first, body second) must still work."""
+
+    def test_parse_fetch_headers_first(self):
+        """Standard order: headers literal first, body literal second."""
+        from aos.msgmail import GmailReader
+        reader = GmailReader.__new__(GmailReader)
+        header = b"From: Carol <carol@test.com>\r\nSubject: Old order\r\n\r\n"
+        body = b"Standard ordering works."
+        raw = [
+            (b'100 (UID 500 INTERNALDATE "05-Dec-2026 12:00:00 +0000" FLAGS (\\Seen) '
+             b'BODY[HEADER.FIELDS (FROM SUBJECT)] {' + str(len(header)).encode() + b'}', header),
+            (b' BODY[TEXT]<0> {' + str(len(body)).encode() + b'}', body),
+            b')',
+        ]
+        msgs = reader._parse_fetch(raw)
+        assert len(msgs) == 1
+        assert msgs[0]["sender_addr"] == "carol@test.com"
+        assert msgs[0]["subject"] == "Old order"
+        assert "Standard ordering works" in msgs[0]["text"]
+        assert msgs[0]["uid"] == 500
+        assert msgs[0]["unread"] is False
+
+
+class TestFoldedHeaders:
+    """RFC 5322 folded headers (continuation lines starting with space/tab)."""
+
+    def test_folded_from_header(self):
+        """A From header folded across two lines is read as one value."""
+        from aos.msgmail import GmailReader
+        reader = GmailReader.__new__(GmailReader)
+        # From header folded: second line starts with a space
+        header = b"From: =?utf-8?Q?Very_Long_Name?=\r\n <longname@example.com>\r\nSubject: Test\r\n\r\n"
+        body = b"body"
+        raw = [
+            (b'1 (UID 100 INTERNALDATE "01-Dec-2026 00:00:00 +0000" FLAGS () '
+             b'BODY[HEADER.FIELDS (FROM SUBJECT)] {' + str(len(header)).encode() + b'}', header),
+            (b' BODY[TEXT]<0> {' + str(len(body)).encode() + b'}', body),
+            b')',
+        ]
+        msgs = reader._parse_fetch(raw)
+        assert len(msgs) == 1
+        assert msgs[0]["sender_addr"] == "longname@example.com", f"got {msgs[0]['sender_addr']!r}"
+
+    def test_folded_subject_header(self):
+        """A Subject header folded across two lines is read as one value."""
+        from aos.msgmail import GmailReader
+        reader = GmailReader.__new__(GmailReader)
+        header = b"From: X <x@test.com>\r\nSubject: =?utf-8?Q?First_part?=\r\n =?utf-8?Q?_second_part?=\r\n\r\n"
+        body = b"body"
+        raw = [
+            (b'1 (UID 101 INTERNALDATE "01-Dec-2026 00:00:00 +0000" FLAGS () '
+             b'BODY[HEADER.FIELDS (FROM SUBJECT)] {' + str(len(header)).encode() + b'}', header),
+            (b' BODY[TEXT]<0> {' + str(len(body)).encode() + b'}', body),
+            b')',
+        ]
+        msgs = reader._parse_fetch(raw)
+        assert len(msgs) == 1
+        assert "First part" in msgs[0]["subject"], f"got {msgs[0]['subject']!r}"
+        assert "second part" in msgs[0]["subject"], f"got {msgs[0]['subject']!r}"
+
+
+class TestUpsertRepair:
+    """MessageStore.upsert must update empty fields on re-fetch (not INSERT OR IGNORE)."""
+
+    def test_upsert_repairs_empty_fields(self, tmp_path):
+        """A row stored with empty sender/subject/text gets repaired by a second upsert."""
+        from aos.messages import MessageStore
+        store = MessageStore(str(tmp_path))
+        # Simulate the broken first import: all content fields empty
+        broken = [{
+            "channel": "mail",
+            "id": "<msg1@test>",
+            "ts": 1000.0,
+            "sender_name": "",
+            "sender_addr": "",
+            "subject": "",
+            "preview": "",
+            "text": "",
+            "unread": True,
+            "list_id": "",
+            "bulk": False,
+            "person": None,
+        }]
+        store.upsert(broken)
+        rows = store.query_time(limit=10)
+        assert rows[0]["sender_name"] == ""
+
+        # Re-fetch with correct data
+        fixed = [{
+            "channel": "mail",
+            "id": "<msg1@test>",
+            "ts": 1000.0,
+            "sender_name": "Alice",
+            "sender_addr": "alice@example.com",
+            "subject": "Hello",
+            "preview": "Hi there",
+            "text": "Hi there, full text",
+            "unread": False,
+            "list_id": "<list.example.com>",
+            "bulk": True,
+            "person": "alice",
+        }]
+        store.upsert(fixed)
+        rows = store.query_time(limit=10)
+        assert rows[0]["sender_name"] == "Alice", f"got {rows[0]['sender_name']!r}"
+        assert rows[0]["sender_addr"] == "alice@example.com", f"got {rows[0]['sender_addr']!r}"
+        assert rows[0]["subject"] == "Hello", f"got {rows[0]['subject']!r}"
+        assert rows[0]["text"] == "Hi there, full text", f"got {rows[0]['text']!r}"
+        assert rows[0]["list_id"] == "<list.example.com>", f"got {rows[0]['list_id']!r}"
+        assert rows[0]["bulk"] is True

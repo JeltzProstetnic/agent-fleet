@@ -349,28 +349,40 @@ class GmailReader:
         return messages
 
     def _parse_group(self, group):
-        """Parse one per-UID group of (meta, literal) pairs into a message dict."""
-        # The first entry's meta has UID, FLAGS, INTERNALDATE, and the first literal is typically headers
-        meta = group[0][0] if group else ""
-        header_bytes = group[0][1] if group and group[0][1] else b""
+        """Parse one per-UID group of (meta, literal) pairs into a message dict.
+
+        Gmail returns BODY[TEXT] before BODY[HEADER.FIELDS]; other servers return headers first.
+        Each literal is identified by the label at the end of its own meta string, in any order.
+        UID/FLAGS/INTERNALDATE are searched across ALL metas of the group."""
+        if not group:
+            return None
+
+        # Identify header and text literals by label in their own meta, order-independent.
+        header_bytes = b""
         text_bytes = b""
-        # Find the text body literal: its meta line contains BODY[TEXT]
-        for entry_meta, entry_lit in group[1:]:
-            if entry_lit is not None and "BODY[TEXT]" in (entry_meta or "").upper():
+        for entry_meta, entry_lit in group:
+            if entry_lit is None:
+                continue
+            upper = (entry_meta or "").upper()
+            if "BODY[HEADER" in upper:
+                header_bytes = entry_lit
+            elif "BODY[TEXT]" in upper:
                 text_bytes = entry_lit
-                break
+
+        # Combine all meta strings for UID/FLAGS/INTERNALDATE extraction — they may sit on any entry.
+        all_meta = " ".join((entry_meta or "") for entry_meta, _ in group)
 
         # Extract UID
-        uid_m = re.search(r"UID\s+(\d+)", meta)
+        uid_m = re.search(r"UID\s+(\d+)", all_meta)
         uid = int(uid_m.group(1)) if uid_m else 0
 
         # Extract FLAGS
-        flags_m = re.search(r"FLAGS\s*\(([^)]*)\)", meta)
+        flags_m = re.search(r"FLAGS\s*\(([^)]*)\)", all_meta)
         flags = flags_m.group(1).split() if flags_m else []
         unread = "\\Seen" not in flags
 
         # Extract INTERNALDATE
-        date_m = re.search(r'INTERNALDATE\s+"([^"]*)"', meta)
+        date_m = re.search(r'INTERNALDATE\s+"([^"]*)"', all_meta)
         ts = 0.0
         if date_m:
             try:
@@ -378,7 +390,7 @@ class GmailReader:
             except Exception:
                 ts = time.time()
 
-        # Parse headers from the first literal
+        # Parse headers — unfold RFC 5322 continuation lines (space/tab at start continues previous header)
         from_hdr = ""
         subject = ""
         message_id = ""
@@ -386,7 +398,16 @@ class GmailReader:
         precedence = ""
         auto_submitted = ""
 
-        for line in header_bytes.decode("utf-8", "replace").split("\r\n"):
+        raw_lines = header_bytes.decode("utf-8", "replace").split("\r\n")
+        # Unfold: merge continuation lines (starting with space/tab) into the previous line
+        unfolded = []
+        for line in raw_lines:
+            if line and line[0] in (" ", "\t") and unfolded:
+                unfolded[-1] += " " + line.strip()
+            else:
+                unfolded.append(line)
+
+        for line in unfolded:
             if not line:
                 continue
             lo = line.lower()
