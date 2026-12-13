@@ -38,6 +38,7 @@ from aos import panes   # chat tabs as panes on the desk (CFG-1373)
 from aos import chatwidgets   # chat widgets beside the chat, each with its own tabs (CFG-1455)
 from aos import uictx   # the view line: what he is looking at, carried with his line (CFG-1441)
 from aos import jobs   # a project's background jobs stopped properly from its chat tab's × (CFG-1472)
+from aos import sourcelog   # where every open and signal came from: which page, its desktop, what kind of client (CFG-1478)
 from aos import labwall   # a lab's display server, proxied, as the brain and wiring widgets (CFG-1313, UN-128)
 from aos.apps import Apps, windows_apps
 from aos.tree import Tree, windows_roots
@@ -417,6 +418,7 @@ class App:
         self.build = build.build_id(HERE)
         os.makedirs(cfg.state_dir, exist_ok=True)
         self.desks = desktops.Desktops(cfg.state_dir)   # migrates today's single state into the default desktop, once
+        self.srclog = sourcelog.Log(cfg.state_dir)   # state/sources.jsonl, bounded (CFG-1478)
         self.desks.migrate_aliases({desk_presets()[k][0]: v for k, v in desk_aliases().items() if k in desk_presets()})
         self.agif = Agif(cfg.agif_map or os.path.join(HERE, "assets", "active-gifs.json"),
                          cfg.agif_dir or os.path.join(HERE, "assets", "agif"),   # live projects' GIFs (UN-099)
@@ -754,8 +756,14 @@ class App:
             pass
         return out
 
-    def log_event(self, item):
-        with open(self._dp("events.jsonl"), "a", encoding="utf-8") as fh:
+    def page_desk(self, desk):
+        """CFG-1478: the desktop a page says it shows (X-AFOS-Desk) when that desktop still exists, else None — a page's own clicks
+        and tab list land there, never on the desktop another page (the Deck) switched the server to meanwhile."""
+        return desk if desk and desk in self.desks.load()["desktops"] else None
+
+    def log_event(self, item, desk=None):
+        """One click into a desktop's own use (UN-079): the page's desktop (CFG-1478) when it names one that exists, else the active one."""
+        with open(self.desks.path(self.page_desk(desk) or self.desks.active(), "events.jsonl"), "a", encoding="utf-8") as fh:
             fh.write(json.dumps({"ts": time.time(), "item": item}) + "\n")
 
     def model_available(self):
@@ -2593,11 +2601,11 @@ class App:
             return art.face_svg(label, seed, traits), "image/svg+xml"
         return art.icon_svg(label, seed, f"{hint} {key}"), "image/svg+xml"
 
-    def signal(self, item, op, before=None):
+    def signal(self, item, op, before=None, desk=None):
         with self.lock:
             learned = self.learned()
-            if op == "open":
-                self.log_event(item)
+            if op == "open":   # on the desktop the clicking page shows (CFG-1478)
+                self.log_event(item, desk)
                 return
             if item.startswith("area:") and op in ("left", "right"):
                 learned = layout.place(learned, item[5:], op)
@@ -2626,8 +2634,9 @@ class App:
     def _ok(ok, err):
         return (200, {"ok": True}) if ok else (400, {"ok": False, "error": err})
 
-    def desktop_op(self, op, body):
-        """(status, body) for POST /api/desktops/<op>."""
+    def desktop_op(self, op, body, desk=None):
+        """(status, body) for POST /api/desktops/<op>. desk: the desktop the page shows (X-AFOS-Desk, CFG-1478) — its tab list
+        is that desktop's; a page naming one that is gone is refused rather than written onto the active one."""
         d, did = self.desks, body.get("id")
         with self.lock:
             if op == "switch":
@@ -2660,7 +2669,8 @@ class App:
             if op == "widget":
                 return self.copy_widget_to(did, body.get("widget"))
             if op == "tabs":   # the hand-opened tabs, and the 'closed until' memory of the automatic ones (CFG-1333)
-                return self._ok(d.set_tabs(d.active(), body.get("tabs"), body.get("active"), body.get("closed")), "not a tab list")
+                return self._ok(d.set_tabs(desk or d.active(), body.get("tabs"), body.get("active"), body.get("closed")),
+                                "not a tab list, or a desktop that is gone")
         return 404, {"ok": False, "error": "unknown desktop action"}
 
     def fork_desktop(self, body):
@@ -3529,6 +3539,9 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError):   # deep nesting raises RecursionError, not ValueError
             return self._send(400, {"error": "bad json"})
         app, path = self.app, urlparse(self.path).path
+        desk = sourcelog.token(self.headers.get(sourcelog.DESK_HEADER))   # the desktop the page shows (CFG-1478)
+        if sourcelog.recorded(path, body):   # every open, signal and desktop verb: from which page, on which desktop, what client
+            app.srclog.write(sourcelog.entry(path, body, self.headers, self.client_address[0], app.desks.active()))
         if path == "/api/hands/call":   # a caller's command to the hands broker (CFG-1328): the 0600 key, then the policy
             if not app.hands.caller_ok(self._hands_key()):
                 return self._send(401, {"error": "hands key required"})
@@ -3572,9 +3585,9 @@ class Handler(BaseHTTPRequestHandler):
         if loop:   # a session tab's ↻▾ (Q-AFOS-TABSTATE)
             return self._send(*app.loop_op(unquote(loop.group(1)), body))
         if path.startswith("/api/desktops/"):   # the desktop strip's verbs (UN-079)
-            return self._send(*app.desktop_op(path[len("/api/desktops/"):], body))
+            return self._send(*app.desktop_op(path[len("/api/desktops/"):], body, desk))
         if path == "/api/signal":
-            app.signal(str(body.get("item", "")), str(body.get("op", "")), body.get("before"))
+            app.signal(str(body.get("item", "")), str(body.get("op", "")), body.get("before"), desk)
         elif path == "/api/reseed":
             return self._send(200, {"seed": app.seeds.reseed(str(body.get("item")))})
         elif path == "/api/seed-reset":
@@ -3600,7 +3613,7 @@ class Handler(BaseHTTPRequestHandler):
             ident = str(body.get("id", ""))
             ok = app.open_doc(ident)
             if ok:
-                app.log_event(ident)
+                app.log_event(ident, desk)
             return self._send(200, app.pc_note({"ok": ok}))   # pc_note: "PC off" while the PC is away (CFG-1302 S1)
         elif path == "/api/media":   # previous / play-pause / next (UN-068)
             return self._send(200, app.pc_note({"ok": app.media.send(str(body.get("op", "")))}))

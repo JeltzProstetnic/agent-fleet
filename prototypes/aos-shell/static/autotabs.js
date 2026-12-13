@@ -90,6 +90,16 @@ const AutoTabs = (() => {
   }
   // the tabs that hold something of his: words in the box (whitespace is none) or chips waiting to go with the next message
   const keeps = (tabs, drafts, att) => (tabs || []).filter((t) => String((drafts || {})[t] || "").trim() || ((att || {})[t] || []).length);
-  return { wanted, hidden, list, closing, prune, why, sig, GRACE_MS, isSession, judged, sweep, keeps };
+  // CFG-1478 (the user 2026-12-12: "a <project> tab was opened for no apparent reason"; "all i did was switching between desktops.
+  // maybe other desktops somehow leaked state into this deskop"): the clocks above are the page's, so a hand tab of the desktop
+  // he left was still in them and the next look made it linger HERE as a tab that came by itself. On a desktop switch: the
+  // clocks and lingering tabs without the hand tabs of the desktop left (from) that are neither this desktop's (to) nor going
+  // now — an automatic tab, which every desktop shows, keeps its clock and lingers on. → { seen, linger }
+  function switched(seen, linger, from, to, fs, coordinator) {
+    const going = new Set(wanted(fs, coordinator).map((e) => e.project)), mine = new Set(to || []);
+    const gone = new Set((from || []).filter((k) => !mine.has(k) && !going.has(k)));
+    return { seen: Object.fromEntries(Object.entries(seen || {}).filter(([k]) => !gone.has(k))), linger: (linger || []).filter((k) => !gone.has(k)) };
+  }
+  return { wanted, hidden, list, closing, prune, why, sig, GRACE_MS, isSession, judged, sweep, keeps, switched };
 })();
 if (typeof module !== "undefined") module.exports = AutoTabs;

@@ -33,7 +33,7 @@ def _serve(tmp_path, monkeypatch, **extra):
     monkeypatch.setattr(app, "open_doc", rec("open"))
     monkeypatch.setattr(app, "tree", types.SimpleNamespace(open=rec("fs-open")))
     monkeypatch.setattr(app, "media", types.SimpleNamespace(send=rec("media")))
-    monkeypatch.setattr(app, "log_event", lambda ident: None)
+    monkeypatch.setattr(app, "log_event", lambda ident, desk=None: None)   # desk: the clicking page's desktop (CFG-1478)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd, f"http://127.0.0.1:{httpd.server_address[1]}", acted
 

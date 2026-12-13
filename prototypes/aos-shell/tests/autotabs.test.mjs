@@ -222,6 +222,30 @@ test("a tab that came by itself stays through the grace after its project stops 
   assert.notEqual(A.sig(A.list([], fs, {}, COORD, ["lab"])), A.sig(A.list([], fs, {}, COORD, [])), "a lingering tab that goes redraws the row");
 });
 
+// CFG-1478 (the user 2026-12-12: "a <project> tab was opened for no apparent reason"; "all i did was switching between desktops.
+// maybe other desktops somehow leaked state into this deskop"): the clocks are the page's, not the desktop's — a hand tab of the
+// desktop he left (a quiet project on his work desktop) was still in them, and the first look on the next desktop (Mixed) made it
+// linger there as a tab that "came by itself". Measured on a test copy: Mixed → work → Mixed drew both of the work desktop's quiet
+// hand tabs, marked automatic, on Mixed.
+test("another desktop's hand tabs never linger here: switching drops their clocks — what is going, or lingers everywhere, stays", () => {
+  const fs = without(FS, "lab");   // lab's job stopped a moment ago: its automatic tab lingers on every desktop
+  const work = ["media", "safety", "pilot", "life"], mixed = ["robot", "life"];
+  let r = sw({ tabs: work, fs, seen: { lab: T0 - 10 } });   // one look on the work desktop
+  assert.deepEqual(r.linger, ["lab"]);
+  const leak = sw({ tabs: mixed, fs, seen: r.seen, now: T0 + 10 });
+  console.log("without the switch:", JSON.stringify(leak.linger));
+  assert.deepEqual(leak.linger, ["lab", "media", "safety"], "the bug as measured: the work desktop's quiet hand tabs linger on Mixed");
+  const s = A.switched(r.seen, r.linger, work, mixed, fs, COORD);
+  console.log("switched:", JSON.stringify(s));
+  assert.deepEqual(Object.keys(s.seen).sort(), ["lab", "life", "pilot"],
+    "safety and media (the work desktop's, quiet) are forgotten; pilot is going, life is Mixed's too, lab lingers everywhere");
+  assert.deepEqual(s.linger, ["lab"], "what lingered still lingers until the next look");
+  r = sw({ tabs: mixed, fs, seen: s.seen, now: T0 + 10 });
+  assert.deepEqual(r.linger, ["lab"], "the next look on Mixed: none of the work desktop's tabs");
+  assert.deepEqual(A.list(mixed, fs, {}, COORD, r.linger).tabs, ["robot", "life", "lab", "pilot"], "no safety, no media on Mixed");
+  assert.deepEqual(A.switched(null, null, null, null, null, COORD), { seen: {}, linger: [] }, "the first load: nothing to forget");
+});
+
 test("why a tab is there, for its tooltip; the signature changes with the list", () => {
   assert.equal(A.why({ project: "life", sid: "31:s-31", jobs: [] }), "a live session");
   assert.equal(A.why({ project: "lab", sid: null, jobs: ["a"] }), "1 job running");

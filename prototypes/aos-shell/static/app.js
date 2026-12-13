@@ -96,8 +96,14 @@ function setAliases(map) {   // the active desktop's {name: alias}; watching onl
   } else if (had) { renderTaskbar(); renderTray(); }   // the desk is redrawn by load(); the taskbar only on its own poll
 }
 
+// CFG-1478 (the user 2026-12-12: "a <project> tab was opened for no apparent reason (test leak? agent abusing live system?)"): every
+// request says which page sent it (a fresh id per page load) and the desktop this page shows — the server records both beside
+// each open and signal (aos/sourcelog.py) and saves this page's tab list and clicks on THAT desktop, whatever another page
+// (the Deck) switched the server to meanwhile
+const PAGE_ID = Math.random().toString(36).slice(2, 10).padEnd(8, "0");
+const pageHeaders = () => ({ "Content-Type": "application/json", "X-AFOS-Page": PAGE_ID, "X-AFOS-Desk": deskSeen || "" });
 async function api(path, body) {
-  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const r = await fetch(path, { method: "POST", headers: pageHeaders(), body: JSON.stringify(body || {}) });
   return r.json();
 }
 function toast(t, ms = 2600) { const e = $("#toast"); e.textContent = t; e.hidden = false; clearTimeout(e._t); e._t = setTimeout(() => (e.hidden = true), ms); }
@@ -1592,10 +1598,14 @@ function syncDesk() {   // the desktop changed (or this is the first load): its 
   const d = S.desktops;
   if (!d || d.active === deskSeen) return false;
   const old = deskSeen === null && JSON.parse(localStorage.getItem("aos.tabs") || "[]");   // before UN-079 the tabs lived in the browser: carried over once
+  const left = tabs;   // the hand tabs of the desktop left
   deskSeen = d.active;
   tabs = [...d.tabs]; closed = { ...(d.closed || {}) }; activeTab = d.active_tab || S.coordinator;
   if (old && old.length && !d.tabs.length) { tabs = old; activeTab = localStorage.getItem("aos.activeTab") || S.coordinator; saveTabs(); }
   if (old) { localStorage.removeItem("aos.tabs"); localStorage.removeItem("aos.activeTab"); }
+  // CFG-1478 (the user: "all i did was switching between desktops. maybe other desktops somehow leaked state into this deskop"):
+  // the desktop left's hand tabs leave the closing clocks with it — they lingered here as tabs that came by themselves
+  ({ seen: tabSeen, linger: tabLinger } = AutoTabs.switched(tabSeen, tabLinger, left, tabs, FS, S.coordinator));
   return true;
 }
 function openTab(p, here = false) {   // the docked browser (CFG-1328) and docked documents (CFG-1348) are no hand tabs: their buttons are their windows;
@@ -2261,7 +2271,7 @@ const isUser = (m) => (m.role || m.kind) === "user";   // a chat entry has a rol
 const seenOf = (p) => (views[p]?.messages || []).filter(isUser).map(msgText);
 async function post(path, body) {   // api() that never throws: a failed request or a non-2xx answer is {ok: false, error}
   try {
-    const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+    const res = await fetch(path, { method: "POST", headers: pageHeaders(), body: JSON.stringify(body || {}) });   // its source (CFG-1478)
     const j = await res.json().catch(() => ({}));
     return res.ok ? j : { ...j, ok: false, error: j.error || `AFOS answered ${res.status} — the line was not sent` };
   } catch {
