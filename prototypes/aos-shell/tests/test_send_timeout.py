@@ -10,7 +10,7 @@ import os
 import stat
 import time
 
-from test_dialog_round import ROUND, _get, _post, shell, write_round  # noqa: F401 — the fixture: fake driver, fake sessions
+from test_dialog_round import ROUND, _get, _post, hold_slot, shell, take_slot, write_round  # noqa: F401 — the fixture: fake driver, fake sessions
 
 SLOW_STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$(printf '%s\\x1f' "$@")" >> "$STUB/calls.log"
@@ -405,7 +405,7 @@ def test_lines_sent_to_a_session_waiting_at_a_question_are_held_and_go_in_once_i
     s = _sends(base, "waity")
     assert s == [{"id": r1["send"], "state": "held", "why": None, "detail": None, "hold": "question"},
                  {"id": r2["send"], "state": "held", "why": None, "detail": None, "hold": "question"}], s
-    assert _get(base + "/api/session/waity")["dialog"]["kind"] == "ask", "the card is still there to answer"
+    assert _get(base + "/api/session/waity")["dialog"]["kind"] == "ask-console", "the card is still there (read-only: no hook holds it, CFG-1503)"
     # he answers it (in its console, say): the next poll sees the session no longer waits — the held lines go in, in order
     write_round(shell["trs"][14], answered=True)
     shell["app"]._cache.pop("sessions", None)
@@ -419,30 +419,48 @@ def test_lines_sent_to_a_session_waiting_at_a_question_are_held_and_go_in_once_i
     assert _post(base + "/api/session/waity/send", {"text": "fresh"})["ok"] is True, "nothing held any more: the next line goes in at once"
 
 
-def test_a_line_that_is_exactly_an_option_number_or_label_answers_the_one_question_instead(shell):
-    base = shell["base"]   # the shell's own stub driver: it takes `answer` and logs every call
+def test_a_line_that_is_exactly_an_option_number_or_label_answers_the_one_held_question_instead(shell):
+    """CFG-1471's exception, through the hook's slot since CFG-1503: the line answers only a question the session's hook HOLDS (its
+    answer is written into the slot as data); an unheld question is Claude Code's own picker and the line is held like any other —
+    never typed into it (before: the driver's `answer` verb)."""
+    base = shell["base"]
     write_round(shell["trs"][14], ask=ONE)
     shell["app"]._cache.pop("sessions", None)
     r = _post(base + "/api/session/waity/send", {"text": " 2 "})
-    print("answered by number:", r)
+    assert r["ok"] is False and r["why"] == "held" and r["hold"] == "question" and not r.get("answered"), f"an unheld question's option is held, not typed: {r}"
+    assert _asked(shell) == [], _asked(shell)
+    hold_slot(shell["tmp"], "waity", ONE)
+    t = take_slot(shell["tmp"], "waity")
+    r = _post(base + "/api/session/waity/send", {"text": " 2 "})
+    t.join()
+    print("answered by number:", r, t.taken)
     assert r["ok"] is True and r["answered"] is True and r["sent"] == "2" and "send" not in r, r
-    assert _asked(shell)[-1][:5] == ["14", "answer", "2", "question", ONE["questions"][0]["question"]], _asked(shell)
+    assert t.taken and t.taken["kind"] == "answers" and t.taken["answers"] == [{"picks": [2], "text": ""}], t.taken
+    hold_slot(shell["tmp"], "waity", ONE)
+    t = take_slot(shell["tmp"], "waity")
     r = _post(base + "/api/session/waity/send", {"text": "console only"})   # the label, any case
+    t.join()
     assert r["ok"] is True and r["answered"] is True, r
-    assert _asked(shell)[-1][:3] == ["14", "answer", "3"], _asked(shell)
+    assert t.taken and t.taken["answers"] == [{"picks": [3], "text": ""}], t.taken
+    hold_slot(shell["tmp"], "waity", ONE)
     for text in ("5", "two words", "One card", "0"):   # not an option: held like any line
         r = _post(base + "/api/session/waity/send", {"text": text})
         assert r["ok"] is False and r["why"] == "held" and r["hold"] == "question", (text, r)
-    assert not any(c[0] == "send" for c in _calls_of(shell)) and len(_asked(shell)) == 2, "nothing typed, nothing else answered"
-    # the Coordinator's tab the same way (its question in its transcript)
+    assert not (shell["tmp"] / ".afd-msgs" / ".ask" / "waity.answer").exists(), "nothing written into the slot for a line that is no option"
+    assert not any(c[0] in ("send", "14") for c in _calls_of(shell)), "nothing typed, nothing else answered"
+    # the Coordinator's tab the same way (its question in its transcript, held by its hook)
     shell["trs"][11] = shell["tmp"] / "coord.jsonl"
     write_round(shell["trs"][11], ask=ONE)
     shell["app"]._cache.pop("sessions", None)
     r = _post(base + "/api/chat", {"text": "say more about this"})
     assert r["ok"] is False and r["why"] == "held" and r["hold"] == "question" and "pending" not in r, r
+    hold_slot(shell["tmp"], "coord", ONE)
+    t = take_slot(shell["tmp"], "coord")
     r = _post(base + "/api/chat", {"text": "1"})
+    t.join()
     assert r["ok"] is True and r["answered"] is True and r["pending"] is False, r
-    assert _asked(shell)[-1][:3] == ["11", "answer", "1"], _asked(shell)
+    assert t.taken and t.taken["answers"] == [{"picks": [1], "text": ""}], t.taken
+    assert not any(c[0] == "11" for c in _calls_of(shell))
 
 
 def test_a_four_question_round_takes_no_bare_number_the_card_does(shell):

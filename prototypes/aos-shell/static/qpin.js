@@ -15,7 +15,9 @@ const QPin = (() => {
     return { entry: queue[i], index: i, n: queue.length };
   }
   const title = (q) => (q.kind === "confidential" ? `${q.project} waits for you at its console`   // never its content
-    : q.kind === "console-only" ? `${q.project} waits at a question` : `${q.project} asks`);
+    : q.kind === "console-only" ? `${q.project} waits at a question`
+    : q.kind === "ask-console" ? `${q.project} asks in its console`   // CFG-1503: no hook holds it — answered there, never typed from here
+    : `${q.project} asks`);
   const count = (p) => (p && p.n > 1 ? `${p.index + 1} of ${p.n}` : "");
   const others = (queue, p) => queue.filter((q) => q !== p.entry).map((q) => q.project);
   // the project's colour where AFOS has one — its tile's hue, lightened for text on the dark card; null = the accent

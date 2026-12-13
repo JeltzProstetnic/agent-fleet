@@ -11,7 +11,10 @@
 #                   "AFOS is running" = the file exists and its mtime is younger than AFD_AFOS_WINDOW s (default 150: a
 #                   visible page polls every 3-4 s, a HIDDEN page — minimized, another tab in front — polls nothing and
 #                   heartbeats once a minute, Chrome's throttling floor, CFG-1392; 150 s = two missed minute beats). A closed
-#                   page beacons gone, so the hook sees it within one poll; a stopped server stops the touches.
+#                   page beacons gone; a stopped server stops the touches. The hook reads this at the START of a call (hold,
+#                   or the built-in box at once) and, DURING a hold, only as "no viewer" (CFG-1503): a reload's beacon never
+#                   releases a held question — the slot stays and the next page shows the card again; the hold ends with
+#                   exit 2 + "ask it again" only after AFD_AFOS_GRACE s (600) without any page, never with exit 0.
 #   <sid>.json      the held question — {"pid": <hook pid>, "sid", "project", "cwd", "tool_use_id", "mode": "afos"|"afk",
 #                   "q": <Telegram question id or ""> , "at", "tool_input": <the EXACT tool input: questions[] with every
 #                   option, description, preview, header, multiSelect>}. Readers: the AFOS server (the card, where the answer
@@ -24,16 +27,9 @@
 #   <sid>.partial   CFG-1406 (Q-1406-MULTI "One at a time"): the console's picks for the first questions of a round, one
 #                   number line per question, until the last question's line turns them into <sid>.answer. Dropped with
 #                   the slot, or when a line closes the round as chat.
-#   .sent-back      CFG-1406 (Q-1406-PRINT "Hook-enforced print"): "<epoch> <sid> <hash>" per question sent back to its
-#                   session to be printed first — a held question draws no picker, so the console must show it before the
-#                   hold; the SAME question (hash of its texts, labels and multiSelect flags) from the same session within
-#                   AFD_ASK_PRINT_WINDOW s (default 900) is never sent back twice, printed or not. Pruned on every write.
-#                   (The transcript cannot tell whether the session printed it: measured 2026-12-09 in cfg transcript
-#                   09144654, lines 373-377 — the asking message's own entries, text blocks included, are written only
-#                   when its PreToolUse hook has exited, after a queue-operation stamped two minutes later. Re-measured
-#                   2026-12-11, CFG-1438: 11 transcripts, 172 calls, 24 asking messages behind a later-stamped
-#                   queue-operation, 3 of them sent back within 0.1 s; a print in the calling message: 11 sent back, 32
-#                   held. So a print never spares the first call, and the status line says so: afd_askslot_hint.)
+#   (.sent-back     CFG-1406's "print it first" memory — gone since CFG-1503, 2026-12-13: the console can show nothing
+#                   while a question is held, so nothing is sent back to be printed; the AFOS card is the display. A
+#                   leftover file is harmless and unread.)
 # The hook maps answers as Claude Code's own picker does (read from the 2.1.280 binary): a single-select's text replaces its
 # pick; a multiSelect joins its labels and text with ", "; a question with neither is ABSENT from the answers map (its own
 # "(No answer provided)"); the answers go back as PreToolUse `allow` + `updatedInput.answers` (CFG-773). Decline and
@@ -47,7 +43,7 @@
 # live test). Free text as an "Other" answer is not taken at the console while held: the AFOS card has the field.
 #
 # Sourced by afd-ask.sh and (for a held question's console line) lib-afd-console.sh; the statusline and remote-session read
-# the files directly. Needs python3 for the mapping, the console rule and the print memory's hash.
+# the files directly. Needs python3 for the mapping and the console rule.
 
 # _python3 (lib-portable.sh, CFG-1087): on native Windows a bare python3 can be the Microsoft Store
 # stub; everywhere else it is python3, unchanged. Fallback for a hooks dir without the lib.
@@ -149,48 +145,6 @@ afd_askslot_console() {
     [[ -n "${1:-}" && -f "$s" ]] || return 1
     [[ -e "$d/$1.answer" ]] && return 1
     LINE="${2:-}" PARTIAL="$d/$1.partial" ANSWER_FILE="$d/$1.answer" _python3 -I -c "$_AFD_ASKSLOT_PY" console < "$s"
-}
-
-# afd_askslot_printed <sid> <hook input json> — CFG-1406 (Q-1406-PRINT): 0 when this question was already sent back to this
-# session within AFD_ASK_PRINT_WINDOW s (default 900), so the hold may begin; 1 after recording it the first time, so the
-# hook sends it back once (afd_askslot_print_deny). An unreadable payload is never gated (0).
-afd_askslot_printed() {
-    local d f h now win t s hh keep=()
-    d=$(_afd_ask_dir); f="$d/.sent-back"; win="${AFD_ASK_PRINT_WINDOW:-900}"; [[ "$win" =~ ^[0-9]+$ ]] || win=900
-    h=$(printf '%s' "${2:-}" | _python3 -I -c '
-import hashlib, json, sys
-t = json.load(sys.stdin).get("tool_input") or {}
-key = [[q.get("question", ""), [o.get("label", "") for o in (q.get("options") or []) if isinstance(o, dict)], bool(q.get("multiSelect"))]
-       for q in (t.get("questions") or []) if isinstance(q, dict)]
-print(hashlib.sha1(json.dumps(key, sort_keys=True, ensure_ascii=True).encode()).hexdigest()[:16] if key else "")' 2>/dev/null) || return 0
-    [[ -n "$h" ]] || return 0
-    now=$(date +%s)
-    if [[ -f "$f" ]]; then
-        while read -r t s hh _; do
-            [[ "$t" =~ ^[0-9]+$ ]] && (( now - t <= win )) || continue
-            [[ "$s" == "${1:-}" && "$hh" == "$h" ]] && return 0
-            keep+=("$t $s $hh")
-        done < "$f"
-    fi
-    mkdir -p "$d" 2>/dev/null || return 0
-    keep+=("$now ${1:-} $h")
-    _afd_askslot_write "$f" "$(printf '%s\n' "${keep[@]}")"
-    return 1
-}
-
-# afd_askslot_print_deny — the JSON decision that sends an unprinted question back to its session (CFG-1406). Static text,
-# no quotes inside: printf makes the JSON.
-afd_askslot_print_deny() {
-    local r
-    r="PRINT IT FIRST, THEN ASK AGAIN. AFOS is running, so this AskUserQuestion will be held for AFOS and Claude Code draws no picker for a held question; the console must show it before it is held. In your reply write every question of this call as plain text: its text, then its options numbered 1. to N., one option per line with the exact label (on a multiSelect question add that several numbers may be given, e.g. 1 3). Then call AskUserQuestion again with exactly the same input: that call is held and answered from the AFOS card, by an option number or exact label typed at this console, or on Telegram under AFK. This denial is not an answer and not a decline; the user has not seen the question yet."
-    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$r"
-}
-
-# afd_askslot_hint — CFG-1438: the segment context-budget.sh adds to the per-turn status line while AFOS holds questions, so
-# a session knows the send-back before its first call instead of from the denial. A print never spares that call: the
-# calling message's own text is not in the transcript at PreToolUse (header, .sent-back). No " | " (the line's separator).
-afd_askslot_hint() {
-    echo "AFOS holds questions: each question's first AskUserQuestion is sent back once, printed or not; then print it with options numbered 1. to N. by exact label and call again with the same input"
 }
 
 # Claude Code 2.1.280's own result texts (bin/claude.exe): an Esc on the picker, and its "Chat about this" line.

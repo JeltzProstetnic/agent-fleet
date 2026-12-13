@@ -231,15 +231,20 @@ def test_record_turning_waiting_shows_the_card_in_the_next_answer_without_a_new_
     assert (lists, reads) == (1, 1), f"3 answers within {server.DIALOG_TTL} s ran list {lists}x and dialog {reads}x"
 
 
-def test_answering_drops_the_cached_question(shell):
+def test_a_screen_read_question_is_shown_read_only_and_a_pick_is_refused_and_drops_the_cache(shell):
+    """CFG-1503: an AskUserQuestion read from the screen is Claude Code's own picker — shown (`ask-console`), never typed into;
+    the pick is refused with `console` and the cached dialog is dropped all the same (the next read is fresh)."""
     base, tmp, _, records = shell
     records[14] = {"pid": 14, "status": "waiting", "sessionId": "s"}
     (tmp / "dialog-14.txt").write_text(QUESTION.format(pid=14))
-    assert _get(base + "/api/session/waity")["dialog"]["question"] == "Ship it?"
-    assert _post(base + "/api/session/waity/answer", {"picks": [1]}) == {"ok": True}
+    d = _get(base + "/api/session/waity")["dialog"]
+    assert d["question"] == "Ship it?" and d["kind"] == "ask-console" and d["questions"][0]["options"][0]["label"] == "Yes", d
+    r = _post(base + "/api/session/waity/answer", {"picks": [1]})
+    assert r["ok"] is False and r["why"] == "console" and "console" in r["error"], r
+    assert not any(c[:2] == ["14", "answer"] for c in calls(tmp)), f"typed into the picker: {calls(tmp)}"
     (tmp / "dialog-14.txt").write_text(QUESTION.format(pid=14).replace("Ship it?", "And deploy?"))
     s = _get(base + "/api/session/waity")
-    assert s["dialog"]["question"] == "And deploy?", f"after the answer the card still shows: {s['dialog']!r}"
+    assert s["dialog"]["question"] == "And deploy?", f"after the refused pick the old card still shows: {s['dialog']!r}"
 
 
 def test_a_question_that_cannot_be_read_still_shows_a_card(shell):

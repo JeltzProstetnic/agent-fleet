@@ -262,7 +262,6 @@ print(json.dumps({"session_id": sid, "transcript_path": "/tmp/x/" + sid + ".json
                   "tool_use_id": "toolu_" + sid}))
 PY
 )
-( source "$REPO/global/hooks/lib-afd-askslot.sh"; afd_askslot_printed "$SID" "$PRE" ) >/dev/null 2>&1 || true
 ( for _ in $(seq 1 60); do [ -f "$AFD_MSG_DIR/.ask/$SID.json" ] && break; sleep 0.2; done
   printf '%s\n' '{"kind":"answers","answers":[{"picks":[1],"text":""}],"via":"afos"}' > "$AFD_MSG_DIR/.ask/$SID.answer.tmp"
   mv -f "$AFD_MSG_DIR/.ask/$SID.answer.tmp" "$AFD_MSG_DIR/.ask/$SID.answer" ) &

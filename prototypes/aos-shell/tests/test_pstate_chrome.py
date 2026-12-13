@@ -15,7 +15,7 @@ import threading
 import pytest
 
 import server
-from test_dialog_round import write_round
+from test_dialog_round import hold_slot, write_round
 from test_night_server import _exe
 from test_pstate import STUB, hook, reply, user, write
 
@@ -26,15 +26,19 @@ SESSIONS = {"cfg-agent-fleet": (11, "idle"), "waity": (14, "busy"), "waity2": (1
             "s6": (26, "idle"), "s7": (27, "idle"), "s8": (28, "busy"), "life": (31, "busy")}
 
 
-def ask_round(path, qid, ts, name="Coordinator"):
-    write_round(path, ask={"id": qid, "questions": [{"question": f"{qid}: ship it?", "header": "Ship", "multiSelect": False,
-                                                       "options": [{"label": "Yes", "description": "now"}, {"label": "No", "description": "later"}]}]},
-                before=[hook(name), reply(f"**{name}** — one question.")])
+def ask_round(path, qid, ts, name="Coordinator", hold=False):
+    """A one-question round in the transcript at `path`; `hold=True` (CFG-1503) also writes the session's hook slot under the
+    test home (`path.parent`), so the card is the answerable one — an unheld question shows read-only (`ask-console`)."""
+    ask = {"id": qid, "questions": [{"question": f"{qid}: ship it?", "header": "Ship", "multiSelect": False,
+                                     "options": [{"label": "Yes", "description": "now"}, {"label": "No", "description": "later"}]}]}
+    write_round(path, ask=ask, before=[hook(name), reply(f"**{name}** — one question.")])
     lines = path.read_text().splitlines()
     ev = json.loads(lines[-1])
     ev["timestamp"] = ts
     lines[-1] = json.dumps(ev)
     path.write_text("\n".join(lines) + "\n")
+    if hold:
+        hold_slot(path.parent, path.stem, ask)
 
 
 @pytest.fixture
@@ -66,8 +70,8 @@ def desk(tmp_path, monkeypatch):
     for n, (pid, _) in SESSIONS.items():
         write(trs[pid], hook(coord), user("go"), reply(f"**{coord}** — on it."))
     write(trs[31], hook(coord), user("long day"), reply(f"**{companion}** — rest a while."))
-    ask_round(trs[14], "toolu_waity", "2026-12-04T21:00:00.000Z", coord)
-    ask_round(trs[15], "toolu_waity2", "2026-12-04T20:00:00.000Z", coord)   # waited on longest
+    ask_round(trs[14], "toolu_waity", "2026-12-04T21:00:00.000Z", coord, hold=True)
+    ask_round(trs[15], "toolu_waity2", "2026-12-04T20:00:00.000Z", coord, hold=True)   # waited on longest
     app.session_record = lambda pid: {"status": next(st for n, (p, st) in SESSIONS.items() if p == pid), "sessionId": f"s-{pid}"}
     app.transcript_for = lambda pid: str(trs[pid]) if pid in trs else None
     app.lease_raw = lambda: {"capacity": 18420, "used": 18420, "free": 0, "unit": "MiB", "server_now": 1_796_341_200_000,   # s7 waits for the card

@@ -4,17 +4,23 @@
 # <sid>.answer — instead of AFOS pressing keys in the session's window (the owner 2026-12-09, Q-ASK-CHANNEL: "Yes, hand them to
 # AFOS"). The first answer wins: the AFOS card, a line typed at the session's console (lib-afd-console.sh, now with AFK off
 # too), or Telegram when AFK is on (today's relay). Decline and "Chat about this" come back as a deny whose reason is Claude
-# Code's own wording. AFOS stopping mid-wait (no page polled the server for AFD_AFOS_WINDOW s) releases the question to
-# Claude Code's built-in box (allow, no answer). Nothing here reaches a network or a live session: mock afd, fixture payloads
-# in the shape Claude Code 2.1.280 sends (tool_use_id, session_id, cwd, tool_input.questions[]).
+# Code's own wording. Nothing here reaches a network or a live session: mock afd, fixture payloads in the shape Claude Code
+# 2.1.280 sends (tool_use_id, session_id, cwd, tool_input.questions[]).
+#
+# CFG-1503 (2026-12-13, the lockout: an AFOS page reload deleted the heartbeat, the hook RELEASED the held question to Claude
+# Code's own box with exit 0, and Claude Code — its UI paused for as long as a PreToolUse hook runs — never drew that box;
+# docs/research/rca-cfg1503-afos-question-lockout-2026-12-13.md): a held question is NEVER released to the console. AFOS gone
+# (the pagehide beacon, no page for the window) is "no viewer": the hold goes on, and only after AFD_AFOS_GRACE s (600) without
+# an AFOS page, or at AFD_AFOS_HOLD, does the hook end with exit 2 and "ask it again" — never exit 0 without an answer. The
+# CFG-1406 "print it first" send-back is gone (the console can show nothing while held; the card is the display). CFG-1500:
+# every answer the hook returns — Telegram, the AFOS card, a console line — goes into the consent record (FLEET_CONSENT_LOG),
+# the line consent-record.sh writes from PostToolUse, which never fires for a hook-answered call.
 #
 # CFG-1406 (2026-12-09, after the joint live test ate three of the owner's console MESSAGES as answers): while a question is
 # held, a console line that is an option number or exactly a label answers (Q-1406-CONSOLE "Number=answer, else chat"), a
 # multiSelect takes numbers separated by spaces or commas (Q-1406-MULTISEL), a round of several questions is answered one
 # number line at a time and sent with the last (Q-1406-MULTI), and any other line closes the question like Claude Code's
-# "Chat about this" and reaches the session as his message. A held question draws no picker, so the hook sends an unprinted
-# question back ONCE (Q-1406-PRINT: print the question and its numbered options as plain text, call again unchanged); the
-# retry is held. Tests 17–22; the `ask` helper primes the print memory so the older hold tests read as before (RAW=1 skips it).
+# "Chat about this" and reaches the session as his message. Tests 19–22.
 source "$(dirname "$0")/test-helpers.sh"
 
 HOOK="$REPO_ROOT/global/hooks/afd-ask.sh"
@@ -29,7 +35,9 @@ setup_env() {
     export HOME="$TEST_TMPDIR/home"
     export AFD_MSG_DIR="$HOME/.afd-msgs" AFD_AFK_POLL_INTERVAL=1 AFD_ASK_POLL=0.3 AFD_AFOS_WINDOW=3
     export AFD_ASK_HOLD=1   # the hold switch (default OFF; the file ~/.config/afos/ask-hold on a real host) — test 0 turns it off
-    unset AFD_PROJECT_ROOTS AFD_AFK_TIMEOUT CARE_FILE AFD_AFOS_HOLD
+    export FLEET_CONSENT_LOG="$TEST_TMPDIR/consent/answers.jsonl"   # CFG-1500: the consent record the hook appends to
+    unset AFD_PROJECT_ROOTS AFD_AFK_TIMEOUT CARE_FILE AFD_AFOS_HOLD AFD_AFOS_GRACE
+    rm -rf "$TEST_TMPDIR/consent"
     mkdir -p "$HOME/.local/bin" "$HOME/.claude/logs" "$HOME/proj-a" "$AFD_MSG_DIR/.ask"
     git -C "$HOME/proj-a" init -q
     # Mock afd: notify numbers from #42 and logs its argv; poll answers "denied" once $HOME/poll.reply says so, else nothing;
@@ -72,7 +80,7 @@ payload() {
     python3 - "$1" "$2" "$HOME/proj-a" "$LONG_Q" << 'PY'
 import json, sys
 shape, sid, cwd, longq = sys.argv[1:5]
-single = [{"question": "Q-ASK-CHANNEL: hand questions to AFOS?", "header": "Ask channel", "multiSelect": False,
+single = [{"question": "Q-ASK-CHANNEL: hand questions to AFOS?", "header": "Q-ASK-CHANNEL", "multiSelect": False,
            "options": [{"label": "Yes, hand them to AFOS (Recommended)", "description": "No pretend key presses."},
                        {"label": "No, keep the key presses", "description": "Keep today's way."},
                        {"label": "Later", "description": "Ask again next week."}]}]
@@ -86,20 +94,15 @@ longq = [{"question": longq, "header": "Long", "multiSelect": False,
           "options": [{"label": "Keep the keys", "description": "fix each failure"}, {"label": "Hand to AFOS", "description": "data, not keys"}]}]
 multi = [round3[1]]   # one multiSelect question (Descriptions / Previews / Nothing extra)
 qs = {"single": single, "round3": round3, "long": longq, "multi": multi}[shape]
-import os   # TP: a real transcript fixture (CFG-1438), else a path that does not exist
-print(json.dumps({"session_id": sid, "transcript_path": os.environ.get("TP") or "/tmp/x/" + sid + ".jsonl", "cwd": cwd, "permission_mode": "auto",
+print(json.dumps({"session_id": sid, "transcript_path": "/tmp/x/" + sid + ".jsonl", "cwd": cwd, "permission_mode": "auto",
                   "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": qs},
                   "tool_use_id": "toolu_" + sid}))
 PY
 }
 
-# prime <shape> <sid> — CFG-1406: the question counts as sent back once already (the session printed it), so the hook holds
-# it at once; this is the lib's own memory (afd_askslot_printed records the questions' hash), not a bypass.
-prime() { ( source "$SLOT_LIB"; afd_askslot_printed "$2" "$(payload "$1" "$2")" ) >/dev/null 2>&1 || true; }
-# ask <shape> <sid> [hook] — the hook on one payload; RC, OUT, ERR. Primed unless RAW=1 (the print-gate tests).
+# ask <shape> <sid> [hook] — the hook on one payload; RC, OUT, ERR.
 ask() {
     local j; j=$(payload "$1" "$2")
-    [[ "${RAW:-}" == 1 ]] || prime "$1" "$2"
     RC=0
     OUT=$(printf '%s' "$j" | AFD_AFK_TIMEOUT="${AFK_WAIT:-20}" AFD_RELAY_PARENT_PID="$$" bash "${3:-$HOOK}" 2>"$TEST_TMPDIR/err") || RC=$?
     ERR=$(cat "$TEST_TMPDIR/err")
@@ -134,6 +137,10 @@ for l in open(sys.argv[1]):
         print(e.get(sys.argv[3], "") if len(sys.argv) > 3 else json.dumps(e))' "$(REC)" "$@" 2>/dev/null; }
 sent_count() { grep -c . "$HOME/notify.jsonl" 2>/dev/null || echo 0; }
 sent() { python3 -c 'import json,sys; print(json.loads(open(sys.argv[1]).read().splitlines()[int(sys.argv[2])-1])["args"][1])' "$HOME/notify.jsonl" "$1" 2>/dev/null; }
+# the consent record (CFG-1500): its path, its line count, field <k> of line <n>
+consent_file() { echo "$FLEET_CONSENT_LOG"; }
+consent_count() { grep -c . "$FLEET_CONSENT_LOG" 2>/dev/null || echo 0; }
+consent_field() { python3 -c 'import json,sys; print(json.loads(open(sys.argv[1]).read().splitlines()[int(sys.argv[2])-1]).get(sys.argv[3],""))' "$FLEET_CONSENT_LOG" "$1" "$2" 2>/dev/null; }
 
 # ── the hold switch, default OFF ─────────────────────────────────────────────
 
@@ -251,6 +258,8 @@ test_decline_and_chat_about_are_denies_in_claude_codes_words() {
     assert_contains "$(hso permissionDecisionReason)" "The user doesn't want to proceed with this tool use. The tool use was rejected" "worded as Claude Code words an Esc on its own picker"
     assert_contains "$(hso permissionDecisionReason)" "STOP what you are doing and wait for the user to tell you how to proceed" "including its STOP sentence"
     assert_contains "$(hso permissionDecisionReason)" "AFOS" "and naming where he declined"
+    assert_file_not_exists "$(ASK s5)" "Decline through the slot ends the question: the slot is gone (CFG-1503)"
+    assert_file_not_exists "$(consent_file)" "a decline is no answer: nothing in the consent record"
     afos_answer s6 '{"kind":"chat","line":"what does layout mean here, exactly?","via":"afos"}'
     ask round3 s6
     afos_off
@@ -297,51 +306,72 @@ test_console_line_first_wins_over_a_later_afos_answer() {
 }
 run_test "7: a line typed at the console (AFK off) answers first; the later AFOS answer is discarded" test_console_line_first_wins_over_a_later_afos_answer
 
-test_afos_stopping_releases_the_question_to_the_builtin_box() {
+# CFG-1503: a held question is NEVER released to Claude Code's own box — its UI is paused while the hook runs, so the box
+# would never be drawn (the 2026-12-13 lockout). AFOS gone is "no viewer": the hold goes on for AFD_AFOS_GRACE s, then the
+# hook ends with exit 2 + "ask it again" (the fresh call is held again, or — AFOS still gone — goes to the box at once, drawn).
+ASK_AGAIN="ask it again"
+test_heartbeat_loss_during_a_hold_ends_it_with_ask_again_never_exit_0() {
     setup_env; afos_on
-    ( sleep 1.5; rm -f "$HOME/beat" ) &
+    export AFD_AFOS_GRACE=2
+    ( sleep 1.5; rm -f "$HOME/beat" ) &   # the server stops touching the heartbeat (window 3 s), then the grace (2 s)
     snap s9
     local t0; t0=$(date +%s)
     ask single s9
     afos_off
-    assert_eq "0" "$RC" "allowed (rc=$RC, err: $ERR)"
-    assert_eq "" "$OUT" "released with no decision: Claude Code's own box asks it"
+    assert_eq "2" "$RC" "a heartbeat loss during the hold ends it with exit 2, never exit 0 (rc=$RC, err: $ERR)"
+    assert_eq "" "$OUT" "no decision on stdout: nothing is allowed without an answer"
+    assert_contains "$ERR" "AFOS went away before the user saw this question" "the model is told AFOS went away (err: $ERR)"
+    assert_contains "$ERR" "$ASK_AGAIN" "and to ask it again"
+    assert_contains "$ERR" "not an answer and not a decline" "and that this is neither an answer nor a decline"
     assert_eq "afos" "$(slot_field mode)" "it was held first"
-    assert_file_not_exists "$(ASK s9)" "the slot is gone"
-    (( $(date +%s) - t0 <= 10 )) && ok=0 || ok=1
-    assert_eq "0" "$ok" "released within the heartbeat window + a poll ($(( $(date +%s) - t0 )) s)"
+    assert_file_not_exists "$(ASK s9)" "the slot is gone with the hook"
+    local dt=$(( $(date +%s) - t0 ))
+    (( dt >= 4 && dt <= 12 )) && ok=0 || ok=1
+    assert_eq "0" "$ok" "ended after the window + the grace, not at the first missed beat ($dt s)"
 }
-run_test "8: a server that stops touching the heartbeat (no poll for AFD_AFOS_WINDOW s) releases the question to the built-in box" test_afos_stopping_releases_the_question_to_the_builtin_box
+run_test "8: a heartbeat loss during a hold ends it with exit 2 + 'ask it again' after the grace — never exit 0 (CFG-1503)" test_heartbeat_loss_during_a_hold_ends_it_with_ask_again_never_exit_0
 
-test_a_gone_beacon_releases_within_one_poll() {
-    setup_env; unset AFD_AFOS_WINDOW; afos_on
-    ( sleep 1.5; rm -f "$HOME/beat" "$AFD_MSG_DIR/.ask/.afos" ) &   # the page's pagehide beacon: the server removed the heartbeat
-    snap s16
+test_a_gone_beacon_alone_does_not_end_the_hold() {
+    setup_env; unset AFD_AFOS_WINDOW; afos_on   # the default window and the default grace (600 s)
+    ( sleep 1.5; rm -f "$HOME/beat" "$AFD_MSG_DIR/.ask/.afos" ) &   # the page's pagehide beacon (a reload): the server removed the heartbeat
+    ( sleep 3.5; touch "$HOME/beat" "$AFD_MSG_DIR/.ask/.afos"; while [[ -f "$HOME/beat" ]]; do touch "$AFD_MSG_DIR/.ask/.afos"; sleep 0.5; done ) &   # the new page polls again
+    afos_answer s16 '{"kind":"answers","answers":[{"picks":[2],"text":""}],"via":"afos"}' 5
     local t0; t0=$(date +%s)
     ask single s16
     afos_off
-    assert_eq "0" "$RC" "allowed (rc=$RC, err: $ERR)"
-    assert_eq "" "$OUT" "released with no decision: the built-in box"
-    assert_eq "afos" "$(slot_field mode)" "it was held first"
-    (( $(date +%s) - t0 <= 4 )) && ok=0 || ok=1
-    assert_eq "0" "$ok" "released within one hook poll of the beacon, not after the 150-s window ($(( $(date +%s) - t0 )) s)"
-    assert_contains "$ERR" "gone" "stderr names the cause (err: $ERR)"
+    assert_eq "0" "$RC" "the card of the reloaded page answered the question (rc=$RC, err: $ERR)"
+    assert_eq "allow" "$(hso permissionDecision)" "an allow with the answer, not a release (out: $OUT)"
+    assert_eq "No, keep the key presses" "$(answer_of "Q-ASK-CHANNEL: hand questions to AFOS?")" "the answer given after the reload"
+    assert_not_contains "$ERR" "released" "the beacon released nothing"
+    (( $(date +%s) - t0 >= 4 )) && ok=0 || ok=1
+    assert_eq "0" "$ok" "the hold outlived the beacon by the whole reload ($(( $(date +%s) - t0 )) s)"
+    afos_on
+    export AFD_AFOS_GRACE=1 AFD_AFOS_WINDOW=3
+    ( sleep 1.5; rm -f "$HOME/beat" "$AFD_MSG_DIR/.ask/.afos" ) &   # a beacon and no page comes back
+    ask single s17
+    afos_off
+    assert_eq "2" "$RC" "a beacon with no page back within the grace ends the hold with exit 2 (rc=$RC, err: $ERR)"
+    assert_contains "$ERR" "$ASK_AGAIN" "… and 'ask it again' (err: $ERR)"
+    assert_eq "" "$OUT" "never an allow without an answer"
 }
-run_test "8b: the page's 'gone' beacon (heartbeat removed) releases the question within one poll" test_a_gone_beacon_releases_within_one_poll
+run_test "8b: the page's 'gone' beacon alone does not end the hold — a reloaded page answers it; only the grace without any page does, with exit 2" test_a_gone_beacon_alone_does_not_end_the_hold
 
-test_the_hold_cap_releases_too() {
+test_the_hold_cap_ends_with_ask_again_too() {
     setup_env; afos_on
     export AFD_AFOS_HOLD=2
     local t0; t0=$(date +%s)
     ask single s10
     afos_off
-    assert_eq "0" "$RC" "allowed (rc=$RC, err: $ERR)"
-    assert_eq "" "$OUT" "released: the built-in box"
+    assert_eq "2" "$RC" "the hold cap ends the hold with exit 2, never a silent release (rc=$RC, err: $ERR)"
+    assert_eq "" "$OUT" "no decision on stdout"
+    assert_contains "$ERR" "$ASK_AGAIN" "the model is told to ask it again (err: $ERR)"
+    assert_contains "$ERR" "2 s" "naming the hold that ran out"
+    assert_not_contains "$ERR" "released" "nothing was released to the box"
     (( $(date +%s) - t0 <= 6 )) && ok=0 || ok=1
     assert_eq "0" "$ok" "after the cap ($(( $(date +%s) - t0 )) s)"
-    assert_contains "$ERR" "released" "stderr says so (err: $ERR)"
+    assert_file_not_exists "$(ASK s10)" "the slot is gone"
 }
-run_test "9: an unanswered hold ends at AFD_AFOS_HOLD and releases to the built-in box (never past the hook timeout)" test_the_hold_cap_releases_too
+run_test "9: an unanswered hold ends at AFD_AFOS_HOLD with exit 2 + 'ask it again' (never past the hook timeout, never exit 0)" test_the_hold_cap_ends_with_ask_again_too
 
 # ── with AFK on: Telegram and AFOS, first wins ───────────────────────────────
 
@@ -427,52 +457,38 @@ test_hooks_stay_under_300_lines() {
 }
 run_test "16: afd-ask.sh and afd-relay.sh stay under the 300-line hook limit" test_hooks_stay_under_300_lines
 
-# ── CFG-1406: the console must show the question before it is held (Q-1406-PRINT) ──
+# ── CFG-1503: the first call is held at once — the CFG-1406 "print it first" send-back is gone ──
 
-test_an_unprinted_question_is_sent_back_once_then_held() {
+test_the_first_call_is_held_at_once_no_send_back() {
     setup_env; afos_on; touch "$HOME/.afd-afk"
-    RAW=1 ask single s20
-    assert_eq "0" "$RC" "a decision, not a hook error (rc=$RC, err: $ERR)"
-    assert_eq "deny" "$(hso permissionDecision)" "the first sighting of a question is sent back (out: $OUT)"
-    assert_contains "$(hso permissionDecisionReason)" "plain text" "the reason says: print it as plain text (reason: $(hso permissionDecisionReason))"
-    assert_contains "$(hso permissionDecisionReason)" "numbered" "with its options numbered"
-    assert_contains "$(hso permissionDecisionReason)" "AskUserQuestion again" "then call AskUserQuestion again"
-    assert_contains "$(hso permissionDecisionReason)" "same input" "unchanged"
-    assert_contains "$(hso permissionDecisionReason)" "not an answer" "and that this denial is not the user's answer"
-    assert_file_not_exists "$(ASK s20)" "nothing was published while it was sent back"
-    assert_eq "0" "$(sent_count)" "and nothing went to Telegram (AFK on): the send-back comes before every channel"
+    snap s20
     afos_answer s20 '{"kind":"answers","answers":[{"picks":[3],"text":""}],"via":"afos"}'
-    RAW=1 ask single s20
-    assert_eq "allow" "$(hso permissionDecision)" "the SAME question again is held, not sent back twice (out: $OUT, err: $ERR)"
-    assert_eq "Later" "$(answer_of "Q-ASK-CHANNEL: hand questions to AFOS?")" "and answered from the card"
-    assert_eq "1" "$(sent_count)" "the held retry went to Telegram once"
-    RAW=1 ask round3 s20
-    assert_eq "deny" "$(hso permissionDecision)" "a DIFFERENT question of the same session is sent back once too (out: $OUT)"
-    RAW=1 ask single s21
-    assert_eq "deny" "$(hso permissionDecision)" "the first question again, but in ANOTHER session: sent back once there (out: $OUT)"
-    export AFD_ASK_PRINT_WINDOW=1
-    sleep 2
-    RAW=1 ask single s20
+    ask single s20
     afos_off
-    assert_eq "deny" "$(hso permissionDecision)" "after the memory window the question counts as new and is sent back again (out: $OUT)"
-    assert_file_not_exists "$(ASK s20)" "no slot"
+    assert_eq "0" "$RC" "a decision (rc=$RC, err: $ERR)"
+    assert_eq "allow" "$(hso permissionDecision)" "the FIRST sighting of a question is held and answered from the card — never sent back to be printed (out: $OUT)"
+    assert_not_contains "$OUT" "PRINT IT FIRST" "no print-first denial"
+    assert_eq "Later" "$(answer_of "Q-ASK-CHANNEL: hand questions to AFOS?")" "answered from the card"
+    assert_eq "toolu_s20" "$(slot_field tool_use_id)" "the slot was published on the first call"
+    assert_eq "1" "$(sent_count)" "and the question went to Telegram once (AFK on)"
+    assert_file_not_exists "$AFD_MSG_DIR/.ask/.sent-back" "no print memory is kept"
 }
-run_test "17: an unprinted question is sent back once (deny: print it, call again unchanged); the retry is held; another question or session gets its own send-back" test_an_unprinted_question_is_sent_back_once_then_held
+run_test "17: the first call of a question is held at once — no 'print it first' send-back, no print memory (CFG-1503 dropped CFG-1406's)" test_the_first_call_is_held_at_once_no_send_back
 
-test_the_send_back_needs_the_hold() {
+test_switch_off_console_free_text_is_the_answer() {
     setup_env; unset AFD_ASK_HOLD; afos_on; touch "$HOME/.afd-afk"
     type_line s22 "do both, the first one first" 1.5
-    RAW=1 ask single s22
+    ask single s22
     afos_off
-    assert_eq "0" "$RC" "switch off: no send-back, today's Telegram relay (rc=$RC, err: $ERR)"
+    assert_eq "0" "$RC" "switch off: today's Telegram relay (rc=$RC, err: $ERR)"
     assert_eq "allow" "$(hso permissionDecision)" "answered (out: $OUT)"
     assert_eq "do both, the first one first" "$(answer_of "Q-ASK-CHANNEL: hand questions to AFOS?")" "a free-text console line is the answer, as before CFG-1395/1406 (CFG-1363)"
     assert_eq "1" "$(sent_count)" "the question went to Telegram once"
     rm -f "$HOME/.afd-afk"
-    RAW=1 ask single s23
-    assert_eq "0 " "$RC $OUT" "switch off, AFK off: the built-in box, no send-back"
+    ask single s23
+    assert_eq "0 " "$RC $OUT" "switch off, AFK off: the built-in box"
 }
-run_test "18: with the hold switch OFF nothing is sent back and a console line is the free-text answer — exactly the old behaviour" test_the_send_back_needs_the_hold
+run_test "18: with the hold switch OFF a console line is the free-text answer — exactly the old behaviour" test_switch_off_console_free_text_is_the_answer
 
 # ── CFG-1406: a console line while held — number or label answers, anything else is chat ──
 
@@ -581,61 +597,75 @@ test_console_answer_under_afk_and_a_driver_answer() {
 }
 run_test "22: a console number under AFK answers with the AFK label and the afk-off proposal, recorded via console; a driver-written slot answer is unchanged" test_console_answer_under_afk_and_a_driver_answer
 
-# ── CFG-1438: the calling message's own print is not in the transcript at PreToolUse, so the gate never reads it ──
-# Measured 2026-12-11 (11 transcripts, 172 AskUserQuestion calls, Claude Code 2.1.280): an assistant message is written one
-# JSONL line per content block (thinking, text, tool_use; same message.id, its apiBlockIndex) only after its PreToolUse hook
-# has returned — 24 asking messages sit behind a queue-operation stamped later than the call, 3 of them sent back within
-# 0.1 s. 43 calls carried a print in the calling message: 11 were sent back (first calls), 32 held (retries). The gate keys on
-# its own memory (.sent-back), so a print never spares the first call — the per-turn status line says so (afd_askslot_hint).
-# write_transcript <path> <sid> — the file as a hook sees it at PreToolUse: an EARLIER message printed the question verbatim
-# (numbered exact labels) beside a Bash call; the asking message itself is not written yet.
-write_transcript() {
-    python3 -I - "$1" "$2" << 'PY'
-import json, sys
-path, sid = sys.argv[1:3]
-base = {"sessionId": sid, "session_id": sid, "cwd": "/home/u/proj-a", "version": "2.1.280", "isSidechain": False,
-        "userType": "external", "entrypoint": "cli", "gitBranch": "main"}
-printed = "Q-ASK-CHANNEL: hand questions to AFOS?\n1. Yes, hand them to AFOS (Recommended)\n2. No, keep the key presses\n3. Later"
-msg = {"id": "msg_01PRINTED", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "stop_sequence": None, "usage": {}}
-rows = [
-    dict(base, type="user", uuid="u1", parentUuid=None, promptId="p1", timestamp="2026-12-11T01:00:00.000Z",
-         message={"role": "user", "content": "which ask channel?"}),
-    dict(base, type="assistant", uuid="a1", parentUuid="u1", requestId="req_1", apiBlockIndex=0, timestamp="2026-12-11T01:00:05.000Z",
-         message=dict(msg, content=[{"type": "text", "text": printed}], stop_reason=None)),
-    dict(base, type="assistant", uuid="a2", parentUuid="a1", requestId="req_1", apiBlockIndex=1, timestamp="2026-12-11T01:00:06.000Z",
-         message=dict(msg, content=[{"type": "tool_use", "id": "toolu_bash1", "name": "Bash", "input": {"command": "true"},
-                                     "caller": {"type": "direct"}}], stop_reason="tool_use")),
-    dict(base, type="user", uuid="u2", parentUuid="a2", sourceToolAssistantUUID="a2", timestamp="2026-12-11T01:00:07.000Z",
-         message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_bash1", "content": ""}]},
-         toolUseResult={"stdout": "", "stderr": ""}),
-    {"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-12-11T01:00:08.000Z", "sessionId": sid, "content": "ok"},
-]
-with open(path, "w") as fh:
-    fh.write("".join(json.dumps(r) + "\n" for r in rows))
-PY
-}
+# ── CFG-1500: every answer the hook returns lands in the consent record ──────
+# consent-record.sh (PostToolUse) never fires for a call the hook answered itself (allow + updatedInput.answers, or the
+# block-reason delivery), so `MG-OK: <Q-ID>` could not cite an AFK answer. The hook appends the same line (lib-agent-gate.sh
+# `record`: time, session, header, question, answer) for every answered question with a header.
 
-test_a_print_never_spares_the_first_call() {
-    setup_env; afos_on
-    local tp="$TEST_TMPDIR/s38.jsonl" seg reason carried
-    write_transcript "$tp" s38
-    export TP="$tp"
-    carried=$(payload single s38 | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["transcript_path"])')
-    RAW=1 ask single s38
-    reason=$(hso permissionDecisionReason)
-    assert_eq "$tp" "$carried" "the payload points the hook at the fixture transcript"
-    assert_eq "deny" "$(hso permissionDecision)" "the first call is sent back although the transcript holds a verbatim print (out: $OUT)"
-    assert_file_not_exists "$(ASK s38)" "nothing published while it was sent back"
-    afos_answer s38 '{"kind":"answers","answers":[{"picks":[1],"text":""}],"via":"afos"}'
-    RAW=1 ask single s38
-    afos_off; unset TP
-    assert_eq "allow" "$(hso permissionDecision)" "the retry is held and answered from the card (out: $OUT, err: $ERR)"
-    seg=$(source "$SLOT_LIB"; afd_askslot_hint 2>/dev/null)
-    echo "    first call: deny (${reason:0:40}…), retry: $(hso permissionDecision); status-line segment: ${seg:-<none>}"
-    assert_contains "$seg" "sent back once, printed or not" "the status line says what the hook just did"
-    assert_contains "$reason" "Then call AskUserQuestion again with exactly the same input" "the denial asks for the unchanged retry …"
-    assert_contains "$seg" "call again with the same input" "… which the status line announces before the first call"
+test_every_hook_answer_lands_in_the_consent_record() {
+    setup_env; touch "$HOME/.afd-afk"
+    ( sleep 1; echo 1 > "$HOME/poll.reply" ) &   # the Telegram reply "1" (AFK, AFOS not running: today's relay)
+    ask single s40
+    rm -f "$HOME/poll.reply"
+    assert_eq "allow" "$(hso permissionDecision)" "the AFK relay answered the question (out: $OUT, err: $ERR)"
+    assert_eq "1" "$(consent_count)" "one line in the consent record for the Telegram answer (record: $(cat "$(consent_file)" 2>/dev/null))"
+    assert_eq "Q-ASK-CHANNEL" "$(consent_field 1 header)" "with the question's header"
+    assert_eq "Q-ASK-CHANNEL: hand questions to AFOS?" "$(consent_field 1 question)" "the question"
+    assert_eq "Yes, hand them to AFOS (Recommended)" "$(consent_field 1 answer)" "the answer as the picker maps it (1 → its label)"
+    assert_eq "s40" "$(consent_field 1 session)" "and the session"
+    local gate="$REPO_ROOT/global/hooks/agent-launch-gate.sh" rc=0
+    if [[ -f "$gate" ]]; then   # the gate reads the LATEST answer per Q-ID: checked here, before the later answers below
+        printf '%s' "$(python3 -c 'import json; print(json.dumps({"session_id":"s40","cwd":"/tmp","hook_event_name":"PreToolUse","tool_name":"Agent","tool_input":{"description":"t","prompt":"red-team the cache.\nMG-OK: Q-ASK-CHANNEL","subagent_type":"general-purpose"}}))')" \
+            | TESTBOX_STATE_DIR="$TEST_TMPDIR/boxes" bash "$gate" 2>"$TEST_TMPDIR/gate.err" || rc=$?
+        assert_eq "0" "$rc" "the recorded AFK answer unlocks an MG-OK in agent-launch-gate.sh (err: $(cat "$TEST_TMPDIR/gate.err"))"
+    fi
+    rm -f "$HOME/.afd-afk"; afos_on
+    afos_answer s41 '{"kind":"answers","answers":[{"picks":[2],"text":""},{"picks":[1,3],"text":"and tooltips"},{"picks":[],"text":""}],"via":"afos"}'
+    ask round3 s41
+    assert_eq "allow" "$(hso permissionDecision)" "the AFOS card answered a round (out: $OUT, err: $ERR)"
+    assert_eq "3" "$(consent_count)" "two more lines: the two answered questions of the round, not the skipped one (record: $(cat "$(consent_file)" 2>/dev/null))"
+    assert_eq "Layout" "$(consent_field 2 header)" "question 1's header"
+    assert_eq "One card per question" "$(consent_field 2 answer)" "and its answer"
+    assert_eq "Detail" "$(consent_field 3 header)" "question 2's header"
+    assert_eq "Descriptions, Nothing extra, and tooltips" "$(consent_field 3 answer)" "and its answer, joined as Claude Code joins a multiSelect"
+    type_line s42 "3" 1
+    ask single s42
+    afos_off
+    assert_eq "allow" "$(hso permissionDecision)" "a console line answered (out: $OUT, err: $ERR)"
+    assert_eq "4" "$(consent_count)" "one more line for the console answer"
+    assert_eq "Later" "$(consent_field 4 answer)" "the typed 3 as its label"
 }
-run_test "23: a print never spares the first call — the calling message is not in the transcript at PreToolUse (measured 2026-12-11); the status line announces the send-back (CFG-1438)" test_a_print_never_spares_the_first_call
+run_test "23: an AFK relay answer, an AFOS card answer and a console answer land in the consent record (header, question, answer, session) and unlock MG-OK (CFG-1500)" test_every_hook_answer_lands_in_the_consent_record
+
+# ── CFG-1503 risk review: the hold never outlives the hook timeout, and the hold cap says what happened ──
+test_afk_off_mid_wait_keeps_the_hold_inside_the_hook_start_cap() {
+    # Defect 1 of the Fable risk review: 'afk off' mid-wait handed the hold to AFOS with a FRESH AFD_AFOS_HOLD, so AFK wait +
+    # hold could pass the 3720 s settings timeout — a killed hook fails OPEN (the lockout). The hold is capped from the hook's start.
+    setup_env; afos_on; touch "$HOME/.afd-afk"
+    export AFD_AFOS_HOLD=4
+    ( sleep 2.5; rm -f "$HOME/.afd-afk" ) &
+    local t0; t0=$(date +%s)
+    AFK_WAIT=20 ask single s24
+    local took=$(( $(date +%s) - t0 ))
+    afos_off
+    assert_contains "$ERR" "AFOS holds it on" "afk off mid-wait handed the hold to AFOS (err: $ERR)"
+    assert_eq "2" "$RC" "and the hold still ends with exit 2 (rc=$RC)"
+    assert_contains "$ERR" "$ASK_AGAIN" "with 'ask it again' (err: $ERR)"
+    (( took <= 5 )) && ok=0 || ok=1
+    assert_eq "0" "$ok" "at AFD_AFOS_HOLD from the hook's START, not 2.5 s + a fresh hold (took $took s)"
+}
+run_test "24: 'afk off' mid-wait hands the hold to AFOS but never extends it past AFD_AFOS_HOLD from the hook's start (risk review defect 1)" test_afk_off_mid_wait_keeps_the_hold_inside_the_hook_start_cap
+
+test_the_hold_cap_does_not_claim_the_question_was_unseen() {
+    # Defect 2: at the hold cap the card may have been on screen for the whole hold — "has not seen" is false there.
+    setup_env; afos_on
+    export AFD_AFOS_HOLD=2
+    ask single s25
+    afos_off
+    assert_eq "2" "$RC" "the cap ends with exit 2 (rc=$RC)"
+    assert_not_contains "$ERR" "has not seen" "the cap does not claim the question went unseen (err: $ERR)"
+    assert_contains "$ERR" "not answered" "it says the question was not answered (err: $ERR)"
+}
+run_test "25: the hold cap says the question was not answered — never that it was not seen (risk review defect 2)" test_the_hold_cap_does_not_claim_the_question_was_unseen
 
 suite_summary

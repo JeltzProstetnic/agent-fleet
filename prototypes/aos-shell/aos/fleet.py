@@ -110,6 +110,11 @@ class FleetClient:
         handover, Q-1244-SHOW), as start() passes it. "timeout" (CFG-1379) is unknown, not refused: the driver is still at
         work — it types, enters, reads the transcript, retries — and `late(verdict)` gets the same answer shape once it ends."""
         line = " ".join(text.split())
+        # CFG-1504 (2026-12-13: "!!!!" from the AFOS chat ran as a shell command — a leading "!" is Claude Code's bash mode). The
+        # owner, Q-1503-B6: "just strip the leading exclamation mark so the session can see what the user really intended".
+        line = re.sub(r"^[!\s]+", "", line)
+        if not line:
+            return {"ok": False, "why": "empty", "rc": 0, "detail": ""}
         done = (lambda rc, out, err: late(self.verdict(rc, err))) if late else None
         rc, _, err = self._call("send", self.project, line, "--ordered", ordered or line, late=done)
         return self.verdict(rc, err)

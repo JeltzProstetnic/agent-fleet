@@ -34,6 +34,7 @@ test("the title names the project: '<project> asks'; a confidential session only
   assert.equal(Q.title(LIST[0]), "waity2 asks");
   assert.equal(Q.title({ project: "alpha", kind: "approval" }), "alpha asks");
   assert.equal(Q.title({ project: "alpha", kind: "ask-single" }), "alpha asks");
+  assert.equal(Q.title({ project: "alpha", kind: "ask-console" }), "alpha asks in its console", "CFG-1503: a question no hook holds is answered there, not here");
   assert.equal(Q.title(LIST[2]), "secret waits for you at its console");
   assert.equal(Q.title(LIST[3]), "stuck waits at a question");
 });

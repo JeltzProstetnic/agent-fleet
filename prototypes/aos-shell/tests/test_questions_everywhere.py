@@ -99,13 +99,14 @@ def test_every_waiting_question_is_listed_oldest_first_with_project_and_kind(des
     assert [q["project"] for q in qs[:3]] == ["waity2", "waity", "secret"], "the question waited on longest comes first"
     assert {q["project"] for q in qs[3:]} == {"permy", "stuck"}, "no time in a transcript: after the timed ones, from when first listed"
     by = {q["project"]: q for q in qs}
-    # every kind the own-tab card handles: the round from the transcript, a screen dialog, console-only — and the confidential
-    # family's round like any other (CFG-1339; before: {"kind": "confidential"} and nothing of it)
-    assert by["waity2"]["kind"] == "ask" and by["waity2"]["dialog"]["id"] == "toolu_waity2"
+    # every kind the own-tab card handles: the round from the transcript (no hook holds it here, so it is Claude Code's own picker
+    # in the console — shown read-only, CFG-1503), a screen dialog, console-only — and the confidential family's round like any
+    # other (CFG-1339; before: {"kind": "confidential"} and nothing of it)
+    assert by["waity2"]["kind"] == "ask-console" and by["waity2"]["dialog"]["id"] == "toolu_waity2"
     assert by["waity2"]["dialog"]["questions"][0]["question"] == "toolu_waity2: ship it?"
     assert by["permy"]["kind"] == "approval" and [o["text"] for o in by["permy"]["dialog"]["options"]][0] == "Yes"
     assert by["stuck"]["kind"] == "console-only"
-    assert by["secret"]["kind"] == "ask" and by["secret"]["dialog"]["id"] == "toolu_secret"
+    assert by["secret"]["kind"] == "ask-console" and by["secret"]["dialog"]["id"] == "toolu_secret"
     assert "the private thing?" in json.dumps(by["secret"]), "the family's question is on the user's screen, in every tab"
     # when each was asked: the transcript's time for a round, None-free ordering keys so the page can sort the same way
     assert by["waity2"]["since"] < by["waity"]["since"] and all(isinstance(q["since"], (int, float)) for q in qs), qs

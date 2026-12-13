@@ -10,15 +10,18 @@ Files, shared with global/hooks/lib-afd-askslot.sh (the hook's side), under $AFD
   .afos          the heartbeat this server touches on every page poll and on GET /api/afos-alive (at most once a second),
                  and removes on POST /api/afos-alive {"gone": true} — the page's pagehide beacon (CFG-1392). The hook reads
                  "AFOS is running" off its presence and age (AFD_AFOS_WINDOW, 150 s: a hidden page polls nothing and beats
-                 once a minute); a closing page's beacon makes it "not running" within one hook poll, a stopped server
-                 stops the touches.
+                 once a minute) when a question comes in; DURING a hold it reads its absence only as "no viewer" (CFG-1503):
+                 a reload's beacon never releases a held question — the slot stays, the next page shows the card again — and
+                 only AFD_AFOS_GRACE s (600) without any page end the hold, with "ask it again" to the session.
   <sid>.json     the held question: {"pid": <hook pid>, "sid", "project", "tool_use_id", "mode": "afos"|"afk", "tool_input":
                  {"questions": [...]}} — the EXACT tool input, every option, description, preview, header, multiSelect.
   <sid>.answer   written here (atomically): {"kind": "answers", "answers": [{"picks": [1-based], "text": ""} per question],
                  "via": "afos"} | {"kind": "decline", "via": "afos"} | {"kind": "chat", "line": "…", "via": "afos"}. The hook
                  takes it within a second and maps it as Claude Code's own picker would.
-The card is the same `kind: "ask"` the transcript path builds (server.question), so static/app.js changes nothing; the
-difference is where the answer goes. A session on another machine keeps the keystroke path (its hook sees no AFOS here).
+The card is `kind: "ask"` with `held: true`; its answer goes into the slot. CFG-1503 (the 2026-12-13 lockout, the owner:
+"AFOS answers through the question's data, never by reading or typing into the console"): the slot is the ONLY answer path — a
+question no live hook holds is shown read-only as `ask-console` (server.question) and never answered from here; the keystroke
+driver is never run for a question. A session on another machine keeps its own path (its hook sees no AFOS here).
 """
 import json
 import os
@@ -71,8 +74,9 @@ class AskSlots:
             return False
 
     def gone(self):
-        """The page's pagehide beacon (CFG-1392): the heartbeat goes at once, so a hook holding a question releases it to the
-        built-in box within one poll instead of after the window. The next poll of any still-open page beats it back."""
+        """The page's pagehide beacon (CFG-1392): the heartbeat goes at once — "no viewer". A hook holding a question keeps
+        holding it (CFG-1503: never a release to the built-in box, which Claude Code's paused UI would not draw) and ends the
+        hold with "ask it again" only after its grace without any page. The next poll of any still-open page beats it back."""
         self._beat_at = 0.0
         try:
             os.remove(os.path.join(self.path, ".afos"))

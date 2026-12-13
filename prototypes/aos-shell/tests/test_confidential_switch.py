@@ -134,19 +134,20 @@ def test_a_work_sessions_chat_and_console_views_are_shown_in_full(shell):
     assert c["confidential"] is False and any("solvent class" in m["text"] for m in c["messages"]), c["messages"]
 
 
-def test_a_work_sessions_question_card_is_shown_and_answered_from_afos(shell):
+def test_a_work_sessions_question_card_is_shown_from_afos(shell):
+    """The work session's question is on the user's screen like any other's. CFG-1503: no hook holds it in this test, so the card
+    is read-only (`ask-console`) and an answer from here is refused — never typed into the console (before: the driver's `answer`)."""
     s = _get(shell["base"] + "/api/session/safety")
     d = s["dialog"]
-    assert d["kind"] == "ask" and d["id"] == "toolu_chem" and d["label"] == "safety asks", d
+    assert d["kind"] == "ask-console" and d["id"] == "toolu_chem" and d["label"] == "safety asks in its console", d
     assert d["questions"][0]["question"] == ASK["questions"][0]["question"]
     fs = _get(shell["base"] + "/api/fleet-state")
     assert fs["sessions"]["safety"]["question"] is True
     q = next(x for x in fs["questions"] if x["project"] == "safety")
-    assert q["kind"] == "ask" and "flash point" in json.dumps(q["dialog"]), "the pinned card in every tab carries the question"
+    assert q["kind"] == "ask-console" and "flash point" in json.dumps(q["dialog"]), "the pinned card in every tab carries the question"
     r = _post(shell["base"] + "/api/session/safety/answer", {"id": "toolu_chem", "answers": [{"picks": [1], "text": ""}]})
-    assert r == {"ok": True}, r
-    last = _calls(shell["tmp"])[-1]
-    assert last[:5] == ["61", "answer", "1", "question", ASK["questions"][0]["question"]], last
+    assert r["ok"] is False and r["why"] == "console", r
+    assert not any(c[0] == "61" for c in _calls(shell["tmp"])), _calls(shell["tmp"])
 
 
 def test_a_work_projects_whats_next_board_parked_decisions_and_tile_are_shown(shell):

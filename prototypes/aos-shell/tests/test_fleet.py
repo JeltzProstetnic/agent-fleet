@@ -45,6 +45,25 @@ def test_a_handover_carries_the_users_click_as_the_order(tmp_path):
                                    "switch Kai to the agent fleet (picked in aos-shell)"]
 
 
+def test_a_leading_bang_is_stripped_so_the_line_arrives_as_text(tmp_path):
+    """CFG-1504 (2026-12-13: "!!!!" typed from the AFOS chat ran as a shell command — a leading "!" is Claude Code's bash mode).
+    The owner (Q-1503-B6, 2026-12-13): "just strip the leading exclamation mark so the session can see what the user really
+    intended and deal with it" — every leading "!" (and the blanks between them) goes, the rest is typed as text; a line that was
+    nothing but "!" is not sent; a "!" later in the line stays."""
+    c = FleetClient(str(make_stub(tmp_path)), "cfg-agent-fleet")
+    for text, sent in (("!echo x", "echo x"), ("  !rm -rf /", "rm -rf /"), ("\n! ls", "ls"), ("! !! ls -la", "ls -la"),
+                       ("!!!! [AFOS view: desktop Mixed]", "[AFOS view: desktop Mixed]")):
+        r = c.deliver(text)
+        assert r["ok"] is True, (text, r)
+        assert calls(tmp_path)[-1][:3] == ["send", "cfg-agent-fleet", sent], (text, calls(tmp_path)[-1])
+    n = len(calls(tmp_path))
+    r = c.deliver("!!!!")
+    assert r["ok"] is False and r["why"] == "empty", r
+    assert len(calls(tmp_path)) == n, "a line of nothing but '!' reaches nothing"
+    assert c.deliver("hello! and ! again")["ok"] is True
+    assert calls(tmp_path)[-1][:3] == ["send", "cfg-agent-fleet", "hello! and ! again"]
+
+
 def test_read_returns_reply_text(tmp_path):
     c = FleetClient(str(make_stub(tmp_path, "Here is the plan.\nLine two.")), "cfg-agent-fleet")
     assert c.read() == "Here is the plan.\nLine two."

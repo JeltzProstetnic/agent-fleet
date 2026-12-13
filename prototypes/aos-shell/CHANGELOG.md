@@ -31,3 +31,13 @@
 - Step 4: a desk proposal (every widget ticked, Q-1327-17), what comes first (the What's next items), the advice to carve the
   desk by use, one desktop to start with (Q-1327-12); Start hides what was unticked and opens the full desk.
 - `GET /api/firstrun`, `POST /api/firstrun` (`start`, `skip`, `read`, `desk`, `restart`); "Run onboarding again" restarts it.
+
+### CFG-1503 — the question card is bound to the session's hook slot (2026-12-13, after the AFOS question lockout)
+- The answerable card is the question the session's hook HOLDS for AFOS (`kind: ask`, `held: true`); its answers, Decline and
+  "Chat about this" go into the hook's slot as data, and nowhere else. A question no live hook holds — Claude Code's own picker
+  in the session's console, from the transcript or read off the screen — shows read-only as `kind: ask-console` ("<project>
+  asks in its console") and every answer for it is refused (`why: console`); the keystroke driver is never run for a question
+  (it stays for permission dialogs). In the lockout the card had fallen back to typing into a console that drew no picker and
+  refused every answer and the Decline.
+- A chat line whose text is exactly an option answers a HELD one-question round only; otherwise it is held like any line.
+- CFG-1504: a chat line starting with "!" (Claude Code's bash mode) arrives as text — every leading "!" is stripped (the owner, Q-1503-B6); a line of nothing but "!" is not sent.

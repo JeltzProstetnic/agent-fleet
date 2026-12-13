@@ -7,17 +7,19 @@ answers" sends the round through the driver (`answer` for one question, `answer-
 its question's text. The screen path stays for permission dialogs. Nothing here reaches a real session: the driver is a
 stub that logs its argv."""
 import json
+import os
 import stat
 import subprocess
 import sys
 import threading
+import time
 import urllib.request
 from pathlib import Path
 
 import pytest
 
 import server
-from aos import dialog
+from aos import askslot, dialog
 from aos.dialog import DialogClient, ask_open, chat_args, decline_args, round_args
 
 PREVIEW = "┌ layout ┐\n│ [x] a  │\n└────────┘"
@@ -316,9 +318,52 @@ def shell(tmp_path, monkeypatch):
     app = httpd.RequestHandlerClass.app
     monkeypatch.setattr(app, "transcript_for", lambda pid: str(trs[pid]) if pid in trs else None)
     monkeypatch.setattr(app, "session_record", lambda pid: records.get(pid), raising=False)   # never the host's /proc
+    app.asks.pid_alive = lambda pid: pid != 999999   # a hook's hold is a file here (CFG-1503 tests); 999999 plays a dead one
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    yield {"base": f"http://127.0.0.1:{httpd.server_address[1]}", "tmp": tmp_path, "trs": trs, "app": app}
+    yield {"base": f"http://127.0.0.1:{httpd.server_address[1]}", "tmp": tmp_path, "trs": trs, "app": app,
+           "ask": tmp_path / ".afd-msgs" / ".ask"}
     httpd.shutdown()
+
+
+def hold_slot(home, sid, ask, pid=None):
+    """The hook's slot for the session whose transcript is <sid>.jsonl under a test server's home (`.afd-msgs/.ask/`) — the exact
+    tool input, as afd-ask.sh writes it (CFG-1395). The holder pid is this test process (alive) unless given. CFG-1503: only a
+    held question is answerable from AFOS, so every fixture that wants the answerable card holds its question this way."""
+    d = Path(home) / ".afd-msgs" / ".ask"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{sid}.json").write_text(json.dumps({"pid": pid or os.getpid(), "sid": sid, "project": sid, "cwd": "/w", "tool_use_id": ask["id"], "mode": "afos",
+                                               "q": "", "at": 1, "tool_input": {"questions": ask["questions"]}}) + "\n")
+    return d
+
+
+def take_slot(home, sid, after=0.3):
+    """The hook taking the answer: after `after` s the .answer file goes (its content kept in `.taken`) and, as the hook's EXIT
+    trap does, the slot. Returns the started thread."""
+    d = Path(home) / ".afd-msgs" / ".ask"
+
+    def run():
+        time.sleep(after)
+        try:
+            t.taken = json.loads((d / f"{sid}.answer").read_text())
+        except (OSError, ValueError):
+            t.taken = None
+        for f in (f"{sid}.answer", f"{sid}.json"):
+            try:
+                os.remove(d / f)
+            except OSError:
+                pass
+    t = threading.Thread(target=run, daemon=True)
+    t.taken = None
+    t.start()
+    return t
+
+
+def hold(shell, sid, ask):
+    hold_slot(shell["tmp"], sid, ask, pid=1)   # the fixture's pid_alive takes 1 as alive
+
+
+def written(shell, sid):
+    return json.loads((shell["ask"] / f"{sid}.answer").read_text())
 
 
 def _get(url):
@@ -337,12 +382,16 @@ def _calls(tmp):
     return [l.rstrip("\x1f").split("\x1f") for l in p.read_text().splitlines()] if p.exists() else []
 
 
-def test_the_card_comes_from_the_transcript_with_every_question_and_no_screen_read(shell):
+# CFG-1503 (the 2026-12-13 lockout): the card is bound to the hook's slot. A question no live hook holds is Claude Code's own
+# picker in the session's console — the card shows it read-only (`ask-console`) and the server refuses to answer it (`why:
+# console`): nothing is ever typed into a question. The driver stays for the OTHER dialogs (a permission prompt).
+def test_the_card_of_an_unheld_question_comes_from_the_transcript_read_only_with_no_screen_read(shell):
     s = _get(shell["base"] + "/api/session/waity")
     d = s["dialog"]
-    assert s["live"]["status"] == "waiting" and d["kind"] == "ask" and d["id"] == "toolu_round4", d
+    assert s["live"]["status"] == "waiting" and d["kind"] == "ask-console" and d["id"] == "toolu_round4", d
     assert [q["header"] for q in d["questions"]] == ["Layout", "Detail", "Preview", "Signal"]
     assert d["questions"][2]["options"][0]["preview"] == PREVIEW and d["questions"][1]["multiSelect"] is True
+    assert d["label"] == "waity asks in its console"
     assert not any(c[:2] == ["14", "dialog"] for c in _calls(shell["tmp"])), "the screen was read although the transcript holds the question"
 
 
@@ -354,22 +403,26 @@ def test_a_permission_dialog_keeps_the_screen_path_and_console_only_needs_both_t
     assert d["kind"] == "approval" and d["shown"] == "folder-trust" and [o["text"] for o in d["options"]] == ["No, exit", "Yes, I trust this folder"]
 
 
-def test_a_screen_dialog_answer_keeps_a_long_text_whole(shell):
-    """CFG-1390: the screen path (a one-question dialog read from the screen, no transcript) cut the text to 500 characters before
-    the driver saw it — silently, so a ~600-character answer arrived truncated. It carries the driver's own TEXT_MAX now."""
+def test_a_screen_read_askuserquestion_is_read_only_too_while_a_permission_dialog_keeps_the_driver(shell):
+    """CFG-1503: an AskUserQuestion read from the screen (no transcript) is the same picker — shown read-only, never typed into;
+    the screen path stays for a permission dialog (before CFG-1503 this test typed a 600-character text into the picker)."""
     ask_report = ("pid 15 shows an AskUserQuestion — 3 options, the cursor on 1:\n  1. Keep (recommended)\n  2. Drop it\n  3. Type something.\n"
                   "  the question: Keep the heredoc refusal?\nanswer with: remote-session.sh 15 answer <one number> | answer text \"<line>\" (x)\n")
     (shell["tmp"] / "dialog-15.txt").write_text(ask_report)
     shell["app"]._cache.pop("dialog-15", None)
-    long = " ".join(f"Sentence {i} of a long typed answer that must reach the session whole." for i in range(9))
-    assert 600 <= len(long) <= 700
-    r = _post(shell["base"] + "/api/session/trusty/answer", {"picks": [], "text": long})
-    assert r["ok"] is True, r
-    last = [c for c in _calls(shell["tmp"]) if c[:2] == ["15", "answer"]][-1]
-    assert last[2:4] == ["text", long], last[:4]
-    r = _post(shell["base"] + "/api/session/trusty/answer", {"picks": [], "text": "z" * 2500})
-    last = [c for c in _calls(shell["tmp"]) if c[:2] == ["15", "answer"]][-1]
-    assert last[3] == "z" * 2000, "the cap is the driver's 2000 (the driver refuses more; the server never hands it more)"
+    d = _get(shell["base"] + "/api/session/trusty")["dialog"]
+    assert d["kind"] == "ask-console" and d["questions"][0]["question"] == "Keep the heredoc refusal?", d
+    assert [o["label"] for o in d["questions"][0]["options"]] == ["Keep (recommended)", "Drop it", "Type something."]
+    r = _post(shell["base"] + "/api/session/trusty/answer", {"picks": [], "text": "a typed answer"})
+    assert r["ok"] is False and r["why"] == "console", r
+    r = _post(shell["base"] + "/api/session/trusty/answer", {"picks": [2]})
+    assert r["ok"] is False and r["why"] == "console", r
+    assert not any(c[:2] == ["15", "answer"] for c in _calls(shell["tmp"])), f"typed into the picker: {_calls(shell['tmp'])}"
+    (shell["tmp"] / "dialog-15.txt").write_text(TRUST)
+    shell["app"]._cache.pop("dialog-15", None)
+    assert _get(shell["base"] + "/api/session/trusty")["dialog"]["kind"] == "approval"
+    r = _post(shell["base"] + "/api/session/trusty/answer", {"picks": [2]})
+    assert r["ok"] is True and _calls(shell["tmp"])[-1][:4] == ["15", "answer-dialog", "folder-trust", "2"], "a permission dialog is still answered through the driver"
 
 
 def test_a_confidential_sessions_question_is_shown_on_his_screen_too(shell):
@@ -378,68 +431,46 @@ def test_a_confidential_sessions_question_is_shown_on_his_screen_too(shell):
     session (before: {"kind": "confidential"} and nothing of the round)."""
     s = _get(shell["base"] + "/api/session/secret")
     assert s["confidential"] is False and s["live"]["status"] == "waiting"
-    assert s["dialog"]["kind"] == "ask" and s["dialog"]["id"] == "toolu_round4" and "Q-LAYOUT" in json.dumps(s)
+    assert s["dialog"]["kind"] == "ask-console" and s["dialog"]["id"] == "toolu_round4" and "Q-LAYOUT" in json.dumps(s)
 
 
-def test_send_answers_goes_through_the_driver_as_one_pinned_round(shell):
-    body = {"id": "toolu_round4", "answers": [{"picks": [1], "text": ""}, {"picks": [1, 2], "text": ""}, {"picks": [], "text": "beside, please"}, {"picks": [1], "text": ""}]}
-    r = _post(shell["base"] + "/api/session/waity/answer", body)
-    assert r == {"ok": True}, r
-    last = _calls(shell["tmp"])[-1]
-    assert last[:4] == ["14", "answer-all", "q", ROUND["questions"][0]["question"]] and last[-2] == "--ordered"
-    assert "text\x1fbeside, please" in "\x1f".join(last) and "Q-SIGNAL" in last[-1]
-
-
-def test_send_answers_refuses_when_the_question_changed_or_went_and_types_nothing(shell):
-    body = {"id": "toolu_older", "answers": [{"picks": [1]}, {"picks": [1]}, {"picks": [1]}, {"picks": [1]}]}
-    r = _post(shell["base"] + "/api/session/waity/answer", body)
-    assert r["ok"] is False and r["why"] == "changed" and "changed" in r["error"], r
+def test_answers_decline_and_chat_for_an_unheld_question_are_refused_and_nothing_is_typed(shell):
+    """CFG-1503 (c): the card's three ways out go through the slot only. Before: `answer-all` / `decline` / `chat-about` through the
+    keystroke driver — which, in the lockout, refused every one of them against a console that drew no picker."""
+    for body in ({"id": "toolu_round4", "answers": [{"picks": [1], "text": ""}, {"picks": [1, 2], "text": ""}, {"picks": [], "text": "beside, please"}, {"picks": [1], "text": ""}]},
+                 {"id": "toolu_round4", "answers": [{"picks": [], "text": ""}, {"picks": [1]}, {"picks": [], "text": ""}, {"picks": [2]}]},
+                 {"id": "toolu_round4", "decline": True},
+                 {"id": "toolu_round4", "chat": "what do you mean by layout?"},
+                 {"id": "toolu_older", "answers": [{"picks": [1]}, {"picks": [1]}, {"picks": [1]}, {"picks": [1]}]},
+                 {"id": "toolu_round4", "answers": [{"picks": [1]}]}):
+        r = _post(shell["base"] + "/api/session/waity/answer", body)
+        assert r["ok"] is False and r["why"] == "console" and "console" in r["error"], (body, r)
     write_round(shell["trs"][14], answered=True)
-    r = _post(shell["base"] + "/api/session/waity/answer", dict(body, id="toolu_round4"))
-    assert r["ok"] is False and r["why"] == "changed", r
-    assert not any(c[:2] == ["14", "answer-all"] for c in _calls(shell["tmp"])), "the driver was called for a changed or answered question"
+    r = _post(shell["base"] + "/api/session/waity/answer", {"id": "toolu_round4", "decline": True})
+    assert r["ok"] is False and r["why"] == "console", r
+    assert not any(c[0] in ("14", "send") for c in _calls(shell["tmp"])), f"the driver was called or a line sent: {_calls(shell['tmp'])}"
 
 
-def test_send_answers_reports_an_incomplete_round_and_the_drivers_refusal(shell):
+def test_through_the_slot_a_skip_an_invalid_round_and_a_changed_id_read_as_before(shell, monkeypatch):
+    """With a hold the card's rules are the hook's (aos/askslot.py check): a blank question is a skip, an incomplete round is
+    `invalid`, another round's id is `changed` — and nothing is typed either way."""
+    monkeypatch.setattr(askslot, "TAKE_WAIT", 0.2)
+    hold(shell, "waity", ROUND)
     r = _post(shell["base"] + "/api/session/waity/answer", {"id": "toolu_round4", "answers": [{"picks": [1]}]})
     assert r["ok"] is False and r["why"] == "invalid" and "every question" in r["error"], r
-    (shell["tmp"] / "answer.rc").write_text("3")
-    body = {"id": "toolu_round4", "answers": [{"picks": [1]}, {"picks": [1]}, {"picks": [1]}, {"picks": [1]}]}
-    r = _post(shell["base"] + "/api/session/waity/answer", body)
-    assert r["ok"] is False and r["why"] == "driver" and r["error"] == "pid 14's screen asks 'X', not the pinned 'Y' — nothing typed", r
-
-
-def test_send_what_is_answered_skips_the_blank_questions(shell):
-    body = {"id": "toolu_round4", "answers": [{"picks": [], "text": ""}, {"picks": [1]}, {"picks": [], "text": ""}, {"picks": [2]}]}
-    r = _post(shell["base"] + "/api/session/waity/answer", body)
-    assert r == {"ok": True}, r
-    last = _calls(shell["tmp"])[-1]
-    assert last[:5] == ["14", "answer-all", "q", ROUND["questions"][0]["question"], "skip"], last
-    assert "no answer" in last[-1]
-
-
-def test_decline_and_chat_about_from_the_card(shell):
-    r = _post(shell["base"] + "/api/session/waity/answer", {"id": "toolu_round4", "decline": True})
-    assert r == {"ok": True}, r
-    assert _calls(shell["tmp"])[-1][:4] == ["14", "decline", "question", ROUND["questions"][0]["question"]]
-    r = _post(shell["base"] + "/api/session/waity/answer", {"id": "toolu_round4", "chat": "what do you mean by layout?"})
-    assert r == {"ok": True}, r
-    c = _calls(shell["tmp"])
-    assert c[-2][:4] == ["14", "chat-about", "question", ROUND["questions"][0]["question"]], c[-2]
-    assert c[-1][:3] == ["send", "waity", "what do you mean by layout?"], "his line goes to the session once the round is closed"
-    r = _post(shell["base"] + "/api/session/waity/answer", {"id": "toolu_round4", "chat": "   "})
-    assert r["ok"] is False and r["why"] == "invalid"
-    r = _post(shell["base"] + "/api/session/waity/answer", {"id": "toolu_old", "decline": True})
-    assert r["ok"] is False and r["why"] == "changed", "a round that changed is not declined"
-    (shell["tmp"] / "answer.rc").write_text("3")
-    r = _post(shell["base"] + "/api/session/waity/answer", {"id": "toolu_round4", "decline": True})
-    assert r["ok"] is False and r["why"] == "driver" and "nothing typed" in r["error"]
+    r = _post(shell["base"] + "/api/session/waity/answer", {"id": "toolu_older", "answers": [{"picks": [1]}, {"picks": [1]}, {"picks": [1]}, {"picks": [1]}]})
+    assert r["ok"] is False and r["why"] == "changed", r
+    r = _post(shell["base"] + "/api/session/waity/answer", {"id": "toolu_round4", "answers": [{"picks": [], "text": ""}, {"picks": [1]}, {"picks": [], "text": ""}, {"picks": [2]}]})
+    assert r["ok"] is False and r["why"] == "slot", "no hook takes it here: written, not taken"
+    w = written(shell, "waity")
+    assert w["kind"] == "answers" and w["via"] == "afos" and w["answers"][0] == {"picks": [], "text": ""} and w["answers"][3] == {"picks": [2], "text": ""}, w
+    assert not any(c[0] == "14" for c in _calls(shell["tmp"]))
 
 
 # CFG-1365 (the DEV 2026-12-08 13:23: the user's typed answer to a one-question round reached the session as Claude Code's "Chat about
-# this"): a typed answer goes to the driver as the typed answer — `answer text <his words>` pinned to the question — and never
-# as `chat-about`; "Chat about this" is its own button's body only, so a body that carries answers is answered even when a
-# stray `chat` key rides along.
+# this"): a typed answer goes to the session as the typed answer — since CFG-1503 through the hook's slot as `kind: answers` with
+# his words — and never as a chat/decline; "Chat about this" is its own button's body only, so a body that carries answers is
+# answered even when a stray `chat` key rides along.
 ONE = {"id": "toolu_care", "questions": [{"question": "Noted both. The care shift itself: keep it running, or end it now?", "header": "Care",
                                           "multiSelect": False, "options": [{"label": "End it, report here"}, {"label": "Keep it running"}]}]}
 LONG = ("care and report ALWAYS at console if user is at console. care end report on telegram only when afk is still on AND "
@@ -447,40 +478,51 @@ LONG = ("care and report ALWAYS at console if user is at console. care end repor
 
 
 @pytest.mark.parametrize("extra", [{}, {"chat": ""}, {"chat": None}, {"chat": "stray"}])
-def test_a_typed_answer_is_delivered_as_the_typed_answer_never_as_chat_about(shell, extra):
+def test_a_typed_answer_is_delivered_as_the_typed_answer_never_as_chat_about(shell, extra, monkeypatch):
+    monkeypatch.setattr(askslot, "TAKE_WAIT", 0.2)
     write_round(shell["trs"][14], ask=ONE)
+    hold(shell, "waity", ONE)
     r = _post(shell["base"] + "/api/session/waity/answer", {"id": "toolu_care", "answers": [{"picks": [], "text": LONG}], **extra})
-    assert r == {"ok": True}, r
-    c = _calls(shell["tmp"])
-    assert not any(x[:2] in (["14", "chat-about"], ["14", "decline"]) or x[:1] == ["send"] for x in c), c
-    assert c[-1][:6] == ["14", "answer", "text", LONG, "question", ONE["questions"][0]["question"]], c[-1]
-    assert c[-1][-2] == "--ordered" and "text: " + LONG[:40] in c[-1][-1]
+    assert r["ok"] is False and r["why"] == "slot", r   # written for the hook; no hook takes it in this test
+    w = written(shell, "waity")
+    assert w["kind"] == "answers" and w["answers"] == [{"picks": [], "text": LONG}], w
+    assert not any(x[0] in ("14", "send") for x in _calls(shell["tmp"])), _calls(shell["tmp"])
 
 
-def test_a_long_question_shows_whole_on_the_card_and_reaches_the_driver_by_its_opening(shell):
-    """CFG-1390: the card keeps every character of a research project's ~1,500-character question; only the pin the driver gets is cut —
-    to the opening ending in … — so the driver never refuses it for length (live 2026-12-09 ~08:3x)."""
+def test_a_long_question_shows_whole_on_the_card_and_is_never_typed_into(shell, monkeypatch):
+    """CFG-1390: the card keeps every character of a research project's ~1,500-character question. CFG-1503: unheld it is read-only;
+    held, the answer goes into the slot whole — no pin, no length cap, no driver."""
+    monkeypatch.setattr(askslot, "TAKE_WAIT", 0.2)
     write_round(shell["trs"][14], ask=LONG_ASK)
     shell["app"]._cache.pop("askpend-14", None)
     d = _get(shell["base"] + "/api/session/waity")["dialog"]
-    assert d["kind"] == "ask" and d["questions"][0]["question"] == dialog.norm(LONGQ), "the card shows the whole question"
-    for body in ({"id": "toolu_long", "answers": [{"picks": [1]}]}, {"id": "toolu_long", "decline": True}, {"id": "toolu_long", "chat": "and the side channels?"}):
+    assert d["kind"] == "ask-console" and d["questions"][0]["question"] == dialog.norm(LONGQ), "the card shows the whole question"
+    r = _post(shell["base"] + "/api/session/waity/answer", {"id": "toolu_long", "answers": [{"picks": [1]}]})
+    assert r["ok"] is False and r["why"] == "console", r
+    hold(shell, "waity", LONG_ASK)
+    d = _get(shell["base"] + "/api/session/waity")["dialog"]
+    assert d["kind"] == "ask" and d["held"] is True and d["questions"][0]["question"] == dialog.norm(LONGQ)
+    for body, kind in (({"id": "toolu_long", "answers": [{"picks": [1]}]}, "answers"), ({"id": "toolu_long", "decline": True}, "decline"),
+                       ({"id": "toolu_long", "chat": "and the side channels?"}, "chat")):
         r = _post(shell["base"] + "/api/session/waity/answer", body)
-        assert r == {"ok": True}, (body, r)
-    c = [x for x in _calls(shell["tmp"]) if x[0] == "14" and x[1] in ("answer", "decline", "chat-about")]
-    assert [x[1] for x in c] == ["answer", "decline", "chat-about"], c
-    for x in c:
-        q = x[x.index("question") + 1]
-        assert q == dialog.pin(LONGQ) and q.endswith("…") and len(q) <= 1000 and "\n" not in q, x
+        assert r["ok"] is False and r["why"] == "slot", (body, r)
+        assert written(shell, "waity")["kind"] == kind
+        (shell["ask"] / "waity.answer").unlink()
+    assert not any(x[0] in ("14", "send") for x in _calls(shell["tmp"])), _calls(shell["tmp"])
 
 
-def test_a_confidential_session_takes_answers_from_the_card_too(shell):
-    """CFG-1339: answering from AFOS types into a session on his own machine — allowed for the family like for any other
-    (before: {"ok": False, "why": "closed"} and nothing typed)."""
+def test_a_confidential_session_takes_answers_through_the_slot_too(shell, monkeypatch):
+    """CFG-1339: answering from AFOS reaches a session of the confidential family on his own machine like any other — since
+    CFG-1503 through its hook's slot (before: {"ok": False, "why": "closed"} and nothing typed)."""
+    monkeypatch.setattr(askslot, "TAKE_WAIT", 0.2)
+    hold(shell, "secret", ROUND)
+    assert _get(shell["base"] + "/api/session/secret")["dialog"]["held"] is True
     r = _post(shell["base"] + "/api/session/secret/answer", {"id": "toolu_round4", "answers": [{"picks": [1]}, {"picks": [1]}, {"picks": [1]}, {"picks": [1]}]})
-    assert r == {"ok": True} and _calls(shell["tmp"])[-1][:2] == ["16", "answer-all"], (r, _calls(shell["tmp"])[-1])
+    assert r["ok"] is False and r["why"] == "slot" and written(shell, "secret")["kind"] == "answers", r
+    (shell["ask"] / "secret.answer").unlink()
     r = _post(shell["base"] + "/api/session/secret/answer", {"id": "toolu_round4", "decline": True})
-    assert r == {"ok": True} and _calls(shell["tmp"])[-1][:2] == ["16", "decline"]
+    assert r["ok"] is False and r["why"] == "slot" and written(shell, "secret")["kind"] == "decline", r
+    assert not any(c[0] == "16" for c in _calls(shell["tmp"]))
 
 
 def test_fleet_state_flags_the_session_that_asks(shell):

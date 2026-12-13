@@ -11,7 +11,7 @@ import threading
 import pytest
 
 import server
-from test_dialog_round import FS_STUB, PREVIEW, ROUND, _tool_use, write_round
+from test_dialog_round import FS_STUB, PREVIEW, ROUND, _tool_use, hold_slot, write_round
 
 # CFG-1322: an earlier round of the same session, answered at the console (Claude Code 2.1.280's result rows) — shown as a summary
 OLD = {"id": "toolu_old", "questions": [{"question": "Q-OLD — ship the first slice today?", "header": "Old", "multiSelect": False,
@@ -48,6 +48,7 @@ def desk(tmp_path, monkeypatch):
         (tmp_path / d).mkdir()
     tr = tmp_path / "waity.jsonl"
     write_round(tr, before=OLD_ROWS)
+    hold_slot(tmp_path, "waity", ROUND)   # CFG-1503: the answerable card is the one the session's hook holds for AFOS
     cfg = server.Config(fleet_root=str(fleet), home=str(tmp_path), state_dir=str(tmp_path / "state"), port=0, brain="fleet",
                         fleet_session=str(fs), remote_session=str(fs))
     httpd = server.make_server(cfg)

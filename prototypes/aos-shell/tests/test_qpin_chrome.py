@@ -44,8 +44,8 @@ def desk(tmp_path, monkeypatch):
     trs = {pid: tmp_path / f"{n}.jsonl" for n, (pid, _) in SESSIONS.items()}
     for n, (pid, _) in SESSIONS.items():
         write(trs[pid], hook("Coordinator"), user("go"), reply("**Coordinator** — on it."))
-    ask_round(trs[14], "toolu_waity", "2026-12-04T21:00:00.000Z")
-    ask_round(trs[15], "toolu_waity2", "2026-12-04T20:00:00.000Z")   # waited on longest
+    ask_round(trs[14], "toolu_waity", "2026-12-04T21:00:00.000Z", hold=True)   # CFG-1503: held by its hook — the answerable card
+    ask_round(trs[15], "toolu_waity2", "2026-12-04T20:00:00.000Z", hold=True)   # waited on longest
     cfg = server.Config(fleet_root=str(fleet), home=str(tmp_path), state_dir=str(tmp_path / "state"), port=0, brain="fleet",
                         fleet_session=str(fs), remote_session=str(fs))
     httpd = server.make_server(cfg)

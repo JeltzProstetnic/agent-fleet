@@ -34,6 +34,7 @@ from aos.fleet import FleetClient, is_busy, parse_list
 from aos.model import ModelClient
 from aos import askslot   # a question HELD for AFOS by the session's hook: the card's source and where its answer goes (CFG-1395)
 from aos.dialog import _question as question_of   # one question of a round, normalised as the card shows it
+from aos.dialog import norm as dialog_norm
 from aos import panes   # chat tabs as panes on the desk (CFG-1373)
 from aos import chatwidgets   # chat widgets beside the chat, each with its own tabs (CFG-1455)
 from aos import uictx   # the view line: what he is looking at, carried with his line (CFG-1441)
@@ -62,6 +63,18 @@ HOST_ACTIONS = ("/api/launch", "/api/open", "/api/fs-open", "/api/media", "/api/
 # A waiting session's question is read (remote-session.sh <pid> dialog: a screen read) at most once per DIALOG_TTL
 # seconds; whether it waits is read fresh on every /api/session answer (CFG-1218). The page polls a tab every 4 s.
 DIALOG_TTL = 3
+# CFG-1503: the refusal for a question no hook holds — it is Claude Code's own picker in the session's console, and AFOS never
+# types into a question (the owner 2026-12-13 13:19: "AFOS answers through the question's data, never the console screen")
+CONSOLE_ONLY = "this question is not held for AFOS: it is Claude Code's own picker in the session's console — answer it there (nothing is typed from here)"
+
+
+def console_card(project, d):
+    """CFG-1503: the read-only card of an AskUserQuestion read from a session's SCREEN (no transcript) — the screen dialog's own
+    fields (question, options, shown) plus the `ask-console` shape the transcript path gives (`questions`, one question with the
+    screen's options as labels), so he sees what waits there and every reader of the old shape still can."""
+    q = {"question": dialog_norm(d.get("question") or d.get("label") or ""), "header": "", "multiSelect": d.get("kind") == "ask-multi",
+         "options": [{"label": dialog_norm(o.get("text")), "description": "", "preview": None} for o in d.get("options") or [] if isinstance(o, dict)]}
+    return dict(d, kind="ask-console", id=None, questions=[q], label=f"{project} asks in its console")
 # Care, loop, AFK and DND (CFG-1259, UN-111): the moon and its ▾ type the fleet's whole-message quick commands into the
 # Coordinator session, a tab's ↻▾ into its own session — the user's click is the order. A test copy switches none of the
 # user's real night (as it opens nothing on his PC). The Coordinator gets its lines one at a time, each while it is idle: two lines
@@ -1577,46 +1590,32 @@ class App:
             if card:
                 return card
         ask = ask_open(path) if path else None
-        if ask:
-            return {"kind": "ask", "id": ask["id"], "questions": ask["questions"], "label": f"{project} asks"}
+        if ask:   # CFG-1503: no hook holds it — Claude Code's own picker is up in the session's console; shown here, answered there
+            return {"kind": "ask-console", "id": ask["id"], "questions": ask["questions"], "label": f"{project} asks in its console"}
         d = self._cached(f"dialog-{pid}", DIALOG_TTL, lambda: self.dialogs.read(pid))
+        if d and d.get("kind") in ("ask-single", "ask-multi"):   # the same picker, read from the screen (no transcript): read-only too
+            return console_card(project, d)
         return d or {"kind": "console-only", "label": f"{project} waits at a question", "options": [], "question": None}
 
     def answer_round(self, view, path, body):
         """POST /api/session/<p>/answer with {"id", "answers": [...]} — the card's Send answers (CFG-1283; a blank answer is a
         skipped question, Q-1322-SKIP) — or {"id", "decline": true} / {"id", "chat": "<line>"}: Claude Code's own two ways
-        out of a round (Q-1322-DECLINE), the chat line sent to the session once the round is closed. The transcript is
-        read again first — a round that changed or was answered in the console gets nothing typed ("changed").
+        out of a round (Q-1322-DECLINE), the chat line travelling with the decision.
         CFG-1395: while the session's hook HOLDS the question for AFOS, the answer is written into its slot as data — the
-        whole round, decline or chat (the line travels with it) — and nothing is typed; the hook maps it as Claude Code's own
-        picker would, so a long text, a long question, a multiSelect and a skipped question all go through."""
+        whole round, decline or chat — and nothing is typed; the hook maps it as Claude Code's own picker would, so a long
+        text, a long question, a multiSelect and a skipped question all go through.
+        CFG-1503 (the owner 2026-12-13 13:19: AFOS answers through the question's data, never by reading or typing into the
+        console): the slot is the ONLY way. A question no live hook holds is Claude Code's own picker in the session's
+        console; every answer, Decline and chat for it is refused (`console`) — the keystroke driver is never run for a
+        question (in the lockout it refused every answer AND the Decline against a console that drew no picker)."""
         sid = askslot.sid_of(path)
         held = self.asks.held(sid) if path else None
-        if held:
-            if body.get("id") not in (held.get("tool_use_id"), "held-" + sid):
-                return {"ok": False, "why": "changed", "error": "the question changed or was answered in its console — nothing sent"}
-            ok, why, err = self.asks.answer(sid, held, body)
-            return {"ok": True} if ok else {"ok": False, "why": why, "error": err}
-        ask = ask_open(path) if path else None
-        if not ask or ask["id"] != body.get("id"):
+        if not held:
+            return {"ok": False, "why": "console", "error": CONSOLE_ONLY}
+        if body.get("id") not in (held.get("tool_use_id"), "held-" + sid):
             return {"ok": False, "why": "changed", "error": "the question changed or was answered in its console — nothing sent"}
-        pid = view["live"]["pid"]
-        try:
-            if isinstance(body.get("answers"), list):   # CFG-1365: a body with answers is answered — never declined or chatted about
-                round_args(pid, ask, body.get("answers"))
-                ok, why = self.dialogs.answer_round(pid, ask, body.get("answers"))
-            elif body.get("decline"):
-                ok, why = self.dialogs.decline_round(pid, ask)
-            else:   # "Chat about this": its own button's body, {"id", "chat"} only
-                chat_args(pid, ask, str(body.get("chat") or ""))
-                ok, why = self.dialogs.chat_round(pid, ask, str(body.get("chat") or ""))
-                if ok:
-                    r = self.fleet_client.at(view["project"]).deliver(" ".join(str(body["chat"]).split()))
-                    if not r["ok"]:
-                        return {"ok": False, "why": "send", "error": f"the round is closed, but the line was not delivered: {r['detail']}"}
-        except ValueError as e:
-            return {"ok": False, "why": "invalid", "error": str(e)}
-        return {"ok": True} if ok else {"ok": False, "why": "driver", "error": why}
+        ok, why, err = self.asks.answer(sid, held, body)
+        return {"ok": True} if ok else {"ok": False, "why": why, "error": err}
 
     def asks_now(self, pid, path):
         """The ? flag (Q-1283-SIGNAL): an unanswered AskUserQuestion in the transcript, read at most every DIALOG_TTL s — or
@@ -1753,10 +1752,15 @@ class App:
             out = self.answer_round(view, self.transcript_for(view["live"]["pid"]), body)
             ok = out.pop("ok")
             self._cache.pop(f"askpend-{view['live']['pid']}", None)
-        elif verb == "answer":
+        elif verb == "answer":   # a screen dialog's pick (a permission prompt): the driver's answer-dialog
             picks = [int(p) for p in body.get("picks", []) if str(p).isdigit()]
             text = str(body.get("text") or "")[:TEXT_MAX].strip() or None   # the driver's own cap (CFG-1390: 500 cut the user's answers short)
-            ok = bool(view["live"]) and not view["confidential"] and self.dialogs.answer(view["live"]["pid"], picks, text)
+            pid = view["live"]["pid"] if view["live"] else None
+            d = self._cached(f"dialog-{pid}", DIALOG_TTL, lambda: self.dialogs.read(pid)) if pid else None
+            if d and d.get("kind") in ("ask-single", "ask-multi"):   # CFG-1503: an AskUserQuestion on the screen is never typed into
+                ok, out = False, {"why": "console", "error": CONSOLE_ONLY}
+            else:
+                ok = bool(pid) and not view["confidential"] and self.dialogs.answer(pid, picks, text)
         elif verb == "send":
             files, err = self.resolve_refs(body.get("files"))   # the chips (CFG-1265): ids AFOS listed, never a path
             if err:
@@ -3098,12 +3102,13 @@ class App:
     def answer_by_line(self, project, text):
         """The exception: a line that is exactly an option's number or label of the ONE question `project` waits at answers it, as
         the card's pick would (aos/dialog.py option_pick) — {"ok", "answered": True, "sent"}; None when it is no such line (held
-        then), or the round has several questions or takes several picks."""
+        then), or the round has several questions or takes several picks. CFG-1503: only a question the session's hook HOLDS
+        (the answer goes into its slot); an unheld one is Claude Code's own picker — the line is held, never typed."""
         waiting, lv, path = self.waits(project)
         if not waiting or not path:
             return None
         held = self.asks.held(askslot.sid_of(path))
-        ask = askslot.AskSlots.card(held, project, question_of) if held else ask_open(path)
+        ask = askslot.AskSlots.card(held, project, question_of) if held else None
         if not ask or len(ask["questions"]) != 1 or ask["questions"][0].get("multiSelect"):
             return None
         pick = option_pick(ask["questions"][0], text)

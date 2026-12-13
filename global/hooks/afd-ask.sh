@@ -11,10 +11,16 @@
 #                                questions, free text and decline all work. In the session's own window: no ↑/↓ box, you can
 #                                type the number or text there." AFOS is running while its heartbeat file exists and a page
 #                                polled or heartbeated its server within AFD_AFOS_WINDOW s (150: a hidden page beats once a
-#                                minute, CFG-1392; a closing page beacons "gone" and the file goes at once); when it stops
-#                                mid-wait the question is RELEASED to Claude Code's built-in box (allow, no answer), as it is
-#                                after AFD_AFOS_HOLD s (default 3600, under the 3720 s hook timeout in settings.json: a
-#                                killed hook fails open the same way, without this note).
+#                                minute, CFG-1392; a closing page beacons "gone" and the file goes at once).
+#                                CFG-1503 (2026-12-13, the lockout — docs/research/rca-cfg1503-afos-question-lockout-
+#                                2026-12-13.md): a HELD question is NEVER released to Claude Code's own box. Claude Code
+#                                pauses its whole UI while a PreToolUse hook runs, so a box "released" mid-hold is never
+#                                drawn, and AFOS, its slot gone, could only type into a console that showed nothing. AFOS
+#                                gone mid-wait (a page reload's beacon, no page for the window) is "no viewer": the hold
+#                                goes on, and only after AFD_AFOS_GRACE s (default 600) without any AFOS page — or at
+#                                AFD_AFOS_HOLD s (default 3600, under the 3720 s hook timeout in settings.json) — does the
+#                                hook end, with exit 2 and "ask it again": the fresh call is held again (AFOS back) or, AFOS
+#                                still gone, goes to the built-in box at once, where it IS drawn. Never exit 0 without an answer.
 #   AFK on                     → Telegram as before (afd notify, the answer handshake of lib-afd-ask.sh, the record of
 #                                lib-afd-asked.sh), AND the AFOS slot when AFOS is running: the first answer wins.
 #   neither                    → exit 0: Claude Code's own question box.
@@ -23,9 +29,11 @@
 #   CFG-1406 (2026-12-09, the live test ate three console MESSAGES as answers): while held, a console line answers only as
 #   an option number or exact label (numbers with spaces or commas on a multiSelect; one line per question of a round, sent
 #   with the last) — any other line closes the question as "Chat about this" and reaches the session as his message
-#   (lib-afd-askslot.sh afd_askslot_console via lib-afd-console.sh); and because a held question draws no picker, a question
-#   not yet printed at the console is sent back ONCE (deny: print it and its numbered options as plain text, call again
-#   unchanged), the retry being held (afd_askslot_printed, AFD_ASK_PRINT_WINDOW). With the switch off, nothing of this.
+#   (lib-afd-askslot.sh afd_askslot_console via lib-afd-console.sh). With the switch off, nothing of this. (CFG-1406's
+#   "print it first" send-back is gone since CFG-1503: the console can show nothing while held; the card is the display.)
+#   CFG-1500: every answer this hook maps — Telegram, the AFOS card, a console line — is appended to the consent record
+#   (lib-agent-gate.sh `record`, the line consent-record.sh writes from PostToolUse, which never fires for a hook-answered
+#   call), so `MG-OK: <Q-ID>` can cite an AFK answer. Not recorded: declines, chat, and a Telegram text that cannot be mapped.
 # Protocol: exit 0 with empty stdout = allow (the built-in box); exit 0 with a JSON decision; exit 2 with stderr = block.
 
 # _python3 (lib-portable.sh, CFG-1087): on native Windows a bare python3 can be the Microsoft Store
@@ -80,17 +88,32 @@ ME=$(afd_project_of "${CWD:-$PWD}" 2>/dev/null || basename "${CWD:-$PWD}")
 ASK_SID=""
 [[ "$INPUT" =~ \"session_id\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] && ASK_SID="${BASH_REMATCH[1]}"
 MODE=afos; (( TG )) && MODE=afk
-# CFG-1406 (Q-1406-PRINT): a held question draws no picker, so the console must show it before the hold — the session prints
-# the question and its numbered options as plain text and calls again; the retry is held. One send-back per question
-# (lib-afd-askslot.sh remembers the questions' hash per session for AFD_ASK_PRINT_WINDOW s), before any channel gets it.
-if (( AFOS )) && declare -F afd_askslot_printed >/dev/null && ! afd_askslot_printed "$ASK_SID" "$INPUT"; then
-    afd_askslot_print_deny; exit 0
-fi
 # The settings.json hook timeout (3720) must never fire first: a killed hook fails OPEN.
 WAIT=2700; SPAN="45 min"
 declare -F afd_asked_wait >/dev/null && { afd_asked_wait; WAIT=$ASK_WAIT; SPAN=$(afd_asked_span "$WAIT"); }
 HOLD="${AFD_AFOS_HOLD:-3600}"; [[ "$HOLD" =~ ^[0-9]+$ ]] || HOLD=3600
+GRACE="${AFD_AFOS_GRACE:-600}"; [[ "$GRACE" =~ ^[0-9]+$ ]] || GRACE=600   # CFG-1503: how long a hold outlives its last AFOS page
+T0=$(date +%s)   # CFG-1503 risk review: every AFOS hold ends by T0 + HOLD, so AFK wait + hold never reaches the 3720 s kill
 NOTIF_ID=""; MARKER=""
+# _consent_record <decision json> — CFG-1500: the answers of an allow decision into the consent record, in consent-record.sh's
+# line (lib-agent-gate.sh `record`, fed a PostToolUse-shaped payload: it never fires for a call this hook answered itself).
+_consent_record() {
+    declare -F agent_gate_py >/dev/null || source "$HD/lib-agent-gate.sh" 2>/dev/null || return 0
+    declare -F agent_gate_py >/dev/null || return 0
+    printf '%s' "$INPUT" | DECISION="$1" _python3 -I -c '
+import json, os, sys
+d = json.load(sys.stdin)
+try:
+    a = ((json.loads(os.environ["DECISION"]).get("hookSpecificOutput") or {}).get("updatedInput") or {}).get("answers")
+except ValueError:
+    a = None
+if not isinstance(a, dict) or not a:
+    sys.exit(1)
+t = d.get("tool_input") or {}
+print(json.dumps({"tool_name": "AskUserQuestion", "session_id": d.get("session_id", ""), "tool_input": t,
+                  "tool_response": {"questions": t.get("questions") or [], "answers": a}}))' 2>/dev/null | agent_gate_py record 2>/dev/null
+    return 0
+}
 # _asked_end <outcome> [told] [via] [answer] — the record (only a Telegram question has one); via + answer for an answered question
 _asked_end() { [[ -n "$NOTIF_ID" ]] && declare -F afd_asked_end >/dev/null && afd_asked_end "$NOTIF_ID" "$1" "$ASK_SID" "${2:-}" "${3:-}" "${4:-}"; return 0; }
 QUESTION=$(afd_ask_question_text "$INPUT")   # questions[] with numbered options, as the Telegram message shows them
@@ -137,12 +160,17 @@ declare -F afd_console_open >/dev/null && afd_console_open "$ASK_SID" "${NOTIF_I
 CC_PID="${AFD_RELAY_PARENT_PID:-}"
 [[ -z "$CC_PID" ]] && declare -F afd_claude_pid >/dev/null && CC_PID=$(afd_claude_pid)
 (( TG )) && declare -F afd_asked_begin >/dev/null && afd_asked_begin "$NOTIF_ID" "$ME" "$ASK_SID" "$CC_PID" "$WAIT" "$QUESTION"
-if (( TG )); then DEADLINE=$(( $(date +%s) + WAIT )); else DEADLINE=$(( $(date +%s) + HOLD )); fi
-ANSWER=""; ANSWER_ID=""; ANSWER_HOW=""; SLOT=""
+if (( TG )); then DEADLINE=$(( $(date +%s) + WAIT )); else DEADLINE=$(( T0 + HOLD )); fi
+ANSWER=""; ANSWER_ID=""; ANSWER_HOW=""; SLOT=""; GONE_AT=""
 (( TG )) && declare -F afd_ask_begin >/dev/null && afd_ask_begin
 
-# _release <why> — AFOS alone held the question and is gone, or the hold ran out: Claude Code's own box asks it now.
-_release() { echo "The question was held for AFOS ($1); released to Claude Code's own question box." >&2; exit 0; }
+# _ask_again <what happened> — CFG-1503: AFOS alone held the question and no page came back within the grace, or the hold ran
+# out. NEVER exit 0 (a release to Claude Code's own box: its UI is paused while this hook runs, the box would not be drawn —
+# the 2026-12-13 lockout). Exit 2 with the reason: the session asks again, and that fresh call is held again or drawn at once.
+_ask_again() {
+    echo "$1 — ask it again now, unchanged. This is not an answer and not a decline." >&2
+    exit 2
+}
 
 # ── the wait: the first answer wins ─────────────────────────────────────────
 while (( $(date +%s) < DEADLINE )); do
@@ -155,7 +183,7 @@ while (( $(date +%s) < DEADLINE )); do
         if (( AFOS )) && afd_afos_alive; then         # … unless AFOS holds it: he is back, and the card is on his screen
             _asked_end afk-off
             echo "AFK was switched off while this question waited; AFOS holds it on." >&2
-            TG=0; MODE=afos; DEADLINE=$(( $(date +%s) + HOLD )); NOTIF_ID=""
+            TG=0; MODE=afos; DEADLINE=$(( T0 + HOLD )); NOTIF_ID=""   # from the hook's start, never a fresh hour
             [[ -n "$MARKER" ]] && rm -f "$MARKER"
             continue
         fi
@@ -192,7 +220,15 @@ while (( $(date +%s) < DEADLINE )); do
         afd_route_messages "$ME" >/dev/null
         afd_ask_step && break
     fi
-    if (( ! TG )) && ! afd_afos_alive; then _release "the AFOS page is gone, or none polled for ${AFD_AFOS_WINDOW:-150} s"; fi
+    # CFG-1503: AFOS gone (the page's pagehide beacon on a reload, no page for the window) is "no viewer", never a release —
+    # the slot stays, the next page shows the card again. Only GRACE s without any AFOS page end the hold, with ask-again.
+    if (( ! TG )); then
+        if afd_afos_alive; then GONE_AT=""
+        else
+            [[ -n "$GONE_AT" ]] || GONE_AT=$(date +%s)
+            (( $(date +%s) - GONE_AT >= GRACE )) && _ask_again "AFOS went away before the user saw this question (no AFOS page for $GRACE s after its heartbeat stopped): the user has not seen or answered it"
+        fi
+    fi
     if (( TG )); then sleep "${AFD_AFK_POLL_INTERVAL:-5}"; else sleep "${AFD_ASK_POLL:-1}"; fi
 done
 
@@ -202,12 +238,15 @@ if [[ -n "$SLOT" ]]; then   # the AFOS card, the driver, or a console line (CFG-
     KIND=$(afd_askslot_kind "$SLOT"); VIA_SLOT=$(afd_askslot_via "$SLOT"); CTX=""
     [[ "$VIA_SLOT" == console ]] && declare -F afd_console_context >/dev/null && CTX=$(afd_console_context)
     if [[ "$KIND" == decline ]]; then _asked_end declined "" "$VIA_SLOT" "declined"; else _asked_end answered "" "$VIA_SLOT" "$(afd_askslot_summary "$INPUT" "$SLOT")"; fi
-    CTX="$CTX" afd_askslot_output "$INPUT" "$SLOT" && exit 0
+    if DECISION=$(CTX="$CTX" afd_askslot_output "$INPUT" "$SLOT"); then
+        [[ "$KIND" == answers ]] && _consent_record "$DECISION"   # CFG-1500
+        printf '%s\n' "$DECISION"; exit 0
+    fi
     echo "The user answered in AFOS, but the answer could not be mapped onto the question; ask again." >&2
     exit 2
 fi
 if [[ -z "$ANSWER" ]]; then
-    (( TG )) || _release "no answer within $HOLD s"
+    (( TG )) || _ask_again "The question was held for AFOS for $HOLD s and not answered (the AFOS card may have shown it all along)"   # CFG-1503: never a release to the box
     afd_ask_timeout_text "$NOTIF_ID" "$ME" "$SPAN"   # TOLD: take a default, or park it when looping (CFG-1257)
     _asked_end timeout "$TOLD"
     echo "$TOLD" >&2
@@ -222,7 +261,7 @@ _asked_end answered "" "$ANSWER_HOW" "$ANSWER"
 VIA="via Telegram"; CTX=""
 [[ "$ANSWER_HOW" == console ]] && { VIA="at the console"; declare -F afd_console_context >/dev/null && CTX=$(afd_console_context); }
 if declare -F afd_ask_map >/dev/null; then
-    MAPPED=$(afd_ask_map "$INPUT" "$ANSWER" "${ANSWER_NOTE:-}" "$VIA" "$CTX") && [[ -n "$MAPPED" ]] && { printf '%s\n' "$MAPPED"; exit 0; }
+    MAPPED=$(afd_ask_map "$INPUT" "$ANSWER" "${ANSWER_NOTE:-}" "$VIA" "$CTX") && [[ -n "$MAPPED" ]] && { _consent_record "$MAPPED"; printf '%s\n' "$MAPPED"; exit 0; }   # CFG-1500
 fi
 # Fallback: hand the answer to the model as the block reason (CFG-1039: with where it came from).
 AFK_LABEL=""; (( TG )) && AFK_LABEL=" (AFK)"

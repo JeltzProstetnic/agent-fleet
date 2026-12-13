@@ -26,6 +26,7 @@ def long_desk(desk):  # noqa: F811
                   "message": {"content": [{"type": "text", "text": f"Step {i}: " + "a line to read further up. " * 30}]}}]
     tr = desk["tmp"] / "waity.jsonl"
     tr.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    (desk["tmp"] / ".afd-msgs" / ".ask" / "waity.json").unlink(missing_ok=True)   # no question in this transcript: no hook holds one (CFG-1503)
     return dict(desk, tr=tr)
 
 

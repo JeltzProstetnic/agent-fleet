@@ -2136,7 +2136,8 @@ function questionCard(p, d) {
     if (r.ok) pinAnswered(p, null);   // answered from any tab: the pinned card moves on (CFG-1329, qpin-ui.js)
     setTimeout(refreshTab, 2000);
   };
-  if (d.kind === "ask") return askCard(p, d);   // the whole round from the transcript (CFG-1283)
+  if (d.kind === "ask") return askCard(p, d);   // the whole round, held by the session's hook for AFOS: the answer goes into its slot (CFG-1395)
+  if (d.kind === "ask-console") return consoleAskCard(p, d);   // CFG-1503: no hook holds it — Claude Code's own picker is up in the console
   if (d.kind === "confidential") return el("div", { class: "qcard" }, el("b", { text: `${p} waits for you at its console.` }), el("div", { class: "w", text: "Confidential: the question stays there." }));
   if (d.kind === "console-only") return el("div", { class: "qcard" }, el("b", { text: `${p} waits at a question this view cannot read.` }), el("div", { class: "w", text: "Answer it in its console." }));
   const head = el("div", { class: "qhead" }, el("b", { text: d.question || d.label }));
@@ -2149,8 +2150,22 @@ function questionCard(p, d) {
   return el("div", { class: "qcard" }, head, el("div", { class: "qbtns" }, d.options.map((o) => el("button", { class: "soft", text: o.text, onclick: () => answer([o.n]) }))),
     d.kind === "ask-single" ? other : null);
 }
-// A whole AskUserQuestion round, read from the session's transcript (CFG-1283, UN-052 — the DEV: "i keep getting messwages in the
-// afos chat saying the question cannot be asked in the chat"). Every question is its own block — its header, its text, each
+// CFG-1503 (the 2026-12-13 lockout: with the hook's slot gone, the card fell back to typing into a console that drew no picker and
+// every answer and Decline was refused): a question no live hook holds is Claude Code's OWN picker in the session's console. The
+// card shows it — every question, its options — read-only, with no Send, Decline or Chat: nothing offered here would ever be
+// typed into the console (the owner: "AFOS answers through the question's data, never the console screen").
+function consoleAskCard(p, d) {
+  const n = (d.questions || []).length;
+  return el("div", { class: "qcard ask-console", ...(d.id ? { "data-qid": d.id } : {}) },
+    el("div", { class: "qhead" }, el("b", { text: n > 1 ? `${p} asks ${n} questions in its console` : `${p} asks in its console` })),
+    (d.questions || []).map((q, i) => el("div", { class: "qq" },
+      el("div", { class: "qt" }, n > 1 ? el("span", { class: "qn", text: `${i + 1}/${n}` }) : null, q.header ? el("span", { class: "qh", text: q.header }) : null),
+      el("div", { class: "qtext", text: q.question }),
+      el("ol", { class: "qro" }, (q.options || []).map((o) => el("li", { text: o.label }))))),
+    el("div", { class: "w", text: "This question is in the session's own console (not held for AFOS): answer it there." }));
+}
+// A whole AskUserQuestion round, held by the session's hook for AFOS (CFG-1395; before that read from the transcript, CFG-1283,
+// UN-052 — the DEV: "i keep getting messwages in the afos chat saying the question cannot be asked in the chat"). Every question is its own block — its header, its text, each
 // option with its description under the label (Q-1283-DETAIL), a preview box beside the options while an option with one is
 // hovered or selected, and a free-text field "or write your own answer…" that grows as you type (Q-1283-OTHER; text wins
 // over a pick, as in the console: the server drops the pick of a single-select that has text) — and ONE Send at the end
@@ -2199,9 +2214,11 @@ function askCard(p, d) {
     }
     st.busy = false; st.failed = true; update();   // the card keeps every pick and text; qRescue saves them if the round goes
     if (qDraft[p] !== st) qRescue(p, st);   // the round went while the answer was on its way
-    err.textContent = r.why === "changed" ? "Not sent: the question changed or was answered in the console." : `Not sent: ${r.error || "the session did not take it"}`;
+    err.textContent = r.why === "changed" ? "Not sent: the question changed or was answered in the console."
+      : r.why === "console" ? "Not sent: this question is no longer held for AFOS — it is in the session's console now; answer it there."   // CFG-1503
+      : `Not sent: ${r.error || "the session did not take it"}`;
     err.hidden = false;
-    if (r.why === "changed") setTimeout(refreshTab, 500);   // the card follows the new question, or goes
+    if (r.why === "changed" || r.why === "console") setTimeout(refreshTab, 500);   // the card follows the new question, becomes read-only, or goes
   };
   send.onclick = () => go({ id: d.id, answers: st.answers.map((a) => ({ picks: [...a.picks].sort((x, y) => x - y), text: a.text.trim() })) }, "answered");
   decline.onclick = () => go({ id: d.id, decline: true }, "declined");

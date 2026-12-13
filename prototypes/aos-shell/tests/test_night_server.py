@@ -354,7 +354,8 @@ def test_a_parked_decision_asked_after_dnd_shows_as_the_question_card(night, mon
     print(v["live"], v["dialog"])
     assert v["live"]["status"] == "waiting" and v["dialog"]["question"] == "Q-ALPHA-1: which voice for the gap?"
     assert [o["text"] for o in v["dialog"]["options"]] == ["Voice A (recommended)", "Voice B"]
+    # CFG-1503: read from the screen, it is Claude Code's own picker — shown read-only, a pick from here is refused, never typed
+    assert v["dialog"]["kind"] == "ask-console"
     code, r = _post(night["base"] + "/api/session/alpha/answer", {"picks": [1]})
-    assert code == 200 and r["ok"] is True
-    last = calls(night["tmp"], "21")[-1]
-    assert last[1:5] == ["answer", "1", "question", "Q-ALPHA-1: which voice for the gap?"], last
+    assert code == 200 and r["ok"] is False and r["why"] == "console", r
+    assert not any(c[1] == "answer" for c in calls(night["tmp"], "21")), calls(night["tmp"], "21")

@@ -735,6 +735,8 @@ h2.favhead:hover .bmbar, h2.favhead.bm-open .bmbar { display: flex; }
 .qcard .qn { color: var(--ink3); font-size: 11px; font-variant-numeric: tabular-nums; }
 .qcard .qh { font-size: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--acc); background: #f2b84b1f; border-radius: 999px; padding: 1px 7px; }
 .qcard .qtext { color: var(--ink); white-space: pre-wrap; }
+.qcard.ask-console { gap: 10px; border-style: dashed; }   /* CFG-1503: a question in the session's console — shown, not answerable here */
+.qcard.ask-console .qro { margin: 0; padding-left: 22px; color: var(--ink2); font-size: 13.5px; } .qcard.ask-console .qro li { padding: 1px 0; }
 .qcard .qbody { display: flex; gap: 12px; align-items: flex-start; }
 .qcard .qopts { display: flex; flex-direction: column; gap: 5px; flex: 1 1 auto; min-width: 0; }
 .qcard .qq .qopt { align-items: flex-start; cursor: pointer; } .qcard .qq .qopt input { margin: 3px 0 0; flex: none; accent-color: var(--acc); }

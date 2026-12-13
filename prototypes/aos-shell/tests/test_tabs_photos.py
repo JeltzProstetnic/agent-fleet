@@ -91,13 +91,16 @@ def test_session_console_view(live):
     assert s["messages"] == []
 
 
-def test_waiting_session_shows_its_question_and_the_pick_answers_it(live):
+def test_waiting_session_shows_its_question_read_only_and_a_pick_is_never_typed(live):
+    """CFG-1503: a question read from the screen is Claude Code's own picker in the console — shown as `ask-console`, and a
+    pick from here is refused (before: typed through the driver's `answer` verb)."""
     base, tmp = live
     s = json.loads(_get(base + "/api/session/waity")[2])
     assert s["dialog"]["question"] == "Ship it?" and [o["text"] for o in s["dialog"]["options"]] == ["Yes", "No"]
-    assert _post(base + "/api/session/waity/answer", {"picks": [1]}) == {"ok": True}
-    assert ["14", "answer", "1", "question", "Ship it?", "--ordered", "picked 1: Yes (Ship it?)"] in calls(tmp)
-    assert _post(base + "/api/session/waity/answer", {"picks": [5]}) == {"ok": False}
+    assert s["dialog"]["kind"] == "ask-console" and [o["label"] for o in s["dialog"]["questions"][0]["options"]] == ["Yes", "No"]
+    r = _post(base + "/api/session/waity/answer", {"picks": [1]})
+    assert r["ok"] is False and r["why"] == "console", r
+    assert not any(c[:2] == ["14", "answer"] for c in calls(tmp)), f"typed into the picker: {calls(tmp)}"
 
 
 def test_a_confidential_waiting_sessions_question_is_read_like_any_others(live):

@@ -5,8 +5,10 @@ and the answer goes back as data, like a Telegram answer — no pretend key pres
 "AFOS is running" off a heartbeat this server touches on every page poll, publishes the exact tool input in
 $AFD_MSG_DIR/.ask/<sid>.json and takes <sid>.answer. Here: the heartbeat, the card from the slot (the long question, every
 option), the answer written as data (a 2,500-char text uncut, a multiSelect, a skip, decline, chat with its line), the chat
-send refused while the card holds the answer path, and the fall-back to the driver when no live hook holds the question.
-Nothing here reaches a real session: the driver is a stub that logs its argv, the "hook" a thread that takes the file."""
+send held while the card holds the answer path — and, CFG-1503 (the 2026-12-13 lockout: with the slot gone the card fell back
+to the keystroke driver, which refused every answer and Decline against a console that showed nothing), the card bound to the
+slot: a question no live hook holds is shown read-only ("in its console") and NEVER answered by typing. Nothing here reaches a
+real session: the driver is a stub that logs its argv, the "hook" a thread that takes the file."""
 import json
 import os
 import stat
@@ -255,13 +257,48 @@ def test_a_long_question_comes_through_the_slot_whole(shell):
     assert d["questions"][0]["question"] == " ".join(LONG_Q.split()), "the whole text, whitespace collapsed as every card shows it"
 
 
-def test_a_dead_hooks_slot_is_dropped_and_the_transcript_path_takes_over(shell):
+def test_a_dead_hooks_slot_is_dropped_and_the_card_says_the_question_is_in_the_console(shell):
+    """CFG-1503: the slot of a hook that is gone is removed; the open question in the transcript is Claude Code's own picker in
+    the session's console — the card shows it read-only and nothing is typed (before: the keystroke driver took over)."""
     hold(shell, pid=999999)
     d = _get(shell["base"] + "/api/session/waity")["dialog"]
-    assert d["kind"] == "ask" and "held" not in d, d
+    assert d["kind"] == "ask-console" and d["id"] == "toolu_round3" and "held" not in d, d
+    assert [q["header"] for q in d["questions"]] == ["Layout", "Detail", "Signal"], "the questions are shown, so he knows what waits there"
+    assert "console" in d["label"], d["label"]
     assert not (shell["ask"] / "sid-waity.json").exists(), "the leftover is removed"
     r = _post(shell["base"] + "/api/session/waity/answer", {"id": "toolu_round3", "answers": [{"picks": [1]}, {"picks": [1]}, {"picks": [1]}]})
-    assert r == {"ok": True} and _calls(shell["tmp"])[-1][:2] == ["14", "answer-all"], "no hold: the keystroke path, as before"
+    assert r["ok"] is False and r["why"] == "console" and "console" in r["error"], r
+    assert not any(c[0] == "14" for c in _calls(shell["tmp"])), f"the driver was called: {_calls(shell['tmp'])}"
+
+
+def test_the_card_never_routes_an_answer_to_typing(shell):
+    """CFG-1503 (c): answers, Decline and Chat about this go through the slot only. Without a slot every one of them is refused
+    with `why: console`, the driver is never run and no chat line is sent — a Decline that the driver would have typed as Esc
+    into a console with no picker (rc 3, 'shows no question — nothing typed') cannot happen any more."""
+    for body in ({"id": "toolu_round3", "answers": [{"picks": [1]}, {"picks": [1]}, {"picks": [1]}]},
+                 {"id": "toolu_round3", "decline": True},
+                 {"id": "toolu_round3", "chat": "what do you mean by layout?"},
+                 {"id": "toolu_old", "decline": True}):
+        r = _post(shell["base"] + "/api/session/waity/answer", body)
+        assert r["ok"] is False and r["why"] == "console", (body, r)
+    assert not any(c[0] in ("14", "send") for c in _calls(shell["tmp"])), f"typed or sent: {_calls(shell['tmp'])}"
+    r = _post(shell["base"] + "/api/session/waity/send", {"text": "1"})   # a chat line that is exactly an option: answers a HELD question only
+    assert r["ok"] is False and r["why"] == "held" and not r.get("answered"), r
+    assert not any(c[0] in ("14", "send") for c in _calls(shell["tmp"])), "nothing typed for an unheld question's option either"
+
+
+def test_decline_through_the_slot_ends_the_question_and_the_card_goes(shell):
+    hold(shell)
+    assert _get(shell["base"] + "/api/session/waity")["dialog"]["held"] is True
+    t = take(shell)   # the hook takes the decline and exits (its EXIT trap drops the slot); Claude Code writes the denied tool's result
+    r = _post(shell["base"] + "/api/session/waity/answer", {"id": "toolu_round3", "decline": True})
+    t.join()
+    assert r == {"ok": True}, r
+    write_round(shell["trs"][14], answered=True)
+    shell["app"]._cache.pop("sessions", None)
+    s = _get(shell["base"] + "/api/session/waity")
+    assert not (shell["ask"] / "sid-waity.json").exists() and s["dialog"] is None and s["live"]["status"] != "waiting", s
+    assert not any(c[0] == "14" for c in _calls(shell["tmp"])), "Decline was never typed (no Esc into the console)"
 
 
 # ---- the answer goes to the slot ----
@@ -313,7 +350,7 @@ def test_refusals_changed_pending_and_invalid(shell, monkeypatch):
     os.remove(shell["ask"] / "sid-waity.json")   # the hook went: the question was answered at the console …
     write_round(shell["trs"][14], answered=True)   # … and the transcript shows its result
     r = _post(shell["base"] + "/api/session/waity/answer", {"id": "toolu_round3", "decline": True})
-    assert r["ok"] is False and r["why"] == "changed", r
+    assert r["ok"] is False and r["why"] == "console", r   # CFG-1503: no hold, nothing is AFOS's to answer — never typed
     assert not (shell["ask"] / "sid-waity.answer").exists() or True   # (the earlier pending file is the hook's to clear)
 
 
