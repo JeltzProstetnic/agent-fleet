@@ -54,7 +54,7 @@ def desk(tmp_path, monkeypatch):
     app.transcript_for = lambda pid: str(trs[pid]) if pid in trs else None
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     open(os.path.join(cfg.state_dir, "onboarded"), "w").close()
-    yield {"base": f"http://127.0.0.1:{httpd.server_address[1]}", "tmp": tmp_path}
+    yield {"base": f"http://127.0.0.1:{httpd.server_address[1]}", "tmp": tmp_path, "app": app}   # app: a test's fakes (test_opens_chrome.py)
     httpd.shutdown()
 
 

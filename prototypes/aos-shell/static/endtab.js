@@ -14,12 +14,24 @@ const EndTab = (() => {
   const ACTIVE = new Set(["running", "interrupting"]);
   const OUTCOMES = new Set(["done", "failed", "interrupted"]);
   // ending(fs, p, local, now): true while the session shuts down — the server's view of the session, an active job of AFOS's,
-  // or his own Yes less than LOCAL_MS ago (local[p] = when)
+  // or his own Yes less than LOCAL_MS ago (local[p] = when). A clear-and-restart is not an end (CFG-1477, below)
   function ending(fs, p, local = {}, now = Date.now()) {
-    if (fs?.sessions?.[p]?.ending) return true;
+    const e = fs?.sessions?.[p]?.ending;
+    if (e && !e.restart) return true;
     if (ACTIVE.has(fs?.ending?.[p]?.state)) return true;
     return !!(local[p] && now - local[p] < LOCAL_MS);
   }
+  // ---- CFG-1477 (the user 2026-12-12 ~18:26: "the x blinking red and "this session is shutting down" is wrong for a session that
+  // is clearing and restarting, should be yellow loop circle blinking, "this session is restarting for fresh context" and the x
+  // stays gray"; 18:30: "not A yellow loop circle. THE loop circle thats already in the tab button should blink"): while the
+  // session clears and restarts (cls → /clear → startup: care's cls-restart, its own loop, AFOS's automatic cls — the server's
+  // `restart`, aos/ending.py) its tab's own ↻ blinks yellow (night-ui.js tabState) and the × stays gray. A click on either
+  // meanwhile types nothing — a line typed now would void the restart's shutdown — and says why.
+  const RESTART_T = "This session is restarting for fresh context";
+  // restarting(fs, p, local, now): the server says the session restarts, and nothing ends it (AFOS's job, his Yes a moment ago)
+  const restarting = (fs, p, local = {}, now = Date.now()) => !!fs?.sessions?.[p]?.ending?.restart && !ending(fs, p, local, now);
+  const restartToast = (p) => `${p} is restarting for fresh context — it can be ended once it has restarted`;
+  const loopToast = (p) => `${p} is restarting for fresh context — its loop can be set once it has restarted`;
   // endable(live, persona, docked, coordinator): a tab the × ends — a project's session tab with a live session; a persona's chat,
   // a window, a document, the messages, a project with no live session: the tab alone goes, as before. The Coordinator's session
   // (Home) is never ended from a tab: the chat's row gives it no ×, and a chat widget's Home tab only leaves that widget
@@ -42,7 +54,8 @@ const EndTab = (() => {
     if (f.state === "interrupted") return `${p}: the shutdown was interrupted — the session stays`;
     return `${p} could not be ended: ${f.detail || "the driver gave no reason"}`;
   }
-  const xTitle = (on) => (on ? "this session is shutting down — click to interrupt the shutdown" : "end this session (asks first)");
+  const xTitle = (on, restart = false) => (on ? "this session is shutting down — click to interrupt the shutdown"
+    : restart ? `${RESTART_T} — it can be ended once it has restarted` : "end this session (asks first)");
   // ---- CFG-1472 (the user 2026-12-12: "after a session no longer exists for a chat tab, it should be removed, unless it has
   // running background processes. clicking x should then ask if the background processes should be killed or if the user just
   // wants to hide the tab or cancel"): the × on a tab whose session is gone while its jobs run on. Kill stops the jobs properly
@@ -64,6 +77,7 @@ const EndTab = (() => {
     const n = (r.stopped || []).length;
     return `${p}: ${n} background process${n === 1 ? "" : "es"} stopped`;
   }
-  return { END_Q, INTERRUPT_Q, LOCAL_MS, ending, endable, finished, interruptFailed, toast, xTitle, KILL, HIDE, CANCEL, jobsLeft, jobsQ, killToast };
+  return { END_Q, INTERRUPT_Q, LOCAL_MS, ending, endable, finished, interruptFailed, toast, xTitle, KILL, HIDE, CANCEL, jobsLeft, jobsQ, killToast,
+    RESTART_T, restarting, restartToast, loopToast };
 })();
 if (typeof module !== "undefined") module.exports = EndTab;

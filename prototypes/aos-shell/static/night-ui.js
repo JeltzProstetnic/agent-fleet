@@ -269,8 +269,14 @@ function tabState(p) {
   if (!s) return kids;
   if (s.live) {
     const lp = s.loop;
-    kids.push(el("button", { class: "tloop" + (lp?.on ? " on" : lp?.state === "ended" ? " ended" : ""), text: "↻", title: Night.loopTitle(lp),
-      onclick: (e) => { e.stopPropagation(); loopSend(p, { mode: lp?.on ? "off" : "on" }); } }),
+    // CFG-1477 (the user 2026-12-12: "should be yellow loop circle blinking, "this session is restarting for fresh context" and
+    // the x stays gray"; "THE loop circle thats already in the tab button should blink"): while the session clears and restarts
+    // this very ↻ blinks yellow with his sentence as its title, and a click types nothing (a `loop` line now would void the
+    // restart's shutdown) — it says why; the × beside it stays gray (app.js endPaint)
+    const rs = typeof tabRestarting === "function" && tabRestarting(p);
+    kids.push(el("button", { class: "tloop" + (lp?.on ? " on" : lp?.state === "ended" ? " ended" : "") + (rs ? " restarting" : ""), text: "↻",
+      title: rs ? EndTab.RESTART_T : Night.loopTitle(lp),
+      onclick: (e) => { e.stopPropagation(); if (tabRestarting(p)) return toast(EndTab.loopToast(p), 6000); loopSend(p, { mode: lp?.on ? "off" : "on" }); } }),
     el("button", { class: "tloop-more", text: "▾", title: `${p}: loop until no work, N restarts, a time, items — or off`,
       onclick: (e) => { e.stopPropagation(); loopMenu(p, e.currentTarget); } }));
   }

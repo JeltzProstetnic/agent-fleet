@@ -165,7 +165,7 @@ def test_interrupt_runs_fleet_session_interrupt_and_the_end_reads_interrupted(en
 def test_interrupt_of_the_users_own_end_armed_as_a_watcher(end):
     (end["follow"] / "21").write_text(f"tok\nend\n/x/t.jsonl\n0\ns-alpha\n{int(time.time())}\n")
     fs = _fs(end)
-    assert fs["sessions"]["alpha"]["ending"] == {"by": "console", "since": fs["sessions"]["alpha"]["ending"]["since"], "words": "end"}, fs["sessions"]["alpha"]
+    assert fs["sessions"]["alpha"]["ending"] == {"by": "console", "since": fs["sessions"]["alpha"]["ending"]["since"], "words": "end", "restart": False}, fs["sessions"]["alpha"]
     code, r = _post(end["base"] + "/api/session/alpha/end", {"op": "interrupt"})
     assert code == 200 and r["ok"], r
     got = _until(lambda: calls(end["tmp"], "interrupt"))
@@ -181,6 +181,46 @@ def test_a_live_driver_marker_reads_as_ending_by_a_driver(end):
     assert e and e["by"] == "driver" and e["action"] == "end-exit", e
     code, r = _post(end["base"] + "/api/session/alpha/end", {"op": "end"})
     assert code == 409 and "already shutting down" in r["error"], "a driver's shutdown is a shutdown: no second end"
+
+
+# ---- CFG-1477: a clear-and-restart is no end (the user 2026-12-12: "the x blinking red and \"this session is shutting down\" is
+# wrong for a session that is clearing and restarting, should be yellow loop circle blinking, \"this session is restarting for
+# fresh context\" and the x stays gray") ----
+def test_a_care_cls_restart_driver_reads_as_a_restart_and_an_end_meanwhile_is_refused_in_those_words(end):
+    (end["follow"] / "driver.21").write_text(f"{os.getpid()}\n{ending.proc_start(os.getpid())}\ncls-restart\n{int(time.time())}\n")
+    e = _fs(end)["sessions"]["alpha"]["ending"]
+    print(e)
+    assert e and e["by"] == "driver" and e["action"] == "cls-restart" and e["restart"] is True, e
+    code, r = _post(end["base"] + "/api/session/alpha/end", {"op": "end"})
+    print(code, r)
+    assert code == 409 and "restarting for fresh context" in r["error"] and "shutting down" not in r["error"], (code, r)
+    assert calls(end["tmp"], "stop") == [], "nothing typed beside the caretaker's driver"
+
+
+def test_a_cls_under_its_own_loop_restarts_and_keeps_restarting_through_its_clear_until_startup_is_in(end, monkeypatch):
+    loops = end["tmp"] / "loops"
+    loops.mkdir()
+    monkeypatch.setenv("LOOP_STATE_DIR", str(loops))
+    (loops / "21").write_text("state=active\npid=21\nproject=alpha\n")
+    (end["follow"] / "21").write_text(f"tok\ncls\n/x/t.jsonl\n0\ns-alpha\n{int(time.time())}\n")
+    e = _fs(end)["sessions"]["alpha"]["ending"]
+    print("cls under its loop:", e)
+    assert e["by"] == "console" and e["words"] == "cls" and e["restart"] is True, e
+    (loops / "21").write_text("state=ended\npid=21\nproject=alpha\n")   # whatever else changes after the /clear …
+    monkeypatch.setattr(end["app"], "session_record", lambda pid: {"status": "idle", "sessionId": "s-alpha-2"} if pid == 21 else None)
+    e = _fs(end)["sessions"]["alpha"]["ending"]
+    print("after /clear:", e)
+    assert e["restart"] is True, "… the record outlived the /clear: the watcher is submitting startup"
+    os.remove(end["follow"] / "21")   # startup is in: the watcher removed its record
+    assert _fs(end)["sessions"]["alpha"]["ending"] is None, "the new session works: back to normal"
+
+
+def test_a_plain_cls_with_nothing_after_it_reads_as_an_end(end):
+    (end["follow"] / "21").write_text(f"tok\ncls\n/x/t.jsonl\n0\ns-alpha\n{int(time.time())}\n")
+    e = _fs(end)["sessions"]["alpha"]["ending"]
+    assert e["by"] == "console" and e["restart"] is False, e
+    code, r = _post(end["base"] + "/api/session/alpha/end", {"op": "end"})
+    assert code == 409 and "already shutting down" in r["error"], (code, r)
 
 
 def test_interrupt_with_nothing_running_is_refused_and_a_failed_interrupt_says_why(end):

@@ -42,3 +42,16 @@ def test_the_page_wires_the_module_before_its_callers_and_the_stylesheet_blinks_
     print(rule.group(0))
     assert "animation" in rule.group(0) and "blink" in rule.group(0), "it blinks"
     assert re.search(r"color:\s*(#e5534b|#f[0-9a-f]{5}|red|var\(--warn\))", rule.group(0)), "it is red"
+
+
+def test_the_stylesheet_blinks_the_loop_circle_yellow_while_the_session_restarts():
+    """CFG-1477 (the user 2026-12-12: "should be yellow loop circle blinking"; "THE loop circle thats already in the tab button
+    should blink"): the tab's own ↻ (.tloop) gets the class, and the rule makes it yellow and blinking."""
+    css, night = _read("style.css"), _read("night-ui.js")
+    rule = re.search(r"\.tab \.tloop\.restarting\s*\{[^}]*\}", css)
+    assert rule, "a rule for the restarting ↻"
+    print(rule.group(0))
+    assert "animation" in rule.group(0) and "blink" in rule.group(0), "it blinks"
+    assert re.search(r"color:\s*(var\(--acc\)|#f2b84b)", rule.group(0)), "it is yellow (the accent, #f2b84b)"
+    assert css.index(".tab .tloop.on") < rule.start(), "declared after the loop's own colour, so it wins over a looping ↻'s"
+    assert '" restarting"' in night, "tabState puts the class on the ↻ itself"

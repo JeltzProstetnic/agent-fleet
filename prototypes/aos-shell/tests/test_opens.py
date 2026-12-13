@@ -35,6 +35,12 @@ def test_kind_of_follows_open_file_shs_table_web_office_text_or_nothing():
         assert opens.kind_of(n) is None, repr(n)
 
 
+def test_a_draw_file_is_an_office_document_like_writer_calc_and_impress_files():
+    """CFG-1474 follow-up: "+" › Office document includes Draw (CFG-1469), so a Draw file a session opens docks like the others."""
+    assert office.is_office("Skizze.odg") and office.is_office("PLAN.ODG")
+    assert opens.kind_of("Skizze.odg") == "office"
+
+
 def test_place_for_the_opening_sessions_tab_else_the_primary_chat_widget():
     main = {"tabs": ["alpha", "beta"], "active_tab": "beta"}
     none = {}
@@ -223,6 +229,40 @@ def test_an_office_document_opens_in_the_document_dock_of_the_main_chat(afos, tm
     o = _page_polls(port)["opens"][0]
     assert (o["kind"], o["key"], o["name"], o["place"]) == ("office", "lo-1", "Angebot.docx", "chat")
     assert [d["key"] for d in app.office.view()] == ["lo-1"]
+
+
+def test_an_office_document_docks_in_the_chat_widget_showing_the_opening_session(afos, tmp_path):
+    """Q-1474-TAB for documents too: "The opening session's tab" — the chat widget that shows the session that opened it, its own
+    document dock (CFG-1469: a document has a place, the chat or a chat widget); the primary chat widget only when that session's
+    chat is open nowhere. The same document again stays where its button is."""
+    port, app = afos
+    _page_polls(port)
+    launched, drv = [], FakeDriver()
+    drv.windows = {"0x3c4d": "Angebot.docx - LibreOffice Writer", "0x5e6f": "Kalkulation.xlsx - LibreOffice Calc",
+                   "0x7a8b": "Plan.odt - LibreOffice Writer"}
+    app.office = office.Office(drv, launcher=lambda p: launched.append(p) or True, owner_title=TITLE, spawn=lambda f: f(), sleep=lambda s: None)
+    app.desks.set_tabs(app.desks.active(), ["beta"], "beta")
+    with app.lock:
+        save_json(app._dp("learned.json"), dict(app.learned(), __chatw__={"chatw-1": {"tabs": ["alpha"], "active": "alpha"}}))
+    files = {}
+    for n in ("Angebot.docx", "Kalkulation.xlsx", "Plan.odt"):
+        files[n] = tmp_path / n
+        files[n].write_bytes(b"PK")
+    win = lambda n: "C:\\temp\\cc-open\\" + n   # noqa: E731
+    st, r = _post(port, "/api/opens", {"op": "request", "path": str(files["Angebot.docx"]), "win": win("Angebot.docx"), "project": "alpha"})
+    assert (st, r["ok"], r["kind"], r["key"], r["place"]) == (200, True, "office", "lo-1", "chatw-1"), r
+    assert launched == [win("Angebot.docx")], "the staged copy, as open-file.sh sent it"
+    assert [(d["key"], d["place"]) for d in app.office.view()] == [("lo-1", "chatw-1")], "its button and window in alpha's chat widget"
+    assert [(o["key"], o["place"]) for o in _page_polls(port)["opens"]] == [("lo-1", "chatw-1")]
+    # the main chat shows beta: the main chat's dock; a session open nowhere: the primary chat widget
+    for n, project in (("Kalkulation.xlsx", "beta"), ("Plan.odt", "gamma")):
+        st, r = _post(port, "/api/opens", {"op": "request", "path": str(files[n]), "win": win(n), "project": project})
+        assert (st, r["ok"], r["place"]) == (200, True, "chat"), (project, r)
+    assert [(d["key"], d["place"]) for d in app.office.view()] == [("lo-1", "chatw-1"), ("lo-2", "chat"), ("lo-3", "chat")]
+    # the same document again, from beta: LibreOffice only brings it forward — it stays in alpha's widget, and the answer says so
+    st, r = _post(port, "/api/opens", {"op": "request", "path": str(files["Angebot.docx"]), "win": win("Angebot.docx"), "project": "beta"})
+    assert (st, r["ok"], r["key"], r["place"]) == (200, True, "lo-1", "chatw-1"), r
+    assert len(launched) == 3
 
 
 def test_the_place_is_the_chat_widget_showing_the_opening_session(afos, tmp_path):

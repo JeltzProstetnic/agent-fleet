@@ -190,7 +190,7 @@ _launch_wsl() {
 # ── AFOS first (CFG-1474) ───────────────────────────────────────────────────
 # What AFOS can show: the Chrome row as a docked website, these as a docked LibreOffice document
 # (aos/office.py); the Notepad rows stay here as `text` until the scratchpad (CFG-1214) plugs in.
-_OFFICE_EXT="docx xlsx pptx odt ods odp doc xls ppt rtf"
+_OFFICE_EXT="docx xlsx pptx odt ods odp odg doc xls ppt rtf"   # odg: Draw, docked like the others (AFOS "+" › Office document has it)
 _AFOS_URL="${OPEN_FILE_AFOS_URL-http://127.0.0.1:8431}"   # an explicit empty value disables the ask
 
 _afos_kind() {   # <ext> → web | office | text | "" (the row's kind, by the kind of app that shows it)

@@ -21,8 +21,8 @@ def _marker(d, pid, driver_pid, action="end-exit", ticks=None, at=None):
     (d / f"driver.{pid}").write_text(f"{driver_pid}\n{t}\n{action}\n{int(at or NOW)}\n")
 
 
-def _record(d, pid, words="end", at=None):
-    (d / str(pid)).write_text(f"tok-1\n{words}\n/x/t.jsonl\n0\nsid-1\n{int(NOW if at is None else at)}\n")
+def _record(d, pid, words="end", at=None, sid="sid-1"):
+    (d / str(pid)).write_text(f"tok-1\n{words}\n/x/t.jsonl\n0\n{sid}\n{int(NOW if at is None else at)}\n")
 
 
 @pytest.fixture
@@ -83,7 +83,7 @@ def test_proc_start_reads_this_process():
 # ---- the watcher record: fresh or stale ----
 def test_a_fresh_watcher_record_reads_as_the_users_own_shutdown(follow):
     _record(follow, 21, "end")
-    assert ending.watcher(str(follow), 21, NOW + 10) == {"words": "end", "since": int(NOW)}
+    assert ending.watcher(str(follow), 21, NOW + 10) == {"words": "end", "since": int(NOW), "sid": "sid-1"}
     _record(follow, 22, "cls end", at=NOW - ending.FOLLOW_WAIT - 1)
     assert ending.watcher(str(follow), 22, NOW) is None, "older than any watcher lives"
     _record(follow, 23, "cls")
@@ -130,16 +130,108 @@ def test_a_job_reads_running_done_failed_interrupted():
 def test_of_names_who_is_ending_the_session(follow):
     assert ending.of(str(follow), 21, NOW) is None
     _record(follow, 21, "end")
-    assert ending.of(str(follow), 21, NOW) == {"by": "console", "since": int(NOW), "words": "end"}
+    assert ending.of(str(follow), 21, NOW) == {"by": "console", "since": int(NOW), "words": "end", "restart": False}
     _marker(follow, 21, os.getpid(), "end-exit")
-    assert ending.of(str(follow), 21, NOW) == {"by": "driver", "since": int(NOW), "action": "end-exit"}, "a live driver outranks the record it stood down"
+    assert ending.of(str(follow), 21, NOW) == {"by": "driver", "since": int(NOW), "action": "end-exit", "restart": False}, "a live driver outranks the record it stood down"
     j = ending.new_job(NOW + 1)
-    assert ending.of(str(follow), 21, NOW + 2, j) == {"by": "aos-shell", "since": int(NOW + 1), "action": "end-exit"}
+    assert ending.of(str(follow), 21, NOW + 2, j) == {"by": "aos-shell", "since": int(NOW + 1), "action": "end-exit", "restart": False}
     ending.end_result(j, True, "", NOW + 3)
     assert ending.of(str(follow), 21, NOW + 4, j)["by"] == "driver", "a finished job no longer counts; the marker still does"
     d = ending.new_job(NOW, end=False)
     ending.interrupt_started(d, NOW)
-    assert ending.of(str(follow), 22, NOW, d) == {"by": "aos-shell", "since": int(NOW)}, "an interrupt under way is a shutdown under way too"
+    assert ending.of(str(follow), 22, NOW, d) == {"by": "aos-shell", "since": int(NOW), "restart": False}, "an interrupt under way is a shutdown under way too"
+
+
+# ---- CFG-1477: a session that clears and restarts is no session that ends. The user 2026-12-12 ~18:26, verbatim: "the x blinking
+# red and \"this session is shutting down\" is wrong for a session that is clearing and restarting, should be yellow loop circle
+# blinking, \"this session is restarting for fresh context\" and the x stays gray"; 18:30: "not A yellow loop circle. THE loop
+# circle thats already in the tab button should blink". `restart` says which of the two runs ----
+ACTIVE_CARE = {"state": "active", "owner": 11, "project": "cfg-agent-fleet"}
+
+
+def test_a_drivers_cls_restart_and_relaunch_are_restarts_its_end_exit_an_end(follow):
+    for pid, action, restart in ((21, "cls-restart", True), (22, "relaunch", True), (23, "end-exit", False)):
+        _marker(follow, pid, os.getpid(), action)
+        got = ending.of(str(follow), pid, NOW)
+        print(action, got)
+        assert got == {"by": "driver", "since": int(NOW), "action": action, "restart": restart}
+
+
+def test_afos_own_end_is_never_a_restart_whatever_else_holds(follow):
+    _record(follow, 21, "cls")
+    j = ending.new_job(NOW)
+    got = ending.of(str(follow), 21, NOW, j, care=ACTIVE_CARE)
+    assert got["by"] == "aos-shell" and got["restart"] is False, got
+
+
+def test_a_watcher_on_cls_is_a_restart_only_when_shutdown_follow_types_startup_after_its_clear(follow):
+    _record(follow, 21, "cls")
+    of = lambda **kw: ending.of(str(follow), 21, NOW, **kw)["restart"]   # noqa: E731
+    assert of() is False, "cls with nothing after it: the session is cleared and sits there — it ends"
+    assert of(care=ACTIVE_CARE) is True, "a care shift is active: every cleared session gets startup"
+    assert of(care={"state": "armed", "owner": 21}) is True, "care armed, this pid its caretaker (CFG-1330)"
+    assert of(care={"state": "armed", "owner": 11}) is False, "care armed, another caretaker"
+    assert of(loop={"state": "active"}) is True, "this session's own loop (CFG-1257)"
+    assert of(loop={"state": "ended"}) is False
+    for st in ("due", "woken", "running"):
+        assert of(flag={"state": st, "sid": "sid-1"}) is True, f"AFOS's automatic cls, {st}, for the session that armed the watcher"
+        assert of(flag={"state": st, "sid": ""}) is True, f"{st} for no session in particular"
+        assert of(flag={"state": st, "sid": "sid-0"}) is False, f"{st} for another session id"
+    assert of(flag={"state": "countdown", "sid": "sid-1"}) is False, "a countdown still running is no cls yet"
+    for words in ("end", "cls end"):
+        _record(follow, 21, words)
+        assert of(care=ACTIVE_CARE, loop={"state": "active"}) is False, f"{words!r}: /exit or nothing — an end"
+
+
+def test_a_restart_keeps_reading_as_one_after_its_clear_until_startup_is_in(follow):
+    """The watcher's record outlives its /clear only while it goes on to submit `startup` (sf_do_clear: no reason for startup →
+    done, the record goes at once). AFOS drops its automatic-cls flag as soon as the session id changes, so after the /clear
+    the record itself is the proof — the session's id is no longer the one that armed it."""
+    _record(follow, 21, "cls", sid="sid-1")
+    assert ending.of(str(follow), 21, NOW, flag={"state": "running", "sid": "sid-1"}, sid="sid-1")["restart"] is True, "before /clear"
+    assert ending.of(str(follow), 21, NOW, sid="sid-2")["restart"] is True, "after /clear: the flag is gone, the record still there"
+    assert ending.of(str(follow), 21, NOW, sid="sid-1")["restart"] is False, "same session, nothing says startup follows"
+    os.remove(follow / "21")   # startup is in: the watcher removed its record
+    assert ending.of(str(follow), 21, NOW, sid="sid-2") is None, "the new session works: nothing ends or restarts it any more"
+
+
+@pytest.mark.parametrize("care, loop, flag, sid_armed", [
+    (None, None, None, "s-1"),
+    ("active 1 - x s 75", None, None, "s-1"),
+    ("armed 1 21 x s 75", None, None, "s-1"),
+    ("armed 1 11 x s 75", None, None, "s-1"),
+    ("armed 1 - x s 75", None, None, "s-1"),
+    (None, "state=active", None, "s-1"),
+    (None, "state=ended", None, "s-1"),
+    (None, None, "state=running\nsid=s-1", "s-1"),
+    (None, None, "state=woken\nsid=", "s-1"),
+    (None, None, "state=due\nsid=s-0", "s-1"),
+    (None, None, "state=countdown\nsid=s-1", "s-1"),
+    (None, None, "state=postponed\nsid=s-1", "s-1"),
+])
+def test_startup_follows_decides_as_the_watcher_itself_does(tmp_path, care, loop, flag, sid_armed):
+    """Parity with the product: setup/scripts/shutdown-follow.sh sourced, its own four reasons (sf_care_active, sf_care_caretaker,
+    sf_loop_active, sf_autocls_active) run over the same fixture files AFOS reads — the verdicts must agree."""
+    from aos import autocls, nightcare
+    (tmp_path / "loop").mkdir()
+    (tmp_path / "ac").mkdir()
+    if care:
+        (tmp_path / "care").write_text(care + "\n")
+    if loop:
+        (tmp_path / "loop" / "21").write_text(loop + "\n")
+    if flag:
+        (tmp_path / "ac" / "21").write_text(flag + "\n")
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))), "setup", "scripts", "shutdown-follow.sh")
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "CARE_FILE": str(tmp_path / "care"),
+           "LOOP_STATE_DIR": str(tmp_path / "loop"), "AUTOCLS_STATE_DIR": str(tmp_path / "ac")}
+    r = subprocess.run(["bash", "-c", f'source "{script}"; PID=21; SID_ARMED={sid_armed}; '
+                        "sf_care_active || sf_care_caretaker || sf_loop_active || sf_autocls_active && echo yes || echo no"],
+                       env=env, capture_output=True, text=True, timeout=30)
+    watcher_says = r.stdout.strip().splitlines()[-1] == "yes"
+    afos_says = ending.startup_follows(21, nightcare.read_care(str(tmp_path / "care")), nightcare.read_loop(str(tmp_path / "loop"), 21),
+                                       autocls.read_flag(str(tmp_path / "ac"), 21), sid_armed)
+    print(f"care={care!r} loop={loop!r} flag={flag!r}: watcher {watcher_says}, AFOS {afos_says}")
+    assert afos_says == watcher_says, r.stderr[-1500:]
 
 
 def test_follow_dir_is_the_hooks_own(tmp_path):

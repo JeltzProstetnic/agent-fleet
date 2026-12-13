@@ -8,7 +8,8 @@ project, words}) and launches the Windows app only when AFOS refuses or does not
 here until a page takes it (POST /api/opens {op: take, id}, on its fleet-state poll, which carries the pending list): a web
 page, PDF, image or HTML file becomes a docked website in that place (the page does what "+" › Website does, aos/dock.py) — the
 file served by AFOS itself under /open/<id>/<name>, so the docked Chrome window gets an http address and never a file:// one; an
-office document is opened in the document dock (aos/office.py) at once and the page opens its tab. Text files (the Notepad row)
+office document is opened at once in that place's own document dock (aos/office.py, CFG-1469: a document's place is the chat or
+a chat widget) and the page opens its tab there; one docked already stays where its button is. Text files (the Notepad row)
 stay with open-file.sh until the scratchpad (CFG-1214, UN-087) takes them: kind_of() names them `text`, and the server refuses
 them with that reason — the one place the scratchpad plugs in on this side.
 

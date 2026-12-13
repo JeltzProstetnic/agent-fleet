@@ -4,9 +4,10 @@
 // carries the pending opens, this page takes each one (POST /api/opens take — the first page wins) and shows it where the server
 // said (Q-1474-TAB: the chat widget showing that session, else the primary chat widget): a web page, PDF, image or HTML file as a
 // docked website there — exactly what "+" › Website does (dock-ui.js dockOpen) — and an office document, already opened in
-// LibreOffice by the server, as its document tab in the main chat (office-ui.js, the document dock's only home today). A hidden
-// page takes nothing: the docked windows step aside while it is hidden, so the open waits for the page he can see.
-// Loads after dock-ui.js and office-ui.js; touches app.js's globals (S, api, openTab, …) only when called.
+// LibreOffice by the server, as its document tab there too: that chat widget's own document dock (CFG-1469, office-ui.js), the
+// main chat's only when the session's chat is open nowhere. A hidden page takes nothing: the docked windows step aside while it
+// is hidden, so the open waits for the page he can see.
+// Loads after dock-ui.js and office-ui.js; touches app.js's globals (S, api, openTab, …) and chatw-ui.js's only when called.
 const OPENS_TAKEN = new Set();   // the ids this page took or tried: never asked twice
 
 function opensApply(list) {   // from every fleet-state poll: the pending opens, each taken and shown once
@@ -23,9 +24,16 @@ function opensShow(o) {
   if (o.kind === "web") {
     const url = Opens.href(o.href, location.origin);
     if (url) dockOpen({ text: url }, place);
-  } else if (o.kind === "office" && typeof o.key === "string") {   // LibreOffice already has it: its button and tab, as the Documents widget's click
-    if (!officeDoc(o.key)) ((S.dock ||= {}).docs ||= []).push({ key: o.key, name: o.name || "document", ready: false });
-    openTab("office:" + o.key);
-    setTimeout(dockTabsLoad, 500);
+  } else if (o.kind === "office" && typeof o.key === "string") opensDoc(o, place);
+}
+function opensDoc(o, place) {   // LibreOffice already has it: its button in that place's tab row and its tab there (as "+" › Office document)
+  if (place !== o.place) {   // the chat widget chosen for it closed before this page took it: the chat shows it, its button with it
+    api("/api/office", { op: "place", key: o.key, place });
+    const d = officeDoc(o.key);
+    if (d) d.place = place;
   }
+  officeAdd(o.key, o.name || "document", place);
+  if (isChatW(place)) chatwShow(place, "office:" + o.key);   // the widget's tab, as dockOpen shows a website there: the caret stays where it is
+  else openTab("office:" + o.key);
+  setTimeout(dockTabsLoad, 500);
 }

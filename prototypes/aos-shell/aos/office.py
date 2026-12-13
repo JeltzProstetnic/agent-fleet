@@ -29,7 +29,7 @@ import time
 
 from .version import TITLE
 
-OFFICE_EXT = (".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".doc", ".xls", ".ppt", ".rtf", ".csv")
+OFFICE_EXT = (".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".odg", ".doc", ".xls", ".ppt", ".rtf", ".csv")   # .odg: Draw (CFG-1469's "+" › Office document has it)
 SOFFICE = "/mnt/c/Program Files/LibreOffice/program/soffice.exe"
 OWNER = TITLE
 FIND_TRIES, FIND_EVERY, REFRESH_S = 120, 0.25, 2.0   # LibreOffice gets 30 s to show a window; its windows are checked every 2 s
@@ -201,6 +201,24 @@ class Office:
     def view_of(self, key):
         """One docked document as view() lists it, or None."""
         return next((d for d in self.view() if d["key"] == key), None)
+
+    def place_of(self, key):
+        """Where a docked document's button and window are — the chat or a chat widget — from AFOS's own record (no helper call:
+        the answer to open-file.sh, CFG-1474); None for no such document."""
+        with self.lock:
+            d = self.docs.get(key) if isinstance(key, str) else None
+            return d["place"] if d else None
+
+    def set_place(self, key, place):
+        """A docked document's button and window move to `place` (CFG-1474: the chat widget chosen for a session's document closed
+        before the page took it — the page shows it in the chat, and its button follows). True when moved."""
+        if not isinstance(place, str) or not place:
+            return False
+        with self.lock:
+            d = self.docs.get(key) if isinstance(key, str) else None
+            if d:
+                d["place"] = place
+            return bool(d)
 
     def find_module(self, module):
         """The key of a docked document of that app (CFG-1469: a second taskbar click brings it forward); the Start Center counts any

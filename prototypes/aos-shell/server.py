@@ -1952,8 +1952,8 @@ class App:
                          ctx=nightcare.ring(lv.get("context"), nightcare.read_sidecar(p["sidecars"], rec.get("sessionId"))),
                          autocls=autocls.view(autocls.read_flag(flags, lv["pid"]), now), idle_s=autocls.idle_seconds(rec, now))
                 # shutting down? (CFG-1451): AFOS's own job, a live remote-session driver, the user's own `end` armed as a watcher —
-                # the tab's × blinks red from this, so a reloaded page shows it too
-                s["ending"] = ending.of(p["follow"], lv["pid"], now, self._ending.get(name))
+                # the tab's × blinks red from this, so a reloaded page shows it too; or restarting (CFG-1477): its ↻ blinks yellow
+                s["ending"] = self.ending_now(lv["pid"], now, self._ending.get(name), rec, care)
                 self.pump_held(name)   # CFG-1471: its question answered (read fresh there) — the lines held for it go in
             sessions[name] = s
         # the other machines' sessions (CFG-1321), keyed project@machine — the same project here and there is two tabs
@@ -2260,10 +2260,13 @@ class App:
         now = time.time()
         with self.lock:
             job = self._ending.get(project)
-            under_way = ending.active(job) or (not remote and ending.of(self.night_paths()["follow"], lv["pid"], now) is not None)
+            cur = None if remote else self.ending_now(lv["pid"], now)
+            under_way = ending.active(job) or cur is not None
             if op == "end":
-                if under_way:
-                    return 409, {"ok": False, "error": f"{project} is already shutting down"}
+                if under_way:   # CFG-1477: a clear-and-restart is said as one, never as a shutdown
+                    restart = not ending.active(job) and cur["restart"]
+                    return 409, {"ok": False, "error": f"{project} is restarting for fresh context — it can be ended once it has restarted"
+                                 if restart else f"{project} is already shutting down"}
                 job = self._ending[project] = ending.new_job(now)
                 self.spawn(lambda: self._run_end(project, job))
                 return 200, {"ok": True, "op": "end"}
@@ -2276,6 +2279,17 @@ class App:
             ending.interrupt_started(job, now)
         self.spawn(lambda: self._run_interrupt(project, job))
         return 200, {"ok": True, "op": "interrupt"}
+
+    def ending_now(self, pid, now, job=None, rec=None, care=False):
+        """`sessions[p].ending` for the live local session <pid> (CFG-1451, aos/ending.py of) with its `restart` (CFG-1477): the
+        follow dir, plus what decides whether shutdown-follow types `startup` after its /clear — care (passed when already read;
+        False = read it here), this pid's loop, AFOS's automatic-cls flag — and the session's id now (`rec`, its record: a watcher
+        record that outlived its /clear)."""
+        p = self.night_paths()
+        rec = (self.session_record(pid) or {}) if rec is None else rec
+        return ending.of(p["follow"], pid, now, job, care=nightcare.read_care(p["care"]) if care is False else care,
+                         loop=nightcare.read_loop(p["loops"], pid), flag=autocls.read_flag(autocls.flag_dir(self.cfg.home, os.environ), pid),
+                         sid=rec.get("sessionId"))
 
     def end_client(self, project, timeout=END_TIMEOUT):
         """The fleet-session client for an end / interrupt: the local script with a wait long enough for a whole shutdown, or
@@ -2871,13 +2885,18 @@ class App:
     def office_op(self, body):
         """POST /api/office (CFG-1348): open — an office document from the Documents widget (its id) in his LibreOffice, docked;
         {fallback: true} where there is no driver (not the live Windows shell) or it is no office file: the page opens it as
-        before — new (CFG-1469): a blank document of `kind` (writer, calc, impress, draw) docked in `place` — or show / hide / close
-        a docked document's window (aos/office.py)."""
+        before — new (CFG-1469): a blank document of `kind` (writer, calc, impress, draw) docked in `place` — place (CFG-1474): a
+        docked document's button moves to `place` — or show / hide / close a docked document's window (aos/office.py)."""
         op = body.get("op") if isinstance(body, dict) else None
         if op == "new":
             if body.get("kind") not in office.MODULES:
                 return 400, {"ok": False, "error": "a kind, please: writer, calc, impress or draw"}
             return 200, self.office.new(body["kind"], self.office_place(body))
+        if op == "place":   # CFG-1474: the page showed a session's document elsewhere (its chat widget closed meanwhile): its button follows
+            place = self.office_place(body)
+            if not self.office.set_place(body.get("key"), place):
+                return 400, {"ok": False, "error": "unknown document"}
+            return 200, {"ok": True, "place": place}
         if op != "open":
             return self.office.op(body)
         hit = next((i for i in [*self.recent.list(), *self.pinned_docs()] if i.get("id") == body.get("id")), None)
@@ -2917,9 +2936,10 @@ class App:
     def opens_op(self, body):
         """POST /api/opens (CFG-1474): request — open-file.sh hands a file (path, and win: its Windows path) or an address (url) to
         AFOS for the session named `project`, with the user's words (--ordered); AFOS says ok with where it lands (place: the chat
-        widget showing that session, Q-1474-TAB) or refuses with why, and open-file.sh then launches the app itself — no page
-        polled lately, no paired browser for a website, no LibreOffice helper for a document, a text file (the scratchpad's one
-        day, CFG-1214), a kind nobody here shows. take — the page claims a pending open (the first page wins)."""
+        widget showing that session, Q-1474-TAB — a document's too, opens_office) or refuses with why, and open-file.sh then
+        launches the app itself — no page polled lately, no paired browser for a website, no LibreOffice helper for a document, a
+        text file (the scratchpad's one day, CFG-1214), a kind nobody here shows. take — the page claims a pending open (the first
+        page wins)."""
         op = body.get("op") if isinstance(body, dict) else None
         if op == "take":
             rec = self.opens.take(body.get("id") if isinstance(body, dict) else None)
@@ -2938,19 +2958,28 @@ class App:
             return 200, {"ok": False, "error": opens.CANNOT}
         if kind == "web" and not self.hands.connected():
             return 200, {"ok": False, "error": opens.NO_BROWSER}
-        if kind == "office":   # the document dock lives in the main chat (CFG-1348): LibreOffice starts now, the page opens its tab
-            if not self.office.driver:
-                return 200, {"ok": False, "error": opens.NO_OFFICE}
-            if not req["win"]:
-                return 200, {"ok": False, "error": opens.NO_WIN}
-            r = self.office.open(req["win"])
-            if not r.get("ok"):
-                return 200, {"ok": False, "error": str(r.get("error") or "LibreOffice did not open it")[:200]}
-            key = r["key"]
-        with self.lock:
-            place = opens.CHAT if kind == "office" else opens.place_for(req["project"], self.desks.view(), chatwidgets.of(self.learned()), self.cfg.coordinator)
+        with self.lock:   # Q-1474-TAB "The opening session's tab" — for a website and a document alike
+            place = opens.place_for(req["project"], self.desks.view(), chatwidgets.of(self.learned()), self.cfg.coordinator)
+        if kind == "office":
+            r = self.opens_office(req["win"], place)
+            if not r["ok"]:
+                return 200, r
+            key, place = r["key"], r["place"]
         rec = self.opens.add(kind, req["name"], place, req["project"], path=req["path"], url=req["url"], key=key, words=req["words"])
         return 200, {"ok": True, "id": rec["id"], "kind": kind, "place": place, "name": rec["name"], "href": rec["href"], "key": key}
+
+    def opens_office(self, win, place):
+        """A session's office document (CFG-1474): LibreOffice starts now, docked in `place` — the opening session's chat widget,
+        its own document dock (CFG-1469), the main chat's only when that session's chat is open nowhere — and the page opens its
+        tab there. A document docked already stays where its button is: LibreOffice only brings its window forward."""
+        if not self.office.driver:
+            return {"ok": False, "error": opens.NO_OFFICE}
+        if not win:
+            return {"ok": False, "error": opens.NO_WIN}
+        r = self.office.open(win, place)
+        if not r.get("ok"):
+            return {"ok": False, "error": str(r.get("error") or "LibreOffice did not open it")[:200]}
+        return {"ok": True, "key": r["key"], "place": self.office.place_of(r["key"]) or place}
 
     def pane_returned(self, tab):
         """A pane left the desk (POST /api/panes remove — the page's ✕, or a session through the API; CFG-1440): a session's or a

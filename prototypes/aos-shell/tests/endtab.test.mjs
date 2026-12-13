@@ -67,6 +67,37 @@ test("the toast and the × title name what happens", () => {
   assert.match(E.xTitle(false), /end this session/);
 });
 
+// CFG-1477 (the user 2026-12-12 ~18:26: "the x blinking red and "this session is shutting down" is wrong for a session that is
+// clearing and restarting, should be yellow loop circle blinking, "this session is restarting for fresh context" and the x stays
+// gray"; 18:30: "not A yellow loop circle. THE loop circle thats already in the tab button should blink"): the server's
+// `restart` on the session's ending splits a clear-and-restart from an end
+test("a session that clears and restarts is not ending — it is restarting; the × stays as it is", () => {
+  const fs = { sessions: { alpha: { live: true, ending: { by: "driver", since: 1, action: "cls-restart", restart: true } },
+    beta: { live: true, ending: { by: "console", since: 1, words: "end", restart: false } }, gamma: { live: true, ending: null },
+    delta: { live: true, ending: { by: "console", since: 1, words: "cls", restart: true } } },
+  ending: { delta: { state: "interrupting" } } };
+  assert.equal(E.ending(fs, "alpha"), false, "a care cls-restart: no red ×");
+  assert.equal(E.restarting(fs, "alpha"), true, "its ↻ blinks yellow instead");
+  assert.equal(E.ending(fs, "beta"), true, "a real end stays red");
+  assert.equal(E.restarting(fs, "beta"), false);
+  assert.equal(E.restarting(fs, "gamma"), false, "nothing running");
+  assert.equal(E.restarting(fs, "delta"), false, "AFOS's own job runs on it: that is an end, red");
+  assert.equal(E.ending(fs, "delta"), true);
+  assert.equal(E.restarting(fs, "alpha", { alpha: T - 1000 }, T), false, "his Yes to end a second ago: the end wins");
+  assert.equal(E.restarting(null, "alpha"), false, "no fleet state yet");
+});
+
+test("the restart's words are the user's; the × and the ↻ say what a click does meanwhile", () => {
+  assert.equal(E.RESTART_T, "This session is restarting for fresh context");
+  assert.ok(E.xTitle(false, true).startsWith(E.RESTART_T), E.xTitle(false, true));
+  assert.doesNotMatch(E.xTitle(false, true), /shutting down/);
+  assert.match(E.xTitle(true, true), /shutting down/, "an end outranks a restart");
+  assert.match(E.xTitle(false), /end this session/, "unchanged without a restart");
+  assert.match(E.restartToast("alpha"), /^alpha is restarting for fresh context/);
+  assert.doesNotMatch(E.restartToast("alpha"), /shutting down/);
+  assert.match(E.loopToast("alpha"), /^alpha is restarting for fresh context/);
+});
+
 // CFG-1472 (the user 2026-12-12: "after a session no longer exists for a chat tab, it should be removed, unless it has running
 // background processes. clicking x should then ask if the background processes should be killed or if the user just wants to
 // hide the tab or cancel"): a tab whose session is gone while its jobs run on — the × asks three ways

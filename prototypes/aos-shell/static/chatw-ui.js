@@ -114,7 +114,7 @@ function chatwTab(key, t, on, shorts) {
     title: (lv ? `${t} · ${lv.status} · ${lv.context} %` : `${t} · not running`) + ` — in ${chatwName(key)}` },
     el("span", { class: "dot " + paneDot(t) }), pr ? el("img", { src: art(pr.id), alt: "" }) : null,
     el("span", { class: "tname", text: t === S.coordinator ? "Home" : shorts[aliased(base)] || base }),
-    x(ends ? EndTab.xTitle(tabEnding(t)) : xTitleJobs(t), ends && tabEnding(t)));
+    x(ends ? EndTab.xTitle(tabEnding(t), tabRestarting(t)) : xTitleJobs(t), ends && tabEnding(t)));   // restarting: gray, so titled (CFG-1477)
 }
 
 // ---- open a second time: the exception, after the question ----

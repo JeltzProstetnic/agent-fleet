@@ -506,6 +506,28 @@ if printf '%s' "$_out" | grep -q "AFOS shows $_docx (office in chat)" && [ "$(pr
 else
     fail "CFG-1474: office hand-off wrong — out: $_out req: $_r"
 fi
+# CFG-1474 follow-up (Q-1474-TAB "The opening session's tab"): a document docks in the chat widget of the session that opened it,
+# so the request names that session like any other, the staged copy goes as `win`, and the line says the widget AFOS chose
+printf '{"ok": true, "kind": "office", "place": "chatw-2"}' > "$_afos_answer"
+rm -f "$_tmp/afos-stage/Angebot.docx"
+_out="$(_live "$_AFOS" "$_docx")"
+_r="$(_last_req)"
+if printf '%s' "$_out" | grep -q "AFOS shows $_docx (office in chatw-2)" && [ "$(printf '%s' "$_r" | _req_field '["body"]["project"]')" = "aiw" ] \
+   && [ "$(printf '%s' "$_r" | _req_field '["body"]["win"]')" = 'C:\stage\Angebot.docx' ] && [ -f "$_tmp/afos-stage/Angebot.docx" ]; then
+    pass "CFG-1474: an office document names the opening session, goes as its staged copy, and the line names its chat widget"
+else
+    fail "CFG-1474: office hand-off to the session's widget wrong — out: $_out req: $_r"
+fi
+# a Draw file is an office document too ("+" › Office document includes Draw, CFG-1469): AFOS docks it like the others
+printf '{"ok": true, "kind": "office", "place": "chat"}' > "$_afos_answer"
+_odg="$(_mk 'Skizze.odg')"
+_out="$(_live "$_AFOS" "$_odg")"
+_r="$(_last_req)"
+if printf '%s' "$_out" | grep -q "AFOS shows $_odg (office in chat)" && [ "$(printf '%s' "$_r" | _req_field '["body"]["win"]')" = 'C:\stage\Skizze.odg' ]; then
+    pass "CFG-1474: a Draw file (.odg) goes to AFOS with its Windows path, like a Writer file"
+else
+    fail "CFG-1474: a .odg should go to AFOS as an office document — out: $_out req: $_r"
+fi
 printf '{"ok": false, "error": "no LibreOffice helper here"}' > "$_afos_answer"
 _out="$(_live "$_AFOS" "$_docx")"
 if printf '%s' "$_out" | grep -q "path-only" && printf '%s' "$_out" | grep -q "no LibreOffice helper"; then

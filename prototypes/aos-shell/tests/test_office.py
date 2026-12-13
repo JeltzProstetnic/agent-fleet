@@ -187,6 +187,35 @@ def test_a_new_document_saved_under_a_name_keeps_its_button_and_takes_the_name(t
     assert office.module_of("x - LibreOffice Impress") == "impress" and office.module_of("Notepad") is None and office.module_of(None) is None
 
 
+def test_a_document_a_session_opens_docks_in_its_place_and_place_of_says_where_its_button_is(tmp_path):
+    """CFG-1474 follow-up (Q-1474-TAB "The opening session's tab"): a document open-file.sh hands over docks in the chat widget of
+    the session that opened it; place_of names a docked document's place without asking Windows (the server answers open-file.sh
+    with it). The same document again stays where its button is."""
+    o, d, launched = _office(tmp_path)
+    d.windows["0x1a"] = "Angebot Müller.docx - LibreOffice Writer"
+    assert o.open(DOCX, "chatw-2") == {"ok": True, "key": "lo-1"}
+    calls = len(d.calls)
+    assert o.place_of("lo-1") == "chatw-2" and len(d.calls) == calls, "no helper call: the place is AFOS's own record"
+    assert o.view()[0]["place"] == "chatw-2"
+    assert o.open(DOCX, "chat") == {"ok": True, "key": "lo-1"} and o.place_of("lo-1") == "chatw-2" and launched == [DOCX]
+    for bad in ("lo-9", "", None, 5):
+        assert o.place_of(bad) is None, bad
+
+
+def test_a_document_whose_chat_widget_closed_before_the_page_took_it_moves_to_the_chat(tmp_path):
+    """CFG-1474 follow-up: the widget chosen for a session's document closed before the page took the open — the page shows it in
+    the primary chat widget (Q-1474-TAB's fallback), and its button must be there too: set_place moves AFOS's record."""
+    o, d, _ = _office(tmp_path)
+    d.windows["0x1a"] = "Angebot Müller.docx - LibreOffice Writer"
+    o.open(DOCX, "chatw-2")
+    calls = len(d.calls)
+    assert o.set_place("lo-1", "chat") is True and o.place_of("lo-1") == "chat" and len(d.calls) == calls
+    assert o.view()[0]["place"] == "chat"
+    for key, place in (("lo-9", "chat"), (None, "chat"), ("lo-1", ""), ("lo-1", None), ("lo-1", 5)):
+        assert o.set_place(key, place) is False, (key, place)
+    assert o.place_of("lo-1") == "chat"
+
+
 def test_a_chat_widget_may_show_a_docked_document_as_its_tab():
     """CFG-1469: a document opened from a chat widget's "+" is that widget's active tab (`office:<key>`, like the browser's web:dock:
     never one of its hand tabs); anything else that is not a tab of its own is not kept as active."""
@@ -304,6 +333,22 @@ def test_the_plus_menus_office_document_opens_a_blank_one_docked_in_that_chat_wi
     assert _post(port, "/api/office", {"op": "new", "kind": "calc", "place": "chatw-7"}) == (200, {"ok": True, "key": "lo-1", "name": "Untitled 1"})
     assert starts == ["calc"] and app.office.view()[0]["place"] == "chat", "chatw-7 is on no desktop here: the chat"
     assert _post(port, "/api/office", {"op": "new", "kind": "math"})[0] == 400
+
+
+def test_the_page_moves_a_document_whose_chat_widget_is_gone_to_the_chat(afos, tmp_path):
+    """CFG-1474 follow-up: POST /api/office {op: place, key, place} — the page showed a session's document in the primary chat
+    widget because the widget chosen for it closed meanwhile; its button follows. A place that is no chat widget of this desktop
+    is the chat; an unknown document is refused."""
+    port, app = afos
+    d = FakeDriver()
+    d.windows["0x1a"] = "Angebot Müller.docx - LibreOffice Writer"
+    app.office = office.Office(d, launcher=lambda p: True, owner_title=TITLE, spawn=lambda f: f(), sleep=lambda s: None)
+    app.office.open(DOCX, "chatw-3")
+    assert _post(port, "/api/office", {"op": "place", "key": "lo-1", "place": "chat"}) == (200, {"ok": True, "place": "chat"})
+    assert app.office.place_of("lo-1") == "chat"
+    app.office.set_place("lo-1", "chatw-3")
+    assert _post(port, "/api/office", {"op": "place", "key": "lo-1", "place": "chatw-7"}) == (200, {"ok": True, "place": "chat"}), "no such widget: the chat"
+    assert _post(port, "/api/office", {"op": "place", "key": "lo-9", "place": "chat"})[0] == 400
 
 
 def test_a_taskbar_click_on_chrome_or_a_libreoffice_app_docks_it_in_the_chat_or_brings_its_docked_window_forward(afos, monkeypatch):
