@@ -49,7 +49,9 @@ def test_chips_two_tabs_readonly_grey_start_menu_and_the_warning_in_chrome(two):
     # Start it ▾ (Q-1321-6): WSL is the default for now, Z8 under the ▾; the click starts it there
     s = out["start"]
     assert s["main"] == "Start it on WSL" and s["def"] == "wsl" and s["hidden"] is True and "life has no live session on WSL." in s["sys"], s
-    assert s["others"] == [{"id": "z8", "text": "on Z8", "disabled": False}], s["others"]
+    # CFG-1530: last in the pick, the same project on the Z8's local LLM (not a machine: no data-machine)
+    assert s["others"] == [{"id": "z8", "text": "on Z8", "disabled": False},
+                           {"text": "on the Z8 model (local)", "disabled": False}], s["others"]
     assert "Starting life on Z8" in s["toast"]
     assert ("z8", "start", {"project": "life", "ordered": "start life on Z8 (clicked in aos-shell)"}) in two["fake"].calls, "the server sent the start to the Z8"
     # the Z8 silent: every Z8 tab grey (never a WSL one), the chat's input off with since when; back when it answers (Q-1321-3)

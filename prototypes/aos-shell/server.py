@@ -245,6 +245,7 @@ class Config:
     fleet_session: str = ""         # default: <fleet_root>/setup/scripts/fleet-session.sh
     coordinator: str = "cfg-agent-fleet"
     remote_session: str = ""        # default: <fleet_root>/setup/scripts/remote-session.sh (dialog read + answer)
+    z8_session: str = ""            # CFG-1530: default <fleet_root>/setup/scripts/z8-session.sh (a project on the Z8's local LLM)
     ask_dir: str = ""               # CFG-1395: the hooks' ask slots + this server's heartbeat; default <home>/.afd-msgs/.ask (main(): $AFD_MSG_DIR/.ask)
     platform: str = ""              # windows | kde | linux: main() detects it; empty = touch nothing on the host (tests)
     host_actions: bool = True       # False = a test copy (any port but DEFAULT_PORT): HOST_ACTIONS are refused + logged
@@ -1781,6 +1782,8 @@ class App:
             ok = r["ok"]
             if r["why"] == "dialog":   # the page can say "it waits for your answer"
                 out["why"] = "dialog"
+        elif body.get("model") == "z8":   # CFG-1530 (the owner 2026-12-14, P0): on the Z8's local LLM — no Claude tokens needed
+            ok, out = self.start_on_z8(project)
         else:
             ok = client.start(f"start {project} (clicked in aos-shell)")
         self._cache.pop("sessions", None)
@@ -1831,6 +1834,17 @@ class App:
         d = self._cached(f"dialog-{key}", DIALOG_TTL, lambda: machines.RemoteDialogClient(self.machines, mid).read(s["pid"]))
         return dict(d, machine=mid) if d else {"kind": "console-only", "label": f"{project} waits at a question ({label})", "options": [],
                                                "question": None, "machine": mid}
+
+    def start_on_z8(self, project):
+        """CFG-1530: `z8-session.sh <project>` opens tmux <project>-z8 on the Z8's Qwen4 → (ok, {"error": its reason})."""
+        script = self.cfg.z8_session or os.path.join(self.cfg.fleet_root, "setup", "scripts", "z8-session.sh")
+        try:
+            r = subprocess.run([script, project], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return False, {"error": f"could not start {project} on the Z8 ({type(e).__name__})"}
+        if r.returncode == 0:
+            return True, {"note": (r.stdout.strip().splitlines() or [""])[-1]}
+        return False, {"error": (r.stderr.strip().splitlines() or [f"z8-session exit {r.returncode}"])[-1]}
 
     def remote_verb(self, key, verb, body):
         """A tab's send / start / answer for a session on another machine (S2, S3): the local answers plus why "unreachable"

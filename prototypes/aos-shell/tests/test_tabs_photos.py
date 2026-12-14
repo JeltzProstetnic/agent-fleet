@@ -41,7 +41,8 @@ def live(tmp_path, monkeypatch):
     tr.write_text(json.dumps({"type": "user", "message": {"content": "hello demo"}}) + "\n" +
                   json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "hi there"}]}}) + "\n")
     cfg = server.Config(fleet_root=str(fleet), home=str(tmp_path), state_dir=str(tmp_path / "state"), port=0,
-                        brain="fleet", fleet_session=str(script), remote_session=str(script))
+                        brain="fleet", fleet_session=str(script), remote_session=str(script),
+                        z8_session=str(script))
     httpd = server.make_server(cfg)
     app = httpd.RequestHandlerClass.app
     monkeypatch.setattr(app, "transcript_for", lambda pid: str(tr) if pid == 13 else None)
@@ -133,6 +134,15 @@ def test_send_and_start_go_through_fleet_session_with_the_users_words(live):
     assert ["send", "demo", "run the tests", "--ordered", "run the tests"] in calls(tmp)
     _post(base + "/api/session/idle/start", {})
     assert ["start", "idle", "--ordered", "start idle (clicked in aos-shell)"] in calls(tmp)
+
+
+def test_start_on_the_z8_model_runs_z8_session_not_fleet_start(live):
+    # CFG-1530 (the owner 2026-12-14, P0): start a project on the Z8's local LLM from AFOS, so it works with no Claude tokens left
+    base, tmp = live
+    _post(base + "/api/session/idle/start", {"model": "z8"})
+    log = calls(tmp)
+    assert ["idle"] in log, log
+    assert not any(c[:2] == ["start", "idle"] for c in log), "a Z8 start must not also start a Claude session"
 
 
 def test_recent_documents_in_state_and_open_by_id_only(live, monkeypatch):

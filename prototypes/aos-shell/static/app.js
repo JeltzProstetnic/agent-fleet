@@ -2000,9 +2000,16 @@ function startRow(p) {
     if (r.ok === false) { toast(r.error || `${base} was not started`, 5000); return; }
     toast(`Starting ${base}${mid ? " on " + Machines.label(mid, FS) : ""} — it opens in a console tab too`); setTimeout(refreshTab, 8000);
   };
-  if (!t) return el("div", { class: "sys" }, `${p} has no live session.`, el("button", { class: "soft", text: "Start it", onclick: () => go(null) }));
+  // CFG-1530 (the owner 2026-12-14, P0): the same project on the Z8's local LLM — works with no Claude tokens left; tmux <project>-z8
+  const goZ8 = async () => {
+    const r = await api(`/api/session/${encodeURIComponent(p)}/start`, { model: "z8" });
+    if (r.ok === false) { toast(r.error || `${base} was not started on the Z8 model`, 8000); return; }
+    toast(r.note || `Starting ${base} on the Z8 model`, 8000); setTimeout(refreshTab, 8000);
+  };
+  const z8 = el("button", { class: "soft", "data-start": "z8-model", text: "on the Z8 model (local)", title: `start ${base} on the Z8's local LLM (no Claude tokens)`, onclick: goZ8 });
+  if (!t) return el("div", { class: "sys" }, `${p} has no live session.`, el("button", { class: "soft", text: "Start it", onclick: () => go(null) }), z8);
   const pick = el("div", { class: "startpick", hidden: true }, t.others.map((m) => el("button", { class: "soft", "data-machine": m.id, text: `on ${m.label}`,
-    disabled: m.up === false, title: m.up === false ? `${m.label} has not answered` : `start ${base} on ${m.label}`, onclick: () => go(m.id) })));
+    disabled: m.up === false, title: m.up === false ? `${m.label} has not answered` : `start ${base} on ${m.label}`, onclick: () => go(m.id) })).concat([z8]));
   return el("div", { class: "sys" }, `${base} has no live session${Machines.where(p, FS)}.`,
     el("span", { class: "startsplit" }, el("button", { class: "soft", "data-start": t.def, text: `Start it on ${t.label}`, onclick: () => go(t.def) }),
       el("button", { class: "soft startmore", text: "▾", title: "start it on another machine", onclick: () => { pick.hidden = !pick.hidden; } })), pick);
