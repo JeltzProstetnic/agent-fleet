@@ -353,6 +353,25 @@ test_rollback_instructions_shown() {
 }
 run_test "rollback instructions shown in output" test_rollback_instructions_shown
 
+# Owner decision 2026-12-16: next steps name the user's own launcher and config project, ask for an
+# after-update check there, and never mention mclaude, hook checks or variant.json.
+test_next_steps_user_facing() {
+    create_cc_mirror_sandbox "2.1.111"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    setup_mock_npm "2.2.0"
+    local output steps cfgname
+    output=$(bash "$CC_UPDATE" --version 2.2.0 2>&1) || true
+    cfgname="$(basename "$(cd "$(dirname "$CC_UPDATE")/../.." && pwd)")"
+    steps="$(printf '%s\n' "$output" | sed -n '/^Next steps:/,/^Rollback:/p')"
+    echo "next-steps block: $steps"
+    assert_contains "$steps" "af $cfgname" "next steps must start the fleet in the config project" || return 1
+    assert_contains "$steps" "after-update check" "next steps must ask for an after-update check" || return 1
+    [[ "$steps" != *mclaude* ]] || { echo "FAIL: mentions mclaude"; return 1; }
+    [[ "$steps" != *variant.json* ]] || { echo "FAIL: mentions variant.json"; return 1; }
+    [[ "$steps" != *hooks* ]] || { echo "FAIL: asks the user to check hooks"; return 1; }
+}
+run_test "next steps are user-facing (af <cfg project>, after-update check)" test_next_steps_user_facing
+
 # ══════════════════════════════════════════════════════════════════════════════
 # TEST 11: --skip-npm skips the npm install step
 # ══════════════════════════════════════════════════════════════════════════════

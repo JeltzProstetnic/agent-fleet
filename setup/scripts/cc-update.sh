@@ -568,9 +568,11 @@ esac
 
 printf "\n━━━ Update complete: %s → %s ━━━\n\n" "$CURRENT_VERSION" "$NEW_VERSION"
 printf "Next steps:\n"
-printf "  1. Start mclaude and verify it loads correctly\n"
-printf "  2. Check hooks and MCP servers still work; /context all must list ~/.claude/CLAUDE.md (CFG-1545)\n"
-printf "  3. Commit variant.json if everything looks good\n"
+# Owner decision 2026-12-16: the user starts the fleet in its config project and asks for the check there;
+# the session runs it (upstream-dependencies.md "After an update") and asks only what needs a person.
+_ccu_cfg_project="$(basename "$(cd "$_CCU_DIR/../.." && pwd)")"
+printf "  1. Start Agent Fleet in your config project:  af %s\n" "$_ccu_cfg_project"
+printf "  2. Tell it: after-update check\n"
 printf "\nRollback:\n"
 if [[ "$LAYOUT" == "npm" ]]; then printf "  cp -a '%s' '%s'\n" "${NPM_DIR}${BACKUP_SUFFIX}" "$NPM_DIR"
 else printf "  cp -a '%s' '%s'\n" "${NATIVE_DIR}${BACKUP_SUFFIX}" "$NATIVE_DIR"; fi
