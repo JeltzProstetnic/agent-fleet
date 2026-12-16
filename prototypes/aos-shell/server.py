@@ -1782,6 +1782,8 @@ class App:
             ok = r["ok"]
             if r["why"] == "dialog":   # the page can say "it waits for your answer"
                 out["why"] = "dialog"
+            elif r["why"] == "logout":   # CFG-1547: the page shows WHY, not "is the session running?"
+                out["why"] = "logout"; out["error"] = r.get("detail") or "a /logout line is never typed into a session (CFG-1547)"
         elif body.get("model") == "z8":   # CFG-1530 (the owner 2026-12-14, P0): on the Z8's local LLM — no Claude tokens needed
             ok, out = self.start_on_z8(project)
         else:

@@ -35,10 +35,28 @@
 # rs_stamp_typed) marks a line equal to them as typed on the user's OWN words — the AFOS chat passes his line as
 # --ordered — and lib-dnd.sh then counts that line as the user's message (it ends DND); every other verdict — the
 # caretaker's pass, a refusal, a session typing into itself — leaves none.
+#
+# One line no pass opens (CFG-1547): `/logout`. It can revoke the stored refresh token (a cswap-stored account's too),
+# Claude Code 2.1.347 revokes MCP logins with it, and 2.1.348 signs out the HOST when a container that mounts
+# .credentials.json logs out. Only the user, typing it at the session's own console, logs a session out — a built-in
+# command typed there fires no hook, so nothing of the fleet stands in his way. The judge is rs_logout_line, shared by
+# every typing path: the sender (rs_submit_refusal, exit 2 before any key), the key primitives through rs_gate_armed's
+# text argument (rc 3, a "refused key" log line), the AFOS client (aos/fleet.py) and the injector (tty-inject.py) carry
+# the same rule. A slash PREFIX of /logout (/l … /logou) counts too: Claude Code's command menu completes a typed
+# prefix on Enter, so `/logo` + Enter would run it. /login is not this rule's business.
 
 RS_CARE_STATE="" RS_CARE_OWNER=""   # rs_care_read
 RS_GATE_OK=""                       # the one pid the gate was last passed for (rs_safety_check → rs_gate_arm)
 RS_GATE_ORDERED=""                  # the user's words the last pass was granted on (rs_typing_allowed), else empty
+RS_LOGOUT_RE='^[[:space:]]*/(l|lo|log|logo|logou|logout)([[:space:]]|$)'   # lower-cased text; the same rule as tty-inject.py / aos/fleet.py
+RS_LOGOUT_WHY="'/logout' (or a slash prefix Claude Code's command menu completes to it) is never typed into a session — only the user, at its own console, logs it out (CFG-1547)"
+
+# rs_logout_line <text> — 0 when <text> is a /logout line: its first token is /logout or a slash prefix of it, in any
+# case; 1 for everything else (/login, /clear, /exit, prose that names /logout later in the line, a bash-mode line).
+rs_logout_line() {
+    local t="${1:-}"; t="${t,,}"
+    [[ "$t" =~ $RS_LOGOUT_RE ]]
+}
 
 # rs_gate_log <text> — one line in the gate log (control characters in <text> become spaces); never fails the caller
 rs_gate_log() {
@@ -50,10 +68,15 @@ rs_gate_log() {
 # rs_gate_arm <pid> — the gate was passed for <pid>: the key primitives may type into it (and into no other)
 rs_gate_arm() { RS_GATE_OK="${1:-}"; }
 
-# rs_gate_armed <pid> — 0 when the gate was passed for exactly <pid>; else 3, RS_REASON and a log line (CFG-1083 F1)
+# rs_gate_armed <pid> [text] — 0 when the gate was passed for exactly <pid> and [text] is not a /logout line; else 3,
+# RS_REASON and a log line (CFG-1083 F1; the text rule CFG-1547 — a key primitive passes the text it is about to type)
 rs_gate_armed() {
-    [[ -n "${1:-}" && "$1" == "$RS_GATE_OK" ]] && return 0
-    RS_REASON="refused: no gate passed for pid ${1:-?} (rs_safety_check ${RS_GATE_OK:+passed for pid $RS_GATE_OK, }not for it) — a key reaches a session only after its gate; nothing typed"
+    if [[ -n "${1:-}" && "$1" == "$RS_GATE_OK" ]]; then
+        rs_logout_line "${2:-}" || return 0
+        RS_REASON="refused: $RS_LOGOUT_WHY; nothing typed"
+    else
+        RS_REASON="refused: no gate passed for pid ${1:-?} (rs_safety_check ${RS_GATE_OK:+passed for pid $RS_GATE_OK, }not for it) — a key reaches a session only after its gate; nothing typed"
+    fi
     rs_gate_log "refused key → pid ${1:-?}: $RS_REASON"
     return 3
 }

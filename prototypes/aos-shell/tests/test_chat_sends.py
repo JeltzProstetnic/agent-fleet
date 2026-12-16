@@ -54,3 +54,19 @@ def test_every_chat_send_outcome_is_logged_and_a_failure_inside_afos_answers_500
     ], rows
     assert all(len(x["t"]) == 19 and x["t"][10] == "T" for x in rows), rows
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+
+def test_a_logout_refusal_reaches_the_page_with_its_reason(shell, monkeypatch):
+    """CFG-1547: the fleet client refuses a /logout line with `why: "logout"`. A session tab's send answers with that why and the
+    reason as `error` (the page shows WHY instead of "not delivered — is the session running?"); the Coordinator chat's answer
+    carries the reason in its reply. Both are logged as refused/logout."""
+    app, base = shell["app"], shell["base"]
+    detail = "'/logout' is never typed into a session — only the user, at its own console, logs it out (CFG-1547) — nothing typed"
+    # the class, not the instance: a session tab's send goes through fleet_client.at(project), a fresh client
+    monkeypatch.setattr(type(app.fleet_client), "deliver", lambda self, text, ordered=None, late=None: {"ok": False, "why": "logout", "rc": 0, "detail": detail})
+    r = _post(base + "/api/session/cfg-agent-fleet/send", {"text": "/logout"})
+    assert r["ok"] is False and r["why"] == "logout" and r["error"] == detail, r
+    r = _post(base + "/api/chat", {"text": "/logout"})
+    assert "pending" not in r and detail in r["reply"], r
+    _, rows = _log(shell)
+    assert [(x["result"], x["why"], x["text"]) for x in rows[-2:]] == [("refused", "logout", "/logout")] * 2, rows[-2:]

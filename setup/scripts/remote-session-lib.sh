@@ -291,7 +291,7 @@ rs_konsole_target() {
 # type text + Enter (--no-cr: the text alone); without: Enter alone. --expect-pid re-verifies
 # the pid owns the pts.
 rs_inject_wsl() {
-    rs_gate_armed "$1" || return 3   # CFG-1083 F1: no key into a pid the gate was not passed for
+    rs_gate_armed "$1" "${2:-}" || return 3   # CFG-1083 F1: no key into a pid the gate was not passed for; CFG-1547: no /logout
     local pid="$1" tty cr=(); tty=$(rs_tty "$pid")
     [[ "$tty" =~ ^/dev/pts/[0-9]+$ ]] || return 3
     [[ "${3:-}" == --no-cr ]] && cr=(--no-cr)
@@ -305,7 +305,7 @@ rs_inject_wsl() {
 # rs_type_line <pid> <text> — type text then Enter into the target's terminal. Stamped before the keys
 # (rs_stamp_typed); a write that fails takes its stamp back (rs_unstamp).
 rs_type_line() {
-    rs_gate_armed "$1" || return 3   # CFG-1083 F1
+    rs_gate_armed "$1" "$2" || return 3   # CFG-1083 F1; CFG-1547: a /logout line is refused here
     local rc; rs_stamp_typed "$1" "$2"
     rs_type_line_keys "$1" "$2"; rc=$?
     (( rc )) && rs_unstamp "$1"
@@ -350,7 +350,7 @@ rs_input_target() {
 # CFG-1387). 3 no input target. The line is stamped first (rs_stamp_typed): a prompt we typed never arms
 # the shutdown-follow watcher; a write that fails takes the stamp back (rs_unstamp).
 rs_type_text() {
-    rs_gate_armed "$1" || return 3   # CFG-1083 F1: the gate's pass (rs_safety_check) is the one way to a key
+    rs_gate_armed "$1" "$2" || return 3   # CFG-1083 F1: the gate's pass (rs_safety_check) is the one way to a key; CFG-1547: never /logout
     local t rc=0; rs_stamp_typed "$1" "$2"; t="${3:-$(rs_input_target "$1")}"; set -- "$1" "$2" $t
     if [[ "$3" == wsl ]] || rs_alive "$1"; then   # a pre-resolved pane/tab outlives its claude
         if rs_text_long "$2"; then rs_type_long "$@" || rc=$?

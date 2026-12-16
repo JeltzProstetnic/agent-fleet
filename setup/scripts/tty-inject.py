@@ -40,9 +40,14 @@ still alive, that its fd 0 is exactly this pty and that its executable is the Cl
 binary (`claude` / `claude.exe`, the same rule as cc-account-holders.py). That closes the
 window in which the pid could have been reused by something else reading the same device.
 
-Refusals: 2 usage / not a /dev/pts/N path / control characters in TEXT, 3 --expect-pid check failed
-(both: nothing injected), 4 the kernel refused TIOCSTI (not root, or no such device), 5 the
+Refusals: 2 usage / not a /dev/pts/N path / control characters in TEXT / a /logout TEXT, 3 --expect-pid check
+failed (all: nothing injected), 4 the kernel refused TIOCSTI (not root, or no such device), 5 the
 --expect-pid check failed part-way (the writes before it were typed, none after).
+A TEXT whose first token is /logout — or a slash prefix of it (/l … /logou), which Claude Code's command menu
+completes on Enter — is refused here too (CFG-1547): `/logout` can revoke the stored refresh token, revokes MCP logins
+on 2.1.347+, and inside a container that mounts .credentials.json signs out the host. Only the user, at the session's
+own console, logs it out; this is the lowest layer of the WSL typing path, so a caller that skips the libs meets the
+same rule (remote-session-gate-lib.sh rs_logout_line, aos/fleet.py).
 TTY_INJECT_PROC overrides /proc (tests only).
 """
 import fcntl
@@ -53,6 +58,9 @@ import termios
 import time
 
 PTS_RE = re.compile(r"^/dev/pts/[0-9]+$")
+LOGOUT_RE = re.compile(r"^\s*/(l|lo|log|logo|logou|logout)(\s|$)", re.IGNORECASE)   # CFG-1547, the rule of rs_logout_line
+LOGOUT_WHY = ("'/logout' (or a slash prefix Claude Code's command menu completes to it) is never typed into a session — "
+              "only the user, at its own console, logs it out (CFG-1547); nothing injected")
 CLAUDE_EXES = ("claude", "claude.exe")
 PROC = os.environ.get("TTY_INJECT_PROC", "/proc")
 
@@ -111,6 +119,8 @@ def parse(argv):
         refuse(2, f"{tty} is not a /dev/pts/<n> device")
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in text):
         refuse(2, "TEXT must not contain control characters")
+    if LOGOUT_RE.match(text):
+        refuse(2, LOGOUT_WHY)
     if keys:
         if text or clear or chunk:
             refuse(2, "--key types named keys only — no TEXT, no --clear, no --chunk")

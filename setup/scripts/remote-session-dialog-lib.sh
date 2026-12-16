@@ -336,7 +336,7 @@ rs_answer_dry() {
 # for any UTF-8) per write, RS_TEXT_CHUNK_GAP s apart (default 0.1); WSL: tty-inject.py --chunk RS_TEXT_CHUNK_BYTES
 # (default 32). Codes as rs_send_key.
 rs_send_dialog_text() {
-    rs_gate_armed "$1" || return 3
+    rs_gate_armed "$1" "$2" || return 3   # CFG-1547: a /logout line goes into no field either (the dialog may be gone by then)
     local t i n="${RS_TEXT_CHUNK_CHARS:-15}" part; t="${3:-$(rs_input_target "$1")}"; set -- "$1" "$2" $t
     [[ "$3" == wsl ]] || rs_alive "$1" || return 3
     case "$3" in

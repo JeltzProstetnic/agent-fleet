@@ -372,4 +372,46 @@ test_hints_carry_the_scope() {
 }
 n_run_if "hints: remote-session.sh and swap.sh tell the reader the scope of typing" test_hints_carry_the_scope "$RS" "$SWAP"
 
+# ── CFG-1547: a /logout line is never typed into a session — only the user, at its own console, logs it out ──────
+# `/logout` can revoke the stored refresh token (also the cswap-stored account's), on Claude Code 2.1.347+ it revokes
+# MCP logins too, and on 2.1.348 a logout inside a container that mounts .credentials.json signs out the host. The
+# judge is one function every typing path shares (rs_logout_line); the key primitives ask it through rs_gate_armed.
+DLG="$REPO_ROOT/setup/scripts/remote-session-dialog-lib.sh"   # rs_send_dialog_text (the driver's lib; absent downstream)
+test_logout_line_judge() {
+    a_setup; local t rc
+    for t in "/logout" "  /logout" "/LOGOUT" "/logout now" "/l" "/lo" "/log" "/logo" "/logou"; do
+        rs_logout_line "$t"; rc=$?
+        assert_eq 0 "$rc" "'$t' is a logout line (or a slash prefix Claude Code's command menu completes to one)"
+    done
+    for t in "/login" "/clear" "/exit" "startup" "please never run /logout here" "logout" "! /logout" "/logouts" "/logout-x" "" "   "; do
+        rs_logout_line "$t"; rc=$?
+        assert_eq 1 "$rc" "'$t' is not a logout line"
+    done
+    a_teardown
+}
+run_test "CFG-1547: rs_logout_line — /logout and its slash prefixes, nothing else (/login, /clear, /exit, prose pass)" test_logout_line_judge
+
+test_logout_never_typed_even_with_the_gate_passed() {
+    a_setup; local p f rc stub="$TEST_TMPDIR/rootstub" calls=(); a_root_stub "$stub"; export RS_WSL=1 RS_INJECT="$stub"
+    p=$(a_spawn claude /dev/pts/40 /home/user/x claude)
+    calls=("rs_type_text $p /logout" "rs_type_line $p /logout" "rs_inject_wsl $p /logout" "rs_type_text $p /l")
+    [[ -f "$DLG" ]] && { source "$DLG"; calls+=("rs_send_dialog_text $p /logo"); }
+    local n=${#calls[@]}
+    rs_safety_check "$p" 0 0 "user: log that session out"; rc=$?
+    assert_eq 0 "$rc" "the gate passes on the user's words (${RS_REASON:-ok})"
+    for f in "${calls[@]}"; do
+        RS_REASON=""; $f >/dev/null 2>&1; rc=$?
+        assert_eq 3 "$rc" "$f → rc 3 although the gate passed for pid $p"
+        assert_contains "$RS_REASON" "console" "$f: the reason names the console as the one place for /logout"
+        assert_contains "$RS_REASON" "nothing typed" "$f: and says nothing was typed"
+    done
+    assert_file_not_exists "$stub.calls" "the injector was never called"
+    assert_eq "$n" "$(g_log | grep -c 'refused key')" "each refused key is logged (measured $(g_log | grep -c 'refused key'))"
+    RS_REASON=""; rs_type_text "$p" /login >/dev/null 2>&1; rc=$?
+    assert_eq 0 "$rc" "/login is not this rule's business (${RS_REASON:-ok})"
+    assert_file_contains "$stub.calls" "--expect-pid $p /dev/pts/40 /login --no-cr" "it went into pid $p's own pts"
+    unset RS_WSL RS_INJECT; a_teardown
+}
+run_test "CFG-1547: rs_type_text / rs_type_line / rs_inject_wsl / rs_send_dialog_text refuse a /logout line (rc 3, logged) even after the gate passed; /login goes in" test_logout_never_typed_even_with_the_gate_passed
+
 suite_summary

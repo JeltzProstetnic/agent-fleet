@@ -760,4 +760,34 @@ else
     skip_test "real pty: a ~2,000-character paste via fleet-session send" "$ROOT_WHY"
 fi
 
+# ── CFG-1547: a /logout line is refused at the SENDER, before any key — and by the injector itself ────────────────
+test_submit_refuses_a_logout_line() {
+    a_setup; local p rc
+    p=$(a_spawn claude /dev/pts/40 /home/user/x claude)
+    RS_REASON=""; rs_submit_refusal "$p" "/logout"; rc=$?
+    assert_eq 2 "$rc" "/logout → 2 (nothing typed), the code of a text that may never be typed"
+    assert_contains "$RS_REASON" "console" "the reason names the console as the one place for /logout"
+    assert_contains "$RS_REASON" "nothing typed" "and says nothing was typed"
+    RS_REASON=""; rs_submit_refusal "$p" "  /logo"; rc=$?
+    assert_eq 2 "$rc" "a slash prefix the command menu would complete to /logout → 2"
+    RS_REASON=""; rs_submit_refusal "$p" "/login"; rc=$?
+    assert_eq 0 "$rc" "/login is not this rule's business (${RS_REASON:-ok})"
+    RS_REASON=""; rs_submit_refusal "$p" "do not run /logout anywhere"; rc=$?
+    assert_eq 0 "$rc" "prose that names /logout later in the line passes (${RS_REASON:-ok})"
+    a_teardown
+}
+run_test "CFG-1547: rs_submit_refusal refuses a /logout line (rc 2, nothing typed) before any key; /login and prose pass" test_submit_refuses_a_logout_line
+
+test_injector_refuses_logout_text() {
+    local rc out
+    out=$(python3 "$INJ" /dev/pts/999999 "/logout" 2>&1); rc=$?
+    assert_eq 2 "$rc" "TEXT /logout → exit 2 at parse time, no device opened (measured $rc)"
+    assert_contains "$out" "console" "the refusal names the console as the one place for /logout"
+    python3 "$INJ" --no-cr --chunk 8 /dev/pts/999999 "  /logo" >/dev/null 2>&1; rc=$?
+    assert_eq 2 "$rc" "a slash prefix of /logout, chunked → exit 2"
+    python3 "$INJ" /dev/pts/999999 "/login" >/dev/null 2>&1; rc=$?
+    assert_eq 4 "$rc" "/login parses; only the missing device refuses it (exit 4)"
+}
+run_test "CFG-1547: tty-inject.py refuses a /logout TEXT (exit 2, nothing injected); /login parses" test_injector_refuses_logout_text
+
 suite_summary

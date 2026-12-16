@@ -21,15 +21,27 @@ _NOT_RUNNING = re.compile(r"\bno live (claude )?session\b")
 # queued prompt, was reported "refused, why: other" and typed a second time). Not a refusal — the verdict comes late.
 TIMEOUT_MSG = "no confirmation within {s} s — the driver is still at work; its console (or its late verdict) decides"
 _TIMED_OUT = re.compile(r"^no confirmation within ")
+# CFG-1547 (the owner 2026-12-16: "Logout prevention is top priority to me obviously"): `/logout` can revoke the stored
+# refresh token, revokes MCP logins on Claude Code 2.1.347+, and inside a container that mounts .credentials.json signs
+# out the host. Only the user, at the session's own console, logs it out — a chat line that is /logout, or a slash prefix
+# of it the command menu would complete on Enter (/l … /logou), is refused HERE and never reaches the typing path; the
+# same rule as remote-session-gate-lib.sh rs_logout_line and tty-inject.py (which refuse it too, should a line get past).
+_LOGOUT_LINE = re.compile(r"^/(l|lo|log|logo|logou|logout)(\s|$)", re.IGNORECASE)
+_LOGOUT_REFUSED = re.compile(r"/logout\b.*\bconsole\b")   # how remote-session words its own refusal of such a line
+LOGOUT_MSG = ("'/logout' (or a slash prefix Claude Code's command menu completes to it) is never typed into a session — "
+              "only the user, at its own console, logs it out (CFG-1547); nothing sent")
 
 
 def refusal(rc, err):
     """Why fleet-session.sh did not take a line: "dialog" (the session waits at a question or a prompt), "not-running",
-    "timeout" (the driver has not answered yet — unknown, never refused: CFG-1379), or "other"."""
+    "logout" (a /logout line, refused by the typing path itself — CFG-1547), "timeout" (the driver has not answered yet —
+    unknown, never refused: CFG-1379), or "other"."""
     if rc is None and _TIMED_OUT.match(err or ""):
         return "timeout"
     if rc != 0 and _AT_DIALOG.search(err or ""):
         return "dialog"
+    if rc != 0 and _LOGOUT_REFUSED.search(err or ""):
+        return "logout"
     if rc == 2 and _NOT_RUNNING.search(err or ""):
         return "not-running"
     return "other"
@@ -115,6 +127,8 @@ class FleetClient:
         line = re.sub(r"^[!\s]+", "", line)
         if not line:
             return {"ok": False, "why": "empty", "rc": 0, "detail": ""}
+        if _LOGOUT_LINE.match(line):   # CFG-1547: refused at the sender, never typed
+            return {"ok": False, "why": "logout", "rc": 0, "detail": LOGOUT_MSG}
         done = (lambda rc, out, err: late(self.verdict(rc, err))) if late else None
         rc, _, err = self._call("send", self.project, line, "--ordered", ordered or line, late=done)
         return self.verdict(rc, err)

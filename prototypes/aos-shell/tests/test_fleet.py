@@ -2,7 +2,7 @@ import json
 import os
 import stat
 
-from aos.fleet import FleetClient, is_busy
+from aos.fleet import FleetClient, is_busy, refusal
 
 STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$(printf '%s\\x1f' "$@")" >> "$STUB_LOG"
@@ -62,6 +62,26 @@ def test_a_leading_bang_is_stripped_so_the_line_arrives_as_text(tmp_path):
     assert len(calls(tmp_path)) == n, "a line of nothing but '!' reaches nothing"
     assert c.deliver("hello! and ! again")["ok"] is True
     assert calls(tmp_path)[-1][:3] == ["send", "cfg-agent-fleet", "hello! and ! again"]
+
+
+def test_a_logout_line_is_refused_at_the_sender_and_never_typed(tmp_path):
+    """CFG-1547 (the owner 2026-12-16: "Logout prevention is top priority to me obviously"): `/logout` can revoke the stored
+    refresh token, on Claude Code 2.1.347+ MCP logins too, and inside a container that mounts .credentials.json it signs out
+    the host — only the user, at the session's own console, logs it out. A chat line that is `/logout` (or a slash prefix the
+    command menu would complete to it: /l … /logou) is refused HERE with `why: "logout"` and never reaches fleet-session.sh;
+    /login and prose that merely names /logout are not this rule's business."""
+    c = FleetClient(str(make_stub(tmp_path)), "cfg-agent-fleet")
+    assert c.send("warm up") is True
+    n = len(calls(tmp_path))
+    for text in ("/logout", "  /LOGOUT now", "!/logout", "/logo", "/l"):
+        r = c.deliver(text)
+        assert r["ok"] is False and r["why"] == "logout", (text, r)
+        assert "console" in r["detail"] and "/logout" in r["detail"], (text, r)
+    assert len(calls(tmp_path)) == n, "no logout line reached the script"
+    assert c.deliver("/login")["ok"] is True
+    assert c.deliver("never type /logout for me")["ok"] is True
+    assert refusal(2, "remote-session: refused: '/logout' is never typed into a session — only the user, at its own console, "
+                      "logs it out (CFG-1547) — nothing typed") == "logout", "the script's own refusal is told apart too"
 
 
 def test_read_returns_reply_text(tmp_path):

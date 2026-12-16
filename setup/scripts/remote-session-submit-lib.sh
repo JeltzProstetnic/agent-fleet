@@ -240,13 +240,15 @@ rs_submit_line() {
 }
 
 # rs_submit_refusal <pid> <text> — 0 when <text> may be typed into <pid> now; else RS_REASON and 2
-# (blank or multi-line text) or 3 (a dialog is up). Nothing is typed either way. A text that may be typed
-# has its input target resolved into RS_SUBMIT_TARGET BEFORE the dialog guard is read (rs_input_target).
+# (blank or multi-line text, or a /logout line — CFG-1547, rs_logout_line) or 3 (a dialog is up). Nothing is typed
+# either way. A text that may be typed has its input target resolved into RS_SUBMIT_TARGET BEFORE the dialog guard
+# is read (rs_input_target).
 rs_submit_refusal() {
     if [[ -z "${2//[[:space:]]/}" ]]; then RS_REASON="nothing to submit (blank text) — nothing typed"; return 2; fi
     if [[ "$2" == *[[:cntrl:]]* ]]; then
         RS_REASON="refused: the text contains a control character (a prompt is one line) — nothing typed"; return 2
     fi
+    if rs_logout_line "$2"; then RS_REASON="refused: $RS_LOGOUT_WHY — nothing typed"; return 2; fi
     RS_SUBMIT_TARGET=$(rs_input_target "$1")
     rs_dialog_up "$1" || return 0
     RS_REASON="refused: pid $1 shows a dialog (${RS_DIALOG_EVIDENCE:-record status waiting}), whose selector acts on single keys — nothing typed"
