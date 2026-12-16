@@ -38,7 +38,7 @@ Catalog of rule formulations that reliably fail. When auditing rules (in CLAUDE.
   (b) Rule needs different loading (read at startup but needed mid-session -> move to workflow or knowledge file loaded at point of action)
   (c) Rule needs different enforcement tier (behavioral rule -> hook/script/automation)
   (d) Rule needs bundling into a workflow (standalone rule lost in a list -> numbered steps in a named procedure)
-  (e) Rule has a competing rule that overrides it (urgency vs. consent)
+  (e) Rule has a competing rule that overrides it (urgency vs. consent) — if the competitor is a tool's own description, see Pattern 10
   (f) The issue is not with the rule at all -- a different process, assumption, tool behavior, or environmental factor caused the violation. The rule may be fine; the problem may be upstream, downstream, or orthogonal.
 "Rule exists" is the START of root cause analysis, never the conclusion.
 

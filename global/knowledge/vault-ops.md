@@ -10,7 +10,7 @@ Location: `~/agent-fleet/setup/secrets/vault-manage.sh` (its key-tree program `v
 
 | Command | What it does |
 |---------|-------------|
-| `bash vault-manage.sh status` | Which vault files exist; lists key names ONLY when a plaintext `vault.json` is present — on the normal encrypted-only vault it shows none, use `keys` |
+| `bash vault-manage.sh status` | Which vault files exist, plus the key NAMES from the passphrase-free `.vault-keys` index (written by every verb that holds the plaintext; marked `current` or `STALE` against the ciphertext's sha256) — no passphrase, never a value; for the live tree use `keys` |
 | `VAULT_PASS=… bash vault-manage.sh keys [<prefix>]` | Key names with their sub-key names, never a value, straight from the ciphertext (decrypted into tmpfs `/dev/shm`, shredded). A prefix filters (`keys github_`), a dotted prefix lists children (`keys ssh_keys.`) |
 | `printf '%s' "$VALUE" \| VAULT_PASS=… bash vault-manage.sh set <dotted.key>` | Store ONE value, read from stdin (never argv): one decrypt into tmpfs and one rewrite of the ciphertext — it writes no plaintext of its own, but a `vault.json` already beside the script is taken as its input (see the lock paragraph). Creates missing parents (`set broker_web.password`) |
 | `VAULT_PASS=… bash vault-manage.sh unset [--yes] <dotted.key> [<dotted.key>…]` | Delete keys (whole entries or one field) in ONE rewrite of the ciphertext, decrypted in tmpfs only (a stale `vault.json` beside the script is refused, never taken as input); refuses with nothing written if any key is absent; prunes parents the removal empties (inverse of `set`) and names each one; prints only key names, any `deploy_to` target (deployed copies are NOT touched — clean them up separately) and the remaining key count, and only after the rewrite landed. A quoted last segment `'prefix*'` (a literal prefix of at least 3 characters, so never a bare `*`) matches every sibling it fits: without `--yes` it only previews the names and writes nothing; `unset --yes 'old_service_*'` removes them and echoes the names. Exact keys need no `--yes`. `_meta` is never removed |
@@ -78,7 +78,7 @@ VAULT_PASS="$VAULT_PASS" bash ~/agent-fleet/setup/secrets/vault-manage.sh deploy
 
 ## Vault-held browser login — one dialog, one key, never in the transcript
 
-The user memorises the vault passphrase and nothing else. When a login's password is in the vault, you fill it; the user only types the passphrase into the masked dialog. Check the key exists first (`VAULT_PASS=… vault-manage.sh keys <prefix>`, names only — `status` lists none on an encrypted-only vault) — never promise a vault fill you have not checked.
+The user memorises the vault passphrase and nothing else. When a login's password is in the vault, you fill it; the user only types the passphrase into the masked dialog. Check the key exists first (`VAULT_PASS=… vault-manage.sh keys <prefix>`, names only; `status` lists the index without a passphrase but can be stale) — never promise a vault fill you have not checked.
 
 1. **One key to tmpfs** (one Bash call; prints `path=… length=N`, never the value):
    ```
@@ -98,7 +98,7 @@ Never `cat` the bridge file, never `browser_type` the value, never snapshot the 
 ## When to Consult the Vault
 
 When facing any credential or access issue (SSH refused, API auth failure, deploy blocked):
-1. Check `VAULT_PASS=… vault-manage.sh keys <service-prefix>` — are there credentials for this service? (`status` names keys only when a plaintext `vault.json` exists.)
+1. Check `VAULT_PASS=… vault-manage.sh keys <service-prefix>` — are there credentials for this service? (`status` lists names from the `.vault-keys` index with no passphrase; trust it only when it says `current`.)
 2. Check if credentials have been deployed to this machine (`vault-manage.sh deploy`)
 3. Check prior session context for cross-machine deployment history
 4. Only then start debugging the connection itself
