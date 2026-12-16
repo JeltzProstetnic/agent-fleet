@@ -82,9 +82,14 @@ _cleanup() {
   fi
   # A deploy that decrypted the vault for itself and then failed (a broken MCP config, a
   # python error) must not leave that plaintext behind; one the user decrypted is theirs.
+  # The keep question answered n at a terminal is honoured here as on the normal path.
   if [ -n "${_VAULT_DEPLOY_DEC:-}" ] && [ "$rc" -ne 0 ] && [ -f "$VAULT_PLAIN" ]; then
-    _shred "$VAULT_PLAIN"
-    echo "ERROR: deploy did not complete — the $VAULT_PLAIN it decrypted was shredded; $VAULT_ENCRYPTED is unchanged." >&2
+    if [ -n "${_keep_plain:-}" ]; then
+      echo "ERROR: deploy did not complete — kept the decrypted $VAULT_PLAIN as asked; delete it manually." >&2
+    else
+      _shred "$VAULT_PLAIN"
+      echo "ERROR: deploy did not complete — the $VAULT_PLAIN it decrypted was shredded; $VAULT_ENCRYPTED is unchanged." >&2
+    fi
   fi
 }
 trap _cleanup EXIT

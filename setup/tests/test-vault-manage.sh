@@ -502,6 +502,32 @@ test_deploy_failure_shreds_the_plaintext_it_decrypted() {
 run_test "a failed deploy shreds the plaintext it decrypted itself, never one the user decrypted" \
     test_deploy_failure_shreds_the_plaintext_it_decrypted
 
+# At a terminal, deploy asks up front whether to delete the decrypted vault.json. A deploy that
+# then fails must honour that answer as the normal path does: n keeps it, Y (the default) removes it.
+_deploy_tty() {     # <sandbox> <answer> → rc; OUT holds the output; runs at a pty (python3 pty, no script(1) needed)
+    local rc=0
+    OUT=$(printf '%s\n' "$2" | VAULT_PASS="deploypass123" python3 -I -c \
+        'import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' \
+        bash "$1/vault-manage.sh" deploy 2>&1) || rc=$?
+    return $rc
+}
+test_deploy_failure_at_terminal_honours_keep_answer() {
+    local sb rc=0; sb=$(_deploy_vault '{"github_personal":{"token":"ghpDeployToken000004"}}') || return 1
+    printf 'not json at all\n' > "$HOME/.mcp.json"
+    _deploy_tty "$sb" n || rc=$?
+    echo "    measured (answer n): rc=$rc vault.json-left=$([ -e "$sb/vault.json" ] && echo yes || echo no)"
+    assert_contains "$OUT" "delete the decrypted vault.json? [Y/n]" "deploy saw a terminal and asked" || return 1
+    assert_neq "0" "$rc" "the deploy fails" || return 1
+    assert_file_exists "$sb/vault.json" "answer n: the plaintext is kept, as the normal path keeps it" || return 1
+    rm -f "$sb/vault.json"; rc=0
+    _deploy_tty "$sb" "" || rc=$?
+    echo "    measured (answer Y): rc=$rc vault.json-left=$([ -e "$sb/vault.json" ] && echo yes || echo no)"
+    assert_neq "0" "$rc" "the deploy fails" || return 1
+    assert_file_not_exists "$sb/vault.json" "answer Y: the plaintext is removed on exit"
+}
+run_test "a failing deploy at a terminal keeps the plaintext only when the keep question was answered n" \
+    test_deploy_failure_at_terminal_honours_keep_answer
+
 # ── the usage text names every verb the knowledge file documents ─────────────
 test_usage_lists_every_verb() {
     local sandbox out v; sandbox=$(_stage_sandbox)
