@@ -134,11 +134,17 @@ unset CLAUDE_CONFIG_DIR 2>/dev/null || true
 LATEST=$(npm view @anthropic-ai/claude-code version 2>/dev/null)
 echo "    Target: $LATEST"
 
-UPDATE_OUTPUT=$(bash "$UPDATE_SCRIPT" --version "$LATEST" 2>&1) || {
+# CFG-1542 S2: Phase 0.5 runs the contract gate, which executes the candidate only inside a fleet testbox — there is
+# none inside this E2E container, so the gate reports FAIL box and the documented override installs anyway (and logs
+# it). The gate's own verdicts are tested in test-cc-update-gate.sh; this E2E proves the npm road.
+UPDATE_OUTPUT=$(bash "$UPDATE_SCRIPT" --version "$LATEST" \
+    --accept-contract-failure "E2E container: no fleet testbox here; the gate is covered by test-cc-update-gate.sh" 2>&1) || {
     echo "  FAIL: cc-update.sh exited non-zero"
     echo "$UPDATE_OUTPUT"
     FAIL=$((FAIL + 1))
 }
+assert_contains "contract gate ran (Phase 0.5)" "$UPDATE_OUTPUT" "Phase 0.5"
+assert_contains "contract gate verdict logged" "$(cat "$MIRROR_DIR/cc-update.log" 2>/dev/null)" "CONTRACT_GATE"
 
 # --- Phase 4: Verify ---
 echo ""

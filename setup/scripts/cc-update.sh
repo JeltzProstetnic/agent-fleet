@@ -29,6 +29,16 @@
 #      only) to CLAUDE.md.bak-<stamp> and removes the rules symlink it made — on those versions a config-dir
 #      CLAUDE.md is unmeasured for projects under $HOME; a hand-edited file stays, with a WARNING naming it.
 #      A rollback() after a failed post-condition retracts the same way for the version it restores.
+#   9. CFG-1542 S2 (Phase 0.5, MG Q-1542-2 "Refuse, override flag"): before Phase 1, cc-update-gate.sh runs the fleet's
+#      no-model contract on the candidate (cc-contract.sh strings + switch diff here, version/pty/turns in a throwaway
+#      fleet testbox). Anything but `CONTRACT_GATE PASS <target>` REFUSES before anything is backed up or installed (exit
+#      4, one line naming the failed check and what it protects); only --accept-contract-failure "<reason>" installs
+#      anyway, logged with the reason in ~/.cc-mirror/mclaude/cc-update.log (every real run logs its verdict there).
+#      --dry-run shows the verdict, installs and logs nothing. cc-update-fleet.sh gates once on the driver and ships
+#      --contract-verdict <file> (must name this target). No gate script and no verdict = refused too. A DOWNGRADE
+#      (target < installed) is NOT gated — `CONTRACT_GATE SKIPPED`, logged: the contract can never pass on an older
+#      binary (S0), and the emergency rollback keeps its escape hatch. The wiring is gate_phase05, sourced from
+#      cc-update-gate.sh (this file stays under the 600-LOC split); rollback() restores a backup and never gates.
 #
 # Paths are $HOME-anchored on purpose: CC_MIRROR_DIR/CONFIG_REPO are exported into every
 # shell a session spawns, and honouring them here would let a sandboxed test reach the
@@ -74,11 +84,14 @@ ALLOW_DOWNGRADE=false
 ACCEPT_UNREQUESTED=false
 VIA="auto"
 BINARY_SRC=""
+ACCEPT_CONTRACT_REASON=""
+CONTRACT_VERDICT_FILE=""
 
 usage() {
     printf "Usage: %s [--version <x.y.z|latest>] [--via npm|binary|cc-mirror]\n" "$(basename "$0")"
     printf "       %*s [--binary <path>] [--allow-downgrade]\n" "${#0}" ""
     printf "       %*s [--accept-unrequested] [--dry-run] [--skip-npm]\n" "${#0}" ""
+    printf "       %*s [--accept-contract-failure \"<reason>\"] [--contract-verdict <file>]\n" "${#0}" ""
     printf "       Run OUTSIDE of a running CC session (after /exit).\n"
     printf "       --via binary      native-layout machines: install <path> as native/claude.\n"
     printf "                         Verified against --version BEFORE the swap; needs no node\n"
@@ -87,6 +100,8 @@ usage() {
     printf "                         npx -y cc-mirror@%s update %s --claude-version <x.y.z> --no-tweak\n" "$CC_MIRROR_PIN" "$VARIANT_NAME"
     printf "       --allow-downgrade  install a target BELOW the current version (refused otherwise)\n"
     printf "       --accept-unrequested  keep skills/teamModeEnabled the installer changed (rolled back otherwise)\n"
+    printf "       --accept-contract-failure \"<reason>\"  install although the contract gate (Phase 0.5) failed — logged with the reason\n"
+    printf "       --contract-verdict <file>  a gated driver's cc-update-gate.sh output for this target (cc-update-fleet.sh ships it)\n"
     exit 1
 }
 
@@ -98,6 +113,11 @@ while [[ $# -gt 0 ]]; do
         --variant) VARIANT_NAME="$2"; shift 2 ;;
         --allow-downgrade) ALLOW_DOWNGRADE=true; shift ;;
         --accept-unrequested) ACCEPT_UNREQUESTED=true; shift ;;
+        --accept-contract-failure)
+            [[ $# -ge 2 && -n "$2" && "$2" != -* ]] \
+                || { printf "ERROR: --accept-contract-failure needs a reason: --accept-contract-failure \"<why this install may skip the contract>\"\n"; exit 1; }
+            ACCEPT_CONTRACT_REASON="$2"; shift 2 ;;
+        --contract-verdict) CONTRACT_VERDICT_FILE="$2"; shift 2 ;;
         --dry-run) DRY_RUN=true; shift ;;
         --skip-npm) SKIP_NPM=true; shift ;;
         -h|--help) usage ;;
@@ -265,9 +285,40 @@ configdir_claudemd_step() {
     return "${PIPESTATUS[0]}"
 }
 
+# Phase 0.5 (CFG-1542 S2, MG Q-1542-2 "Refuse, override flag"): the contract gate. cc-update-gate.sh — same lookup as
+# the helpers — is SOURCED for gate_phase05: it skips a downgrade (SKIPPED, logged — the emergency rollback is never
+# refused), reads a gated driver's --contract-verdict or runs `${CC_UPDATE_GATE:-cc-update-gate.sh} run <target>`,
+# applies --accept-contract-failure and logs to $MIRROR_DIR/cc-update.log. Returns 4 when the update must be refused.
+CONTRACT_GATE_LIB=""
+for _c in "$(dirname "$0")/cc-update-gate.sh" "$HOME/cfg-agent-fleet/setup/scripts/cc-update-gate.sh" "$HOME/agent-fleet/setup/scripts/cc-update-gate.sh"; do
+    if [[ -f "$_c" ]]; then CONTRACT_GATE_LIB="$_c"; break; fi
+done
+if [[ -n "$CONTRACT_GATE_LIB" ]]; then source "$CONTRACT_GATE_LIB"
+else
+    # Wrapper shipped alone: a downgrade still passes (the rollback); anything else is refused unless overridden — an
+    # unchecked install is what the gate exists to stop. The override is logged like the library logs it.
+    gate_phase05() {
+        printf "Phase 0.5: contract gate for %s\n" "$TARGET_VERSION"
+        if _ver_lt "$TARGET_VERSION" "$CURRENT_VERSION"; then
+            GATE_VERDICT="CONTRACT_GATE SKIPPED $TARGET_VERSION: downgrade from $CURRENT_VERSION — the contract gates upgrades only"
+            printf '  %s\n' "$GATE_VERDICT"; return 0
+        fi
+        GATE_VERDICT="CONTRACT_GATE FAIL $TARGET_VERSION: gate — cc-update-gate.sh not found (beside this script, ~/cfg-agent-fleet, ~/agent-fleet), so neither a gate run nor a gated driver's --contract-verdict <file> can be read; protects the whole contract"
+        printf '  %s\n' "$GATE_VERDICT"
+        if [[ -n "$ACCEPT_CONTRACT_REASON" ]]; then
+            printf "  CONTRACT_GATE OVERRIDE %s: %s (--accept-contract-failure)\n" "$TARGET_VERSION" "$ACCEPT_CONTRACT_REASON"
+            $DRY_RUN || printf '%s CONTRACT_GATE OVERRIDE %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TARGET_VERSION" "$ACCEPT_CONTRACT_REASON" >> "$MIRROR_DIR/cc-update.log"
+            return 0
+        fi
+        printf "\nREFUSED before anything was installed: %s\n" "$GATE_VERDICT"; return 4
+    }
+fi
+if [[ "$CURRENT_VERSION" != "$TARGET_VERSION" ]]; then gate_phase05 || exit $?; fi
+
 # Dry-run exit
 if $DRY_RUN; then
     printf "\n[dry-run] Would update %s → %s via %s\n" "$CURRENT_VERSION" "$TARGET_VERSION" "$VIA"
+    printf "[dry-run] Contract gate: %s\n" "${GATE_VERDICT:-not run (already at the target)}"
     if [[ "$VIA" == "binary" ]]; then
         printf "[dry-run] Installer:     cp %s → %s (verified %s, atomic mv)\n" "$BINARY_SRC" "$NATIVE_DIR/claude" "$SRC_VERSION"
     elif [[ "$VIA" == "cc-mirror" ]]; then

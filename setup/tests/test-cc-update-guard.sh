@@ -33,6 +33,12 @@ source "$SCRIPT_DIR/lib-cc-install-fixture.sh"
 
 CC_UPDATE="$REPO_ROOT/setup/scripts/cc-update.sh"
 
+# CFG-1542 S2: Phase 0.5 (the contract gate) is stubbed to PASS here through the CC_UPDATE_GATE seam — this suite
+# specifies the downgrade / post-condition / pinned-npx guards; the gate's verdicts are specified in
+# test-cc-update-gate.sh and its wiring into the wrapper in test-cc-update.sh. The real gate needs podman and minutes.
+GATE_STUB_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ccgate-stub.XXXXXX")"; trap 'rm -rf "$GATE_STUB_DIR"' EXIT
+printf '#!/usr/bin/env bash\necho "CONTRACT_GATE PASS $2"\n' > "$GATE_STUB_DIR/gate-pass.sh"; chmod +x "$GATE_STUB_DIR/gate-pass.sh"
+
 suite_header "cc-update.sh guard behaviour (downgrade refusal, post-condition, pinned cc-mirror)"
 
 fx() {
@@ -53,7 +59,7 @@ fx() {
 
 update() {
     local rc=0
-    OUT=$(PATH="$MOCKBIN:$PATH" CC_INSTALL_SNAPSHOT="$SNAP" CC_SETTINGS_TEMPLATE="$TMPL" \
+    OUT=$(PATH="$MOCKBIN:$PATH" CC_INSTALL_SNAPSHOT="$SNAP" CC_SETTINGS_TEMPLATE="$TMPL" CC_UPDATE_GATE="$GATE_STUB_DIR/gate-pass.sh" \
           XDG_CACHE_HOME="$TEST_TMPDIR/cache" bash "$CC_UPDATE" "$@" 2>&1) || rc=$?
     RC=$rc
     echo "    measured rc=$RC; tail: [$(printf '%s\n' "$OUT" | tail -1 | cut -c1-120)]"

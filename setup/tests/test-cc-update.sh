@@ -11,6 +11,30 @@ CC_UPDATE="$REPO_ROOT/setup/scripts/cc-update.sh"
 
 suite_header "cc-update.sh"
 
+# ── Contract gate stub (CFG-1542 S2) ────────────────────────────────────────
+# Phase 0.5 runs cc-update-gate.sh before anything is installed; the real gate needs podman, a candidate download and
+# minutes. This suite tests the WRAPPER, so the gate is a stub found through CC_UPDATE_GATE (the env seam, same as
+# CC_INSTALL_INVARIANTS / CC_CONFIGDIR_CLAUDEMD). Default: PASS for whatever version it is asked about. The gate's own
+# verdicts live in test-cc-update-gate.sh. GATE_STUBS outlives TEST_TMPDIR (one dir per suite run).
+GATE_STUBS="$(mktemp -d "${TMPDIR:-/tmp}/ccgate-stubs.XXXXXX")"
+trap 'rm -rf "$GATE_STUBS"' EXIT
+# make_gate_stub <file> <PASS|FAIL> [<detail after "<v>: ">] — prints a check line, logs its argv to $GATE_LOG when set,
+# then the verdict for the version in argv[2]; exit 0 for PASS, 1 for FAIL
+make_gate_stub() {
+    local detail="${3:-}"
+    cat > "$1" <<EOF
+#!/usr/bin/env bash
+[[ -n "\${GATE_LOG:-}" ]] && printf 'gate %s\n' "\$*" >> "\$GATE_LOG"
+echo "GATE strings: OK (stub)"
+if [[ "$2" == PASS ]]; then echo "CONTRACT_GATE PASS \$2"; exit 0; fi
+echo "CONTRACT_GATE FAIL \$2: $detail"; exit 1
+EOF
+    chmod +x "$1"
+}
+make_gate_stub "$GATE_STUBS/pass.sh" PASS
+export CC_UPDATE_GATE="$GATE_STUBS/pass.sh"
+UPDATE_LOG_REL=".cc-mirror/mclaude/cc-update.log"
+
 # ── Sandbox helper ──────────────────────────────────────────────────────────
 
 # Creates a realistic cc-mirror sandbox structure in $HOME.
@@ -702,12 +726,14 @@ test_configdir_ensure_failure_rolls_back() {
 run_test "CFG-1545: a failing ensure rolls the update back (exit 0 means the rules load)" test_configdir_ensure_failure_rolls_back
 
 test_missing_helper_warns_with_the_fix_named() {
-    # cc-update.sh shipped ALONE to a host (cc-update-fleet.sh staging) without the helper beside it and no fleet
-    # repo under $HOME: the update completes, and the output names the exact command that restores the rules.
+    # cc-update.sh shipped to a host (cc-update-fleet.sh staging) without the configdir helper beside it and no fleet
+    # repo under $HOME: the update completes, and the output names the exact command that restores the rules. Since
+    # CFG-1542 S2 the fleet ships cc-update-gate.sh beside the wrapper (its Phase 0.5 is sourced from it), so it is
+    # here too; the gate run itself is the suite's PASS stub.
     create_cc_mirror_sandbox "2.1.280"
     unset CLAUDE_CONFIG_DIR 2>/dev/null || true
     setup_mock_npm "2.1.348"
-    mkdir -p "$TEST_TMPDIR/alone"; cp "$CC_UPDATE" "$TEST_TMPDIR/alone/cc-update.sh"
+    mkdir -p "$TEST_TMPDIR/alone"; cp "$CC_UPDATE" "$REPO_ROOT/setup/scripts/cc-update-gate.sh" "$TEST_TMPDIR/alone/"
     local out rc=0; out=$(bash "$TEST_TMPDIR/alone/cc-update.sh" --version 2.1.348 2>&1) || rc=$?
     echo "    measured: rc=$rc; $(printf '%s\n' "$out" | grep -i 'cc-configdir-claudemd' | head -1 | cut -c1-200)"
     assert_eq 0 "$rc" "a missing helper is a warning, not a rollback"
@@ -820,6 +846,256 @@ test_dry_run_default_launcher_unchanged() {
     assert_contains "$(printf '%s\n' "$output" | grep -E 'Launcher:' | head -1)" "$HOME/.local/bin/mclaude" "Linux: ~/.local/bin/mclaude as before"
 }
 run_test "dry run still names ~/.local/bin/mclaude on Linux (unchanged)" test_dry_run_default_launcher_unchanged
+
+# ══════════════════════════════════════════════════════════════════════════════
+# CFG-1542 S2 — Phase 0.5: the contract gate (MG Q-1542-2 "Refuse, override flag")
+# ══════════════════════════════════════════════════════════════════════════════
+# Before Phase 1 cc-update.sh runs cc-update-gate.sh for the target. Anything but `CONTRACT_GATE PASS <target>` refuses
+# the update BEFORE anything is installed (exit 4: nothing backed up, npm never called); one line names the failed check
+# and what it protects. Only --accept-contract-failure "<reason>" installs anyway, and that use is logged with the reason
+# in ~/.cc-mirror/mclaude/cc-update.log (where every real run logs its verdict). --dry-run runs the gate and prints the
+# verdict, installs nothing, logs nothing. A gated driver (cc-update-fleet.sh) ships its verdict as --contract-verdict
+# <file> instead of re-running the gate on the target machine.
+
+gate_phase_line() { printf '%s\n' "$1" | grep -n 'Phase 0.5' | head -1 | cut -d: -f1; }
+phase1_line()     { printf '%s\n' "$1" | grep -n 'Phase 1:' | head -1 | cut -d: -f1; }
+pkg_version()     { grep -o '"version": *"[^"]*"' "$HOME/.cc-mirror/mclaude/npm/node_modules/@anthropic-ai/claude-code/package.json"; }
+
+test_gate_pass_runs_before_phase1_and_is_logged() {
+    create_cc_mirror_sandbox "2.1.111"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    export GATE_LOG="$TEST_TMPDIR/gate-calls.log"
+    setup_mock_npm "2.2.0"
+    local out rc=0; out=$(bash "$CC_UPDATE" --version 2.2.0 2>&1) || rc=$?
+    echo "    measured: rc=$rc; gate at line $(gate_phase_line "$out"), Phase 1 at line $(phase1_line "$out"); gate argv: $(cat "$GATE_LOG" 2>/dev/null | cut -c1-120)"
+    assert_eq 0 "$rc"
+    assert_contains "$out" "CONTRACT_GATE PASS 2.2.0" "the verdict is shown"
+    [[ -n "$(gate_phase_line "$out")" && "$(gate_phase_line "$out")" -lt "$(phase1_line "$out")" ]] \
+        || { echo "    Phase 0.5 must print before Phase 1" >&2; return 1; }
+    assert_contains "$(cat "$GATE_LOG")" "gate run 2.2.0" "the gate is asked about the TARGET version"
+    assert_contains "$out" "Update complete"
+    assert_file_contains "$HOME/$UPDATE_LOG_REL" "CONTRACT_GATE PASS 2.2.0" "a real run logs its verdict"
+    unset GATE_LOG
+}
+run_test "CFG-1542: gate PASS → Phase 0.5 before Phase 1, verdict shown, update completes, verdict logged" test_gate_pass_runs_before_phase1_and_is_logged
+
+test_gate_fail_refuses_before_anything_is_installed() {
+    create_cc_mirror_sandbox "2.1.111"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    local marker="$TEST_TMPDIR/npm_was_called"
+    mkdir -p "$TEST_TMPDIR/mockbin"; printf '#!/bin/sh\ntouch "%s"\n' "$marker" > "$TEST_TMPDIR/mockbin/npm"; chmod +x "$TEST_TMPDIR/mockbin/npm"
+    export PATH="$TEST_TMPDIR/mockbin:$PATH"
+    local check verdict out rc
+    for check in "strings — CONTRACT_MISSING switch FAKE_DISABLE_ACCOUNT_DIALOG — the account dialog's off switch" \
+                 "pty — PTY_FAIL seeded mcp-server; protects a seeded start that reaches the prompt with no trust/MCP/imports dialog" \
+                 "turns — TURNS_FAIL ask-single no-tool-result; protects an AskUserQuestion answered from the AFOS slot" \
+                 "box — no podman on this machine, so pty and turns were not run; manual path: afx cc-update-gate run 2.2.0 on a machine with podman"; do
+        make_gate_stub "$TEST_TMPDIR/fail.sh" FAIL "$check"
+        rc=0; out=$(CC_UPDATE_GATE="$TEST_TMPDIR/fail.sh" bash "$CC_UPDATE" --version 2.2.0 2>&1) || rc=$?
+        echo "    measured [${check%% *}]: rc=$rc; $(printf '%s\n' "$out" | grep -E 'REFUSED' | head -1 | cut -c1-150)"
+        assert_eq 4 "$rc" "a contract failure is exit 4 (3 is the downgrade refusal)"
+        assert_contains "$out" "CONTRACT_GATE FAIL 2.2.0: $check" "the one line names the check and what it protects"
+        assert_contains "$out" "REFUSED" ; assert_contains "$out" "--accept-contract-failure" "the only way through is named"
+        assert_not_contains "$out" "Phase 1:" "nothing after the gate ran"
+    done
+    assert_file_not_exists "$marker" "npm was never called"
+    assert_file_not_exists "$HOME/.local/bin/mclaude-backup-2.1.111" "no backup was taken — nothing changed"
+    [[ ! -d "$HOME/.cc-mirror/mclaude/npm-backup-2.1.111" ]] || { echo "    npm/ was backed up — Phase 1 ran" >&2; return 1; }
+    assert_contains "$(pkg_version)" "2.1.111" "the install is untouched"
+    assert_file_contains "$HOME/$UPDATE_LOG_REL" "CONTRACT_GATE FAIL 2.2.0: box" "a refused real run logs its verdict too"
+}
+run_test "CFG-1542: gate FAIL (strings / pty / turns / no podman) → REFUSED exit 4 before Phase 1, nothing installed" test_gate_fail_refuses_before_anything_is_installed
+
+test_accept_contract_failure_installs_and_logs_the_reason() {
+    create_cc_mirror_sandbox "2.1.111"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    make_gate_stub "$TEST_TMPDIR/fail.sh" FAIL "pty — PTY_FAIL seeded mcp-server; protects the dialog-free start"
+    setup_mock_npm "2.2.0"
+    local out rc=0
+    out=$(CC_UPDATE_GATE="$TEST_TMPDIR/fail.sh" bash "$CC_UPDATE" --version 2.2.0 --accept-contract-failure "MCP dialog verified by hand on the Deck" 2>&1) || rc=$?
+    echo "    measured: rc=$rc; $(printf '%s\n' "$out" | grep -E 'OVERRIDE' | head -1 | cut -c1-160)"
+    echo "    measured log: $(grep -E 'OVERRIDE|FAIL' "$HOME/$UPDATE_LOG_REL" 2>/dev/null | cut -c1-160 | tr '\n' ';')"
+    assert_eq 0 "$rc" "the override installs"
+    assert_contains "$out" "CONTRACT_GATE FAIL 2.2.0: pty" "the failure is still shown"
+    assert_contains "$out" "CONTRACT_GATE OVERRIDE 2.2.0: MCP dialog verified by hand on the Deck" "the override names the reason"
+    assert_contains "$out" "Update complete"
+    assert_contains "$(pkg_version)" "2.2.0"
+    assert_file_contains "$HOME/$UPDATE_LOG_REL" "CONTRACT_GATE OVERRIDE 2.2.0: MCP dialog verified by hand on the Deck" "the override is logged with its reason"
+    assert_file_contains "$HOME/$UPDATE_LOG_REL" "CONTRACT_GATE FAIL 2.2.0: pty" "and the verdict it overrode"
+    assert_file_contains "$HOME/$UPDATE_LOG_REL" '^[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}T' "log lines carry a timestamp"
+}
+run_test "CFG-1542: --accept-contract-failure \"<reason>\" installs anyway; reason + overridden verdict logged" test_accept_contract_failure_installs_and_logs_the_reason
+
+test_accept_contract_failure_needs_a_reason() {
+    create_cc_mirror_sandbox "2.1.111"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    setup_mock_npm "2.2.0"
+    local out rc=0
+    out=$(bash "$CC_UPDATE" --version 2.2.0 --accept-contract-failure 2>&1) || rc=$?
+    echo "    measured (no reason): rc=$rc; $(printf '%s\n' "$out" | head -1 | cut -c1-120)"
+    assert_neq 0 "$rc" "a bare flag is an error"
+    assert_contains "$out" "reason" "the error says a reason is required"
+    assert_contains "$(pkg_version)" "2.1.111"
+    rc=0; out=$(bash "$CC_UPDATE" --version 2.2.0 --accept-contract-failure "" 2>&1) || rc=$?
+    echo "    measured (empty reason): rc=$rc"
+    assert_neq 0 "$rc" "an empty reason is an error"
+}
+run_test "CFG-1542: --accept-contract-failure without a reason is refused before anything runs" test_accept_contract_failure_needs_a_reason
+
+test_dry_run_runs_the_gate_prints_the_verdict_installs_and_logs_nothing() {
+    create_cc_mirror_sandbox "2.1.111"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    export GATE_LOG="$TEST_TMPDIR/gate-calls.log"
+    local out rc=0
+    out=$(bash "$CC_UPDATE" --dry-run --skip-npm --version 2.2.0 2>&1) || rc=$?
+    echo "    measured PASS: rc=$rc; $(printf '%s\n' "$out" | grep -E 'dry-run\] Contract gate' | head -1 | cut -c1-140)"
+    assert_eq 0 "$rc"
+    assert_eq 1 "$(grep -c 'gate run 2.2.0' "$GATE_LOG")" "the gate ran once in the dry run"
+    assert_contains "$out" "[dry-run] Contract gate: CONTRACT_GATE PASS 2.2.0" "the dry run prints the verdict"
+    assert_contains "$(pkg_version)" "2.1.111"
+    assert_file_not_exists "$HOME/$UPDATE_LOG_REL" "a dry run logs nothing"
+
+    make_gate_stub "$TEST_TMPDIR/fail.sh" FAIL "turns — TURNS_FAIL ask-decline reason-missing; protects the decline path"
+    rc=0; out=$(CC_UPDATE_GATE="$TEST_TMPDIR/fail.sh" bash "$CC_UPDATE" --dry-run --skip-npm --version 2.2.0 2>&1) || rc=$?
+    echo "    measured FAIL: rc=$rc; $(printf '%s\n' "$out" | grep -E 'CONTRACT_GATE FAIL' | head -1 | cut -c1-140)"
+    assert_eq 4 "$rc" "a dry run of a failing candidate refuses the same way"
+    assert_contains "$out" "CONTRACT_GATE FAIL 2.2.0: turns"
+    assert_file_not_exists "$HOME/$UPDATE_LOG_REL" "still nothing logged"
+    unset GATE_LOG
+}
+run_test "CFG-1542: --dry-run runs the gate, prints the verdict, installs nothing, logs nothing (FAIL still exit 4)" test_dry_run_runs_the_gate_prints_the_verdict_installs_and_logs_nothing
+
+test_gate_gets_the_installed_binary_and_the_binary_road_candidate() {
+    create_cc_mirror_sandbox "2.1.111"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    add_native_binary
+    export GATE_LOG="$TEST_TMPDIR/gate-calls.log"
+    bash "$CC_UPDATE" --dry-run --skip-npm --version 2.2.0 >/dev/null 2>&1 || true
+    echo "    measured npm layout: $(cat "$GATE_LOG" | cut -c1-200)"
+    assert_contains "$(cat "$GATE_LOG")" "--installed $HOME/.cc-mirror/mclaude/npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe" "the installed native binary feeds the diff"
+    assert_not_contains "$(cat "$GATE_LOG")" "--candidate" "the npm road has no local candidate: the gate fetches"
+
+    : > "$GATE_LOG"
+    rm -rf "$HOME/.cc-mirror/mclaude/npm"   # a native-layout install has no npm/ tree
+    create_native_sandbox "2.1.113"
+    make_stub_binary "$TEST_TMPDIR/claude.new" "2.1.280"
+    bash "$CC_UPDATE" --via binary --binary "$TEST_TMPDIR/claude.new" --version 2.1.280 --dry-run >/dev/null 2>&1 || true
+    echo "    measured binary road: $(cat "$GATE_LOG" | cut -c1-200)"
+    assert_contains "$(cat "$GATE_LOG")" "gate run 2.1.280 " "the target version"
+    assert_contains "$(cat "$GATE_LOG")" "--installed $HOME/.cc-mirror/mclaude/native/claude"
+    assert_contains "$(cat "$GATE_LOG")" "--candidate $TEST_TMPDIR/claude.new" "the shipped binary IS the candidate — gated as is, not fetched"
+    unset GATE_LOG
+}
+run_test "CFG-1542: the gate gets --installed <entry point> and, on the binary road, --candidate <the shipped binary>" test_gate_gets_the_installed_binary_and_the_binary_road_candidate
+
+test_contract_verdict_file_replaces_the_gate_run() {
+    create_cc_mirror_sandbox "2.1.111"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    export GATE_LOG="$TEST_TMPDIR/gate-calls.log"
+    setup_mock_npm "2.2.0"
+    printf '# contract gate run on driver-host at 2026-12-16T10:00:00Z for 2.2.0\nGATE strings: OK\nNEW_SWITCH disableFooBar\nCONTRACT_GATE PASS 2.2.0\n' > "$TEST_TMPDIR/verdict"
+    local out rc=0
+    out=$(bash "$CC_UPDATE" --version 2.2.0 --contract-verdict "$TEST_TMPDIR/verdict" 2>&1) || rc=$?
+    echo "    measured (PASS file): rc=$rc; gate calls=$(wc -l < "$GATE_LOG" 2>/dev/null || echo 0)"
+    assert_eq 0 "$rc"
+    [[ ! -s "$GATE_LOG" ]] || { echo "    the gate ran although a verdict was given" >&2; return 1; }
+    assert_contains "$out" "CONTRACT_GATE PASS 2.2.0"
+    assert_contains "$out" "driver-host" "the verdict's provenance line is shown"
+    assert_contains "$out" "Update complete"
+
+    create_cc_mirror_sandbox "2.1.111"
+    printf 'CONTRACT_GATE PASS 2.1.347\n' > "$TEST_TMPDIR/verdict-other"
+    rc=0; out=$(bash "$CC_UPDATE" --version 2.2.0 --contract-verdict "$TEST_TMPDIR/verdict-other" 2>&1) || rc=$?
+    echo "    measured (other version): rc=$rc; $(printf '%s\n' "$out" | grep CONTRACT_GATE | tail -1 | cut -c1-140)"
+    assert_eq 4 "$rc" "a PASS for another version is no PASS for this one"
+    assert_contains "$out" "2.1.347" "the mismatch is named"
+    assert_contains "$(pkg_version)" "2.1.111"
+
+    rc=0; out=$(bash "$CC_UPDATE" --version 2.2.0 --contract-verdict "$TEST_TMPDIR/absent" 2>&1) || rc=$?
+    echo "    measured (missing file): rc=$rc"
+    assert_eq 4 "$rc" "a missing verdict file refuses"
+    unset GATE_LOG
+}
+run_test "CFG-1542: --contract-verdict <file> (from a gated driver) replaces the gate run; another version or a missing file refuses" test_contract_verdict_file_replaces_the_gate_run
+
+test_missing_gate_script_refuses_unless_overridden() {
+    create_cc_mirror_sandbox "2.1.111"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    setup_mock_npm "2.2.0"
+    mkdir -p "$TEST_TMPDIR/alone"; cp "$CC_UPDATE" "$TEST_TMPDIR/alone/cc-update.sh"
+    local out rc=0
+    out=$(env -u CC_UPDATE_GATE bash "$TEST_TMPDIR/alone/cc-update.sh" --version 2.2.0 2>&1) || rc=$?
+    echo "    measured: rc=$rc; $(printf '%s\n' "$out" | grep CONTRACT_GATE | head -1 | cut -c1-160)"
+    assert_eq 4 "$rc" "no gate, no verdict → refused (an unchecked install is what the gate exists to stop)"
+    assert_contains "$out" "cc-update-gate.sh" "the missing script is named"
+    assert_contains "$out" "--contract-verdict" "and the way a gated driver passes its proof"
+    assert_contains "$(pkg_version)" "2.1.111"
+    rc=0; out=$(env -u CC_UPDATE_GATE bash "$TEST_TMPDIR/alone/cc-update.sh" --version 2.2.0 --accept-contract-failure "gated on the driver by hand" 2>&1) || rc=$?
+    echo "    measured with override: rc=$rc"
+    assert_eq 0 "$rc"
+    assert_contains "$(pkg_version)" "2.2.0"
+}
+run_test "CFG-1542: wrapper alone (no gate script, no verdict) refuses; --accept-contract-failure installs" test_missing_gate_script_refuses_unless_overridden
+
+test_up_to_date_path_never_runs_the_gate() {
+    create_cc_mirror_sandbox "2.2.0"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    export GATE_LOG="$TEST_TMPDIR/gate-calls.log"
+    local out rc=0
+    out=$(bash "$CC_UPDATE" --skip-npm --version 2.2.0 2>&1) || rc=$?
+    echo "    measured up to date: rc=$rc; gate calls=$(wc -l < "$GATE_LOG" 2>/dev/null || echo 0)"
+    assert_eq 0 "$rc"
+    [[ ! -s "$GATE_LOG" ]] || { echo "    the gate ran on the up-to-date path (nothing is installed there, no candidate to gate)" >&2; return 1; }
+    assert_contains "$out" "Already up to date"
+    assert_file_not_exists "$HOME/$UPDATE_LOG_REL" "nothing to log: no verdict was needed"
+    unset GATE_LOG
+}
+run_test "CFG-1542: the up-to-date path (nothing installed) never runs the gate" test_up_to_date_path_never_runs_the_gate
+
+# The contract can never pass on an OLDER binary (S0: 2.1.280 lacks two later switches), so gating a downgrade would
+# refuse exactly the emergency rollback the new version's breakage calls for. A downgrade (target < installed, sort -V)
+# skips the gate with a SKIPPED verdict, logged like any verdict. Strictly below: the same version is not a downgrade.
+test_downgrade_skips_the_gate_and_logs_skipped() {
+    create_cc_mirror_sandbox "2.1.348"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    export GATE_LOG="$TEST_TMPDIR/gate-calls.log"
+    make_gate_stub "$TEST_TMPDIR/fail.sh" FAIL "strings — CONTRACT_MISSING switch CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG — the account dialog's off switch (absent in 2.1.280, S0)"
+    setup_mock_npm "2.1.280"
+    local out rc=0
+    out=$(CC_UPDATE_GATE="$TEST_TMPDIR/fail.sh" bash "$CC_UPDATE" --allow-downgrade --version 2.1.280 2>&1) || rc=$?
+    echo "    measured: rc=$rc; $(printf '%s\n' "$out" | grep -E 'CONTRACT_GATE' | head -1 | cut -c1-160); gate calls=$(wc -l < "$GATE_LOG" 2>/dev/null || echo 0)"
+    assert_eq 0 "$rc" "an emergency rollback is never refused by the contract"
+    assert_contains "$out" "CONTRACT_GATE SKIPPED 2.1.280: downgrade from 2.1.348 — the contract gates upgrades only"
+    [[ ! -s "$GATE_LOG" ]] || { echo "    the gate ran on a downgrade" >&2; return 1; }
+    assert_not_contains "$out" "CONTRACT_GATE FAIL" "the FAIL stub was never consulted"
+    assert_contains "$out" "Update complete"
+    assert_contains "$(pkg_version)" "2.1.280"
+    assert_file_contains "$HOME/$UPDATE_LOG_REL" "CONTRACT_GATE SKIPPED 2.1.280: downgrade from 2.1.348" "the skip is logged like a verdict"
+    # --dry-run of the same rollback shows SKIPPED and logs nothing
+    create_cc_mirror_sandbox "2.1.348"; rm -f "$HOME/$UPDATE_LOG_REL"
+    rc=0; out=$(CC_UPDATE_GATE="$TEST_TMPDIR/fail.sh" bash "$CC_UPDATE" --dry-run --skip-npm --allow-downgrade --version 2.1.280 2>&1) || rc=$?
+    echo "    measured dry-run: rc=$rc; $(printf '%s\n' "$out" | grep -E 'dry-run\] Contract gate' | head -1 | cut -c1-140)"
+    assert_eq 0 "$rc"
+    assert_contains "$out" "[dry-run] Contract gate: CONTRACT_GATE SKIPPED 2.1.280: downgrade from 2.1.348"
+    assert_file_not_exists "$HOME/$UPDATE_LOG_REL" "a dry run logs nothing"
+    unset GATE_LOG
+}
+run_test "CFG-1542: a downgrade (2.1.348 → 2.1.280) skips the gate — SKIPPED shown and logged, FAIL stub never consulted, install proceeds" test_downgrade_skips_the_gate_and_logs_skipped
+
+test_wrapper_alone_still_lets_a_downgrade_through() {
+    # the emergency rollback must work even with the wrapper shipped alone (no gate library beside it)
+    create_cc_mirror_sandbox "2.1.348"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    setup_mock_npm "2.1.280"
+    mkdir -p "$TEST_TMPDIR/alone"; cp "$CC_UPDATE" "$TEST_TMPDIR/alone/cc-update.sh"
+    local out rc=0
+    out=$(env -u CC_UPDATE_GATE bash "$TEST_TMPDIR/alone/cc-update.sh" --allow-downgrade --version 2.1.280 2>&1) || rc=$?
+    echo "    measured: rc=$rc; $(printf '%s\n' "$out" | grep CONTRACT_GATE | head -1 | cut -c1-140)"
+    assert_eq 0 "$rc"
+    assert_contains "$out" "CONTRACT_GATE SKIPPED 2.1.280: downgrade from 2.1.348"
+    assert_contains "$(pkg_version)" "2.1.280"
+}
+run_test "CFG-1542: wrapper alone (no gate library) still lets a downgrade through with SKIPPED" test_wrapper_alone_still_lets_a_downgrade_through
 
 # ══════════════════════════════════════════════════════════════════════════════
 

@@ -17,10 +17,18 @@
 # Refusals, all of them before anything is shipped:
 #   - a target that is not a concrete x.y.z
 #   - a source binary that does not report the target version
+#   - the contract gate (CFG-1542 S2, MG Q-1542-2): cc-update-gate.sh runs ONCE here on the staged binary —
+#     strings + switch diff on this host, version/pty/turns in a throwaway fleet testbox — before any host is
+#     contacted; its output ships as the verdict file every remote wrapper reads (--contract-verdict), so the
+#     Decks (no podman) never run the gate themselves. FAIL → nothing shipped, exit 1; only
+#     --accept-contract-failure "<reason>" proceeds, and the flag + reason pass through to every remote wrapper,
+#     which logs them. A remote wrapper that still refuses on its gate (exit 4) STOPS the run at that machine.
+#     A fleet DOWNGRADE — target below this host's own installed version — is not gated (`CONTRACT_GATE
+#     SKIPPED`): the contract can never pass on an older binary (S0), and the rollback keeps its escape hatch.
 #   - a host whose arch does not match the binary
 #   - a host with a live Claude Code session (the user uses the Decks in bed) — --force overrides
 #
-# Tests: setup/tests/test-cc-update-fleet.sh (transport stubbed via CC_FLEET_SSH/SCP).
+# Tests: setup/tests/test-cc-update-fleet.sh (transport stubbed via CC_FLEET_SSH/SCP, the gate via CC_UPDATE_GATE).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -42,20 +50,26 @@ TARGET_VERSION="latest"
 BINARY_SRC=""
 DRY_RUN=false
 FORCE=false
+ACCEPT_CONTRACT_REASON=""
 HOSTS=()
 
 usage() {
     printf "Usage: %s [--host <h>]... [--all] [--version <x.y.z|latest>]\n" "$(basename "$0")"
-    printf "       %*s [--binary <path>] [--dry-run] [--force]\n" "${#0}" ""
+    printf "       %*s [--binary <path>] [--dry-run] [--force] [--accept-contract-failure \"<reason>\"]\n" "${#0}" ""
     printf "       --all        every host in CC_FLEET_HOSTS or %s\n" "$HOSTS_CONF"
     printf "                    (currently: %s)\n" "${DEFAULT_HOSTS:-<none configured>}"
     printf "       --binary     use this ELF instead of fetching the npm tarball\n"
     printf "       --force      update a host even with a live Claude Code session on it\n"
+    printf "       --accept-contract-failure \"<reason>\"  ship although the contract gate failed here; passed to every remote wrapper, logged there\n"
     exit 1
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --accept-contract-failure)
+            [[ $# -ge 2 && -n "$2" && "$2" != -* ]] \
+                || { printf "ERROR: --accept-contract-failure needs a reason: --accept-contract-failure \"<why the fleet may skip the contract>\"\n"; exit 1; }
+            ACCEPT_CONTRACT_REASON="$2"; shift 2 ;;
         --host)    HOSTS+=("$2"); shift 2 ;;
         --all)     if [[ -z "$DEFAULT_HOSTS" ]]; then
                        printf "ERROR: --all needs a host list. Set CC_FLEET_HOSTS, or create %s\n" "$HOSTS_CONF"
@@ -82,6 +96,7 @@ done
 _semver() { grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true; }
 _probe()  { [[ -n "$1" && -x "$1" ]] || return 0
             timeout 5 "$1" --version 2>/dev/null </dev/null | _semver || true; }
+_ver_lt() { [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" == "$1" ]]; }
 
 # ── 1. Resolve the target. Nothing is contacted until this is a concrete number. ───────
 if [[ "$TARGET_VERSION" == "latest" ]]; then
@@ -135,6 +150,46 @@ if [[ "$SRC_VERSION" != "$TARGET_VERSION" ]]; then
     exit 1
 fi
 
+# ── 2.5 The contract gate, once, HERE — before any host is contacted (CFG-1542 S2) ─────
+# The staged, verified binary is the candidate. The gate's whole output becomes the verdict file every remote
+# wrapper reads through --contract-verdict (provenance line first), so one gate run proves one fleet update.
+GATE="${CC_UPDATE_GATE:-$SCRIPT_DIR/cc-update-gate.sh}"
+[[ -n "$STAGE_DIR" ]] || STAGE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/ccfleet.XXXXXX")
+VERDICT_FILE="$STAGE_DIR/contract-gate.verdict"
+GATE_INSTALLED=""   # this host's own install feeds the informational switch diff, when there is one
+for _c in "$HOME/.cc-mirror/mclaude/npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe" \
+          "$HOME/.cc-mirror/mclaude/npm/node_modules/@anthropic-ai/claude-code/bin/claude" \
+          "$HOME/.cc-mirror/mclaude/native/claude"; do
+    [[ -f "$_c" ]] && { GATE_INSTALLED="$_c"; break; }
+done
+DRIVER_VERSION=$(_probe "$GATE_INSTALLED")
+printf "\nContract gate on this host for %s (CFG-1542: strings, switch diff, then version/pty/turns in a fleet testbox)...\n" "$TARGET_VERSION"
+{   printf '# contract gate run on %s at %s for %s by cc-update-fleet.sh\n' "${HOSTNAME:-$(uname -n)}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TARGET_VERSION"
+    if [[ -n "$DRIVER_VERSION" ]] && _ver_lt "$TARGET_VERSION" "$DRIVER_VERSION"; then
+        # a fleet downgrade: not gated — a host on an UPGRADE path reads this verdict as a FAIL and stops the run
+        printf 'CONTRACT_GATE SKIPPED %s: downgrade from %s — the contract gates upgrades only\n' "$TARGET_VERSION" "$DRIVER_VERSION"
+    elif [[ -f "$GATE" ]]; then
+        bash "$GATE" run "$TARGET_VERSION" --candidate "$BINARY_SRC" ${GATE_INSTALLED:+--installed "$GATE_INSTALLED"} 2>&1
+    else
+        printf 'CONTRACT_GATE FAIL %s: gate — cc-update-gate.sh not found at %s; protects the whole contract\n' "$TARGET_VERSION" "$GATE"
+    fi
+} > "$VERDICT_FILE" || true
+sed 's/^/  /' "$VERDICT_FILE"
+GATE_VERDICT=$(grep -E '^CONTRACT_GATE (PASS|FAIL|SKIPPED) ' "$VERDICT_FILE" | tail -1)
+[[ -n "$GATE_VERDICT" ]] || GATE_VERDICT="CONTRACT_GATE FAIL $TARGET_VERSION: gate — no verdict line from $GATE"
+REMOTE_GATE_ARGS="--contract-verdict ~/$STAGING/contract-gate.verdict"
+if [[ "$GATE_VERDICT" != "CONTRACT_GATE PASS $TARGET_VERSION" && "$GATE_VERDICT" != "CONTRACT_GATE SKIPPED $TARGET_VERSION:"* ]]; then
+    if [[ -n "$ACCEPT_CONTRACT_REASON" ]]; then
+        printf "  CONTRACT_GATE OVERRIDE %s: %s (--accept-contract-failure — passed to every host's wrapper, logged there)\n" \
+            "$TARGET_VERSION" "$ACCEPT_CONTRACT_REASON"
+        REMOTE_GATE_ARGS="$REMOTE_GATE_ARGS --accept-contract-failure $(printf '%q' "$ACCEPT_CONTRACT_REASON")"
+    else
+        printf "\nREFUSED: %s\n" "$GATE_VERDICT"
+        printf "  Nothing was shipped; no host was contacted. Only --accept-contract-failure \"<reason>\" proceeds (logged on every host).\n"
+        exit 1
+    fi
+fi
+
 # ── 3. Per host ───────────────────────────────────────────────────────────────────────
 # The probe is one round trip and carries a marker so a stubbed transport can answer it.
 PROBE_SCRIPT='# CCPROBE
@@ -148,6 +203,7 @@ echo "live=$(ps -eo args | grep -F "cc-mirror/mclaude" | grep -v -F "grep" | gre
 
 declare -a RESULTS=()
 FAILED=0
+STOPPED_AT=""
 
 for host in "${HOSTS[@]}"; do
     printf "\n━━━ %s ━━━\n" "$host"
@@ -183,7 +239,7 @@ for host in "${HOSTS[@]}"; do
         fi
         printf "  already at %s — verifying configuration (no binary shipped)...\n" "$h_ver"
         "$SSH" "${SSH_OPTS[@]}" "$host" "mkdir -p ~/$STAGING" >/dev/null 2>&1 || true
-        if "$SCP" "${SSH_OPTS[@]}" -q "$SCRIPT_DIR/cc-update.sh" "$SCRIPT_DIR/cc-install-invariants.sh" "$SCRIPT_DIR/cc-configdir-claudemd.sh" "$host:~/$STAGING/"; then
+        if "$SCP" "${SSH_OPTS[@]}" -q "$SCRIPT_DIR/cc-update.sh" "$SCRIPT_DIR/cc-install-invariants.sh" "$SCRIPT_DIR/cc-configdir-claudemd.sh" "$SCRIPT_DIR/cc-update-gate.sh" "$host:~/$STAGING/"; then
             "$SSH" "${SSH_OPTS[@]}" "$host" \
                 "bash ~/$STAGING/cc-update.sh --version $TARGET_VERSION --skip-npm" 2>&1 \
                 | grep -E 'update-checker|FOREIGN|RESULT:|FAIL' | sed 's/^/    /' || true
@@ -208,10 +264,12 @@ for host in "${HOSTS[@]}"; do
         RESULTS+=("$host|dry-run|$h_ver"); continue
     fi
 
-    # Ship the CURRENT wrapper — a remote's own checkout may predate the hardening — with its two helpers:
-    # the invariants post-condition and the CFG-1545 config-dir CLAUDE.md ensure (Phase 8.5 needs it beside the wrapper).
+    # Ship the CURRENT wrapper — a remote's own checkout may predate the hardening — with its two helpers (the
+    # invariants post-condition and the CFG-1545 config-dir CLAUDE.md ensure, Phase 8.5 needs it beside the wrapper)
+    # plus cc-update-gate.sh (the wrapper sources its Phase 0.5 from it) and the contract-gate verdict from step 2.5
+    # (which that Phase 0.5 reads instead of running the gate).
     "$SSH" "${SSH_OPTS[@]}" "$host" "mkdir -p ~/$STAGING" >/dev/null 2>&1 || true
-    if ! "$SCP" "${SSH_OPTS[@]}" -q "$SCRIPT_DIR/cc-update.sh" "$SCRIPT_DIR/cc-install-invariants.sh" "$SCRIPT_DIR/cc-configdir-claudemd.sh" "$host:~/$STAGING/"; then
+    if ! "$SCP" "${SSH_OPTS[@]}" -q "$SCRIPT_DIR/cc-update.sh" "$SCRIPT_DIR/cc-install-invariants.sh" "$SCRIPT_DIR/cc-configdir-claudemd.sh" "$SCRIPT_DIR/cc-update-gate.sh" "$VERDICT_FILE" "$host:~/$STAGING/"; then
         printf "  FAILED: could not ship cc-update.sh\n"
         RESULTS+=("$host|ship failed|$h_ver"); FAILED=$((FAILED + 1)); continue
     fi
@@ -222,15 +280,23 @@ for host in "${HOSTS[@]}"; do
             printf "  FAILED: could not ship the binary\n"
             RESULTS+=("$host|ship failed|$h_ver"); FAILED=$((FAILED + 1)); continue
         fi
-        remote_cmd="bash ~/$STAGING/cc-update.sh --version $TARGET_VERSION --via binary --binary ~/$STAGING/claude.new"
+        remote_cmd="bash ~/$STAGING/cc-update.sh --version $TARGET_VERSION --via binary --binary ~/$STAGING/claude.new $REMOTE_GATE_ARGS"
     else
-        remote_cmd="bash ~/$STAGING/cc-update.sh --version $TARGET_VERSION"
+        remote_cmd="bash ~/$STAGING/cc-update.sh --version $TARGET_VERSION $REMOTE_GATE_ARGS"
     fi
 
     printf "  running cc-update.sh there...\n"
     rc=0
     "$SSH" "${SSH_OPTS[@]}" "$host" "$remote_cmd" 2>&1 | sed 's/^/    /' || rc=$?
     [[ "${PIPESTATUS[0]:-0}" -eq 0 ]] || rc=1
+
+    # CFG-1542: exit 4 = the wrapper's own Phase 0.5 refused (a verdict for another version, a missing file). The run
+    # stops at this machine; the hosts after it are not touched (the summary names them).
+    if [[ "$rc" -eq 4 ]]; then
+        "$SSH" "${SSH_OPTS[@]}" "$host" "rm -rf ~/$STAGING" >/dev/null 2>&1 || true
+        printf "  STOPPED: the wrapper on %s refused on its contract gate (exit 4) — nothing installed there, no further host touched.\n" "$host"
+        RESULTS+=("$host|STOPPED: contract gate refused|$h_ver"); FAILED=$((FAILED + 1)); STOPPED_AT="$host"; break
+    fi
 
     after=$("$SSH" "${SSH_OPTS[@]}" "$host" '# CCVERIFY
 "$HOME/.local/bin/mclaude" --version 2>/dev/null </dev/null' 2>/dev/null | _semver || true)
@@ -251,4 +317,9 @@ for r in "${RESULTS[@]}"; do
     IFS='|' read -r a b c <<< "$r"
     printf "%-8s %-22s %s\n" "$a" "$b" "$c"
 done
+if [[ -n "$STOPPED_AT" ]]; then
+    untouched=""; seen=false
+    for h in "${HOSTS[@]}"; do $seen && untouched="$untouched $h"; [[ "$h" == "$STOPPED_AT" ]] && seen=true; done
+    printf "\nSTOPPED at %s (contract gate refused there) — not touched:%s\n" "$STOPPED_AT" "${untouched:- none}"
+fi
 [[ "$FAILED" -eq 0 ]] || { printf "\n%d host(s) not updated.\n" "$FAILED"; exit 1; }
