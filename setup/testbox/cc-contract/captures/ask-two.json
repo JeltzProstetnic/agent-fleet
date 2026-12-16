@@ -1,0 +1,29 @@
+{
+  "name": "ask-two",
+  "about": "CAPTURE (CFG-1542 S6, not a gate scenario): a two-question round without AFOS — Claude Code draws its own tab row; the keys walk it: Enter on Q1's option 1 → Q2 (multiSelect), Space ticks box 1, Down ×4 onto Submit, Enter → the review page. Frames feed setup/tests/fixtures/cc348/ask-*.txt.",
+  "prompt": "Ask me the probe questions.",
+  "afos": false,
+  "slot": null,
+  "keys": ["enter", "space", "down", "down", "down", "down", "enter"],
+  "turns": [
+    {"content": [
+      {"type": "text", "text": "I will ask two questions."},
+      {"type": "tool_use", "name": "AskUserQuestion", "input": {"questions": [
+        {"question": "Q-CAP-1: which route carries this answer?", "header": "Route", "multiSelect": false,
+         "options": [
+           {"label": "The built-in picker", "description": "Keys pressed in the console."},
+           {"label": "The AFOS slot (Recommended)", "description": "Data written into the hold slot, never a key."},
+           {"label": "Telegram", "description": "The AFK relay."}
+         ]},
+        {"question": "Q-CAP-2: which colours?", "header": "Colours", "multiSelect": true,
+         "options": [
+           {"label": "Red", "description": "Warm."},
+           {"label": "Green", "description": "Natural."},
+           {"label": "Blue", "description": "Cool."}
+         ]}
+      ]}}
+    ], "stop_reason": "tool_use"},
+    {"content": [{"type": "text", "text": "CAPTURE_TURN2_DONE"}], "stop_reason": "end_turn"}
+  ],
+  "expect": {"picker": true, "tool_result": "none"}
+}

@@ -145,7 +145,7 @@ q_run() {
 q_keys() { paste -sd' ' "$ASK/keys"; }
 q_done() { python3 -c 'import json,os; print(json.load(open(os.environ["ASK"]+"/state.json"))["done"])'; }
 q_ans()  { python3 -c 'import json,os,sys; print(json.load(open(os.environ["ASK"]+"/state.json"))["qs"][int(sys.argv[1])-1]["ans"])' "$1"; }
-ORD=(--ordered "fixture: the user sent these answers")
+ORD=(--ordered "fixture: the user sent these answers" --last-resort "fixture: no hook holds this round")   # CFG-1542 S6: keys only as a labelled last resort
 TWO=("single:Single:Capture single?:Alpha,Beta,Gamma" "multi:Multi:Capture multi?:Red,Green,Blue")
 
 # ── the measured flow of fixtures 08–15: a single-select, then a multiSelect with a text, then the review page ────────
@@ -214,13 +214,14 @@ t_three_question_round_live_shape() {
     assert_eq "DECLINED" "$(q_done)" "Esc declined the round" || { q_teardown; return 1; }
     q_teardown
     q_setup "${THREE[@]}"; q_set_q 1 "$Q3_1"
-    out=$(q_run chat-about question "$Q3_1" "${ORD[@]}"); rc=$?
-    assert_eq 0 "$rc" "chat-about on the 3-question round: ${out:0:300}" || { q_teardown; return 1; }
-    assert_eq "CHAT" "$(q_done)" "closed for the user's line" || { q_teardown; return 1; }
-    assert_eq "Down Down Down Enter" "$(q_keys)" "from option 1 past option 2 and Type something onto Chat about this, Enter once"
+    out=$(q_run chat-about question "$Q3_1" --ordered "fixture: the user sent these answers"); rc=$?   # CFG-1542 S6: retired as a keystroke
+    assert_eq 3 "$rc" "chat-about presses no key any more (Claude Code 2.1.339+ has no 'Chat about this' line): ${out:0:300}" || { q_teardown; return 1; }
+    assert_eq "None" "$(q_done)" "the round untouched" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }
+    assert_contains "$out" "decline" "the refusal names decline + send as the way"
     q_teardown
 }
-run_test "CFG-1390: the live 3-question round — answer-all with a ~400-character text, decline, chat-about — all go through" t_three_question_round_live_shape
+run_test "CFG-1390: the live 3-question round — answer-all with a ~400-character text and decline go through; chat-about is retired (S6)" t_three_question_round_live_shape
 
 t_three_singles_and_text() {
     q_setup "single:A:First?:a1,a2" "single:B:Second?:b1,b2,b3" "single:C:Third?:c1,c2"

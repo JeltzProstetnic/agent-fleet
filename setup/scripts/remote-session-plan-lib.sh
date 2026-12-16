@@ -22,12 +22,12 @@ print_plan() {  # <tty> <project> <dir>
                      rs_round_dry "$PID" ;;
         decline)     plan="decline the open question${ANS_QUESTION:+ '$ANS_QUESTION'}: Esc once, then the question must be gone"
                      rs_decline_dry "$PID" ;;   # on a picker whose options cannot be read: from the transcript (CFG-1476)
-        chat-about)  plan="close the open question${ANS_QUESTION:+ '$ANS_QUESTION'} with its 'Chat about this': verified arrow keys, Enter once, then the question must be gone"
-                     rs_answer_dry "$PID" ;;
+        chat-about)  plan="press NO key (chat-about is retired as a keystroke, CFG-1542 S6: Claude Code 2.1.339+ draws no 'Chat about this' line) — write the slot's chat record while the hook holds the question, else refuse (exit 3) and name decline + send" ;;
         interrupt)   plan="stop the running shutdown of pid $PID (CFG-1451): SIGTERM a live end-exit/cls-restart/relaunch driver, cancel a pending shutdown-follow watcher, ONE Esc while the session is busy, then $sub the interruption line"
                      rs_interrupt_dry "$PID" ;;
     esac
     case "$ACTION" in answer|answer-all|decline|chat-about) declare -F rs_held_dry >/dev/null && rs_held_dry "$PID" ;; esac
+    case "$ACTION" in answer|answer-all|decline|answer-dialog) declare -F rs_keystroke_dry >/dev/null && rs_keystroke_dry "$PID" ;; esac   # CFG-1542 S6
     if [[ "$ACTION" == start ]]; then echo "remote-session DRY-RUN: project=$2 dir=$3 action=start"
     else echo "remote-session DRY-RUN: project=$2 pid=$PID tty=$1 action=$ACTION"; fi
     echo "  would $plan"

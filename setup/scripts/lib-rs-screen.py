@@ -17,7 +17,8 @@
                                      must START with it, read with the same tolerances — a question that differs inside the
                                      opening is refused as before; an opening with no visible text pins nothing
   lib-rs-screen.py dialog [size] < log  the Claude Code dialog that is UP, by name (folder-trust | external-imports |
-                                     mcp-server | selector | ask), with the input's length after `size`; exit 1 when none
+                                     mcp-server | permission | auto-nudge | login | theme | usage-limit (UNVERIFIED) |
+                                     selector | ask), with the input's length after `size`; exit 1 when none
 
 Input is a script(1) log (what remote-session reads on WSL, often only its tail) or already-rendered text (tmux
 capture-pane, Konsole getAllDisplayedText), which passes through unchanged. Claude Code 2.1.280 draws with relative
@@ -31,15 +32,20 @@ option | action>`, then per option `<n>\\t<1 cursor on it | 0>\\t<1 ticked | 0 u
 `action` = the checklist's confirm line (`Enable selected`) or a multiSelect's `Submit` line. single/checklist are
 Claude Code's own approval dialogs (unnumbered); numbered is any other numbered option run (a Claude Code picker, a
 question read without its tab row) — listed, never answered as an approval dialog; ask-* is AskUserQuestion (numbered
-on screen, the number printed is the screen's; the last two of a question are `Type something` — the automatic Other —
-and `Chat about this`; ask-review is the `Ready to submit your answers?` page). Library, not an afx verb (afx skips
-lib-*). No dependencies beyond the standard library.
+on screen, the number printed is the screen's; the last line of a question is `Type something` / `Type something else`
+— the automatic Other — followed on Claude Code 2.1.280 by `Chat about this` (gone since 2.1.339); ask-review is the
+`Submit answers` / `Cancel` page). Library, not an afx verb (afx skips lib-*). No dependencies beyond the standard library.
+
+Anchors (CFG-1542 S6, 2026-12-16): Claude Code 2.1.341 lower-cased every key hint and 2.1.348 composes them at runtime
+("enter to confirm · esc to reject", "↑/↓ to navigate · enter to select · esc to cancel", "tab to amend · esc to cancel"),
+and the 2.1.348 binary holds none of the five exact hints this lib once anchored on. A dialog is now known by its CONTENT
+(its own words: `NAMED`; the picker's structure: `_ask`) and a hint row by its SHAPE (`HINT_RE`: a row opening with a key
+word and "to <verb>"), never by an exact hint string. Both binaries' real screens: setup/tests/fixtures/cc348/, cc280/.
 """
 import re
 import sys
 import unicodedata
 
-GUIDES = ("Enter to confirm", "Esc to cancel", "Space to select", "Esc to reject all")
 CSI = re.compile(r"\x1b\[([0-?]*)([ -/]*)([@-~])")
 OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
@@ -135,17 +141,35 @@ def read_input():
     return raw, cols
 
 
+# Key-hint rows by SHAPE (CFG-1542 S6): 2.1.280 "Enter to confirm · Esc to cancel", "Space to select · Esc to reject all",
+# "Enter to select · ↑/↓ to navigate · Esc to cancel", "Esc to cancel · Tab to amend"; 2.1.348 "enter to confirm · esc to
+# cancel|reject|disable|decline", "space to select · esc to reject all", "↑/↓ to navigate · ←/→ to switch · enter to select ·
+# esc to cancel", "tab to amend · esc to cancel", "esc to cancel". Every hint is a key word and "to <verb>" at the row's start
+# or after the `·` separator; a partial redraw that loses a letter elsewhere in the row (fixture 27: 'Esc  o cancel'), or a
+# prompt `❯` drawn over its first letter ('❯pace to select · Esc to reject all', test-remote-session.sh), still matches.
+HINT_RE = re.compile(r"(?:^\s*|·\s*)(?:enter|esc|space|tab|↑/↓|←/→|tab/arrow keys|arrow keys) to [a-z]+", re.I)
+# A PICKER's hint — AskUserQuestion, the theme picker, 2.1.348's review page: navigation words no approval dialog's hint has
+# (the MCP checklist's "space to select" is not one). A picker _ask cannot read is refused, never read as an approval dialog.
+PICKER_HINT = re.compile(r"\bto (?:toggle|navigate|switch|continue)\b|\benter to select\b", re.I)
 BOX = re.compile(r"^(\s*)(❯\s+)?\[(✔| )\]\s(.+)$")   # 2: the cursor marker, in front of the box only
-TABROW = re.compile(r"^←\s.*→$")
+TABROW = re.compile(r"^←\s.*→$")                      # 2.1.280's tab row of a round: `←  ☐ Single  ☐ Multi  ✔ Submit  →`
+TABROW348 = re.compile(r"^Ask\s{2,}\S.*\sSubmit$")    # 2.1.348's: `Ask  Route ✔   Colours   Submit` (an answered tab carries ✔)
 # A ONE-question single-select's lone header row (fixture 16: ` ☐ Pick`). Claude Code's tool schema HINTS a 12-character header,
 # but the screen draws the header AS GIVEN: live 2026-12-12 (CFG-1476, fixture 29) a 15-character `☐ Q-AOS-REL-1212c` fell outside
 # the `.{0,11}` that stood here, so the question had no anchor, read as "cannot be read", and answer / decline / chat-about all
 # refused — the console was the only way out. Any text up to a row's width anchors now; a tab row (`← … →`) never matches.
 HEADER1 = re.compile(r"^[☐☒] \S.{0,118}$")
-ASK_ITEM = re.compile(r"^(❯ |  )(\d+)\.\s(.*)$")   # an option line; its description sits deeper, never at col 0-2
+HEADER348 = re.compile(r"^Ask · \S.{0,118}$")        # 2.1.348's one-question header: `Ask · Pick` (cc348/ask-single.txt)
+# An option line, at the picker's own indent (0 on 2.1.280 `❯ 1. …`, 2 on 2.1.348 `  ❯ 1. …` — _ask_indent); its description
+# sits deeper. ASK_CURSOR / ASK_NUMBERED find that indent.
+ASK_ITEM_RE = r"^ {%d}(❯ |  )(\d+)\.\s(.*)$"
+ASK_CURSOR = re.compile(r"^(\s*)❯ \d+\.\s")
+ASK_NUMBERED = re.compile(r"^(\s*)\d+\.\s")
 ASK_BOX = re.compile(r"^\[(✔| )\]\s(.*)$")
-ASK_SUBMIT = re.compile(r"^\s*(❯\s+)?Submit$")
-ASK_READY = "Ready to submit your answers?"
+ASK_SUBMIT = re.compile(r"^\s*(❯\s+)?(Submit|Next)$")   # a multiSelect's action line: Submit; 2.1.348 draws `Next` mid-round
+REVIEW_READY = "Ready to submit your answers?"           # 2.1.280's review page says so and has no hint row; 2.1.348's has neither
+REVIEW_ITEMS = ("Submit answers", "Cancel")              # the review page's two numbered lines on both binaries (content anchor)
+CHAT_ROW = "Chat about this"                             # 2.1.280's last line of a question; gone since 2.1.339
 RULE = re.compile(r"^\s*[─]{8,}\s*$")
 # A queued message Claude Code draws UNDER an open dialog's guide (`› Message from @<session>: …`, wrapped over further rows,
 # "(ctrl+o to expand)" at the end) — measured 2026-12-06 under an open AskUserQuestion (CFG-1292): the dialog is still up.
@@ -163,14 +187,12 @@ def _trailing_ok(rows):
 
 
 def options(rows):
-    """(kind, entries, cursor) of the dialog whose guide is the last one on screen, else None."""
+    """(kind, entries, cursor) of the dialog whose hint row is the last one on screen, else None."""
     ask = _ask(rows)
     if ask:
         return ask
-    gi = max((k for k, line in enumerate(rows) if any(g in line for g in GUIDES)), default=None)
-    if gi is None:
-        return None
-    if "Enter to select" in rows[gi]:   # only AskUserQuestion says this; unread by _ask → refused, never guessed
+    gi = max((k for k, line in enumerate(rows) if HINT_RE.search(line)), default=None)
+    if gi is None or PICKER_HINT.search(rows[gi]):   # a picker _ask could not read (or the theme picker): refused, never guessed
         return None
     block = [line for line in rows[:gi] if line.strip()]
     if any(BOX.match(line) for line in block[-12:]):
@@ -209,32 +231,70 @@ def _text_col(line):
 
 
 def _ask(rows):
-    """An AskUserQuestion dialog that is up — kind ask-single | ask-multi | ask-review — else None.
+    """An AskUserQuestion dialog that is up — (kind ask-single | ask-multi | ask-review, items, cursor) — else None."""
+    p = _ask_parse(rows)
+    return (p["kind"], p["items"], p["cursor"]) if p else None
 
-    Read below the LAST tab row only (an answered question above stays history). Up = its `Enter to select` guide is
-    the screen's last line — or only queued-message notices follow it (_trailing_ok, CFG-1292) — or, the review page,
-    which has no guide, the numbered lines after `Ready to submit your answers?` end the screen. Options must be
-    numbered 1..n in order; anything else is refused, never guessed. The rows under an option are its description;
-    the rows under the Other item (the one before `Submit` / the rule, `Type something` until a text is typed) are its
-    text wrapped — Claude Code's text input is at most 60 columns wide — and are joined into it (CFG-1322)."""
+
+def _ask_parse(rows):
+    """The AskUserQuestion page that is up: {kind, items, cursor, anchor, item_re}, else None.
+
+    Read below the LAST tab row or header only (an answered question above stays history). Up = its hint row (HINT_RE) is
+    the screen's last line — or only queued-message notices follow it (_trailing_ok, CFG-1292) — or, 2.1.280's review
+    page, which has no hint row, the numbered lines after `Ready to submit your answers?` end the screen. Options must be
+    numbered 1..n in order at the picker's own indent; anything else is refused, never guessed. The rows under an option
+    are its description; the rows under the Other item (`Type something` / `Type something else` until a text is typed —
+    the last line, or on 2.1.280 the one before `Chat about this`) are its text wrapped — Claude Code's text input is at
+    most 60 columns wide — and are joined into it (CFG-1322). The review page is known by its two lines `Submit answers` /
+    `Cancel` (2.1.348 draws it with a hint row and without the `Ready to submit` line)."""
     a = _anchor(rows)
     if a is None:
         return None
     body = [line for line in rows[a + 1:] if line.strip()]
-    gi = max((k for k, line in enumerate(body) if "Enter to select" in line), default=None)
+    gi = max((k for k, line in enumerate(body) if HINT_RE.search(line)), default=None)
     review = False
     if gi is not None:
-        if not _trailing_ok(body[gi + 1:]):
+        if not PICKER_HINT.search(body[gi]) or not _trailing_ok(body[gi + 1:]):   # the last hint must be the picker's own
             return None
         lines = body[:gi]
     else:
-        ri = max((k for k, line in enumerate(body) if line.strip() == ASK_READY), default=None)
-        if ri is None or ri == len(body) - 1 or not all(ASK_ITEM.match(line) for line in body[ri + 1:]):
+        ri = max((k for k, line in enumerate(body) if line.strip() == REVIEW_READY), default=None)
+        if ri is None or ri == len(body) - 1 or not all(ASK_CURSOR.match(line) or ASK_NUMBERED.match(line) for line in body[ri + 1:]):
             return None
         lines, review = body[ri + 1:], True
+    ind = _ask_indent(lines)
+    if ind is None:
+        return None
+    item_re = re.compile(ASK_ITEM_RE % ind)
+    items, cursor, boxed, trail = _ask_items(lines, item_re)
+    if not items or cursor is None or [e[0] for e in items] != list(range(1, len(items) + 1)):
+        return None
+    review = review or [e[3] for e in items] == list(REVIEW_ITEMS)
+    if not review:
+        oi = len(items) - 2 if items[-1][3] == CHAT_ROW else len(items) - 1   # the Other item: last, or before 2.1.280's Chat row
+        if oi >= 0 and trail.get(oi):
+            items[oi][3] = " ".join([items[oi][3], *trail[oi]])   # the Other item's wrapped text
+    kind = "ask-review" if review else "ask-multi" if boxed else "ask-single"
+    return {"kind": kind, "items": [tuple(e) for e in items], "cursor": cursor, "anchor": a, "item_re": item_re}
+
+
+def _ask_indent(lines):
+    """The column the picker's option lines start at: 0 on 2.1.280 (`❯ 1. …` / `  2. …`), 2 on 2.1.348 (`  ❯ 1. …` /
+    `    2. …`); from the cursor line when one is numbered, else from the least indented numbered line. None without one."""
+    for line in lines:
+        m = ASK_CURSOR.match(line)
+        if m:
+            return len(m.group(1))
+    cols = [len(m.group(1)) - 2 for m in map(ASK_NUMBERED.match, lines) if m and len(m.group(1)) >= 2]
+    return min(cols) if cols else None
+
+
+def _ask_items(lines, item_re):
+    """(items, cursor, boxed, trail) of a question page: items [n, on, box, text]; cursor the option number under `❯`, or
+    `action` on the Submit / Next line; trail the non-option rows under each item (descriptions, a wrapped Other text)."""
     items, cursor, boxed, trail = [], None, False, {}
     for line in lines:
-        m = ASK_ITEM.match(line)
+        m = item_re.match(line)
         if m:
             text, box = m.group(3).strip(), "-"
             b = ASK_BOX.match(text)
@@ -249,27 +309,30 @@ def _ask(rows):
                 cursor = "action"
         elif items and not RULE.match(line):
             trail.setdefault(len(items) - 1, []).append(line.strip())
-    if not items or cursor is None or [e[0] for e in items] != list(range(1, len(items) + 1)):
-        return None
-    if not review and len(items) >= 2 and items[-1][3] == "Chat about this" and trail.get(len(items) - 2):
-        items[-2][3] = " ".join([items[-2][3], *trail[len(items) - 2]])   # the Other item's wrapped text
-    return ("ask-review" if review else "ask-multi" if boxed else "ask-single"), [tuple(e) for e in items], cursor
+    return items, cursor, boxed, trail
 
 
 def _anchor(rows):
-    """The row of the last AskUserQuestion tab row or one-question header (`☐ Pick`), else None."""
-    tabs = [k for k, line in enumerate(rows) if TABROW.match(line.strip())]
-    heads = [k for k, line in enumerate(rows) if HEADER1.match(line.strip())
+    """The row of the last AskUserQuestion tab row (2.1.280 `← … →`, 2.1.348 `Ask  … Submit`) or one-question header
+    (` ☐ Pick`, `Ask · Pick`), else None."""
+    tabs = [k for k, line in enumerate(rows) if TABROW.match(line.strip()) or TABROW348.match(line.strip())]
+    heads = [k for k, line in enumerate(rows) if (HEADER1.match(line.strip()) or HEADER348.match(line.strip()))
              and not any(0 < k - t <= 4 for t in tabs)]   # a ☐-led question text right under a tab row (Fable finding 3)
     return max(tabs + heads, default=None)
 
 
 def questions(rows):
-    """How many questions the AskUserQuestion that is up has: the ☐/☒ tabs of its tab row, 1 for a lone header."""
-    if not _ask(rows):
+    """How many questions the AskUserQuestion that is up has: the ☐/☒ tabs of a 2.1.280 tab row, the tabs between `Ask`
+    and `Submit` of a 2.1.348 one, 1 for a lone header."""
+    p = _ask_parse(rows)
+    if not p:
         return None
-    line = rows[_anchor(rows)].strip()
-    return len(re.findall("[☐☒]", line)) if TABROW.match(line) else 1
+    line = rows[p["anchor"]].strip()
+    if TABROW.match(line):
+        return len(re.findall("[☐☒]", line))
+    if TABROW348.match(line):
+        return len(re.split(r"\s{2,}", line)) - 2
+    return 1
 
 
 BOX_EDGE = re.compile(r"^\s*[│┃║]\s?|\s?[│┃║]\s*$")   # one vertical border on either edge of a line
@@ -312,12 +375,12 @@ def question_rows(rows):
     """The open question's rows (ask-single / ask-multi): the lines between its tab row or header and option 1, each
     whitespace-collapsed (not glyph-stripped), rows with nothing but a spinner glyph dropped. None when none is up, on the
     review page, or no text stands there."""
-    ask = _ask(rows)
-    if not ask or ask[0] == "ask-review":
+    p = _ask_parse(rows)
+    if not p or p["kind"] == "ask-review":
         return None
     text = []
-    for line in rows[_anchor(rows) + 1:]:
-        if ASK_ITEM.match(line):
+    for line in rows[p["anchor"] + 1:]:
+        if p["item_re"].match(line):
             break
         text.append(_collapse(BOX_EDGE.sub("", line)))   # a long question wraps inside a box: '│ … │' is frame, not text (MG live, Q-N-DAY)
     return [t for t in text if norm(t)] or None
@@ -384,30 +447,40 @@ def pin_match(pin, qrows):
     return "near" if want[:NEAR] and want[:NEAR] == got[:NEAR] else "differs"
 
 
-GUIDE_RE = re.compile(r"Enter to confirm|Esc to cancel|Space to select|Esc to reject all|Enter to select")
-NAMED = (("folder-trust", re.compile(r"Is this a project you created or one you trust|Yes, I trust this folder")),
-         ("external-imports", re.compile(r"Allow external CLAUDE\.md file imports")),
-         ("mcp-server", re.compile(r"MCP servers? found in this project")))
-DIALOG_SPAN = 40   # rows: a named header this far above its guide (or above the screen's end) belongs to the dialog
+# Content anchors — each dialog's OWN words, the same on 2.1.280 and 2.1.348 (fixtures cc280/ + cc348/ of that name):
+NAMED = (("folder-trust", re.compile(r"Is this a project you created or one you trust|Yes, I trust this folder")),   # trust, nested-trust, worktree-trust
+         ("external-imports", re.compile(r"Allow external CLAUDE\.md file imports")),                                 # external-imports
+         ("mcp-server", re.compile(r"MCP servers? found in this project")),                                           # mcp-server, mcp-checklist
+         ("permission", re.compile(r"Do you want to proceed\?")),                                                      # permission-bash
+         ("auto-nudge", re.compile(r"Make auto mode your default permission mode")),                                   # cc348/auto-nudge
+         ("login", re.compile(r"Select login method")),                                                               # login
+         ("theme", re.compile(r"Choose the text style that looks best with your terminal")),                          # theme
+         # UNVERIFIED (CFG-1542 S6): the usage-limit menu — these words are in the 2.1.348 binary's strings; no screen fixture
+         # exists (it needs an account at its limit). Named so the verbs can treat it as Q-1542-6's exception once seen.
+         ("usage-limit", re.compile(r"You've hit your (?:usage |monthly spend )?limit|out of usage credits")))
+DIALOG_SPAN = 40   # rows: a named header this far above its hint row (or above the screen's end) belongs to the dialog
 
 
 def dialog(rows):
     """The name of the Claude Code dialog that is UP on the rendered screen, else None (remote-session-lib.sh
-    rs_screen_dialog, CFG-1022/1023): the row with the LAST guide, with nothing under it but queued-message notices
-    (_trailing_ok — CFG-1292: notices drawn under an open question read as 'no question', and a guide row that lost a
-    letter in a partial redraw ('Esc  o cancel') counted its own words as foreign). `ask` when that guide is
-    AskUserQuestion's (`Enter to select`), else the named header drawn within DIALOG_SPAN rows above it (folder-trust,
-    external-imports, mcp-server), else `selector`. A named header drawn AFTER the last guide — or with no guide drawn
-    yet, a partial frame — names the dialog while it stands within DIALOG_SPAN rows of the screen's end."""
-    gi = max((k for k, r in enumerate(rows) if GUIDE_RE.search(r)), default=None)
+    rs_screen_dialog, CFG-1022/1023): `ask` when an AskUserQuestion page parses (_ask: the picker's structure, any page of
+    a round incl. the review page); else the row with the LAST hint row (HINT_RE), with nothing under it but queued-message
+    notices (_trailing_ok — CFG-1292: notices drawn under an open question read as 'no question', and a hint row that lost
+    a letter in a partial redraw ('Esc  o cancel') counted its own words as foreign), named by the content anchor (NAMED)
+    drawn within DIALOG_SPAN rows above it, else `ask` for a picker's hint _ask could not read (PICKER_HINT — the way out is
+    Decline from the transcript, CFG-1476), else `selector`. A content anchor drawn AFTER the last hint row — or with no
+    hint row drawn yet, a partial frame — names the dialog while it stands within DIALOG_SPAN rows of the screen's end."""
+    if _ask(rows):
+        return "ask"
+    gi = max((k for k, r in enumerate(rows) if HINT_RE.search(r)), default=None)
     ni = max(((k, name) for name, pat in NAMED for k, r in enumerate(rows) if pat.search(r)), default=None)
     if ni is not None and (gi is None or ni[0] > gi):
         return ni[1] if len(rows) - ni[0] <= DIALOG_SPAN else None
     if gi is None or not _trailing_ok(rows[gi + 1:]):
         return None
-    if "Enter to select" in rows[gi]:
-        return "ask"
-    return ni[1] if ni is not None and gi - ni[0] <= DIALOG_SPAN else "selector"
+    if ni is not None and gi - ni[0] <= DIALOG_SPAN:
+        return ni[1]
+    return "ask" if PICKER_HINT.search(rows[gi]) else "selector"
 
 
 def _checklist(block):

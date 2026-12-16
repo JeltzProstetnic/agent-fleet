@@ -1,0 +1,20 @@
+ ▐▛███▛█   Claude Code v2.1.348
+▝▜██████▀  Opus 5.5 · API Usage Billing
+ ▝▝   ▝▝   <base>/proj
+▎ Auto mode is now Claude Code's default permission mode.
+▎ Auto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky actions and prompt injection before executing, runs the
+▎ ones it assesses as lower-risk, and blocks the rest.
+▎ https://code.claude.com/docs/en/permission-modes
+❯ Ask me the probe question.
+● I will ask one question.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Route
+  Q-TURNS: which route carries this answer?
+  ❯ 1. The built-in picker
+       Keys pressed in the console.
+    2. The AFOS slot (Recommended)
+       Data written into the hold slot, never a key.
+    3. Telegram
+       The AFK relay.
+    4. Type something else
+  ↑/↓ to navigate · enter to select · esc to cancel

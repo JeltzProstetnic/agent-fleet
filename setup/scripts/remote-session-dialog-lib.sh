@@ -27,7 +27,12 @@ dialog_label() {
         folder-trust)     echo "the folder-trust dialog (\"Is this a project you created or one you trust?\")" ;;
         external-imports) echo "the external-imports dialog (\"Allow external CLAUDE.md file imports?\")" ;;
         mcp-server)       echo "the MCP-server approval dialog (\"New MCP server found in this project\")" ;;
-        ask)              echo "an AskUserQuestion or another 'Enter to select' picker (not an approval dialog)" ;;
+        permission)       echo "a tool permission prompt (\"Do you want to proceed?\" — answered from its console; CFG-1542 S4 brings its slot)" ;;
+        auto-nudge)       echo "the auto-mode default nudge (\"Make auto mode your default permission mode?\", Claude Code 2.1.348)" ;;
+        login)            echo "the /login selector (\"Select login method\" — the user logs in at the console)" ;;
+        theme)            echo "the first-run theme picker" ;;
+        usage-limit)      echo "the usage-limit menu (typing allowed with a Telegram warning, Q-1542-6)" ;;
+        ask)              echo "an AskUserQuestion or another picker (not an approval dialog)" ;;
         *)                echo "a Claude Code selector (an option list waiting for a key)" ;;
     esac
 }
@@ -48,6 +53,8 @@ rs_read_dialog() {
         RS_DLG_TEXT[n]="$text" RS_DLG_BOX[n]="$box"
     done <<<"${out#*$'\n'}"
     RS_DLG_SIG="$RS_DLG_KIND|$RS_DLG_N|${RS_DLG_TEXT[*]}"
+    RS_ASK_CHAT=0; [[ "${RS_DLG_TEXT[RS_DLG_N]:-}" != "Chat about this" ]] || RS_ASK_CHAT=1   # 2.1.280's last line; gone since 2.1.339
+    return 0
 }
 
 # rs_send_key <pid> <up|down|space|enter|tab|esc> [target] — ONE named key, sent alone (tmux key name / Konsole bytes /
@@ -112,10 +119,11 @@ _rs_dlg_pos() {
 }
 
 # _rs_dlg_rank <cursor> — the cursor's place in screen order. A checklist's `Enable selected` (n+1) is its last line;
-# a multiSelect draws `Submit` (n+1) BETWEEN its Other line (n-1) and `Chat about this` (n) — live proof 2026-11-29
-# finding L1, fixture 23 — so there n and n+1 swap places. Its own inverse.
+# Claude Code 2.1.280's multiSelect draws `Submit` (n+1) BETWEEN its Other line (n-1) and `Chat about this` (n) — live proof
+# 2026-11-29 finding L1, fixture 23 — so there n and n+1 swap places (RS_ASK_CHAT); without a Chat row (2.1.339+) `Submit` /
+# `Next` is the last line and the order is the screen's. Its own inverse.
 _rs_dlg_rank() {
-    if [[ "$RS_DLG_KIND" == ask-multi ]] && (( $1 >= RS_DLG_N )); then echo $(( $1 == RS_DLG_N ? RS_DLG_N + 1 : RS_DLG_N ))
+    if [[ "$RS_DLG_KIND" == ask-multi ]] && (( ${RS_ASK_CHAT:-0} && $1 >= RS_DLG_N )); then echo $(( $1 == RS_DLG_N ? RS_DLG_N + 1 : RS_DLG_N ))
     else echo "$1"; fi
 }
 
@@ -443,20 +451,22 @@ _rs_ask_enter() {
 }
 
 # _rs_ask_validate <pid> — the question just read (RS_DLG_*) fits ANS_OPTS / ANS_TEXT: an open question (RS_ASK_MULTI 0/1),
-# an empty `Type something` (RS_ASK_OTHER, its line) and `Chat about this` at the end, every option among the real ones,
+# an empty `Type something` / `Type something else` (RS_ASK_OTHER, its line) as the last line — or, on Claude Code 2.1.280,
+# before its `Chat about this` (RS_ASK_CHAT; the row is gone since 2.1.339, CFG-1542 S6) — every option among the real ones,
 # a single-select given ONE option or a text. 1 with RS_REASON, without a "nothing typed" suffix: the caller knows
 # whether keys went in (answer: none yet; answer-all: the earlier questions' keys, CFG-1283).
 _rs_ask_validate() {
     local pid="$1" i seen=() ok
-    RS_ASK_MULTI=0 RS_ASK_OTHER=$(( RS_DLG_N - 1 ))
+    RS_ASK_MULTI=0 RS_ASK_OTHER=$(( RS_DLG_N - ${RS_ASK_CHAT:-0} ))
     case "$RS_DLG_KIND" in
         ask-single) ;; ask-multi) RS_ASK_MULTI=1 ;;
         *) RS_REASON="pid $pid shows the $RS_DLG_KIND page, not an open question"; return 1 ;;
     esac
-    [[ "${RS_DLG_TEXT[RS_DLG_N]}" == "Chat about this" && "${RS_DLG_TEXT[RS_ASK_OTHER]}" == "Type something"* && "${RS_DLG_BOX[RS_ASK_OTHER]}" != 1 ]] \
-        || { RS_REASON="pid $pid's question does not end with an empty 'Type something' and 'Chat about this'"; return 1; }
+    local chat=""; (( ${RS_ASK_CHAT:-0} )) && chat=", 'Chat about this' is never answered"
+    [[ "${RS_DLG_TEXT[RS_ASK_OTHER]:-}" == "Type something"* && "${RS_DLG_BOX[RS_ASK_OTHER]:-}" != 1 ]] \
+        || { RS_REASON="pid $pid's question does not end with an empty 'Type something' line${chat:+ before its 'Chat about this'}"; return 1; }
     for i in "${ANS_OPTS[@]}"; do
-        (( i < RS_ASK_OTHER )) || { RS_REASON="option $i is not one of the question's $(( RS_ASK_OTHER - 1 )) options ('Type something' takes a text, 'Chat about this' is never answered)"; return 1; }
+        (( i < RS_ASK_OTHER )) || { RS_REASON="option $i is not one of the question's $(( RS_ASK_OTHER - 1 )) options ('Type something' takes a text$chat)"; return 1; }
         [[ " ${seen[*]} " == *" $i "* ]] && { RS_REASON="option $i is named twice"; return 1; }
         seen+=("$i")
     done
@@ -509,14 +519,16 @@ _rs_ask_submit() {
     return 4
 }
 
-# ── decline / chat-about: the two ways out of a round Claude Code's own dialog offers (CFG-1322, Q-1322-DECLINE) ──────
-# "Esc to cancel" (every guide, fixtures 08–23) ends the whole round: the transcript then reads `User declined to answer
-# questions` (fixture 03, bin/claude.exe). `N. Chat about this`, the last numbered line of every question (below the rule),
-# closes the round and hands the prompt to the user; the tool result is Claude Code's denial "The user wants to clarify
-# these questions … Questions asked: - "…" (No answer provided)" (bin/claude.exe rQe/OYt; real rows 2026-12-03). Both are
-# refused before any key unless the screen shows an open AskUserQuestion — and the pinned question, when one is given.
-# A picker whose guide is up but whose options cannot be read (CFG-1476) is no dead end: decline takes the open question from the
-# transcript and presses Esc, the other verbs refuse naming Decline (remote-session-unread-lib.sh _rs_ask_unread) — never a bare "cannot be read".
+# ── decline / chat-about: the ways out of a round Claude Code's own dialog offers (CFG-1322, Q-1322-DECLINE) ──────────────
+# Esc ("Esc to cancel" on 2.1.280, "esc to cancel" since 2.1.341 — fixtures cfg1023/08–23, cc348/ask-*) ends the whole round:
+# the transcript then reads `User declined to answer questions` (fixture 03, bin/claude.exe). `N. Chat about this`, the last
+# numbered line of every question on 2.1.280 (below the rule), closed the round and handed the prompt to the user; Claude Code
+# 2.1.339 removed that row (CFG-1542 S6, 2026-12-16: the 2.1.348 screens carry no such line), so `chat-about` presses no key
+# any more — while the session's hook holds the question for AFOS it still writes the slot's chat record (remote-session-held-lib.sh),
+# otherwise it refuses and names the way: decline, then send the line. Decline is refused before any key unless the screen
+# shows an open AskUserQuestion — and the pinned question, when one is given. A picker whose hint row is up but whose options
+# cannot be read (CFG-1476) is no dead end: decline takes the open question from the transcript and presses Esc, the other verbs
+# refuse naming Decline (remote-session-unread-lib.sh _rs_ask_unread) — never a bare "cannot be read".
 
 # rs_pin_args [question "<text>"] — ANS_QUESTION for decline / chat-about (the pin only; nothing else is taken)
 rs_pin_args() {
@@ -552,20 +564,14 @@ rs_decline_ask() {
     return 4
 }
 
-# rs_chat_ask <pid> — Enter on `Chat about this` of the open question: 0 the question is gone (the prompt is the user's);
-# 3 nothing typed; 4 keys went in and it did not complete (RS_REASON).
+# rs_chat_ask <pid> — RETIRED as a keystroke (CFG-1542 S6): Claude Code 2.1.339+ draws no `Chat about this` line, so there is
+# no key that closes a round "for a chat"; a 2.1.280 console still has the line, but the verb presses nothing on either (one
+# behaviour across the fleet's versions). Always 3, nothing typed, RS_REASON naming the routes: the held slot (the driver's
+# held path took the call before this when a hook holds the question), else decline + send.
 rs_chat_ask() {
-    local pid="$1" tgt; RS_REASON="" RS_ANSWER_TYPED=0 RS_ANSWER_PICKED=""
-    _rs_ask_open "$pid" || return
-    [[ "${RS_DLG_TEXT[RS_DLG_N]}" == "Chat about this" ]] || { RS_REASON="pid $pid's question does not end with 'Chat about this' — nothing typed"; return 3; }
-    tgt=$(rs_input_target "$pid") || { RS_REASON="no input target for pid $pid — nothing typed"; return 3; }
-    RS_ANSWER_PICKED="option $RS_DLG_N 'Chat about this'"
-    _rs_dlg_move "$pid" "$tgt" "$RS_DLG_N" || return
-    _rs_ask_repin "$pid" || return
-    _rs_ask_enter "$pid" "$tgt" "'Chat about this'" || return
-    _rs_ask_wait "$pid" 0 && return 0
-    RS_REASON="Enter pressed on 'Chat about this', but pid $pid still shows the question after ${RS_ANSWER_GONE_WAIT:-15} s — Enter NOT repeated"
-    return 4
+    RS_REASON="" RS_ANSWER_TYPED=0 RS_ANSWER_PICKED=""
+    RS_REASON="chat-about presses no key: Claude Code 2.1.339+ draws no 'Chat about this' line (CFG-1542 S6, Q-1542-9). While pid $1's hook holds its question for AFOS this verb writes the slot's chat record (no key) — it does not hold it now; to close the round for your line: remote-session.sh $1 decline [question \"<text>\"], then send the line — nothing typed"
+    return 3
 }
 
 # rs_answer_ask <pid> — answer the one-question AskUserQuestion on <pid>'s screen with ANS_OPTS / ANS_TEXT / ANS_QUESTION

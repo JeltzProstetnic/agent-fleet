@@ -503,10 +503,11 @@ rs_wait_new_claude() {
 }
 
 # rs_screen_dialog <pid> [size] — the Claude Code dialog that is UP on <pid>'s screen (rs_screen_text), by name:
-# folder-trust, external-imports, mcp-server, or selector (any other option list, by its "Enter to confirm · Esc to
-# cancel" guide; the MCP checklist's guide is "Space to select · Esc to reject all", CFG-1023), or ask (an
-# AskUserQuestion: its "Enter to select" guide is the latest — never the named dialog drawn above it, review
-# finding 1c); nothing and 1 when none (CFG-1022). [size]: "<name> <screen length>", for a caller that must see the
+# folder-trust, external-imports, mcp-server, permission, auto-nudge, login, theme, usage-limit (CFG-1542 S6: each by
+# its own CONTENT words, the same on Claude Code 2.1.280 and 2.1.348), or selector (any other option list under a hint
+# row — a key word + "to <verb>", in either case: 2.1.341 lower-cased every hint), or ask (an AskUserQuestion page,
+# by its structure — never the named dialog drawn above it, review finding 1c); nothing and 1 when none (CFG-1022).
+# [size]: "<name> <screen length>", for a caller that must see the
 # screen change. A script(1) log is raw terminal output, and Claude Code 2.1.280 draws the space between two words as
 # a cursor move (ESC[<n>G), so every escape sequence reads as a space; box and block drawing is dropped. The last
 # named dialog drawn wins; a guide more than RS_DIALOG_SPAN characters after it belongs to a dialog with no name here.

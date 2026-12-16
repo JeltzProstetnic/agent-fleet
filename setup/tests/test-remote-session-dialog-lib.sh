@@ -76,12 +76,14 @@ if ck:
     out += ["  %d new MCP servers found in this project" % n, "  Select any you wish to enable."]
     for i, o in enumerate(s["opts"], 1):
         out.append(("  ❯ " if s["cursor"] == i else "    ") + ("[✔] " if s["ticked"][i - 1] else "[ ] ") + o)
-    out += [("     ❯ " if s["cursor"] == n + 1 else "       ") + "Enable selected", " Space to select · Esc to reject all"]
+    cc348 = os.path.exists(D + "/cc348")   # Claude Code 2.1.341+ lower-cases every hint (fixtures cc348/mcp-checklist.txt, trust.txt)
+    out += [("     ❯ " if s["cursor"] == n + 1 else "       ") + "Enable selected",
+            "  space to select · esc to reject all" if cc348 else " Space to select · Esc to reject all"]
 else:
     out += ["  " + h for h in HEAD[s["label"]]]
     for i, o in enumerate(s["opts"], 1):
         out.append(("  ❯ " if s["cursor"] == i else "    ") + o)
-    out.append("  Enter to confirm · Esc to cancel")
+    out.append("  enter to confirm · esc to cancel" if os.path.exists(D + "/cc348") else "  Enter to confirm · Esc to cancel")
 if os.path.exists(D + "/noise") and s["answered"] is None and os.path.exists(D + "/entered"):
     out.append("  spinner frames thinking about something unrelated here")   # noise: foreign words after the guide
 if s["answered"] is not None:   # log: the answered dialog stays in the log, erased line by line, then the banner
@@ -111,7 +113,8 @@ g_run() {
 }
 g_keys()     { paste -sd' ' "$DLG/keys"; }
 g_answered() { python3 -c 'import json,os; print(json.load(open(os.environ["DLG"]+"/state.json"))["answered"])'; }
-ORD=(--ordered "fixture: the user picked this option")
+# --last-resort (CFG-1542 S6): keys go into a console only as a labelled last resort; without it the verb refuses (t_s6_*)
+ORD=(--ordered "fixture: the user picked this option" --last-resort "fixture: a startup dialog has no slot route")
 
 # ── answer-dialog: the single-choice dialogs ─────────────────────────────────
 t_mcp_pick_first() {
@@ -434,5 +437,94 @@ PY
     assert_eq 2 "$rc" "--chunk 64 is refused: that is the one-token read"
 }
 run_test "tty-inject.py --chunk: a dialog text in writes under 64 bytes, whole characters; esc / tab keys" t_inject_chunks
+
+# ── CFG-1542 S6: keys only as a labelled, LOGGED last resort (MG Q-1542-9 "label now, delete later"; Q-1542-6 the usage-limit
+# menu may be typed, warned each time; Q-1542-11 /exit, /clear, send, startup are outside "answering") ─────────────────────
+S6_LOG="" S6_NOTIFY=""
+s6_env() {   # the log, the AFK flag's path and a Telegram stub for one g_run: s6_env <afk 0|1>
+    S6_LOG="$TEST_TMPDIR/rs.log"; S6_NOTIFY="$TEST_TMPDIR/fb/notify"; : > "$S6_NOTIFY.calls"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\n' "$S6_NOTIFY.calls" > "$S6_NOTIFY"; chmod +x "$S6_NOTIFY"
+    rm -f "$TEST_TMPDIR/afk"; (( $1 )) && : > "$TEST_TMPDIR/afk"
+    export RS_GATE_LOG="$S6_LOG" RS_AFK_FILE="$TEST_TMPDIR/afk" RS_NOTIFY_CMD="$S6_NOTIFY"
+}
+s6_unenv() { unset RS_GATE_LOG RS_AFK_FILE RS_NOTIFY_CMD; }
+
+t_s6_last_resort_required() {
+    g_setup folder-trust single 1 "No, exit" "Yes, I trust this folder"; s6_env 0
+    local out rc; out=$(g_run answer-dialog folder-trust 2 --ordered "fixture: the user picked this option"); rc=$?
+    assert_eq 3 "$rc" "the user's order alone no longer presses keys: refused (exit 3): ${out:0:300}" || { s6_unenv; g_teardown; return 1; }
+    assert_eq "" "$(g_keys)" "nothing typed" || { s6_unenv; g_teardown; return 1; }
+    assert_contains "$out" "--last-resort" "the refusal names the flag" || { s6_unenv; g_teardown; return 1; }
+    assert_contains "$out" "slot" "and the slot route" || { s6_unenv; g_teardown; return 1; }
+    assert_eq 0 "$(grep -c KEYSTROKE_ANSWER "$S6_LOG"; true)" "a refusal is no use: nothing logged (the gate log holds its 'passed' line, so the file exists)" || { s6_unenv; g_teardown; return 1; }
+    assert_eq 1 "$(g_answered | grep -c None)" "the dialog is untouched"
+    s6_unenv; g_teardown
+}
+run_test "S6: answer-dialog without --last-resort is refused (exit 3), nothing typed, the flag and the slot route named, nothing logged" t_s6_last_resort_required
+
+t_s6_last_resort_logged_and_warned() {
+    g_setup folder-trust single 1 "No, exit" "Yes, I trust this folder"; s6_env 1
+    local out rc line; out=$(g_run answer-dialog folder-trust 2 "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "with --last-resort the dialog is answered: $out" || { s6_unenv; g_teardown; return 1; }
+    assert_eq "Down Enter" "$(g_keys)" "the keys as before" || { s6_unenv; g_teardown; return 1; }
+    assert_contains "$out" "last resort" "the report says it was a last resort" || { s6_unenv; g_teardown; return 1; }
+    line=$(grep KEYSTROKE_ANSWER "$S6_LOG"); assert_eq 1 "$(grep -c KEYSTROKE_ANSWER "$S6_LOG")" "exactly one KEYSTROKE_ANSWER line: $(cat "$S6_LOG")" || { s6_unenv; g_teardown; return 1; }
+    [[ "$line" =~ ^[0-9T:-]+\ KEYSTROKE_ANSWER\ $G_PID@proj\ answer-dialog\ folder-trust\ fixture:\ a\ startup\ dialog\ has\ no\ slot\ route\ \|\ answered:\ option\ 2 ]] \
+        || { echo "log line shape: '$line'" >&2; s6_unenv; g_teardown; return 1; }
+    assert_eq 1 "$(wc -l < "$S6_NOTIFY.calls")" "AFK on: one Telegram line" || { s6_unenv; g_teardown; return 1; }
+    assert_contains "$(cat "$S6_NOTIFY.calls")" "--channel telegram" "through the notify path's telegram channel" || { s6_unenv; g_teardown; return 1; }
+    assert_contains "$(cat "$S6_NOTIFY.calls")" "folder-trust" "naming the dialog" || { s6_unenv; g_teardown; return 1; }
+    assert_contains "$(cat "$S6_NOTIFY.calls")" "no slot route" "and the reason given"
+    s6_unenv; g_teardown
+}
+run_test "S6: with --last-resort the keys go in, one KEYSTROKE_ANSWER <pid>@<project> <verb> <dialog> <why> line is logged and AFK gets one Telegram line" t_s6_last_resort_logged_and_warned
+
+t_s6_no_telegram_without_afk_and_an_incomplete_answer_is_logged_too() {
+    g_setup mcp-server single 3 "Use this MCP server" "Use this and all future MCP servers in this project" \
+        "Continue without using this MCP server"; touch "$DLG/stuck"; s6_env 0
+    local out rc; out=$(g_run answer-dialog mcp-server 1 "${ORD[@]}"); rc=$?
+    assert_eq 4 "$rc" "a key without its effect: exit 4 as before: ${out:0:200}" || { s6_unenv; g_teardown; return 1; }
+    assert_eq 1 "$(grep -c 'KEYSTROKE_ANSWER .* answer-dialog mcp-server .* | incomplete (exit 4)' "$S6_LOG")" "keys went in: logged with the outcome: $(cat "$S6_LOG")" || { s6_unenv; g_teardown; return 1; }
+    assert_eq 0 "$(wc -l < "$S6_NOTIFY.calls")" "AFK off: no Telegram line"
+    s6_unenv; g_teardown
+}
+run_test "S6: an answer that stopped after a key is logged as incomplete; without AFK nothing goes to Telegram" t_s6_no_telegram_without_afk_and_an_incomplete_answer_is_logged_too
+
+t_s6_cc348_hints_answered() {
+    g_setup folder-trust single 1 "No, exit" "Yes, I trust this folder and its repository"; touch "$DLG/cc348"; s6_env 0
+    local out rc; out=$(g_run answer-dialog folder-trust 2 "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "2.1.348's lower-cased hint ('enter to confirm · esc to cancel') and repository variant: answered: $out" || { s6_unenv; g_teardown; return 1; }
+    assert_eq "Down Enter" "$(g_keys)" "Down, Enter" || { s6_unenv; g_teardown; return 1; }
+    assert_eq 2 "$(g_answered)" "option 2 taken"
+    s6_unenv; g_teardown
+    g_setup mcp-server checklist 1 dummy-a dummy-b dummy-c; touch "$DLG/cc348"; s6_env 0
+    out=$(g_run answer-dialog mcp-server "1 3" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "2.1.348 checklist ('space to select · esc to reject all'): answered: $out" || { s6_unenv; g_teardown; return 1; }
+    assert_eq "[1, 3]" "$(g_answered)" "1 and 3 enabled"
+    s6_unenv; g_teardown
+}
+run_test "S6: the 2.1.348 lower-cased hints — trust (repository variant) and the MCP checklist — are answered as on 2.1.280" t_s6_cc348_hints_answered
+
+t_s6_keystroke_report() {
+    a_setup; s6_env 0
+    local now old out; printf -v now '%(%FT%T)T' -1; printf -v old '%(%FT%T)T' $(( $(printf '%(%s)T' -1) - 10 * 86400 ))
+    printf '%s gate passed answer → pid 1\n%s KEYSTROKE_ANSWER 1@proj answer-dialog folder-trust why one | answered: option 2\n%s KEYSTROKE_ANSWER 2@other answer ask why two | answered: option 1\n%s KEYSTROKE_ANSWER 3@proj answer-dialog folder-trust why three | incomplete (exit 4): x\n' \
+        "$now" "$now" "$now" "$old" > "$S6_LOG"
+    out=$(RS_START_PID=1 bash "$RS" keystroke-report 2>&1)
+    assert_eq "KEYSTROKE_REPORT days=7 total=2" "$(sed -n 1p <<<"$out")" "the last 7 days: two uses (got: $out)" || { s6_unenv; a_teardown; return 1; }
+    assert_eq "1 answer-dialog folder-trust" "$(sed -n 2p <<<"$out")" "counted per verb and dialog" || { s6_unenv; a_teardown; return 1; }
+    assert_eq "1 answer ask" "$(sed -n 3p <<<"$out")" "the second pair" || { s6_unenv; a_teardown; return 1; }
+    assert_eq 2 "$(grep -c '^[0-9T:-]* KEYSTROKE_ANSWER' <<<"$out")" "the lines themselves follow" || { s6_unenv; a_teardown; return 1; }
+    out=$(RS_START_PID=1 bash "$RS" keystroke-report --days 30 2>&1)
+    assert_eq "KEYSTROKE_REPORT days=30 total=3" "$(sed -n 1p <<<"$out")" "--days 30 counts the 10-day-old use too" || { s6_unenv; a_teardown; return 1; }
+    rm -f "$S6_LOG"; out=$(RS_START_PID=1 bash "$RS" keystroke-report 2>&1)
+    assert_eq "KEYSTROKE_REPORT days=7 total=0" "$(sed -n 1p <<<"$out")" "no log: zero (the delete-after-a-week count)" || { s6_unenv; a_teardown; return 1; }
+    out=$(RS_START_PID=1 bash "$RS" keystroke-report 4242 2>&1); local rc=$?
+    assert_eq 2 "$rc" "a target is a usage error: $out" || { s6_unenv; a_teardown; return 1; }
+    out=$(RS_START_PID=1 bash "$RS" 4242 send hi --last-resort x 2>&1); rc=$?
+    assert_eq 2 "$rc" "--last-resort on send is a usage error (send is outside 'answering', Q-1542-11): $out"
+    s6_unenv; a_teardown
+}
+run_test "S6: keystroke-report counts the KEYSTROKE_ANSWER lines of the last N days per verb and dialog; zero without a log" t_s6_keystroke_report
 
 suite_summary

@@ -689,4 +689,127 @@ t_render_erase_display() {
 }
 run_test "CFG-1377: render knows CSI J / 0J / 1J (erase in display), so a shorter redraw leaves no stale cells" t_render_erase_display
 
+# ── CFG-1542 S6: content anchors, both binaries (fixtures cc348/ + cc280/, captured 2026-12-16 by tui_probe.py / turns_probe.py) ──
+# Claude Code 2.1.341 lower-cased every key hint and 2.1.348 composes them at runtime ("enter to confirm · esc to reject",
+# "↑/↓ to navigate · enter to select · esc to cancel", "tab to amend · esc to cancel"); 2.1.339 dropped the "Chat about this"
+# row and 2.1.348 draws the picker indented ("  ❯ 1. …", "Ask · <header>", "Type something else", a `Next` line between the
+# questions of a round, a review page without "Ready to submit your answers?"). The classifier anchors on CONTENT (the dialog's
+# own words, the picker's structure) and on the SHAPE of a hint row — never on an exact hint string.
+FX348="$REPO_ROOT/setup/tests/fixtures/cc348"
+FX280="$REPO_ROOT/setup/tests/fixtures/cc280"
+_dialog_of() { python3 "$LIB" dialog < "$1" 2>/dev/null || echo "none"; }
+
+t_s6_dialog_names_348() {
+    local f want
+    for f in trust nested-trust worktree-trust; do assert_eq folder-trust "$(_dialog_of "$FX348/$f.txt")" "cc348/$f: the trust dialog (incl. the 2.1.341 repository variant)" || return 1; done
+    for f in mcp-server worktree-mcp-server mcp-checklist; do assert_eq mcp-server "$(_dialog_of "$FX348/$f.txt")" "cc348/$f: MCP approval, single and checklist" || return 1; done
+    assert_eq external-imports "$(_dialog_of "$FX348/external-imports.txt")" "cc348: imports" || return 1
+    assert_eq auto-nudge "$(_dialog_of "$FX348/auto-nudge.txt")" "cc348: the 2.1.348 auto-default nudge is named, not a bare selector" || return 1
+    assert_eq login "$(_dialog_of "$FX348/login.txt")" "cc348: /login selector by its content" || return 1
+    assert_eq theme "$(_dialog_of "$FX348/theme.txt")" "cc348: the first-run theme picker by its content" || return 1
+    assert_eq permission "$(_dialog_of "$FX348/permission-bash.txt")" "cc348: a Bash permission prompt ('Do you want to proceed?')" || return 1
+    for f in ask-single ask-two-single ask-multi ask-multi-on-other ask-multi-on-submit ask-two-multi ask-two-multi-on-next ask-review; do
+        assert_eq ask "$(_dialog_of "$FX348/$f.txt")" "cc348/$f: an AskUserQuestion page is up" || return 1
+    done
+    for f in prompt context mode-default; do assert_eq none "$(_dialog_of "$FX348/$f.txt")" "cc348/$f: no dialog (exit 1)" || return 1; done
+}
+run_test "S6: dialog names every 2.1.348 fixture by content — trust/MCP/imports/auto-nudge/login/theme/permission/ask, none at the prompt" t_s6_dialog_names_348
+
+t_s6_dialog_names_280() {
+    local f
+    for f in trust nested-trust worktree-trust; do assert_eq folder-trust "$(_dialog_of "$FX280/$f.txt")" "cc280/$f" || return 1; done
+    for f in mcp-server worktree-mcp-server mcp-checklist; do assert_eq mcp-server "$(_dialog_of "$FX280/$f.txt")" "cc280/$f" || return 1; done
+    assert_eq external-imports "$(_dialog_of "$FX280/external-imports.txt")" "cc280: imports" || return 1
+    assert_eq login "$(_dialog_of "$FX280/login.txt")" "cc280: /login by content (was 'selector')" || return 1
+    assert_eq theme "$(_dialog_of "$FX280/theme.txt")" "cc280: theme picker by content" || return 1
+    assert_eq permission "$(_dialog_of "$FX280/permission-bash.txt")" "cc280: the same permission prompt" || return 1
+    assert_eq ask "$(_dialog_of "$FX280/ask-single.txt")" "cc280: the picker" || return 1
+    assert_eq ask "$(_dialog_of "$FX280/ask-review.txt")" "cc280: the review page is an AskUserQuestion page that is up (as on 2.1.348, which draws a hint under it)" || return 1
+    assert_eq ask "$(_dialog_of "$FX/14-ask-review.raw")" "cfg1023/14: the same from the raw log" || return 1
+    for f in prompt context mode-default; do assert_eq none "$(_dialog_of "$FX280/$f.txt")" "cc280/$f: none" || return 1; done
+    assert_eq selector "$(printf '  ❯ Yes\n    No\n  enter to confirm · esc to cancel\n' | python3 "$LIB" dialog 2>/dev/null || echo none)" "an option list under a lower-cased hint with no content anchor: a bare selector, as before" || return 1
+    local src; src=$(grep -c -E '^GUIDES = |^GUIDE_RE = |^ASK_READY = ' "$LIB")
+    assert_eq 0 "$src" "the exact-hint anchors (GUIDES / GUIDE_RE / ASK_READY) are gone from the lib: content and shape only"
+}
+run_test "S6: 2.1.280 keeps working on the same names, login/permission/theme now named; no exact-hint anchor left in the lib" t_s6_dialog_names_280
+
+t_s6_options_348_approval() {
+    local got
+    got=$(python3 "$LIB" options < "$FX348/trust.txt")
+    assert_eq "kind=single n=2 cursor=1" "$(sed -n 1p <<<"$got")" "cc348 trust: two options (got: $got)" || return 1
+    assert_eq $'2\t0\t-\tYes, I trust this folder' "$(sed -n 3p <<<"$got")" "option 2" || return 1
+    got=$(python3 "$LIB" options < "$FX348/nested-trust.txt")
+    assert_eq $'2\t0\t-\tYes, I trust this folder and its repository' "$(sed -n 3p <<<"$got")" "the repository variant's option 2" || return 1
+    got=$(python3 "$LIB" options < "$FX348/mcp-server.txt")
+    assert_eq "kind=single n=3 cursor=3" "$(sed -n 1p <<<"$got")" "cc348 MCP server: three options, cursor on the last (got: $got)" || return 1
+    got=$(python3 "$LIB" options < "$FX348/mcp-checklist.txt")
+    assert_eq "kind=checklist n=3 cursor=1" "$(sed -n 1p <<<"$got")" "cc348 MCP checklist ('space to select · esc to reject all') (got: $got)" || return 1
+    assert_eq $'3\t0\t1\tprobe-fake-c' "$(sed -n 4p <<<"$got")" "box 3 ticked" || return 1
+    got=$(python3 "$LIB" options < "$FX348/external-imports.txt")
+    assert_eq "kind=single n=2 cursor=1" "$(sed -n 1p <<<"$got")" "cc348 imports (got: $got)" || return 1
+    got=$(python3 "$LIB" options < "$FX348/auto-nudge.txt")
+    assert_eq "kind=single n=2 cursor=1" "$(sed -n 1p <<<"$got")" "cc348 auto-nudge: readable as a single (got: $got)" || return 1
+    assert_eq $'2\t0\t-\tNo, keep manual mode' "$(sed -n 3p <<<"$got")" "its option 2" || return 1
+    for f in "$FX348/permission-bash.txt" "$FX280/permission-bash.txt"; do
+        got=$(python3 "$LIB" options < "$f")
+        assert_eq "kind=numbered n=4 cursor=1" "$(sed -n 1p <<<"$got")" "$(basename "$(dirname "$f")") permission prompt: numbered, never an approval 'single' (got: $got)" || return 1
+    done
+    got=$(python3 "$LIB" options < "$FX348/login.txt")
+    assert_eq "kind=numbered n=3 cursor=1" "$(sed -n 1p <<<"$got")" "cc348 login: numbered (got: $got)" || return 1
+    local rc=0; python3 "$LIB" options < "$FX348/theme.txt" >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "the theme picker's options are never read (a navigate picker the parser does not know: refused, not guessed)"
+}
+run_test "S6: options on the 2.1.348 approval dialogs — single, checklist, numbered pickers; theme refused" t_s6_options_348_approval
+
+t_s6_options_ask_348() {
+    local got
+    got=$(python3 "$LIB" options < "$FX348/ask-single.txt")
+    assert_eq "kind=ask-single n=4 cursor=1" "$(sed -n 1p <<<"$got")" "cc348 one-question single: four numbered lines, no Chat row (got: $got)" || return 1
+    assert_eq $'2\t0\t-\tThe AFOS slot (Recommended)' "$(sed -n 3p <<<"$got")" "option 2, its description no option" || return 1
+    assert_eq $'4\t0\t-\tType something else' "$(sed -n 5p <<<"$got")" "4 is the automatic Other" || return 1
+    assert_eq "1" "$(python3 "$LIB" questions < "$FX348/ask-single.txt")" "one question (header 'Ask · Route')" || return 1
+    assert_eq "Q-TURNS: which route carries this answer?" "$(python3 "$LIB" question < "$FX348/ask-single.txt")" "its text" || return 1
+    got=$(python3 "$LIB" options < "$FX348/ask-two-single.txt")
+    assert_eq "kind=ask-single n=4 cursor=1" "$(sed -n 1p <<<"$got")" "a round's first question (tab row 'Ask  Route   Colours   Submit') (got: $got)" || return 1
+    assert_eq "2" "$(python3 "$LIB" questions < "$FX348/ask-two-single.txt")" "two questions in the tab row" || return 1
+    assert_eq "Q-CAP-1: which route carries this answer?" "$(python3 "$LIB" question < "$FX348/ask-two-single.txt")" "the first question's text" || return 1
+    got=$(python3 "$LIB" options < "$FX348/ask-multi.txt")
+    assert_eq "kind=ask-multi n=4 cursor=1" "$(sed -n 1p <<<"$got")" "cc348 one-question multiSelect (got: $got)" || return 1
+    assert_eq $'1\t1\t0\tRed' "$(sed -n 2p <<<"$got")" "boxes start unticked" || return 1
+    assert_eq $'4\t0\t0\tType something else' "$(sed -n 5p <<<"$got")" "the Other has a box" || return 1
+    got=$(python3 "$LIB" options < "$FX348/ask-multi-on-other.txt")
+    assert_eq "kind=ask-multi n=4 cursor=4" "$(sed -n 1p <<<"$got")" "cursor on the Other line (hint gains ctrl+g) (got: $got)" || return 1
+    assert_eq $'1\t0\t1\tRed' "$(sed -n 2p <<<"$got")" "Red ticked after Space" || return 1
+    got=$(python3 "$LIB" options < "$FX348/ask-multi-on-submit.txt")
+    assert_eq "kind=ask-multi n=4 cursor=action" "$(sed -n 1p <<<"$got")" "cursor on Submit reads cursor=action (got: $got)" || return 1
+    got=$(python3 "$LIB" options < "$FX348/ask-two-multi.txt")
+    assert_eq "kind=ask-multi n=4 cursor=1" "$(sed -n 1p <<<"$got")" "a round's multiSelect page ('Next' instead of Submit) (got: $got)" || return 1
+    assert_eq "2" "$(python3 "$LIB" questions < "$FX348/ask-two-multi.txt")" "still two questions (answered tabs carry ✔)" || return 1
+    assert_eq "Q-CAP-2: which colours?" "$(python3 "$LIB" question < "$FX348/ask-two-multi.txt")" "the second question's text" || return 1
+    got=$(python3 "$LIB" options < "$FX348/ask-two-multi-on-next.txt")
+    assert_eq "kind=ask-multi n=4 cursor=action" "$(sed -n 1p <<<"$got")" "cursor on Next reads cursor=action (got: $got)" || return 1
+    got=$(python3 "$LIB" options < "$FX348/ask-review.txt")
+    assert_eq "kind=ask-review n=2 cursor=1" "$(sed -n 1p <<<"$got")" "the 2.1.348 review page (no 'Ready to submit' line): Submit answers / Cancel (got: $got)" || return 1
+    assert_eq $'1\t1\t-\tSubmit answers' "$(sed -n 2p <<<"$got")" "option 1" || return 1
+    got=$(sed -e 's/^  ❯ 4\. \[ \] Type something else$/  ❯ 4. [✔] a long typed answer that/' -e '/a long typed answer that/a\           wraps onto a second row' \
+          "$FX348/ask-multi-on-other.txt" | python3 "$LIB" options)
+    assert_eq $'4\t1\t1\ta long typed answer that wraps onto a second row' "$(sed -n 5p <<<"$got")" "a typed Other text wrapped over two rows reads whole (no Chat row below it)"
+}
+run_test "S6: options/questions/question on the 2.1.348 AskUserQuestion pages — single, round, multiSelect, Other, Next/Submit, review" t_s6_options_ask_348
+
+t_s6_options_280_parity() {
+    local got
+    got=$(python3 "$LIB" options < "$FX280/ask-single.txt")
+    assert_eq "kind=ask-single n=5 cursor=1" "$(sed -n 1p <<<"$got")" "cc280 picker: five lines with the Chat row (got: $got)" || return 1
+    assert_eq $'5\t0\t-\tChat about this' "$(sed -n 6p <<<"$got")" "Chat about this still read on 2.1.280" || return 1
+    got=$(python3 "$LIB" options < "$FX280/ask-review.txt")
+    assert_eq "kind=ask-review n=2 cursor=1" "$(sed -n 1p <<<"$got")" "cc280 review page (got: $got)" || return 1
+    got=$(python3 "$LIB" options < "$FX280/mcp-checklist.txt")
+    assert_eq "kind=checklist n=3 cursor=1" "$(sed -n 1p <<<"$got")" "cc280 checklist (got: $got)" || return 1
+    got=$(python3 "$LIB" options < "$FX280/login.txt")
+    assert_eq "kind=numbered n=3 cursor=1" "$(sed -n 1p <<<"$got")" "cc280 login numbered (got: $got)" || return 1
+    assert_eq "2" "$(python3 "$LIB" questions < "$FX280/ask-review.txt")" "the review page's tab row still counts two questions"
+}
+run_test "S6: the 2.1.280 captures of the same scenarios read as before (Chat row, review page, checklist, login)" t_s6_options_280_parity
+
 suite_summary

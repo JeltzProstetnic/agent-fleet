@@ -90,9 +90,10 @@
 #   decline [question "<text>"]  (CFG-1322, gated) Esc on the open AskUserQuestion round: Claude Code's own "Esc to cancel",
 #                  the session reads `User declined to answer questions`; refused (exit 3) unless an open question — the
 #                  pinned one, when given — stands on the screen; 4 when Esc went in and the question still stands
-#   chat-about [question "<text>"]  (CFG-1322, gated) Enter on the question's own `Chat about this` line: the round
-#                  closes and the prompt is the user's (his line goes in with `send`); the session reads Claude Code's
-#                  "The user wants to clarify these questions"; refused / stopped as decline
+#   chat-about [question "<text>"]  (CFG-1322; retired as a keystroke, CFG-1542 S6) writes the slot's chat record while the
+#                  session's hook holds the question for AFOS; otherwise refused (exit 3, no key: Claude Code 2.1.339+ draws
+#                  no `Chat about this` line) naming decline + send as the way
+#   keystroke-report [--days N]  (no target, read-only) the KEYSTROKE_ANSWER log lines of the last N days (7) per verb and dialog
 #   interrupt      (CFG-1451, gated) stop a shutdown RUNNING in the session — AFOS's session tab × clicked again while it
 #                  blinks red: end a live end-exit/cls-restart/relaunch driver (SIGTERM; its marker goes with it), cancel a
 #                  pending shutdown-follow watcher (its record), ONE Esc while the session is busy, then submit one line
@@ -130,6 +131,9 @@
 #   --allow-second   start only: open another session even when one already runs in the project dir
 #   --ordered "<the user's words>"  the user explicitly ordered this typing (their words, logged): the gate lets it
 #                    through outside a care shift. Never for a consent given once in advance.
+#   --last-resort "<why>"  answer, answer-all, decline, answer-dialog (CFG-1542 S6, Q-1542-9): keys go into a console only
+#                    as a labelled last resort — why the slot route cannot answer; without it the verb refuses (exit 3; the
+#                    usage-limit menu excepted). Every use: a KEYSTROKE_ANSWER log line + Telegram under AFK (keystroke lib)
 #   --caretaker <pid>  the caretaker's claude pid (field 3 of ~/.afd-care), for a care job run under
 #                    tmux-launch.sh (no claude above it); must equal field 3 while the shift is active
 # Exit codes: 0 ok, 2 usage/resolution/unknown or ambiguous project or account, 3 nothing typed: the
@@ -157,6 +161,7 @@ source "$SCRIPT_DIR/remote-session-unread-lib.sh"   # the way out of a picker wh
 source "$SCRIPT_DIR/remote-session-round-lib.sh"    # answer-all: a whole AskUserQuestion round (CFG-1283)
 # shellcheck source=remote-session-held-lib.sh
 source "$SCRIPT_DIR/remote-session-held-lib.sh" 2>/dev/null || true   # the answer verbs while the hook holds the question for AFOS (CFG-1395)
+source "$SCRIPT_DIR/remote-session-keystroke-lib.sh"   # keys only as a labelled, logged last resort; keystroke-report (CFG-1542 S6)
 # shellcheck source=afleet-lib.sh
 source "$SCRIPT_DIR/afleet-lib.sh"   # parse_registry: the registry rows af resolves project names from
 # shellcheck source=remote-session-launch.sh
@@ -168,7 +173,7 @@ source "$SCRIPT_DIR/remote-session-plan-lib.sh"   # print_plan, the --dry-run re
 
 TARGET="" ACTION="" TEXT="" DRY=0 SELF=0 MAX_WAIT=90 END_WAIT=1200 EXIT_GRACE="${RS_EXIT_GRACE:-120}"
 ACCOUNT="" START_WAIT=180 STEP="" CALLER=0 AFCMD="" LAUNCH=() NEW=""
-THEN="" THEN_SET=0 ALLOW_SECOND=0 HEADLESS=0 WINDOW=0 ORDERED="" CARETAKER="" START_LINE="" ANS_LABEL="" ANS_OPTS=()
+THEN="" THEN_SET=0 ALLOW_SECOND=0 HEADLESS=0 WINDOW=0 ORDERED="" CARETAKER="" START_LINE="" ANS_LABEL="" ANS_OPTS=() DAYS=7
 
 die()  { echo "remote-session: ${STEP:+$ACTION step '$STEP': }${1:-refused (exit ${2:-2}) and no reason was recorded — a bug in remote-session.sh, report it}" >&2; exit "${2:-2}"; }
 note() { echo "remote-session: $*" >&2; }
@@ -189,17 +194,21 @@ parse_args() {
             --window) WINDOW=1 ;;
             --ordered) ORDERED="${2:-}"; [[ -n "${ORDERED//[[:space:]]/}" && "$ORDERED" != --* ]] || die "--ordered needs the user's words (the order that names this typing)"; shift ;;
             --caretaker) CARETAKER="${2:-}"; [[ "$CARETAKER" =~ ^[0-9]+$ ]] || die "--caretaker needs the caretaker's claude pid (field 3 of ~/.afd-care)"; shift ;;
+            --last-resort) RS_LAST_RESORT="${2:-}"; [[ -n "${RS_LAST_RESORT//[[:space:]]/}" && "$RS_LAST_RESORT" != --* ]] || die "--last-resort needs the reason the slot route cannot answer this (why keys must go into the console)"; shift ;;
+            --days) DAYS="${2:-}"; [[ "$DAYS" =~ ^[0-9]+$ ]] || die "--days needs a number of days"; shift ;;
             -h|--help) sed -n '2,/^$/p' "$0"; exit 0 ;;
             --*) die "unknown option '$1'$(rs_option_hint "$1")" ;;
             *) pos+=("$1") ;;
         esac
         shift
     done
-    (( ${#pos[@]} >= 2 )) || die "usage: remote-session.sh <project|pid> <action> [options] | start <project> [options]"
+    [[ "${pos[0]:-}" == keystroke-report ]] && { ACTION=keystroke-report; (( ${#pos[@]} == 1 )) || die "keystroke-report takes no target (got: ${pos[*]:1})"; return 0; }
+    (( ${#pos[@]} >= 2 )) || die "usage: remote-session.sh <project|pid> <action> [options] | start <project> [options] | keystroke-report [--days N]"
     if [[ "${pos[0]}" == start ]]; then ACTION=start; TARGET="${pos[1]}"
     else TARGET="${pos[0]}"; ACTION="${pos[1]}"; fi
     case "$ACTION" in send|exit|end-exit|cls-restart|relaunch|start|dialog|answer-dialog|answer|answer-all|decline|chat-about|interrupt) ;; *) die "unknown action '$ACTION'";; esac
     RS_GATE_WHAT="$ACTION"
+    [[ -n "$RS_LAST_RESORT" && " $RS_KEYSTROKE_VERBS " != *" $ACTION "* ]] && die "--last-resort applies to answer, answer-all, decline and answer-dialog only"
     take_text "${pos[@]:2}"
     [[ -n "$ACCOUNT" && "$ACTION" != relaunch && "$ACTION" != start ]] && die "--account applies to relaunch and start only"
     (( THEN_SET )) && [[ "$ACTION" != start ]] && die "--then applies to start only"
@@ -520,6 +529,7 @@ do_start() {
 
 main() {
     parse_args "$@"
+    [[ "$ACTION" == keystroke-report ]] && { rs_keystroke_report "$DAYS" || die "$RS_REASON" 2; return 0; }   # read-only, no target (CFG-1542 S6)
     local caller; caller=$(rs_caller_pid || echo ""); CALLER="${caller:-0}"; RS_GATE_WHAT="$ACTION"
     [[ "$ACTION" == start ]] && { do_start; return; }
     rs_resolve "$TARGET" >/dev/null || die "$RS_REASON" 2   # not $(rs_resolve): the reason would die with the subshell
@@ -547,16 +557,6 @@ main() {
         fi
     fi
     if (( DRY )); then print_plan "$tty" "$(basename "$dir")" "$dir"; return 0; fi
-    # CFG-1395: while the target's hook holds its question for AFOS no picker is on its screen — the answer verbs write the
-    # hook's slot instead of typing (remote-session-held-lib.sh); every other action, and a question nobody holds, as below.
-    if [[ "$ACTION" =~ ^(answer|answer-all|decline|chat-about)$ ]] && declare -F rs_held_slot >/dev/null && rs_held_slot "$PID"; then
-        rs_held_answer "$PID" "$ACTION"
-        case $? in
-            0) note "answered pid $PID's question held for AFOS (written into its hook's slot, no key): $RS_ANSWER_PICKED"; return 0 ;;
-            3) die "$RS_REASON" 3 ;;
-            *) die "$RS_REASON" 4 ;;
-        esac
-    fi
     case "$ACTION" in
         send)        submit_or_die "$PID" "$TEXT" 3
                      if [[ "$RS_SUBMIT_STATE" == queued ]]; then
@@ -567,15 +567,31 @@ main() {
         cls-restart) do_cls_restart ;;
         relaunch)    do_relaunch "$dir" ;;
         interrupt)   rs_interrupt "$PID" || die "$RS_REASON" "$?" ;;   # CFG-1451: stop a running shutdown (interrupt lib)
-        answer|answer-dialog|answer-all|decline|chat-about)
-                       case "$ACTION" in answer) rs_answer_ask "$PID" ;; answer-all) rs_answer_round "$PID" ;;
-                                         decline) rs_decline_ask "$PID" ;; chat-about) rs_chat_ask "$PID" ;;
-                                         *) rs_answer_dialog "$PID" "$ANS_LABEL" "${ANS_OPTS[@]}" ;; esac
-                       case $? in
-                         0) note "answered pid $PID's ${ANS_LABEL:-question}${ANS_LABEL:+ dialog}: $RS_ANSWER_PICKED (it closed)" ;;
-                         3) die "$RS_REASON" 3 ;;
-                         *) die "$RS_REASON. $(blind_note)" 4 ;;
-                       esac ;;
+        answer|answer-dialog|answer-all|decline|chat-about) do_answer ;;
+    esac
+}
+
+# do_answer — the answer verbs on PID: while the target's hook holds its question for AFOS (no picker on its screen) they write the
+# hook's slot (CFG-1395, held lib); else keys only as a labelled last resort (CFG-1542 S6: rs_keystroke_gate before, rs_keystroke_log after)
+do_answer() {
+    local rc=0
+    if [[ "$ACTION" =~ ^(answer|answer-all|decline|chat-about)$ ]] && declare -F rs_held_slot >/dev/null && rs_held_slot "$PID"; then
+        rs_held_answer "$PID" "$ACTION" || rc=$?
+        case $rc in
+            0) note "answered pid $PID's question held for AFOS (written into its hook's slot, no key): $RS_ANSWER_PICKED"; return 0 ;;
+            3) die "$RS_REASON" 3 ;;
+            *) die "$RS_REASON" 4 ;;
+        esac
+    fi
+    if [[ " $RS_KEYSTROKE_VERBS " == *" $ACTION "* ]]; then rs_keystroke_gate "$PID" "$ACTION" || die "$RS_REASON" 3; fi
+    case "$ACTION" in answer) rs_answer_ask "$PID" ;; answer-all) rs_answer_round "$PID" ;;
+                      decline) rs_decline_ask "$PID" ;; chat-about) rs_chat_ask "$PID" ;;
+                      *) rs_answer_dialog "$PID" "$ANS_LABEL" "${ANS_OPTS[@]}" ;; esac || rc=$?
+    (( rc == 3 )) || rs_keystroke_log "$PID" "$ACTION" "$( (( rc == 0 )) && echo "answered: $RS_ANSWER_PICKED" || echo "incomplete (exit $rc): $RS_REASON")"
+    case $rc in
+        0) note "answered pid $PID's ${ANS_LABEL:-question}${ANS_LABEL:+ dialog}: $RS_ANSWER_PICKED (it closed) — keys as a labelled last resort, logged (KEYSTROKE_ANSWER)" ;;
+        3) die "$RS_REASON" 3 ;;
+        *) die "$RS_REASON. $(blind_note)" 4 ;;
     esac
 }
 

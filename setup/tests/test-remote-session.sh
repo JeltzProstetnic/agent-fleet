@@ -784,9 +784,11 @@ test_screen_dialog_names() {
     d_imports > "$f";  assert_eq external-imports "$(sd)" "the CLAUDE.md external-imports dialog"
     d_mcp > "$f";      assert_eq mcp-server "$(sd)" "one new .mcp.json server"
     d_mcp_many > "$f"; assert_eq mcp-server "$(sd)" "several new .mcp.json servers"
-    d_selector > "$f"; assert_eq selector "$(sd)" "any other option list, by its Enter/Esc guide"
+    # d_selector draws the first-run theme picker's words — named `theme` by content since CFG-1542 S6 (a list with no content
+    # anchor is the bare `selector`, test-rs-screen.sh); the point here is the same: never the named dialog drawn earlier
+    d_selector > "$f"; assert_eq theme "$(sd)" "the theme picker's option list, by its content words"
     { d_trust; d_imports; } > "$f"; assert_eq external-imports "$(sd)" "the LAST dialog drawn is the one up (trust was answered)"
-    { d_trust; d_filler 120; d_selector; } > "$f"; assert_eq selector "$(sd)" "a guide drawn long after a named dialog belongs to a later, unnamed one"
+    { d_trust; d_filler 120; d_selector; } > "$f"; assert_eq theme "$(sd)" "a hint row drawn long after a named dialog belongs to the later dialog, never to the trust dialog"
     d_prompt > "$f"; sd >/dev/null; rc=$?; assert_eq 1 "$rc" "a prompt is no dialog"
     : > "$f"; sd >/dev/null; rc=$?; assert_eq 1 "$rc" "an empty screen is no dialog"
     # CFG-1023 slice-2 review finding 2: the checklist's guide ("Space to select · Esc to reject all") was not a guide

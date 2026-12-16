@@ -1,0 +1,17 @@
+{
+  "name": "permission-bash",
+  "about": "CAPTURE (CFG-1542 S6, not a gate scenario): a Bash tool_use in the `default` (manual) permission mode — Claude Code's own permission prompt for the command (2.1.348 would first draw its auto-mode nudge for a non-auto mode: pre-answered with hasSeenAutoDefaultNudge, as the fleet's mode-default scenario does). Frames feed setup/tests/fixtures/cc348/permission-bash.txt.",
+  "prompt": "Run the probe command.",
+  "afos": false,
+  "slot": null,
+  "settings": {"permissions": {"defaultMode": "default"}},
+  "claude_json": {"hasSeenAutoDefaultNudge": true},
+  "turns": [
+    {"content": [
+      {"type": "text", "text": "I will run one command."},
+      {"type": "tool_use", "name": "Bash", "input": {"command": "echo PROBE_PERMISSION_LINE > probe-permission.txt", "description": "Write the probe marker"}}
+    ], "stop_reason": "tool_use"},
+    {"content": [{"type": "text", "text": "CAPTURE_TURN2_DONE"}], "stop_reason": "end_turn"}
+  ],
+  "expect": {"picker": false, "tool_result": "none"}
+}

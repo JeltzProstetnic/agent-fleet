@@ -37,8 +37,8 @@ import json, os, sys
 D = os.environ["ASK"]; F = D + "/state.json"; s = json.load(open(F))
 k, multi = len(s["opts"]), s["kind"] == "multi"
 other, chat = k + 1, k + 2            # positions: 1..k options, k+1 Type something, k+2 Chat; multi: "submit" after k+1
-order = list(range(1, other + 1)) + (["submit"] if multi else []) + [chat]
 def flag(n): return os.path.exists(D + "/" + n)
+order = list(range(1, other + 1)) + (["submit"] if multi else []) + ([] if flag("cc348") else [chat])   # cc348: no Chat row (2.1.339+)
 if sys.argv[1] == "key" and s["answered"] is None and not flag("stuck"):
     key, c = sys.argv[2], s["cursor"]
     if flag("qchange"): s["q"] = "Something else?"
@@ -58,6 +58,8 @@ if sys.argv[1] == "key" and s["answered"] is None and not flag("stuck"):
             if multi: s["ticked"][other - 1] = 1
     elif key == "Enter":
         if c == chat: s["answered"] = "CHAT"
+        elif multi and c == "submit" and flag("cc348") and not flag("multiq"):   # 2.1.348: a one-question multiSelect submits at once (captured 2026-12-16)
+            s["answered"] = [i + 1 for i in range(other) if s["ticked"][i]] + ([s["other"]] if s["other"] else [])
         elif multi and c == "submit":
             if not flag("noreview"): s["page"], s["cursor"] = "review", 1
             if flag("latereview"): open(D + "/partial", "w").write("1")   # the frame between Submit's Enter and the review page: neither (live 2026-12-09 13:44)
@@ -106,6 +108,19 @@ def wrap(text, width=60):   # Claude Code's text input is at most 60 columns wid
         if line and len(line) + 1 + len(w) > width: rows.append(line); line = w
         else: line = (line + " " + w) if line else w
     return rows + [line]
+if flag("cc348"):   # Claude Code 2.1.348's layout (fixtures cc348/ask-*.txt, captured 2026-12-16): indented, `Ask · <header>` / `Ask  A   B   Submit`,
+    o348 = [("  Ask  Colors   Size   Submit" if flag("multiq") else "  Ask · Colors") if multi else "  Ask · Pick"]   # `Type something else`, no rule, no Chat row,
+    o348 += [] if flag("noq") else ["  " + r for r in qrows()]                                                       # `Submit` / `Next`, lower-cased hints
+    box = (lambda i: "[%s] " % ("✔" if s["ticked"][i - 1] else " ")) if multi else (lambda i: "")
+    for i, o in enumerate(s["opts"], 1):
+        o348 += ["  " + mark(i) + "%d. %s%s" % (i, box(i), o), "       " + ("    " if multi else "") + "about " + o]
+    rows = wrap(s["other"]) if s["other"] else ["Type something else"]
+    o348.append("  " + mark(other) + "%d. %s%s" % (other, box(other), rows[0]))
+    o348 += ["           " + r for r in rows[1:]]
+    if multi: o348.append(("  ❯    " if c == "submit" else "       ") + ("Next" if flag("multiq") else "Submit"))
+    hint = "enter to confirm · ctrl+g to edit in Vim" if c == other else "enter to confirm" if c == "submit" else "space to toggle" if multi else "enter to select"
+    o348.append("  ↑/↓ to navigate · " + hint + " · esc to cancel")
+    print("\n".join(o348)); sys.exit(0)
 out = []
 if multi:
     out.append("←  ☐ Colors  ☐ Size  ✔ Submit  →" if flag("multiq") else "←  ☐ Colors  ✔ Submit  →")
@@ -161,7 +176,8 @@ q_run() {
 }
 q_keys()     { paste -sd' ' "$ASK/keys"; }
 q_answered() { python3 -c 'import json,os; print(json.load(open(os.environ["ASK"]+"/state.json"))["answered"])'; }
-ORD=(--ordered "fixture: the user picked this answer")
+# --last-resort (CFG-1542 S6): keys go into a console only as a labelled last resort; without it the verb refuses (t_s6_*)
+ORD=(--ordered "fixture: the user picked this answer" --last-resort "fixture: no hook holds this question")
 
 # ── single-select ────────────────────────────────────────────────────────────
 t_single_option() {
@@ -727,9 +743,9 @@ t_pin_opening_long_question() {
     assert_eq "DECLINED" "$(q_answered)" "declined" || { q_teardown; return 1; }
     q_teardown
     q_setup single 1 Alpha Beta; q_set_question "$full"
-    out=$(q_run chat-about question "$open" "${ORD[@]}"); rc=$?
-    assert_eq 0 "$rc" "chat-about with the opening pin: ${out:0:300}" || { q_teardown; return 1; }
-    assert_eq "CHAT" "$(q_answered)" "closed for a chat"
+    out=$(q_run chat-about question "$open" --ordered "fixture: the user picked this answer"); rc=$?   # CFG-1542 S6: no key for chat-about
+    assert_eq 3 "$rc" "chat-about with the opening pin: retired as a keystroke, refused: ${out:0:300}" || { q_teardown; return 1; }
+    assert_eq "None" "$(q_answered)" "nothing closed, nothing typed"
     q_teardown
 }
 run_test "CFG-1390: a ~1,500-character question is answered, declined or chatted about with its opening as the pin; the whole text is refused with a hint" t_pin_opening_long_question
@@ -877,28 +893,85 @@ t_decline() {
 }
 run_test "decline: Esc on the open question (pinned) → declined; another question, a stray word, no gate, an approval dialog → nothing typed" t_decline
 
-t_chat_about() {
+t_chat_about() {   # CFG-1542 S6: retired as a keystroke — Claude Code 2.1.339+ draws no 'Chat about this' line; the slot route stays (held lib)
     q_setup multi 1 Red Green Blue
-    local out rc; out=$(q_run chat-about question "Pick some?" "${ORD[@]}"); rc=$?
-    assert_eq 0 "$rc" "chat about this: $out" || { q_teardown; return 1; }
-    assert_eq "Down Down Down Down Down Enter" "$(q_keys)" "down past the boxes, Type something and Submit onto 'Chat about this' (screen order), Enter once" || { q_teardown; return 1; }
-    assert_eq "CHAT" "$(q_answered)" "the round closed for a chat" || { q_teardown; return 1; }
-    assert_contains "$out" "Chat about this" "the report names the line"
+    local out rc; out=$(q_run chat-about question "Pick some?" --ordered "fixture: the user picked this answer"); rc=$?
+    assert_eq 3 "$rc" "chat-about presses no key: refused (exit 3): $out" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed — even on a 2.1.280 screen that still has the line" || { q_teardown; return 1; }
+    assert_eq "None" "$(q_answered)" "the round untouched" || { q_teardown; return 1; }
+    assert_contains "$out" "decline" "the refusal names decline + send as the way" || { q_teardown; return 1; }
+    assert_contains "$out" "slot" "and the slot route while a hook holds the question"
     q_teardown
     q_setup single 2 Alpha Beta
-    out=$(q_run chat-about "${ORD[@]}"); rc=$?
-    assert_eq 0 "$rc" "unpinned, single: $out" || { q_teardown; return 1; }
-    assert_eq "Down Down Enter" "$(q_keys)" "from option 2 past Type something onto Chat about this" || { q_teardown; return 1; }
-    assert_eq "CHAT" "$(q_answered)" "closed"
+    out=$(q_run chat-about --ordered "fixture: the user picked this answer" --last-resort "fixture: trying anyway"); rc=$?
+    assert_eq 2 "$rc" "--last-resort does not reopen it: chat-about is not a keystroke verb (usage, exit 2): $out" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed"
     q_teardown
     q_setup single 1 Alpha Beta
-    out=$(q_run chat-about --dry-run "${ORD[@]}"); rc=$?
+    out=$(q_run chat-about --dry-run --ordered "fixture: the user picked this answer"); rc=$?
     assert_eq 0 "$rc" "dry run: $out" || { q_teardown; return 1; }
-    assert_contains "$out" "Chat about this" "the plan names the line" || { q_teardown; return 1; }
+    assert_contains "$out" "NO key" "the plan says no key is pressed" || { q_teardown; return 1; }
     assert_eq "" "$(q_keys)" "nothing typed"
     q_teardown
 }
-run_test "chat-about: verified arrows onto 'Chat about this', Enter once → the round closed for the user's line; --dry-run types nothing" t_chat_about
+run_test "chat-about is retired as a keystroke (S6): refused with decline + send named, --last-resort is no way in, --dry-run says NO key" t_chat_about
+
+# ── CFG-1542 S6: keys only as a labelled last resort; the 2.1.348 picker layout (fixtures cc348/ask-*.txt) ────────────────────
+t_s6_answer_needs_last_resort() {
+    q_setup single 1 Alpha Beta
+    local out rc; out=$(q_run answer 2 --ordered "fixture: the user picked this answer"); rc=$?
+    assert_eq 3 "$rc" "the user's order alone presses no key any more: $out" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }
+    assert_contains "$out" "--last-resort" "the refusal names the flag" || { q_teardown; return 1; }
+    assert_contains "$out" "AFOS card" "and the slot route" || { q_teardown; return 1; }
+    out=$(q_run decline question "Pick one?" --ordered "fixture: the user picked this answer"); rc=$?
+    assert_eq 3 "$rc" "decline too (Esc is a key): $out" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }
+    out=$(q_run answer 2 --dry-run --ordered "fixture: the user picked this answer"); rc=$?
+    assert_eq 0 "$rc" "the dry run still plans: $out" || { q_teardown; return 1; }
+    assert_contains "$out" "NO key without --last-resort" "and says a real run would refuse"
+    q_teardown
+}
+run_test "S6: answer and decline without --last-resort are refused (exit 3), nothing typed; the dry run says so" t_s6_answer_needs_last_resort
+
+t_s6_cc348_single() {
+    q_setup single 1 Alpha Beta; touch "$ASK/cc348"
+    local out rc; out=$(q_run answer 2 question "Pick one?" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "2.1.348 layout (Ask · Pick, indented options, 'Type something else', no Chat row): answered: $out" || { q_teardown; return 1; }
+    assert_eq "Down Enter" "$(q_keys)" "one verified Down, then Enter" || { q_teardown; return 1; }
+    assert_eq 2 "$(q_answered)" "option 2" || { q_teardown; return 1; }
+    assert_contains "$out" "KEYSTROKE_ANSWER" "the report says the keys were a logged last resort"
+    q_teardown
+    q_setup single 1 Alpha Beta; touch "$ASK/cc348"
+    out=$(q_run answer text "hello there" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "a text on 'Type something else': $out" || { q_teardown; return 1; }
+    assert_eq "Down Down TEXT:hello there Enter" "$(q_keys)" "onto the Other line (3rd), the text, Enter" || { q_teardown; return 1; }
+    assert_eq "['text', 'hello there']" "$(q_answered)" "the text answer"
+    q_teardown
+    q_setup single 1 Alpha Beta; touch "$ASK/cc348"
+    out=$(q_run answer 3 "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "'Type something else' by number is refused as before: $out" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }
+    assert_not_contains "$out" "Chat about this" "no Chat row is mentioned on a 2.1.348 screen"
+    q_teardown
+}
+run_test "S6: the 2.1.348 single-select — option, Other text, the Other by number refused — through the real code path" t_s6_cc348_single
+
+t_s6_cc348_multi() {
+    q_setup multi 1 Red Green Blue; touch "$ASK/cc348"
+    local out rc; out=$(q_run answer "1 3" question "Pick some?" "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "2.1.348 multiSelect (boxes, 'Type something else', Submit as the last line): answered: $out" || { q_teardown; return 1; }
+    assert_eq "Space Down Down Space Down Down Enter" "$(q_keys)" "tick 1, onto 3, tick, past the Other onto Submit (no Chat row below), Enter — no review page on 2.1.348" || { q_teardown; return 1; }
+    assert_eq "[1, 3]" "$(q_answered)" "1 and 3 submitted"
+    q_teardown
+    q_setup multi 1 Red Green Blue; touch "$ASK/cc348" "$ASK/multiq"
+    out=$(q_run answer 1 "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "a 2.1.348 round's tab row ('Ask  Colors   Size   Submit') counts two questions: answer refuses, answer-all takes it: $out" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }
+    assert_contains "$out" "2-question" "names the count"
+    q_teardown
+}
+run_test "S6: the 2.1.348 multiSelect — boxes, Submit as the last line, no review page; a round's tab row counts its questions" t_s6_cc348_multi
 
 # ── CFG-1476 (live 2026-12-12 16:52–18:12, pid 1929096): the AFOS hold ran out, Claude Code drew its own picker with a 15-character
 # header, lib-rs-screen.py found no anchor, and answer / decline / chat-about ALL refused "cannot be read — nothing typed": the AFOS
@@ -925,7 +998,7 @@ t_unread_refusals_name_decline() {
     q_setup single 1 Alpha Beta
     touch "$ASK/nohead"
     local out rc v
-    for v in "answer 2" "chat-about"; do
+    for v in "answer 2"; do
         out=$(q_run $v "${ORD[@]}"); rc=$?
         assert_eq 3 "$rc" "$v on an unreadable picker: refused: ${out:0:300}" || { q_teardown; return 1; }
         assert_eq "" "$(q_keys)" "$v: nothing typed" || { q_teardown; return 1; }
@@ -933,6 +1006,10 @@ t_unread_refusals_name_decline() {
         assert_contains "$out" "Decline" "$v: names the way out" || { q_teardown; return 1; }
         assert_contains "$out" "picker is up" "$v: says the picker IS up (the console shows it)" || { q_teardown; return 1; }
     done
+    out=$(q_run chat-about --ordered "fixture: the user picked this answer"); rc=$?   # CFG-1542 S6: chat-about presses no key on any screen
+    assert_eq 3 "$rc" "chat-about on an unreadable picker: refused (retired as a keystroke): ${out:0:300}" || { q_teardown; return 1; }
+    assert_eq "" "$(q_keys)" "chat-about: nothing typed" || { q_teardown; return 1; }
+    assert_contains "$out" "decline" "chat-about: names decline as the way out" || { q_teardown; return 1; }
     out=$(q_run answer 2 question "Pick?" "${ORD[@]}"); rc=$?
     assert_eq 3 "$rc" "with a pin too: refused, nothing typed: ${out:0:200}" || { q_teardown; return 1; }
     assert_eq "" "$(q_keys)" "nothing typed" || { q_teardown; return 1; }

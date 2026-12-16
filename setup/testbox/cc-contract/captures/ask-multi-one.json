@@ -1,0 +1,23 @@
+{
+  "name": "ask-multi-one",
+  "about": "CAPTURE (CFG-1542 S6, not a gate scenario): one multiSelect question without AFOS; the keys: Space ticks box 1, Down ×4 onto Submit, Enter → the review page of a one-question multiSelect. Frames feed setup/tests/fixtures/cc348/ask-multi*.txt.",
+  "prompt": "Ask me the probe question.",
+  "afos": false,
+  "slot": null,
+  "keys": ["space", "down", "down", "down", "down", "enter"],
+  "turns": [
+    {"content": [
+      {"type": "text", "text": "I will ask one question."},
+      {"type": "tool_use", "name": "AskUserQuestion", "input": {"questions": [
+        {"question": "Q-CAP-M: which colours?", "header": "Colours", "multiSelect": true,
+         "options": [
+           {"label": "Red", "description": "Warm."},
+           {"label": "Green", "description": "Natural."},
+           {"label": "Blue", "description": "Cool."}
+         ]}
+      ]}}
+    ], "stop_reason": "tool_use"},
+    {"content": [{"type": "text", "text": "CAPTURE_TURN2_DONE"}], "stop_reason": "end_turn"}
+  ],
+  "expect": {"picker": true, "tool_result": "none"}
+}

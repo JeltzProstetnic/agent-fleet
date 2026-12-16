@@ -1,0 +1,15 @@
+ ▐▛███▛█   Claude Code v2.1.280
+▝▜██████▀  Opus 5.5 (1M context) · API Usage Billing
+  ▝▝ ▝▝    <base>/proj
+❯ Ask me the probe questions.
+● I will ask two questions.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+←  ☒ Route  ☒ Colours  ✔ Submit  →
+Review your answers
+ ● Q-CAP-1: which route carries this answer?
+   → The built-in picker
+ ● Q-CAP-2: which colours?
+   → Red
+Ready to submit your answers?
+❯ 1. Submit answers
+  2. Cancel

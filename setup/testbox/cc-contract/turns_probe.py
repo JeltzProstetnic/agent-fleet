@@ -51,6 +51,7 @@ SLOT_LIB = os.path.join(HOOKS_DIR, "lib-afd-askslot.sh")
 # Claude Code's own AskUserQuestion picker, content words only (never a key hint): 2.1.280 draws "Type something." /
 # "Type something" (multiSelect) and a "Chat about this" option; 2.1.348 draws "Type something else" (its __other__ row).
 PICKER = (("type-something", re.compile(r"Type something")), ("chat-about", re.compile(r"Chat about this")))
+KEYS = {"down": "\x1b[B", "up": "\x1b[A", "space": " ", "enter": "\r", "tab": "\t", "esc": "\x1b"}   # press_keys (captures)
 
 
 def load(name, path):
@@ -83,12 +84,14 @@ def seed(base, scenario, template, hooks_dir):
     os.makedirs(cfg); os.makedirs(proj); os.makedirs(os.path.join(base, "tmp")); os.makedirs(os.path.join(msg_dir, ".ask"))
     subprocess.run(["git", "init", "-q", proj], check=True)
     tui.write_text(os.path.join(proj, "CLAUDE.md"), "# project\n\nTURNS_PROBE_PROJECT_MARKER\n")
-    tui.write_json(os.path.join(cfg, ".claude.json"), {
-        "numStartups": 2, "hasCompletedOnboarding": True, "theme": "dark",
-        "projects": {proj: {"hasTrustDialogAccepted": True, "hasClaudeMdExternalIncludesApproved": True,
-                            "hasClaudeMdExternalIncludesWarningShown": True}}})
+    user = {"numStartups": 2, "hasCompletedOnboarding": True, "theme": "dark",
+            "projects": {proj: {"hasTrustDialogAccepted": True, "hasClaudeMdExternalIncludesApproved": True,
+                                "hasClaudeMdExternalIncludesWarningShown": True}}}
+    user.update(scenario.get("claude_json") or {})   # S6 captures: e.g. hasSeenAutoDefaultNudge for a non-auto mode
+    tui.write_json(os.path.join(cfg, ".claude.json"), user)
     tui.write_json(os.path.join(proj, ".claude", "settings.local.json"), {"enableAllProjectMcpServers": True})
     settings = {"env": tui.template_env(template), "hooks": {"PreToolUse": template_hooks(template)}}
+    settings.update(scenario.get("settings") or {})   # S6 captures: e.g. permissions.defaultMode for a permission prompt
     tui.write_json(os.path.join(cfg, "settings.json"), settings)
     os.makedirs(os.path.join(home, ".claude"))
     os.symlink(hooks_dir, os.path.join(home, ".claude", "hooks"))
@@ -268,9 +271,21 @@ class Run:
             outcome = self.watch(time.time() + self.args.timeout)
             self.sess.settle(self.args.quiet, min(10.0, self.args.timeout))
             self.frame()
+            self.press_keys()
         alive, status = self.sess.end()
         self.server.shutdown()
         return self.report(prompt_reached, prompt_settled, outcome, alive, status)
+
+    def press_keys(self):
+        """A capture scenario's "keys" (CFG-1542 S6: fixtures of the later pages — a multiSelect's boxes, the review page):
+        each KEYS name (or literal text) written to the pty after the picker settled, a frame after each. A capture tool for
+        fixtures, never an answering path — the gate's scenarios carry no keys."""
+        for key in self.scenario.get("keys") or []:
+            if self.sess.eof:
+                return
+            os.write(self.sess.fd, KEYS.get(key, key).encode())
+            self.sess.settle(self.args.quiet, min(10.0, self.args.timeout))
+            self.frame()
 
     def report(self, prompt_reached, prompt_settled, outcome, alive, status):
         main, side, other = records(self.rec_dir)

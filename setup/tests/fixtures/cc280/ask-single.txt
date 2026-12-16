@@ -1,0 +1,18 @@
+ ▐▛███▛█   Claude Code v2.1.280
+▝▜██████▀  Opus 5.5 (1M context) · API Usage Billing
+  ▝▝ ▝▝    <base>/proj
+❯ Ask me the probe question.
+● I will ask one question.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Route
+Q-TURNS: which route carries this answer?
+❯ 1. The built-in picker
+     Keys pressed in the console.
+  2. The AFOS slot (Recommended)
+     Data written into the hold slot, never a key.
+  3. Telegram
+     The AFK relay.
+  4. Type something.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+Enter to select · ↑/↓ to navigate · Esc to cancel

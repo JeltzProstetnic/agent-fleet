@@ -97,6 +97,7 @@ COLS, LINES = 160, 48
 SWITCH_RE = re.compile(r"^(CLAUDE_CODE_(DISABLE|ENABLE)_[A-Z0-9_]+|DISABLE_[A-Z0-9_]+|ENABLE_[A-Z0-9_]+)$")
 DEAD_PROXY = "http://127.0.0.1:9"
 FAKE_SERVER = {"mcpServers": {"probe-fake": {"command": "/bin/cat", "args": []}}}
+FAKE_SERVERS = {"mcpServers": {n: {"command": "/bin/cat", "args": []} for n in ("probe-fake-a", "probe-fake-b", "probe-fake-c")}}
 # Content words only — never a key hint (2.1.341 lower-cased every hint). Captured from both binaries, 2026-12-16.
 ANCHORS = (
     ("trust", re.compile(r"Is this a project you created or one you trust|Yes, I trust this folder")),
@@ -124,6 +125,7 @@ MARKETPLACE_SWITCH = "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL"
 MARKETPLACE_DIR = ("plugins", "marketplaces", "claude-plugins-official")
 NUDGE_KEY = "hasSeenAutoDefaultNudge"
 FIXTURE_NAME = {"unseeded": "trust", "seeded": "prompt", "seeded-configdir-claudemd": "context", "dialog-mcp": "mcp-server",
+                "dialog-mcp-many": "mcp-checklist",
                 "dialog-imports": "external-imports", "dialog-login": "login", "dialog-theme": "theme",
                 "dialog-nested-trust": "nested-trust", "worktree": "worktree-prompt", "worktree-nested": "worktree-nested-prompt",
                 "worktree-untrusted": "worktree-trust", "worktree-mcp-unapproved": "worktree-mcp-server",
@@ -281,8 +283,8 @@ def seed_settings(cfg, scenario, env, template):
 
 def seed_project(base, home, cfg, proj, scenario, own_configdir_claudemd=True):
     """The seeded project's files: .mcp.json, the MCP approval, CLAUDE.md, CLAUDE.local.md, and the scenario's extras."""
-    write_json(os.path.join(proj, ".mcp.json"), FAKE_SERVER)
-    if scenario != "dialog-mcp":
+    write_json(os.path.join(proj, ".mcp.json"), FAKE_SERVERS if scenario == "dialog-mcp-many" else FAKE_SERVER)
+    if scenario not in ("dialog-mcp", "dialog-mcp-many"):
         write_json(os.path.join(proj, ".claude", "settings.local.json"), {"enableAllProjectMcpServers": True})
     write_text(os.path.join(proj, "CLAUDE.local.md"), "# local\n\nPROBE_LOCAL_MARKER_LINE\n")
     if scenario == "dialog-imports":
