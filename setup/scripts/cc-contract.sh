@@ -1,0 +1,250 @@
+#!/usr/bin/env bash
+# cc-contract.sh — the no-model contract between the fleet and a Claude Code binary (CFG-1542 S0; plan
+# docs/plans/2026-12-16-cfg1542-update-proof-answering.md §2 A1).
+#
+#   cc-contract.sh strings <binary|strings-file> [--anchors <conf>]
+#       Every anchor in the conf (default setup/config/cc-contract-anchors.conf: the switches, hook events, hook
+#       I/O fields, settings/.claude.json keys and CC result phrases the fleet depends on) must occur in
+#       `strings -n 6` of the binary. Prints `CONTRACT_MISSING <kind> <string> — <why>` per missing anchor and
+#       `CONTRACT_FAIL <m> of <n> anchors missing` (exit 1), else `CONTRACT_OK <n> anchors` (exit 0).
+#   cc-contract.sh diff <installed> <candidate>
+#       CFG-1196 vendor lock-in scan: switch-shaped names (CLAUDE_CODE_DISABLE_*, CLAUDE_CODE_ENABLE_*,
+#       DISABLE_*, ENABLE_*, settings keys disable<Name>) in the candidate but not the installed binary print as
+#       `NEW_SWITCH <name>`, the reverse as `GONE_SWITCH <name>`, then `DIFF installed=<n> candidate=<n>
+#       new=<n> gone=<n>`. Exit 0 — it informs; deciding each new name is the update procedure's job.
+#   cc-contract.sh pty <binary> [--probe <tui_probe.py>] [--fixture-dir <dir>]
+#       S1 (plan §2 A3): starts the binary under a pty in a throwaway home (setup/testbox/cc-contract/tui_probe.py,
+#       no credentials, no network) three times. `unseeded` — the project unknown to .claude.json — MUST draw the
+#       folder-trust dialog, else `ORACLE_LOST unseeded …` (the check would be blind; exit 1). `seeded` — trust,
+#       the imports keys and the MCP approval seeded as the fleet seeds them — and `seeded-configdir-claudemd` —
+#       plus $CLAUDE_CONFIG_DIR/CLAUDE.md importing ~/.claude/CLAUDE.md (CFG-1545) — must reach the prompt with no
+#       dialog anchor (trust, worktree, mcp-server, external-imports, account, remote-control, login, theme):
+#       `PTY_OK <scenario> …` or `PTY_FAIL <scenario> <anchor|exited <n>|unsettled|no-prompt|
+#       global-claudemd-not-loaded>`; the configdir run also prints `IMPORT_DIALOG none|drawn` and
+#       `GLOBAL_CLAUDEMD loaded|not-loaded` from `/context all`. Last line `PTY_OK 3 scenarios …` (exit 0) or
+#       `PTY_FAIL <m> of 3 scenarios …` (exit 1). Exit 2: no python3, or the probe printed no JSON (a broken check
+#       is never a verdict). Run it inside `afx testbox` — never against the live config dir.
+#
+# A pre-extracted strings file (tests) reads the same as a binary: printable runs of 6+ characters. Without
+# the `strings` tool (binutils) the runs are cut with `grep -a`. Exit 2: usage, an unreadable input or a
+# malformed anchors file (the line is named). Reads only; writes nothing but a temp file it removes (pty: the
+# probe's temp home, removed by the probe).
+# Tests: setup/tests/test-cc-contract.sh, setup/tests/test-cc-contract-pty.sh.
+set -uo pipefail
+
+SETUP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEFAULT_ANCHORS="$SETUP_DIR/config/cc-contract-anchors.conf"
+DEFAULT_PROBE="$SETUP_DIR/testbox/cc-contract/tui_probe.py"
+PTY_SCENARIOS=(unseeded seeded seeded-configdir-claudemd)
+DIALOG_ANCHORS=" trust worktree mcp-server external-imports account remote-control login theme "
+KINDS=" switch hook-event hook-field config-key phrase phrase-info "
+# No leading \b: 2.1.348 packs strings back to back (`nsions_are_1disableAllHooksInChec`), so a name is often glued
+# to its neighbour. Presence on the other side is decided by fixed-string search, never by this regex.
+SWITCH_RE='(CLAUDE_CODE_(DISABLE|ENABLE)_[A-Z0-9_]*[A-Z0-9]|DISABLE_[A-Z0-9_]*[A-Z0-9]|ENABLE_[A-Z0-9_]*[A-Z0-9]|disable[A-Z][A-Za-z]+)'
+
+usage() {
+    printf 'Usage: %s strings <binary|strings-file> [--anchors <conf>]\n' "$(basename "$0")" >&2
+    printf '       %s diff <installed binary|strings-file> <candidate binary|strings-file>\n' "$(basename "$0")" >&2
+    printf '       %s pty <binary> [--probe <tui_probe.py>] [--fixture-dir <dir>]\n' "$(basename "$0")" >&2
+    exit 2
+}
+
+die2() { printf 'cc-contract: %s\n' "$1" >&2; exit 2; }
+
+need_file() {  # need_file <path> <what>
+    [[ -f "$1" && -r "$1" ]] || die2 "$2 not found or unreadable: $1"
+}
+
+# extract_strings <file> → printable runs of 6+ characters, one per line (strings -n 6, or its grep equivalent)
+extract_strings() {
+    if command -v strings >/dev/null 2>&1; then
+        strings -n 6 "$1"
+    else
+        LC_ALL=C grep -aoE '[[:print:]	]{6,}' "$1"
+    fi
+}
+
+# parse_anchors <conf> → TSV lines `kind<TAB>string<TAB>why`; exit 2 naming the first malformed line.
+parse_anchors() {
+    local conf="$1" n=0 line kind rest str why note
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        n=$((n + 1))
+        [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+        line="${line#"${line%%[![:space:]]*}"}"
+        kind="${line%%[[:space:]]*}"
+        [[ "$KINDS" == *" $kind "* ]] || die2 "$conf line $n: unknown kind '$kind' (one of:$KINDS)"
+        rest="${line#"$kind"}"; rest="${rest#"${rest%%[![:space:]]*}"}"
+        if [[ "$rest" == \"* ]]; then
+            rest="${rest#\"}"
+            [[ "$rest" == *\"* ]] || die2 "$conf line $n: unclosed quote"
+            str="${rest%%\"*}"; rest="${rest#*\"}"
+        else
+            str="${rest%%[[:space:]]*}"; rest="${rest#"$str"}"
+        fi
+        ((${#str} >= 6)) || die2 "$conf line $n: anchor '$str' is under 6 characters (strings -n 6 never prints it)"
+        note=""
+        if [[ "$rest" == *"#"* ]]; then
+            [[ "${rest#*#}" == *unverified* ]] && note=" (unverified)"
+            rest="${rest%%#*}"
+        fi
+        why="${rest#"${rest%%[![:space:]]*}"}"; why="${why%"${why##*[![:space:]]}"}"
+        printf '%s\t%s\t%s%s\n' "$kind" "$str" "$why" "$note"
+    done < "$conf"
+}
+
+cmd_strings() {
+    local bin="" anchors="$DEFAULT_ANCHORS"
+    while (($#)); do
+        case "$1" in
+            --anchors) [[ $# -ge 2 ]] || usage; anchors="$2"; shift 2 ;;
+            -*) usage ;;
+            *) [[ -z "$bin" ]] || usage; bin="$1"; shift ;;
+        esac
+    done
+    [[ -n "$bin" ]] || usage
+    need_file "$bin" "binary"
+    need_file "$anchors" "anchors file"
+    local parsed; parsed=$(parse_anchors "$anchors") || exit 2
+    [[ -n "$parsed" ]] || die2 "$anchors holds no anchors"
+    check_anchors "$bin" "$parsed"
+}
+
+# check_anchors <binary> <parsed TSV> — one pass over the strings for all anchors, then a per-anchor recheck of
+# any not seen (grep -o reports one match per position, so an anchor inside another on the same line can hide).
+check_anchors() {
+    local bin="$1" parsed="$2" tmp found total missing=0 info=0 kind str why lines
+    tmp=$(mktemp "${TMPDIR:-/tmp}/cc-contract.XXXXXX") || die2 "cannot create a temp file"
+    CC_CONTRACT_TMP="$tmp"; trap 'rm -f "$CC_CONTRACT_TMP"' EXIT
+    extract_strings "$bin" > "$tmp"
+    lines=$(wc -l < "$tmp" | tr -d ' ')
+    found=$(cut -f2 <<<"$parsed" | LC_ALL=C grep -aoFf - "$tmp" | sort -u)
+    total=$(wc -l <<<"$parsed" | tr -d ' ')
+    while IFS=$'\t' read -r kind str why; do
+        grep -qxF -- "$str" <<<"$found" && continue
+        LC_ALL=C grep -aqF -- "$str" "$tmp" && continue
+        if [[ "$kind" == phrase-info ]]; then   # documents a change, never gates
+            printf 'CONTRACT_INFO_MISSING %s %s — %s\n' "$kind" "$str" "$why"
+            info=$((info + 1)); continue
+        fi
+        printf 'CONTRACT_MISSING %s %s — %s\n' "$kind" "$str" "$why"
+        missing=$((missing + 1))
+    done <<<"$parsed"
+    if ((missing > 0)); then
+        printf 'CONTRACT_FAIL %d of %d anchors missing (+%d info-only missing; measured in %s strings lines of %s)\n' \
+            "$missing" "$total" "$info" "$lines" "$bin"
+        return 1
+    fi
+    printf 'CONTRACT_OK %d anchors (%d info-only missing; measured in %s strings lines of %s)\n' "$total" "$info" "$lines" "$bin"
+}
+
+# switch_names <strings text file> → sorted switch-shaped names, a name contained in a longer one dropped
+# (DISABLE_X inside CLAUDE_CODE_DISABLE_X is the same switch, not a second one)
+switch_names() {
+    LC_ALL=C grep -aoE "$SWITCH_RE" "$1" | LC_ALL=C sort -u \
+        | awk '{ print length($0) "\t" $0 }' | LC_ALL=C sort -t$'\t' -k1,1nr | cut -f2- \
+        | awk '{ for (i = 1; i <= n; i++) if (index(k[i], $0)) next; k[++n] = $0; print }' | LC_ALL=C sort
+}
+
+# absent_in <names> <strings text file> <the text's own names> → the names NOT found as fixed strings in the text:
+# one pass, then a per-name recheck of the misses (grep -o reports one match per position, so a name inside another
+# can hide). A miss that is one of the text's names glued on the right to lower-case text (`disableFooBar` +
+# `xyz…`) is that name: a camelCase key never continues in lower case, and SWITCH_RE stops env names at one.
+absent_in() {
+    local names="$1" text="$2" others="$3" seen name
+    [[ -n "$names" ]] || return 0
+    seen=$(LC_ALL=C grep -aoFf - "$text" <<<"$names" | LC_ALL=C sort -u)
+    while IFS= read -r name; do
+        grep -qxF -- "$name" <<<"$seen" && continue
+        LC_ALL=C grep -aqF -- "$name" "$text" && continue
+        printf '%s\n' "$name"
+    done <<<"$names" | LC_ALL=C awk -v others="$others" '
+        BEGIN { n = split(others, o, "\n") }
+        { for (i = 1; i <= n; i++) if (o[i] != "" && index($0, o[i]) == 1 && substr($0, length(o[i]) + 1, 1) ~ /[a-z]/) next; print }'
+}
+
+cmd_diff() {
+    [[ $# -eq 2 ]] || usage
+    need_file "$1" "installed binary"
+    need_file "$2" "candidate binary"
+    local t_old t_new old new added gone n_old n_new n_add n_gone
+    t_old=$(mktemp "${TMPDIR:-/tmp}/cc-contract.XXXXXX") && t_new=$(mktemp "${TMPDIR:-/tmp}/cc-contract.XXXXXX") \
+        || die2 "cannot create a temp file"
+    CC_CONTRACT_TMP="$t_old $t_new"; trap 'rm -f $CC_CONTRACT_TMP' EXIT
+    extract_strings "$1" > "$t_old"; extract_strings "$2" > "$t_new"
+    old=$(switch_names "$t_old"); new=$(switch_names "$t_new")
+    added=$(absent_in "$new" "$t_old" "$old"); gone=$(absent_in "$old" "$t_new" "$new")
+    [[ -n "$added" ]] && printf 'NEW_SWITCH %s\n' $added
+    [[ -n "$gone" ]] && printf 'GONE_SWITCH %s\n' $gone
+    n_old=$(grep -c . <<<"$old"); n_new=$(grep -c . <<<"$new")
+    n_add=$(grep -c . <<<"$added"); n_gone=$(grep -c . <<<"$gone")
+    printf 'DIFF installed=%d candidate=%d new=%d gone=%d (installed %s, candidate %s)\n' \
+        "$n_old" "$n_new" "$n_add" "$n_gone" "$1" "$2"
+    return 0
+}
+
+# probe_field <json> <field> → the field as text (lists space-joined, null/absent empty); exit 1 when not JSON
+probe_field() {
+    python3 -c '
+import json, sys
+d = json.loads(sys.argv[1]); v = d.get(sys.argv[2])
+print(" ".join(str(x) for x in v) if isinstance(v, list) else "" if v is None else str(v).lower() if isinstance(v, bool) else v)' "$1" "$2"
+}
+
+# pty_verdict <scenario> <json> → prints the PTY_OK/PTY_FAIL/ORACLE_LOST line(s); returns 1 on a failure
+pty_verdict() {
+    local scenario="$1" json="$2" anchors alive status settled a dialog="" mem loaded
+    anchors=$(probe_field "$json" anchors_seen); alive=$(probe_field "$json" alive)
+    status=$(probe_field "$json" exit_status); settled=$(probe_field "$json" settled)
+    for a in $anchors; do [[ "$DIALOG_ANCHORS" == *" $a "* ]] && dialog="$a"; done
+    if [[ "$scenario" == unseeded ]]; then
+        if [[ "$dialog" == trust ]]; then printf 'PTY_OK unseeded (trust dialog drawn — the oracle sees dialogs)\n'; return 0; fi
+        printf 'ORACLE_LOST unseeded drew no trust dialog (anchors: %s; alive=%s exit=%s)\n' "${anchors:-none}" "$alive" "${status:-none}"
+        return 1
+    fi
+    if [[ "$scenario" == seeded-configdir-claudemd ]]; then
+        mem=$(probe_field "$json" memory_files); loaded=$(probe_field "$json" global_claudemd_loaded)
+        printf 'IMPORT_DIALOG %s\n' "$([[ "$dialog" == external-imports ]] && echo drawn || echo none)"
+        printf 'GLOBAL_CLAUDEMD %s (memory files: %s)\n' "$([[ "$loaded" == true ]] && echo loaded || echo not-loaded)" "${mem:-none}"
+    fi
+    if [[ -n "$dialog" ]]; then printf 'PTY_FAIL %s %s\n' "$scenario" "$dialog"; return 1; fi
+    if [[ "$alive" != true ]]; then printf 'PTY_FAIL %s exited %s (anchors: %s)\n' "$scenario" "${status:-?}" "${anchors:-none}"; return 1; fi
+    if [[ "$settled" != true ]]; then printf 'PTY_FAIL %s unsettled (anchors: %s)\n' "$scenario" "${anchors:-none}"; return 1; fi
+    if [[ " $anchors " != *" prompt "* ]]; then printf 'PTY_FAIL %s no-prompt (anchors: %s)\n' "$scenario" "${anchors:-none}"; return 1; fi
+    if [[ "$scenario" == seeded-configdir-claudemd && "$loaded" != true ]]; then
+        printf 'PTY_FAIL %s global-claudemd-not-loaded\n' "$scenario"; return 1
+    fi
+    printf 'PTY_OK %s (prompt reached, no dialog)\n' "$scenario"
+}
+
+cmd_pty() {
+    local bin="" probe="$DEFAULT_PROBE" fxdir="" json rc scenario failed=0
+    while (($#)); do
+        case "$1" in
+            --probe) [[ $# -ge 2 ]] || usage; probe="$2"; shift 2 ;;
+            --fixture-dir) [[ $# -ge 2 ]] || usage; fxdir="$2"; shift 2 ;;
+            -*) usage ;;
+            *) [[ -z "$bin" ]] || usage; bin="$1"; shift ;;
+        esac
+    done
+    [[ -n "$bin" ]] || usage
+    need_file "$bin" "binary"
+    need_file "$probe" "probe"
+    command -v python3 >/dev/null 2>&1 || die2 "python3 is required for the pty check"
+    for scenario in "${PTY_SCENARIOS[@]}"; do
+        json=$(python3 "$probe" "$bin" "$scenario" ${fxdir:+--fixture-dir "$fxdir"} 2>/dev/null); rc=$?
+        [[ $rc -eq 0 ]] && probe_field "$json" scenario >/dev/null 2>&1 \
+            || die2 "the probe printed no JSON for $scenario (exit $rc): ${json:0:200}"
+        pty_verdict "$scenario" "$json" || failed=$((failed + 1))
+    done
+    if ((failed > 0)); then
+        printf 'PTY_FAIL %d of %d scenarios on %s\n' "$failed" "${#PTY_SCENARIOS[@]}" "$bin"; return 1
+    fi
+    printf 'PTY_OK %d scenarios on %s\n' "${#PTY_SCENARIOS[@]}" "$bin"
+}
+
+case "${1:-}" in
+    strings) shift; cmd_strings "$@" ;;
+    diff) shift; cmd_diff "$@" ;;
+    pty) shift; cmd_pty "$@" ;;
+    *) usage ;;
+esac

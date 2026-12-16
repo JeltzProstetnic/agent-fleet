@@ -183,7 +183,7 @@ for host in "${HOSTS[@]}"; do
         fi
         printf "  already at %s — verifying configuration (no binary shipped)...\n" "$h_ver"
         "$SSH" "${SSH_OPTS[@]}" "$host" "mkdir -p ~/$STAGING" >/dev/null 2>&1 || true
-        if "$SCP" "${SSH_OPTS[@]}" -q "$SCRIPT_DIR/cc-update.sh" "$SCRIPT_DIR/cc-install-invariants.sh" "$host:~/$STAGING/"; then
+        if "$SCP" "${SSH_OPTS[@]}" -q "$SCRIPT_DIR/cc-update.sh" "$SCRIPT_DIR/cc-install-invariants.sh" "$SCRIPT_DIR/cc-configdir-claudemd.sh" "$host:~/$STAGING/"; then
             "$SSH" "${SSH_OPTS[@]}" "$host" \
                 "bash ~/$STAGING/cc-update.sh --version $TARGET_VERSION --skip-npm" 2>&1 \
                 | grep -E 'update-checker|FOREIGN|RESULT:|FAIL' | sed 's/^/    /' || true
@@ -208,9 +208,10 @@ for host in "${HOSTS[@]}"; do
         RESULTS+=("$host|dry-run|$h_ver"); continue
     fi
 
-    # Ship the CURRENT wrapper — a remote's own checkout may predate the hardening.
+    # Ship the CURRENT wrapper — a remote's own checkout may predate the hardening — with its two helpers:
+    # the invariants post-condition and the CFG-1545 config-dir CLAUDE.md ensure (Phase 8.5 needs it beside the wrapper).
     "$SSH" "${SSH_OPTS[@]}" "$host" "mkdir -p ~/$STAGING" >/dev/null 2>&1 || true
-    if ! "$SCP" "${SSH_OPTS[@]}" -q "$SCRIPT_DIR/cc-update.sh" "$SCRIPT_DIR/cc-install-invariants.sh" "$host:~/$STAGING/"; then
+    if ! "$SCP" "${SSH_OPTS[@]}" -q "$SCRIPT_DIR/cc-update.sh" "$SCRIPT_DIR/cc-install-invariants.sh" "$SCRIPT_DIR/cc-configdir-claudemd.sh" "$host:~/$STAGING/"; then
         printf "  FAILED: could not ship cc-update.sh\n"
         RESULTS+=("$host|ship failed|$h_ver"); FAILED=$((FAILED + 1)); continue
     fi

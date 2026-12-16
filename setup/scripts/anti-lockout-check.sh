@@ -231,6 +231,22 @@ check_e2e_freshness() {
 #     No failure path, just surface in the pass output for operator awareness.
 DISTRIBUTE_VERB_NOTED=1
 
+# 12. CFG-1545: with CLAUDE_CONFIG_DIR set, Claude Code >= 2.1.347 reads $CONFIG_DIR/CLAUDE.md and
+#     no longer ~/.claude/CLAUDE.md or ~/.claude/rules — a fleet that starts without its rules is a
+#     lockout-class failure. cc-configdir-claudemd.sh check decides (OK / MISSING / NOT_NEEDED): the
+#     office's config dir IS ~/.claude (symlink) → NOT_NEEDED; below 2.1.347 → NOT_NEEDED. The version
+#     is read the way cc-install-invariants.sh reads it, from the mirror directory above the config dir
+#     (~/.cc-mirror/mclaude); with no install there (a fixture) there is nothing to judge — skip.
+check_configdir_claudemd() {
+    local lib="${ANTILOCKOUT_CONFIGDIR_LIB:-$SCRIPT_DIR/cc-configdir-claudemd.sh}" ver out
+    [[ -f "$lib" ]] || return 0
+    ver=$(bash "$lib" installed-version "$(dirname "$CONFIG_DIR")" 2>/dev/null) || ver=""
+    [[ -n "$ver" ]] && [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 0
+    if ! out=$(CC_CONFIGDIR_GLOBAL_DIR="$CLAUDE_DIR" bash "$lib" check "$CONFIG_DIR" "$ver" 2>&1); then
+        fail "CFG-1545: $out"
+    fi
+}
+
 # ── Run all checks ───────────────────────────────────────────────────────────
 
 check_safe_run_exists
@@ -240,6 +256,7 @@ check_mcp_json
 check_safe_run_routing
 check_hooks_section
 check_critical_dirs
+check_configdir_claudemd
 check_nuc_crontab_hygiene_H2
 (( LIVE_ONLY )) || check_runway_ok_at_configured_ttl
 (( LIVE_ONLY )) || check_e2e_freshness

@@ -135,6 +135,8 @@ test_skips_up_to_date_host() {
     # had begun drifting again. Version-equal is not the same as correctly configured.
     [[ "$ran_wrapper" -ge 1 ]] || { echo "    an up-to-date host must still have its config verified" >&2; return 1; }
     assert_eq "0" "$(count_match ssh '--via binary')" "config-only must not take the install road"
+    # CFG-1545: the wrapper's up-to-date path runs cc-configdir-claudemd.sh ensure — it must travel with the wrapper
+    [[ "$(count_match scp 'cc-configdir-claudemd.sh')" -ge 1 ]] || { echo "    cc-configdir-claudemd.sh was not shipped for the config-only verification" >&2; return 1; }
 }
 run_test "skips a host already at the target version" test_skips_up_to_date_host
 
@@ -178,6 +180,9 @@ test_picks_road_per_layout() {
     echo "    measured native host: '--via binary' in $native_cmds ssh call(s), $shipped scp call(s)"
     [[ "$native_cmds" -ge 1 ]] || { echo "    a native host must be updated via the binary road" >&2; return 1; }
     [[ "$shipped" -ge 2 ]] || { echo "    a native host needs both the binary and cc-update.sh shipped" >&2; return 1; }
+    # CFG-1545: Phase 8.5 looks for cc-configdir-claudemd.sh beside the wrapper — ship it, or a Deck at 2.1.348 starts without rules
+    echo "    measured: cc-configdir-claudemd.sh in $(count_match scp 'cc-configdir-claudemd.sh') scp call(s)"
+    [[ "$(count_match scp 'cc-configdir-claudemd.sh')" -ge 1 ]] || { echo "    cc-configdir-claudemd.sh was not shipped with the wrapper" >&2; return 1; }
 
     make_stubs
     export STUB_PROBE_vps=$'arch=x86_64\nlayout=npm\nversion=2.1.87\nlive=0'

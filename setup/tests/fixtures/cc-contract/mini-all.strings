@@ -1,0 +1,5 @@
+var e=process.env.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG;if(e)return!1
+case"PreToolUse":return H(A)
+let{updatedInput:B,permissionDecision:Q}=z
+projects[K].hasTrustDialogAccepted=!0
+return`The user wants to clarify these questions.

@@ -623,6 +623,101 @@ test_up_to_date_still_wires_checker() {
 run_test "an already-up-to-date install still gets the checker wired" test_up_to_date_still_wires_checker
 
 # ══════════════════════════════════════════════════════════════════════════════
+# CFG-1545: the config-dir CLAUDE.md import rides on every update to >= 2.1.347
+# ══════════════════════════════════════════════════════════════════════════════
+# Claude Code >= 2.1.347 stops reading ~/.claude/CLAUDE.md (and ~/.claude/rules) when CLAUDE_CONFIG_DIR
+# is set — every fleet rule would silently vanish. cc-update.sh runs cc-configdir-claudemd.sh ensure
+# AFTER the installed version is verified and BEFORE the post-condition (Phase 8.5), and the helper
+# writes nothing for a target below 2.1.347 (a config-dir CLAUDE.md on 2.1.280 is unmeasured for
+# projects under $HOME). An ensure that fails rolls the update back: exit 0 must mean "rules load".
+
+CONFIGDIR_FILE_REL=".cc-mirror/mclaude/config/CLAUDE.md"
+
+test_update_to_348_writes_the_configdir_claudemd() {
+    create_cc_mirror_sandbox "2.1.280"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    setup_mock_npm "2.1.348"
+    local out; out=$(bash "$CC_UPDATE" --version 2.1.348 2>&1 || true)
+    local f="$HOME/$CONFIGDIR_FILE_REL"
+    echo "    measured: $(printf '%s\n' "$out" | grep -E 'Phase 8.5|WRITTEN' | head -2 | tr '\n' ';' | cut -c1-220)"
+    assert_file_exists "$f" "the config-dir CLAUDE.md exists after an update to 2.1.348" || return 1
+    assert_file_contains "$f" '^@~/.claude/CLAUDE.md$' "it imports the global"
+    assert_contains "$out" "Update complete" "the update still completes"
+    local n_install n_ensure n_post
+    n_install=$(printf '%s\n' "$out" | grep -n 'Phase 3:' | head -1 | cut -d: -f1)
+    n_ensure=$(printf '%s\n' "$out" | grep -n 'Phase 8.5:' | head -1 | cut -d: -f1)
+    n_post=$(printf '%s\n' "$out" | grep -n 'Phase 9:' | head -1 | cut -d: -f1)
+    echo "    measured line order: verified install=$n_install ensure=${n_ensure:-<none>} post-condition=$n_post"
+    [[ -n "$n_ensure" ]] || { echo "    no Phase 8.5 line in the output" >&2; return 1; }
+    [[ "$n_install" -lt "$n_ensure" && "$n_ensure" -lt "$n_post" ]] \
+        || { echo "    ensure must run after the verified install and before the post-condition" >&2; return 1; }
+}
+run_test "CFG-1545: an update to 2.1.348 writes the config-dir CLAUDE.md import (after install, before post-condition)" test_update_to_348_writes_the_configdir_claudemd
+
+test_update_below_347_writes_no_configdir_claudemd() {
+    create_cc_mirror_sandbox "2.1.111"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    setup_mock_npm "2.1.300"
+    local out; out=$(bash "$CC_UPDATE" --version 2.1.300 2>&1 || true)
+    echo "    measured: $(printf '%s\n' "$out" | grep -E 'NOT_NEEDED' | head -1 | cut -c1-200)"
+    assert_file_not_exists "$HOME/$CONFIGDIR_FILE_REL" "nothing is written for a target below 2.1.347"
+    assert_contains "$out" "NOT_NEEDED" "the step says why it did nothing"
+    assert_contains "$out" "Update complete"
+}
+run_test "CFG-1545: an update to a version below 2.1.347 writes no config-dir CLAUDE.md and says so" test_update_below_347_writes_no_configdir_claudemd
+
+test_up_to_date_at_348_still_ensures_the_configdir_claudemd() {
+    create_cc_mirror_sandbox "2.1.348"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    local out; out=$(bash "$CC_UPDATE" --skip-npm --version 2.1.348 2>&1 || true)
+    echo "    measured: $(printf '%s\n' "$out" | grep -E 'up to date|WRITTEN' | head -2 | tr '\n' ';' | cut -c1-200)"
+    assert_contains "$out" "Already up to date"
+    assert_file_exists "$HOME/$CONFIGDIR_FILE_REL" "an up-to-date >= 2.1.347 install gets the import file too (idempotent, like the checker wiring)"
+}
+run_test "CFG-1545: an already-up-to-date 2.1.348 install still gets the import file" test_up_to_date_at_348_still_ensures_the_configdir_claudemd
+
+test_dry_run_names_the_configdir_step_and_writes_nothing() {
+    create_cc_mirror_sandbox "2.1.280"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    local out; out=$(bash "$CC_UPDATE" --dry-run --skip-npm --version 2.1.348 2>&1 || true)
+    echo "    measured: $(printf '%s\n' "$out" | grep -i 'configdir' | head -1 | cut -c1-200)"
+    assert_contains "$out" "cc-configdir-claudemd" "the dry run names the step"
+    assert_file_not_exists "$HOME/$CONFIGDIR_FILE_REL" "a dry run writes nothing"
+}
+run_test "CFG-1545: --dry-run names the config-dir step and writes nothing" test_dry_run_names_the_configdir_step_and_writes_nothing
+
+test_configdir_ensure_failure_rolls_back() {
+    create_cc_mirror_sandbox "2.1.280"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    setup_mock_npm "2.1.348"
+    printf '#!/usr/bin/env bash\necho "ERROR: cannot write (stub)"; exit 1\n' > "$TEST_TMPDIR/ensure-fails.sh"
+    local out rc=0
+    out=$(CC_CONFIGDIR_CLAUDEMD="$TEST_TMPDIR/ensure-fails.sh" bash "$CC_UPDATE" --version 2.1.348 2>&1) || rc=$?
+    local ver; ver=$(grep -o '"version": *"[^"]*"' "$HOME/.cc-mirror/mclaude/npm/node_modules/@anthropic-ai/claude-code/package.json")
+    echo "    measured: rc=$rc; package.json $ver"
+    assert_neq 0 "$rc" "an update whose rules would not load must not exit 0"
+    assert_contains "$out" "ROLLED BACK"
+    assert_contains "$ver" "2.1.280" "the install is back at the previous version"
+}
+run_test "CFG-1545: a failing ensure rolls the update back (exit 0 means the rules load)" test_configdir_ensure_failure_rolls_back
+
+test_missing_helper_warns_with_the_fix_named() {
+    # cc-update.sh shipped ALONE to a host (cc-update-fleet.sh staging) without the helper beside it and no fleet
+    # repo under $HOME: the update completes, and the output names the exact command that restores the rules.
+    create_cc_mirror_sandbox "2.1.280"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    setup_mock_npm "2.1.348"
+    mkdir -p "$TEST_TMPDIR/alone"; cp "$CC_UPDATE" "$TEST_TMPDIR/alone/cc-update.sh"
+    local out rc=0; out=$(bash "$TEST_TMPDIR/alone/cc-update.sh" --version 2.1.348 2>&1) || rc=$?
+    echo "    measured: rc=$rc; $(printf '%s\n' "$out" | grep -i 'cc-configdir-claudemd' | head -1 | cut -c1-200)"
+    assert_eq 0 "$rc" "a missing helper is a warning, not a rollback"
+    assert_contains "$out" "WARNING" || return 1
+    assert_contains "$out" "afx cc-configdir-claudemd ensure $HOME/.cc-mirror/mclaude/config 2.1.348" "the fix is named with its arguments"
+    assert_file_not_exists "$HOME/$CONFIGDIR_FILE_REL"
+}
+run_test "CFG-1545: without the helper beside it the wrapper warns and names the fix" test_missing_helper_warns_with_the_fix_named
+
+# ══════════════════════════════════════════════════════════════════════════════
 # CFG-1087 slice 2: the launcher path comes from lib-portable (_cc_launcher_find), so a
 # ~/.cc-mirror/bin/mclaude.cmd (where cc-mirror writes it on native Windows) is the one
 # backed up and reported — not a hardcoded ~/.local/bin/mclaude.

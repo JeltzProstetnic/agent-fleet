@@ -429,4 +429,53 @@ test_live_only_skips_the_runway_check() {
 }
 run_test "--live-only: the working-tree RUNWAY_OK check is skipped (the full gate keeps it)" test_live_only_skips_the_runway_check
 
+# ── CFG-1545: the config-dir CLAUDE.md import on Claude Code >= 2.1.347 ─────────
+# With CLAUDE_CONFIG_DIR set, >= 2.1.347 reads $CONFIG_DIR/CLAUDE.md and no longer ~/.claude/CLAUDE.md or
+# ~/.claude/rules. A fleet that starts without its rules is a lockout-class failure, so the gate FAILS when the
+# import file is missing — on every machine whose config dir is not ~/.claude itself (the office's is a symlink
+# to it: NOT_NEEDED). The installed version is read the way cc-install-invariants.sh reads it, from the mirror
+# directory above the config dir (npm package.json first); a fixture with no install there is skipped, as before.
+fixture_cc_version() {  # <root> <version> — the npm package.json the version chain reads first
+    mkdir -p "$1/npm/node_modules/@anthropic-ai/claude-code"
+    printf '{\n  "name": "@anthropic-ai/claude-code",\n  "version": "%s"\n}\n' "$2" > "$1/npm/node_modules/@anthropic-ai/claude-code/package.json"
+}
+
+test_configdir_claudemd_missing_on_348_fails() {
+    local root; root=$(build_fixture); fixture_cc_version "$root" 2.1.348
+    local output
+    output=$(bash "$SCRIPT" --hooks-dir "$root/hooks" --config-dir "$root/config" --claude-dir "$root" 2>&1) || true
+    echo "    measured: $(printf '%s\n' "$output" | grep -E 'MISSING' | head -1 | cut -c1-220)"
+    assert_contains "$output" "MISSING" || return 1
+    assert_contains "$output" "afx cc-configdir-claudemd ensure $root/config 2.1.348" "the fix is named with its arguments"
+    assert_exit_code 1 bash "$SCRIPT" --hooks-dir "$root/hooks" --config-dir "$root/config" --claude-dir "$root"
+}
+run_test "CFG-1545: 2.1.348 without the config-dir CLAUDE.md import → FAIL, fix named" test_configdir_claudemd_missing_on_348_fails
+
+test_configdir_claudemd_present_on_348_passes() {
+    local root; root=$(build_fixture); fixture_cc_version "$root" 2.1.348
+    printf '@~/.claude/CLAUDE.md\n' > "$root/config/CLAUDE.md"
+    assert_exit_code 0 bash "$SCRIPT" --hooks-dir "$root/hooks" --config-dir "$root/config" --claude-dir "$root"
+}
+run_test "CFG-1545: 2.1.348 with the import file → PASS" test_configdir_claudemd_present_on_348_passes
+
+test_configdir_claudemd_not_needed_below_347() {
+    local root; root=$(build_fixture); fixture_cc_version "$root" 2.1.280
+    assert_exit_code 0 bash "$SCRIPT" --hooks-dir "$root/hooks" --config-dir "$root/config" --claude-dir "$root"
+}
+run_test "CFG-1545: 2.1.280 without the file → PASS (not needed below 2.1.347)" test_configdir_claudemd_not_needed_below_347
+
+test_configdir_claudemd_not_needed_when_config_dir_is_the_claude_dir() {   # the office layout
+    local root; root=$(build_fixture); fixture_cc_version "$root" 2.1.348
+    mv "$root/config/settings.json" "$root/config/.mcp.json" "$root/"
+    rm -rf "$root/config"; ln -s "$root" "$root/config"
+    assert_exit_code 0 bash "$SCRIPT" --hooks-dir "$root/hooks" --config-dir "$root/config" --claude-dir "$root"
+}
+run_test "CFG-1545: config dir symlinked to the claude dir (office) → PASS without the file" test_configdir_claudemd_not_needed_when_config_dir_is_the_claude_dir
+
+test_configdir_claudemd_checked_under_live_only() {
+    local root; root=$(build_fixture); fixture_cc_version "$root" 2.1.348
+    assert_exit_code 1 bash "$SCRIPT" --live-only --hooks-dir "$root/hooks" --config-dir "$root/config" --claude-dir "$root"
+}
+run_test "CFG-1545: --live-only still fails on the missing import (it reads deployed files)" test_configdir_claudemd_checked_under_live_only
+
 suite_summary

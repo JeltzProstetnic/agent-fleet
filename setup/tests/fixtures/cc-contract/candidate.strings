@@ -1,0 +1,5 @@
+process.env.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG||process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY
+if(process.env.DISABLE_TELEMETRY)return;if(process.env.CLAUDE_CODE_DISABLE_MCP_TASKS)x()
+let s=settings.disableClaudeAiConnectors,o=settings.disableAllHooks,r=settings.disableRemoteControl
+process.env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION;process.env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS
+var p="CLAUDE_CODE_DISABLE_"+k
