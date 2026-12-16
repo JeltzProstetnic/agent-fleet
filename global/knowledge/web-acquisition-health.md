@@ -120,8 +120,8 @@ author pages (SLEEP) read fine via WebFetch. (measured on WSL 2026-11-09) **(9)*
 article pages — open-access ones too — answer the Playwright MCP browser with a Cloudflare *"Just a
 moment..."* page (HTTP 403), curl gets 403, and a headless-Chrome or spoofed-UA fetch is refused by the
 classifier as bot-check circumvention; do not work around it. Confirm OA status via OpenAlex
-(`works/doi:<doi>` → `best_oa_location`, licence), then open the article for MG with `afx open-file '<url>'`
-(an AFOS tab while AFOS runs, else his Windows browser — CFG-1474; never a hand-rolled `Start-Process`), let MG click *View PDF*,
+(`works/doi:<doi>` → `best_oa_location`, licence), then open the article for the user with `afx open-file '<url>'`
+(their default browser; never a hand-rolled `Start-Process`), let the user click *View PDF*,
 and pick the file up from `/mnt/c/Users/<you>/Downloads` (an issue download arrives as
 `ScienceDirect_articles_<date>.zip`). (measured on WSL 2026-11-13) **(10)** **Google Books print-page images** load
 on `books.google.at` through the Playwright MCP browser without the captcha that blocks google.com's search-inside
