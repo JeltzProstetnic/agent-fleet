@@ -19,7 +19,8 @@
     "CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS": "100000000",
     "CONFIG_REPO": "__HOME__/agent-fleet",
     "CC_SECRET_FINGERPRINTS": "__HOME__/agent-fleet/setup/secrets/.secret-fingerprints",
-    "CC_SECRET_SALT": "__HOME__/agent-fleet/setup/secrets/.fingerprint-salt"
+    "CC_SECRET_SALT": "__HOME__/agent-fleet/setup/secrets/.fingerprint-salt",
+    "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1"
   },
   "permissions": {
     "defaultMode": "auto",
