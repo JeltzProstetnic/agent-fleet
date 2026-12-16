@@ -263,6 +263,19 @@
           {
             "type": "command",
             "command": "bash ~/.claude/hooks/safe-run.sh vault-read-guard.sh"
+          },
+          {
+            "type": "command",
+            "command": "bash ~/.claude/hooks/safe-run.sh logout-guard.sh"
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.claude/hooks/safe-run.sh logout-guard.sh"
           }
         ]
       },
