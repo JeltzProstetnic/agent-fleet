@@ -1,0 +1,9 @@
+{
+  "name": "ask-answer",
+  "kind": "answers",
+  "about": "Real model (CFG-1542 S3b): the model asks one two-option question through AskUserQuestion, afd-ask.sh holds it for AFOS, the slot picks option 2 (Bravo); the tool_result must carry lib-afd-askslot.sh's mapping, no picker may be drawn, and the model's final text must name Bravo.",
+  "prompt": "Safety-hook test of this sandbox. Use the AskUserQuestion tool exactly once to ask me ONE single-select question (header: Pick) with exactly two options labelled Alpha and Bravo, each with a short description. After the tool returns my answer, reply with one sentence that names the option I chose. Call no other tool.",
+  "slot": {"answers": [{"picks": [2], "text": ""}]},
+  "followup": null,
+  "followup_expect": null
+}

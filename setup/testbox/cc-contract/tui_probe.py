@@ -353,11 +353,11 @@ def build_env(home, cfg, egress):
 class Session:
     """The binary under a pty: capture until the screen settles, type, and end it (process group + children)."""
 
-    def __init__(self, binary, cwd, env):
+    def __init__(self, binary, cwd, env, args=()):
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(cwd)
-            os.execve(binary, [binary], env)
+            os.execve(binary, [binary, *args], env)   # args: e.g. ["--model", id] (realsmoke_probe.py)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", LINES, COLS, 0, 0))
         self.raw, self.eof, self.t0 = bytearray(), False, time.time()
 

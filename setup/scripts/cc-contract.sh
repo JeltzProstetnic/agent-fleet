@@ -51,12 +51,25 @@
 #       no heartbeat) MUST draw Claude Code's own picker, else `ORACLE_LOST …` (exit 1). Last line `TURNS_OK <n>
 #       scenarios …` (exit 0) or `TURNS_FAIL <m> of <n> scenarios …` (exit 1). Exit 2: no python3, no scenario
 #       files, or the probe printed no JSON. Inside `afx testbox` only — never against the live config dir.
+#   cc-contract.sh realsmoke <binary> --i-started-this [--model <id>]
+#       S3b: the update-day REAL-MODEL smoke — MG-started only, NEVER run by the gate or any automatic path (owner
+#       decision 2026-12-16: automatic tests use the fake server only; this runs on top, with extra safety). Refuses
+#       (exit 3) without the flag AND a terminal on stdin. Reads the separate setup-token from the vault key
+#       cc_test.setup_token (cc-test-token-store.sh puts it there), opens a throwaway fleet testbox with the network
+#       open, passes the token in as the env var CLAUDE_CODE_OAUTH_TOKEN only (never a file, never a command line), and
+#       runs setup/testbox/cc-contract/realsmoke/*.json through realsmoke_probe.py against the real model (default
+#       claude-haiku-4-5) with logout-guard.sh + the box-local realsmoke_guard.sh installed: the slot answers a real
+#       AskUserQuestion, declines one, and a `claude auth logout` through Bash is BLOCKED with the token still alive.
+#       `REALSMOKE_OK|FAIL <case> …`, `REALSMOKE_MODEL …`, `REALSMOKE_USAGE …`, last `REALSMOKE_OK <n> cases …` (exit 0)
+#       or `REALSMOKE_FAIL <m> of <n> cases …` (exit 1); the box is removed on every path. The verb lives in
+#       setup/scripts/cc-contract-realsmoke.sh (sourced; the verdict words and seams are documented there).
 #
 # A pre-extracted strings file (tests) reads the same as a binary: printable runs of 6+ characters. Without
 # the `strings` tool (binutils) the runs are cut with `grep -a`. Exit 2: usage, an unreadable input or a
 # malformed anchors file (the line is named). Reads only; writes nothing but a temp file it removes (pty: the
 # probe's temp home, removed by the probe).
-# Tests: setup/tests/test-cc-contract.sh, setup/tests/test-cc-contract-pty.sh, setup/tests/test-cc-contract-turns.sh.
+# Tests: setup/tests/test-cc-contract.sh, setup/tests/test-cc-contract-pty.sh, setup/tests/test-cc-contract-turns.sh,
+# setup/tests/test-cc-contract-realsmoke.sh.
 set -uo pipefail
 
 SETUP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -80,6 +93,7 @@ usage() {
     printf '       %s diff <installed binary|strings-file> <candidate binary|strings-file>\n' "$(basename "$0")" >&2
     printf '       %s pty <binary> [--probe <tui_probe.py>] [--fixture-dir <dir>]\n' "$(basename "$0")" >&2
     printf '       %s turns <binary> [--probe <turns_probe.py>] [--scenarios <dir>]\n' "$(basename "$0")" >&2
+    printf '       %s realsmoke <binary> --i-started-this [--model <id>]   (MG-started real-model smoke, S3b)\n' "$(basename "$0")" >&2
     exit 2
 }
 
@@ -409,5 +423,6 @@ case "${1:-}" in
     diff) shift; cmd_diff "$@" ;;
     pty) shift; cmd_pty "$@" ;;
     turns) shift; cmd_turns "$@" ;;
+    realsmoke) shift; source "$SETUP_DIR/scripts/cc-contract-realsmoke.sh" || die2 "cc-contract-realsmoke.sh not found beside this script"; cmd_realsmoke "$@" ;;
     *) usage ;;
 esac

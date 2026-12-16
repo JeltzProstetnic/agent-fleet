@@ -57,3 +57,16 @@
 - Review fixes: a held question of a session that runs OUTSIDE tmux there is answerable too (the slot needs no pane; a typed
   line and a screen dialog's pick stay `readonly`); the beat and gone hops to one machine are serialised, and a gone that a beat
   was issued after (a reloaded page) is dropped instead of undoing that beat.
+
+### CFG-1542 S6 — typing an answer is a labelled last resort (2026-12-16; the owner, Q-1542-9)
+- Where AFOS still has to answer a dialog by keys (a permission prompt with no slot), it passes its reason as
+  `--last-resort`; every such use is logged (`KEYSTROKE_ANSWER`) and, while AFK is on, reported on Telegram. A dialog card
+  whose screen cannot be read no longer guesses: the screen readers now understand Claude Code 2.1.348's layout too.
+- "Chat about this" is gone from Claude Code since 2.1.339: a held question's chat still goes into its slot; the keystroke
+  `chat-about` is retired.
+- `afos-remote.sh answer` accepts `--last-resort <reason>` (non-empty) besides `--ordered`, so the fallback also works for
+  sessions on another machine.
+
+### CFG-1547 — no logout from AFOS (2026-12-16; the owner: "Logout prevention is top priority")
+- A chat line `/logout` (or a slash prefix of it) is refused before anything is typed (`why: logout`, shown in the tab or
+  the coordinator chat); only the user's own console logs a session out.
