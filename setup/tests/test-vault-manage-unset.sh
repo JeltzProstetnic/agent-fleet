@@ -401,6 +401,29 @@ test_unset_refreshes_fingerprints_and_ignores_a_new_passphrase_flag() {
 run_test "unset rewrites the fingerprint file and is immune to VAULT_ALLOW_NEW_PASSPHRASE" \
     test_unset_refreshes_fingerprints_and_ignores_a_new_passphrase_flag
 
+# ── an object-shaped entry's `value` is fingerprinted, so the commit guard blocks it ─
+# `{_owner, deploy_to, note, value}` keeps its secret under `value`, which matched none of the
+# credential-ish key names — such secrets were never protected by secret-commit-guard.sh.
+test_value_field_is_fingerprinted_and_blocked() {
+    local sb salt fp n repo rc=0; sb=$(_unset_vault) || return 1
+    salt=$(cat "$sb/.fingerprint-salt")
+    fp=$(printf '%s%s' "$salt" "svcAdminS3cret01" | sha256sum | cut -c1-64)
+    n=$(grep -c "^$fp\$" "$sb/.secret-fingerprints" 2>/dev/null || true)
+    echo "    measured: value-field fingerprint lines=$n"
+    assert_eq "1" "$n" "encrypt fingerprints the secret held under an entry's value field" || return 1
+    repo="$TEST_TMPDIR/value-repo"; mkdir -p "$repo/docs"
+    git -C "$repo" init -q; git -C "$repo" config user.email t@t; git -C "$repo" config user.name t
+    printf 'the survey admin password is svcAdminS3cret01\n' > "$repo/docs/note.md"
+    git -C "$repo" add docs/note.md
+    printf '{"tool_name":"Bash","tool_input":{"command":"git commit -m note"}}' \
+        | (cd "$repo" && CC_SECRET_FINGERPRINTS="$sb/.secret-fingerprints" CC_SECRET_SALT="$sb/.fingerprint-salt" \
+           bash "$REPO_ROOT/global/hooks/secret-commit-guard.sh") >/dev/null 2>&1 || rc=$?
+    echo "    measured: guard rc=$rc"
+    assert_eq "2" "$rc" "the commit guard blocks a staged diff carrying that value"
+}
+run_test "a vault entry's value field is fingerprinted and the commit guard blocks it" \
+    test_value_field_is_fingerprinted_and_blocked
+
 # ── the rewrite keeps raw UTF-8 and names keys it collapses ───────────────────
 test_unset_keeps_utf8_and_names_duplicate_keys() {
     local sb out rc=0 raw_before raw_after; sb=$(_unset_vault) || return 1

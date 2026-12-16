@@ -211,8 +211,10 @@ vals = set()
 # Fingerprint values under CREDENTIAL-ish keys only. Taking every string in the vault would
 # fingerprint user names and org names too, so the guard would block ordinary prose that
 # merely mentions them — the false-positive class that gets a guard switched off.
+# `value` is the secret of an object-shaped entry ({_owner, deploy_to, note, value}); its
+# metadata sits under _owner/deploy_to/note, which NEVER keeps out.
 SECRET_KEYS = ("password", "passphrase", "token", "secret", "key", "credential",
-               "pat", "apikey", "api_key", "auth", "pass", "pin", "seed")
+               "pat", "apikey", "api_key", "auth", "pass", "pin", "seed", "value")
 NEVER = ("username", "user", "host", "hostname", "org", "owner", "account", "login",
          "email", "note", "comment", "protocol", "share", "path", "url", "endpoint",
          "deploy_to", "mount_path", "windows_drive", "type", "name", "id", "keyfile",
