@@ -17,8 +17,13 @@ from aos import machines
 from test_dialog_round import FS_STUB, ROUND, write_round
 from test_machines import CONFIG, Fake, ran
 
-ASK = {"kind": "ask", "id": "toolu_1", "label": "notes asks", "questions": [{"question": "Go?", "header": "Go", "multiSelect": False,
+# the Z8 snapshot's card of a question its hook HOLDS there (CFG-1511: `held`, and the session id the answer verb names)
+ASK = {"kind": "ask", "id": "toolu_1", "label": "notes asks", "held": True, "sid": "s-502", "questions": [{"question": "Go?", "header": "Go", "multiSelect": False,
        "options": [{"label": "Yes", "description": "", "preview": None}, {"label": "No", "description": "", "preview": None}]}]}
+# the same question when no hook holds it — Claude Code's own picker is up in that console (a snapshot from before CFG-1511 says
+# `ask` without `held`; one from after says `ask-console`): read-only here either way
+UNHELD = {"kind": "ask", "id": "toolu_1", "label": "notes asks", "questions": ASK["questions"]}
+UNHELD_NEW = {"kind": "ask-console", "id": "toolu_1", "label": "notes asks in its console", "questions": ASK["questions"]}
 SNAP = {"v": 1, "machine": "z8", "label": "Z8", "host": "z8", "rev": "abc", "at": 1000.0, "errors": [], "sessions": [
     {"project": "lab", "pid": 501, "sid": "501:s-501", "status": "busy", "context": 40, "question": False, "asked_at": None, "persona": "companion",
      "idle_s": None, "confidential": False, "drivable": True, "dialog": None, "size": 10,
@@ -65,7 +70,8 @@ def two(tmp_path, monkeypatch):
     httpd = server.make_server(cfg)
     app = httpd.RequestHandlerClass.app
     fake = Fake({("z8", "snapshot"): ran(out=json.dumps(SNAP)), ("z8", "view"): _view_answer,
-                 ("z8", "put"): lambda p: {"ok": True, "path": INBOX + p["name"], "size": 1}})
+                 ("z8", "put"): lambda p: {"ok": True, "path": INBOX + p["name"], "size": 1},
+                 ("z8", "ask.answer"): ran(out=json.dumps({"ok": True}))})   # the askslot CLI there took the answer into the slot
     app.machines.run = fake   # the one seam: `ssh … afos-remote.sh` stands in as this fake
     monkeypatch.setattr(app, "_background", lambda key, ttl, fn: fn())   # the snapshot read, now instead of off the thread
     monkeypatch.setattr(app, "transcript_for", lambda pid: str(trs[pid]) if pid in trs else None)
@@ -207,23 +213,48 @@ def test_files_for_a_remote_session_are_copied_to_its_machines_inbox_first(two):
 
 
 # ---- S3: every question kind over the hop ----
-def test_an_answer_round_is_checked_against_the_fresh_question_and_typed_through_the_hop(two):
+def test_a_held_round_is_answered_declined_and_chatted_about_through_the_slot_over_the_hop_never_typed(two):
+    """CFG-1511 (the owner, Q-1503-B5): the card's three ways out go as DATA into the slot the Z8 session's hook holds — `ask.answer`
+    with the sid, the id and the body — after the question is read again; the keystroke driver (`answer`) is never run for a
+    question, and the chat line travels in the record, not as a second send."""
     code, r = _post(two["base"] + "/api/session/notes%40z8/answer", {"id": "toolu_1", "answers": [{"picks": [1], "text": ""}]})
     assert code == 200 and r == {"ok": True}, r
-    a = _calls(two, "answer")[-1]
-    assert a[0] == "z8" and a[2]["pid"] == 502 and a[2]["action"] == "answer" and a[2]["args"][:3] == ["1", "question", "Go?"] and a[2]["args"][3] == "--ordered"
-    assert _calls(two)[-2][1] == "snapshot", "the question was read again right before typing"
+    a = _calls(two, "ask.answer")[-1]
+    assert a[0] == "z8" and a[2] == {"sid": "s-502", "id": "toolu_1", "answers": [{"picks": [1], "text": ""}]}, a
+    assert _calls(two)[-2][1] == "snapshot", "the question was read again right before the answer went"
+    assert not _calls(two, "answer") and not _calls(two, "send"), "no keystroke verb, no send: nothing is typed into the Z8's console"
     code, r = _post(two["base"] + "/api/session/notes%40z8/answer", {"id": "toolu_old", "answers": [{"picks": [1], "text": ""}]})
-    assert r["ok"] is False and r["why"] == "changed" and len(_calls(two, "answer")) == 1, "a changed id types nothing"
+    assert r["ok"] is False and r["why"] == "changed" and len(_calls(two, "ask.answer")) == 1, "a changed id sends nothing"
     code, r = _post(two["base"] + "/api/session/notes%40z8/answer", {"id": "toolu_1", "decline": True})
-    assert r["ok"] is True and _calls(two, "answer")[-1][2]["action"] == "decline"
-    code, r = _post(two["base"] + "/api/session/notes%40z8/answer", {"id": "toolu_1", "chat": "tell me more"})
-    assert r["ok"] is True and _calls(two, "answer")[-1][2]["action"] == "chat-about"
-    assert _calls(two, "send")[-1][2] == {"project": "notes", "text": "tell me more", "ordered": "tell me more"}, "then the line, as locally"
-    two["fake"].answers[("z8", "answer")] = ran(3, "", "remote-session: pid 502's screen asks 'Other?', not the pinned 'Go?' — nothing typed")
+    assert r["ok"] is True and _calls(two, "ask.answer")[-1][2] == {"sid": "s-502", "id": "toolu_1", "decline": True}
+    code, r = _post(two["base"] + "/api/session/notes%40z8/answer", {"id": "toolu_1", "chat": "tell me  more"})
+    assert r["ok"] is True and _calls(two, "ask.answer")[-1][2] == {"sid": "s-502", "id": "toolu_1", "chat": "tell me  more"}
+    assert not _calls(two, "send") and not _calls(two, "answer"), "the line is in the record the hook carries to the session — no separate send"
+    # what the askslot CLI there says comes back to the card as it is
+    two["fake"].answers[("z8", "ask.answer")] = ran(out=json.dumps({"ok": False, "why": "pending", "error": "an answer to this question is already on its way to the session"}))
     code, r = _post(two["base"] + "/api/session/notes%40z8/answer", {"id": "toolu_1", "answers": [{"picks": [2], "text": ""}]})
-    assert r["ok"] is False and r["why"] == "driver" and "not the pinned" in r["error"]
-    # a permission dialog on the Z8's screen: read through the hop, answered with answer-dialog
+    assert r["ok"] is False and r["why"] == "pending" and "already on its way" in r["error"], r
+    two["fake"].answers[("z8", "ask.answer")] = ran(out=json.dumps({"ok": False, "why": "invalid", "error": "question 1: a pick is not one of its 2 options"}))
+    code, r = _post(two["base"] + "/api/session/notes%40z8/answer", {"id": "toolu_1", "answers": [{"picks": [7], "text": ""}]})
+    assert r["ok"] is False and r["why"] == "invalid" and "question 1" in r["error"]
+    two["fake"].answers[("z8", "ask.answer")] = {"ok": False, "error": "unknown argument(s): x"}   # the dispatcher refused
+    code, r = _post(two["base"] + "/api/session/notes%40z8/answer", {"id": "toolu_1", "decline": True})
+    assert r["ok"] is False and r["why"] == "hop" and "unknown argument" in r["error"]
+    two["fake"].answers[("z8", "ask.answer")] = ran(out=json.dumps({"ok": True}))
+    assert len(_calls(two, "answer")) == 0, "still no keystroke verb"
+    # the Z8 goes down between the card and the click: nothing sent, the card says so
+    two["fake"].down.add("z8")
+    code, r = _post(two["base"] + "/api/session/notes%40z8/answer", {"id": "toolu_1", "decline": True})
+    assert r["ok"] is False and r["why"] in ("changed", "unreachable"), r
+    two["fake"].down.discard("z8")
+    two["app"]._cache.clear()
+    code, fs = _get(two["base"] + "/api/fleet-state")
+    two["fake"].down.add("z8")
+    code, r = _post(two["base"] + "/api/session/notes%40z8/answer", {"id": "toolu_1", "decline": True})
+    assert r["ok"] is False and r["why"] == "unreachable" and "Z8" in r["error"] and len(_calls(two, "answer")) == 0
+    two["fake"].down.discard("z8")
+    two["app"]._cache.clear()
+    # a permission dialog on the Z8's screen: read through the hop, answered with answer-dialog (the keystroke driver, as locally)
     two["fake"].answers[("z8", "answer")] = lambda p: ran(0, "pid 502 shows the folder-trust dialog — 2 options, the cursor on 1:\n  1. No, exit\n  2. Yes, I trust this folder\n"
                                                              "answer with: remote-session.sh 502 answer-dialog folder-trust <one number> (x)\n", "") if p["action"] == "dialog" else ran(0, "ok", "")
     snap = json.loads(json.dumps(SNAP))
@@ -236,12 +267,90 @@ def test_an_answer_round_is_checked_against_the_fresh_question_and_typed_through
     assert r["ok"] is True and _calls(two, "answer")[-1][2]["args"][:2] == ["folder-trust", "2"] and _calls(two, "answer")[-1][2]["action"] == "answer-dialog"
 
 
+def test_a_question_no_hook_holds_on_the_z8_is_read_only_here_and_every_answer_is_refused(two):
+    """CFG-1511 binds the remote card to the slot as CFG-1503 bound the local one: a question the Z8's hook does not hold —
+    its transcript's open round in a snapshot from before this change (`ask`, no `held`) or after it (`ask-console`), or a
+    picker read off its screen — is Claude Code's own picker in that console: shown, never answered from here, nothing typed."""
+    for unheld in (UNHELD, UNHELD_NEW):
+        snap = json.loads(json.dumps(SNAP))
+        snap["sessions"][1]["dialog"] = unheld
+        two["fake"].answers[("z8", "snapshot")] = ran(out=json.dumps(snap))
+        two["app"]._cache.clear()
+        code, v = _get(two["base"] + "/api/session/notes%40z8")
+        d = v["dialog"]
+        assert d["kind"] == "ask-console" and d["id"] == "toolu_1" and d["machine"] == "z8" and "held" not in d, d
+        assert d["questions"][0]["options"][0]["label"] == "Yes" and d["label"] == "notes asks in its console (Z8)"
+        code, fs = _get(two["base"] + "/api/fleet-state")
+        q = [x for x in fs["questions"] if x["project"] == "notes@z8"]
+        assert len(q) == 1 and q[0]["kind"] == "ask-console" and q[0]["dialog"]["kind"] == "ask-console", "the pinned card too"
+        n = len(_calls(two))
+        for body in ({"id": "toolu_1", "answers": [{"picks": [1], "text": ""}]}, {"id": "toolu_1", "decline": True}, {"id": "toolu_1", "chat": "x"}):
+            code, r = _post(two["base"] + "/api/session/notes%40z8/answer", body)
+            assert code == 200 and r["ok"] is False and r["why"] == "console" and "not held" in r["error"], r
+        assert not _calls(two, "answer") and not _calls(two, "ask.answer") and not _calls(two, "send"), "nothing over the hop but the fresh snapshot"
+        assert all(c[1] == "snapshot" for c in _calls(two)[n:])
+    # a question read off the Z8's SCREEN (no transcript card in the snapshot): read-only too, and a pick for it is refused
+    snap = json.loads(json.dumps(SNAP))
+    snap["sessions"][1]["dialog"] = None
+    two["fake"].answers[("z8", "snapshot")] = ran(out=json.dumps(snap))
+    two["fake"].answers[("z8", "answer")] = lambda p: ran(0, "pid 502 shows an AskUserQuestion — 2 options, the cursor on 1:\n  1. Yes\n  2. No\n  the question: Go?\n"
+                                                             "answer with: remote-session.sh 502 answer <one number> | answer text \"<line>\" (x)\n", "") if p["action"] == "dialog" else ran(0, "ok", "")
+    two["app"]._cache.clear()
+    code, v = _get(two["base"] + "/api/session/notes%40z8")
+    d = v["dialog"]
+    assert d["kind"] == "ask-console" and d["machine"] == "z8" and d["questions"][0]["question"] == "Go?" and d["questions"][0]["options"][1]["label"] == "No", d
+    code, r = _post(two["base"] + "/api/session/notes%40z8/answer", {"picks": [1]})
+    assert r["ok"] is False and r["why"] == "console", r
+    assert all(c[2]["action"] == "dialog" for c in _calls(two, "answer")), "the screen was read, never typed into"
+
+
+def test_a_held_question_of_a_session_outside_tmux_is_answerable_the_slot_needs_no_pane(two):
+    """CFG-1511 review R1: the slot path types nothing, so a Z8 session that runs OUTSIDE tmux (read-only for lines and screen
+    dialogs, Q-1321-7) still takes the card's answers, Decline and chat for a question its hook holds; its typed line and a
+    screen dialog's pick stay refused as `readonly`."""
+    snap = json.loads(json.dumps(SNAP))
+    loose = snap["sessions"][3]
+    loose.update(status="waiting", question=True, dialog=dict(ASK, label="loose asks", sid="s-504"))
+    two["fake"].answers[("z8", "snapshot")] = ran(out=json.dumps(snap))
+    two["app"]._cache.clear()
+    code, v = _get(two["base"] + "/api/session/loose%40z8")
+    assert v["readonly"] == "outside-tmux" and v["drivable"] is False and v["dialog"]["kind"] == "ask" and v["dialog"]["held"] is True, v["dialog"]
+    code, r = _post(two["base"] + "/api/session/loose%40z8/answer", {"id": "toolu_1", "answers": [{"picks": [2], "text": ""}]})
+    assert code == 200 and r == {"ok": True}, r
+    assert _calls(two, "ask.answer")[-1][2] == {"sid": "s-504", "id": "toolu_1", "answers": [{"picks": [2], "text": ""}]}
+    code, r = _post(two["base"] + "/api/session/loose%40z8/answer", {"id": "toolu_1", "decline": True})
+    assert r == {"ok": True} and _calls(two, "ask.answer")[-1][2] == {"sid": "s-504", "id": "toolu_1", "decline": True}
+    code, r = _post(two["base"] + "/api/session/loose%40z8/answer", {"id": "toolu_1", "chat": "why?"})
+    assert r == {"ok": True} and _calls(two, "ask.answer")[-1][2] == {"sid": "s-504", "id": "toolu_1", "chat": "why?"}
+    code, r = _post(two["base"] + "/api/session/loose%40z8/answer", {"picks": [1]})
+    assert r["ok"] is False and r["why"] == "readonly", "a screen dialog's pick is typed: the pane is needed"
+    code, r = _post(two["base"] + "/api/session/loose%40z8/send", {"text": "a line"})
+    assert r["ok"] is False and r["why"] == "readonly" and not _calls(two, "send") and not _calls(two, "answer"), "a line is typed: refused as before"
+
+
+def test_the_pages_heartbeat_and_pagehide_beacon_reach_the_z8_so_its_hook_holds_questions_for_this_card(two):
+    """CFG-1511: afd-ask.sh on the Z8 holds a question only while ITS .afos is young; the AFOS page's polls here beat it over the
+    hop (`ask.beat`, at most every machines.BEAT_EVERY s per machine), and the pagehide beacon forwards as `ask.gone` — after
+    which the next poll beats again at once."""
+    _get(two["base"] + "/api/fleet-state")
+    _get(two["base"] + "/api/fleet-state")
+    _get(two["base"] + "/api/session/lab%40z8")
+    assert [c for c in _calls(two, "ask.beat")] == [("z8", "ask.beat", {})], "one beat for three polls: throttled per machine"
+    req = urllib.request.Request(two["base"] + "/api/afos-alive", data=b'{"gone":true}', headers={"Content-Type": "text/plain"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        assert json.loads(r.read())["gone"] is True
+    assert _calls(two, "ask.gone") == [("z8", "ask.gone", {})]
+    _get(two["base"] + "/api/fleet-state")
+    assert len(_calls(two, "ask.beat")) == 2, "the first poll after a gone beats at once (no 30 s gap for a reloaded page)"
+    assert all(c[1] in ("snapshot", "view", "ask.beat", "ask.gone") for c in _calls(two)), "nothing else went over the hop"
+
+
 # ---- read-only, unreachable, start ----
 def test_a_session_outside_tmux_is_read_only_and_an_unreachable_machine_greys_its_tabs(two):
     code, r = _post(two["base"] + "/api/session/loose%40z8/send", {"text": "x"})
     assert r["ok"] is False and r["why"] == "readonly" and "terminal" in r["error"] and not _calls(two, "send"), "Q-1321-7"
-    code, r = _post(two["base"] + "/api/session/loose%40z8/answer", {"id": "x", "answers": []})
-    assert r["ok"] is False and r["why"] == "readonly"
+    code, r = _post(two["base"] + "/api/session/loose%40z8/answer", {"picks": [1]})
+    assert r["ok"] is False and r["why"] == "readonly" and not _calls(two, "answer"), "a screen dialog's pick needs the pane"
     two["fake"].down.add("z8")
     two["app"]._cache.clear()
     code, fs = _get(two["base"] + "/api/fleet-state")

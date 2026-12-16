@@ -41,3 +41,19 @@
   refused every answer and the Decline.
 - A chat line whose text is exactly an option answers a HELD one-question round only; otherwise it is held like any line.
 - CFG-1504: a chat line starting with "!" (Claude Code's bash mode) arrives as text — every leading "!" is stripped (the owner, Q-1503-B6); a line of nothing but "!" is not sent.
+
+### CFG-1511 — the ask slot over the machines hop (2026-12-16; the owner, Q-1503-B5)
+- A question asked by a session on ANOTHER machine is held by its own hook and answered from here as data, never by typing.
+  The AFOS page's polls beat that machine's heartbeat through the forced-command hop (`ask.beat`, at most every 30 s per
+  machine; the pagehide beacon forwards as `ask.gone`), so `afd-ask.sh` there holds the question exactly as it does here.
+- The snapshot carries the held question as the card (`kind: ask`, `held: true`, `sid`); the card's answers, Decline and "Chat
+  about this" go as `ask.answer {sid, id, answers | decline | chat}` into that slot (`tools/askslot_cli.py` there: the same
+  `AskSlots.answer` checks as the local card's). A question no hook holds there — the transcript's open round, or a picker read
+  off its screen — is read-only here (`ask-console`, "<project> asks in its console (<machine>)") and every answer is refused
+  (`why: console`); the keystroke driver is never run for a question on another machine either. Permission dialogs there keep
+  the driver's `answer-dialog`.
+- New verbs of `afos-remote.sh`: `ask.beat`, `ask.gone`, `ask.answer` — ids are plain tokens (a traversing or hidden sid is
+  refused), one outcome per call, picks and texts shape-checked, the log names the sid and the id, never the answers.
+- Review fixes: a held question of a session that runs OUTSIDE tmux there is answerable too (the slot needs no pane; a typed
+  line and a screen dialog's pick stay `readonly`); the beat and gone hops to one machine are serialised, and a gone that a beat
+  was issued after (a reloaded page) is dropped instead of undoing that beat.

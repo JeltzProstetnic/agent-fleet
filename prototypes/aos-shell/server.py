@@ -29,7 +29,7 @@ except ImportError:
     winremote = None
 from aos.agif import Agif
 from aos.personachat import Chats
-from aos.dialog import TEXT_MAX, DialogClient, ask_open, ask_pending, chat_args, option_pick, round_args
+from aos.dialog import TEXT_MAX, DialogClient, ask_open, ask_pending, option_pick
 from aos.fleet import FleetClient, is_busy, parse_list
 from aos.model import ModelClient
 from aos import askslot   # a question HELD for AFOS by the session's hook: the card's source and where its answer goes (CFG-1395)
@@ -1821,19 +1821,47 @@ class App:
                                             lambda: self.machines.transcript_view(mid, project, s["pid"], kind)) or []
         return view
 
+    def remote_card(self, project, mid, d):
+        """CFG-1511: the snapshot's AskUserQuestion as the card draws it. One its hook HOLDS there (`held`, with the session id) keeps
+        its shape — answerable, the answer goes as data into that slot over the hop (ask.answer). One no hook holds — the transcript's
+        open round (`ask-console`; a snapshot from before this change says `ask` without `held`) — is Claude Code's own picker in
+        that console: read-only here, as locally since CFG-1503, and never typed into. The card names the machine (S3)."""
+        label = self.machines.label(mid)
+        if d.get("kind") == "ask" and d.get("held") and d.get("sid"):
+            return dict(d, label=f"{project} asks ({label})", machine=mid)
+        if d.get("kind") in ("ask", "ask-console"):
+            return {"kind": "ask-console", "id": d.get("id"), "questions": d.get("questions") or [], "label": f"{project} asks in its console ({label})", "machine": mid}
+        return dict(d, label=f"{project} asks ({label})", machine=mid)
+
     def remote_question(self, key, s):
-        """The card of a waiting session on another machine: the snapshot's AskUserQuestion (every question of the round); a
-        permission or other dialog read from its screen over the hop (cached DIALOG_TTL s); a confidential session's is a kind
-        only. The card names the machine (S3: the pinned card shows it)."""
+        """The card of a waiting session on another machine: the snapshot's AskUserQuestion (every question of the round; held or
+        read-only, remote_card); a permission or other dialog read from its screen over the hop (cached DIALOG_TTL s) — an
+        AskUserQuestion read off that screen is read-only too (CFG-1511); a confidential session's is a kind only. The card names
+        the machine (S3: the pinned card shows it)."""
         project, mid = machines.split_key(key)
         label = self.machines.label(mid)
         if s.get("confidential") or project in self.fleet()["screen_hidden"]:
             return {"kind": "confidential"}
         if s.get("dialog"):
-            return dict(s["dialog"], label=f"{project} asks ({label})", machine=mid)
+            return self.remote_card(project, mid, s["dialog"])
         d = self._cached(f"dialog-{key}", DIALOG_TTL, lambda: machines.RemoteDialogClient(self.machines, mid).read(s["pid"]))
+        if d and d.get("kind") in ("ask-single", "ask-multi"):   # a question on that screen: shown, never typed into (CFG-1503 / CFG-1511)
+            return dict(console_card(project, d), label=f"{project} asks in its console ({label})", machine=mid)
         return dict(d, machine=mid) if d else {"kind": "console-only", "label": f"{project} waits at a question ({label})", "options": [],
                                                "question": None, "machine": mid}
+
+    def remote_beat(self):
+        """CFG-1511: the page's poll beats the other machines' hooks too — `ask.beat` over the hop once machines.BEAT_EVERY s have
+        passed for that machine, off the request thread — so a question asked THERE is held for this card (afd-ask.sh there reads
+        its own .afos exactly as the one here reads this machine's)."""
+        for m in self.machines.remote:
+            if self.machines.beat_due(m["id"]):
+                self._background(f"askbeat-{m['id']}", 0, lambda mid=m["id"]: self.machines.beat(mid))
+
+    def remote_gone(self):
+        """The page's pagehide beacon, forwarded (`ask.gone`): "no viewer" there, as here; the next poll beats again at once."""
+        for m in self.machines.remote:
+            self._background(f"askgone-{m['id']}", 0, lambda mid=m["id"]: self.machines.gone(mid))
 
     def start_on_z8(self, project):
         """CFG-1530: `z8-session.sh <project>` opens tmux <project>-z8 on the Z8's Qwen4 → (ok, {"error": its reason})."""
@@ -1863,7 +1891,10 @@ class App:
             return 200, {"ok": False, "why": "not-running", "error": f"{project} has no live session on {label}"}
         if not view["reachable"]:
             return 200, {"ok": False, "why": "unreachable", "error": f"{label} is unreachable — nothing sent"}
-        if not view["drivable"]:
+        # CFG-1511: a round for a question its hook HOLDS goes into the slot as data — no pane is needed, so a session outside tmux
+        # takes it (remote_answer still refuses an unheld one); a typed line and a screen dialog's pick need the pane as before
+        slot_round = verb == "answer" and (isinstance(body.get("answers"), list) or body.get("decline") or "chat" in body)
+        if not view["drivable"] and not slot_round:
             return 200, {"ok": False, "why": "readonly", "error": f"{project} on {label} runs outside tmux, so nothing can be typed into it from here — type in its terminal"}
         if verb == "answer":
             ok, out = self.remote_answer(key, view, body)
@@ -1893,35 +1924,28 @@ class App:
         return 200, {"ok": ok, **out}
 
     def remote_answer(self, key, view, body):
-        """(ok, extra) for an answer to a session on another machine: a round (answers / decline / chat) is checked against the
-        question read AGAIN over the hop — a changed round gets nothing typed — then goes as ONE driver call there; a single
-        pick answers the screen dialog the card showed (a permission prompt)."""
+        """(ok, extra) for an answer to a session on another machine. CFG-1511 (the owner, Q-1503-B5): a round — answers, Decline,
+        "Chat about this" (its line in the record) — goes as DATA into the slot the session's hook holds THERE (`ask.answer` over
+        the hop), after the question is read again: a round that changed gets nothing, one no hook holds is Claude Code's own picker
+        in that console and is refused (`console`, as locally since CFG-1503) — the keystroke driver is never run for a question.
+        A single pick still answers the SCREEN dialog the card showed (a permission prompt) through the driver's answer-dialog."""
         project, mid = machines.split_key(key)
-        pid, d = view["live"]["pid"], machines.RemoteDialogClient(self.machines, mid)
+        pid = view["live"]["pid"]
         if view["confidential"]:
             return False, {"why": "closed", "error": "this session takes no answers from here"}
         if not (isinstance(body.get("answers"), list) or body.get("decline") or "chat" in body):
+            d = self._cached(f"dialog-{key}", DIALOG_TTL, lambda: machines.RemoteDialogClient(self.machines, mid).read(pid))
+            if d and d.get("kind") in ("ask-single", "ask-multi"):   # an AskUserQuestion on that screen is never typed into
+                return False, {"why": "console", "error": CONSOLE_ONLY}
             picks = [int(p) for p in body.get("picks", []) if str(p).isdigit()]
-            return d.answer(pid, picks, str(body.get("text") or "")[:TEXT_MAX].strip() or None), {}
+            return machines.RemoteDialogClient(self.machines, mid).answer(pid, picks, str(body.get("text") or "")[:TEXT_MAX].strip() or None), {}
         ask = self.machines.question_now(mid, project)
         if not ask or ask.get("id") != body.get("id"):
             return False, {"why": "changed", "error": "the question changed or was answered in its console — nothing sent"}
-        try:
-            if isinstance(body.get("answers"), list):
-                round_args(pid, ask, body["answers"])
-                ok, why = d.answer_round(pid, ask, body["answers"])
-            elif body.get("decline"):
-                ok, why = d.decline_round(pid, ask)
-            else:
-                chat_args(pid, ask, str(body.get("chat") or ""))
-                ok, why = d.chat_round(pid, ask, str(body.get("chat") or ""))
-                if ok:
-                    r = machines.RemoteFleetClient(self.machines, mid, project).deliver(" ".join(str(body["chat"]).split()))
-                    if not r["ok"]:
-                        return False, {"why": "send", "error": f"the round is closed, but the line was not delivered: {r['detail']}"}
-        except ValueError as e:
-            return False, {"why": "invalid", "error": str(e)}
-        return ok, ({} if ok else {"why": "driver", "error": why})
+        if not (ask.get("held") and ask.get("sid")):
+            return False, {"why": "console", "error": CONSOLE_ONLY}
+        r = self.machines.answer_slot(mid, ask["sid"], ask["id"], {k: body[k] for k in ("answers", "decline", "chat") if k in body})
+        return bool(r.get("ok")), ({} if r.get("ok") else {"why": r.get("why") or "hop", "error": r.get("error") or "the answer did not reach the session"})
 
     # ---- care, loop, AFK and DND (CFG-1259, UN-111) and the usage (CFG-1269, UN-118) ----
     def night_paths(self):
@@ -3398,6 +3422,7 @@ class Handler(BaseHTTPRequestHandler):
             self.app.page_at = time.monotonic()   # a page is open (CFG-1474: an open waits for one; every copy)
             if self.app.cfg.host_actions:
                 self.app.asks.beat()
+                self.app.remote_beat()   # CFG-1511: and the other machines' hooks, over the hop (throttled there)
         if path == "/api/afos-alive":   # CFG-1392: a HIDDEN page polls nothing and beats this once a minute instead
             return self._send(200, {"ok": True, "live": bool(self.app.cfg.host_actions)})
         if path == "/api/here":   # CFG-1302 S2: which machine answers here + the fallback switch's state — the watcher's probe (no beat)
@@ -3550,6 +3575,7 @@ class Handler(BaseHTTPRequestHandler):
                 gone = b"gone" in raw
             if gone and self.app.cfg.host_actions:
                 self.app.asks.gone()
+                self.app.remote_gone()   # CFG-1511: the other machines' hooks lose their viewer too
             return self._send(200, {"ok": True, "gone": bool(gone and self.app.cfg.host_actions)})
         if not (self.headers.get("Content-Type") or "").startswith("application/json"):
             return self._send(415, {"error": "json only"})

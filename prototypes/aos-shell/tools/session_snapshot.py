@@ -7,13 +7,20 @@ numbers, the context ring, whether the project is confidential here, whether a t
 the session's own machine and sent as numbers and texts (design §3, snapshot v1). A confidential session's text never leaves
 its machine: its flags and numbers go, its dialog and messages do not. Times go as ages or epochs of THIS machine's clock.
 
+A session's `dialog` (CFG-1511): the question its hook HOLDS for AFOS (afd-ask.sh's slot in $AFD_MSG_DIR/.ask — AFOS over there
+beats this machine's heartbeat through the hop, so a question asked here is held) goes as the card AFOS draws locally —
+`kind: ask`, the exact tool input, `held: true`, and `sid`, the session id the `ask.answer` verb names; the transcript's open
+round that no hook holds goes read-only (`kind: ask-console`: Claude Code's own picker is up in this console, never typed into
+from there — as locally since CFG-1503). A held question makes the session wait, as live_now reads it there.
+
   --snapshot                        {v, machine, label, host, rev, at, sessions: [...], errors: []}
   --view <project> [--pid N] --kind chat|console
                                     {project, pid, kind, confidential, messages, size}; exit 1 + {"error"} when no such session
 stdin (optional): {"names": {lower-case persona name: persona key}} — the names the user gave his personas, for the
 persona scan (AFOS sends its own; a bad entry is dropped). Knobs for tests: --fleet-root, --proc, --cc, --home, --fs
-(fleet-session.sh), --lib (remote-session-lib.sh: rs_tmux_pane / rs_is_wsl decide `drivable`), --machine, --label; the
-lib's RS_TMUX / RS_WSL env. Tests: tests/test_session_snapshot.py
+(fleet-session.sh), --lib (remote-session-lib.sh: rs_tmux_pane / rs_is_wsl decide `drivable`), --ask-dir (the hooks' slots,
+default $AFD_MSG_DIR/.ask, else <home>/.afd-msgs/.ask), --machine, --label; the lib's RS_TMUX / RS_WSL env.
+Tests: tests/test_session_snapshot.py
 """
 import argparse
 import json
@@ -27,8 +34,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-from aos import autocls, constatus, nightcare, pstate, sources, transcript  # noqa: E402
-from aos.dialog import ask_open, ask_pending  # noqa: E402
+from aos import askslot, autocls, constatus, nightcare, pstate, sources, transcript  # noqa: E402
+from aos.dialog import _question as question_of, ask_open, ask_pending  # noqa: E402
 
 _LIST = re.compile(r"^([^:\s]+): (\w+), pid (\d+)(?:, context (\d+) %)?")   # fleet-session.sh list; context only with a sidecar
 _NAME_K, _NAME_V = re.compile(r"^[a-z0-9][a-z0-9 _.-]{0,39}$"), re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
@@ -104,23 +111,40 @@ def git_rev(fleet_root):
         return None
 
 
+def ask_dir(home):
+    """$AFD_MSG_DIR/.ask (the hooks' own override), else <home>/.afd-msgs/.ask — where afd-ask.sh holds questions (CFG-1511)."""
+    d = os.environ.get("AFD_MSG_DIR")
+    return os.path.join(d, ".ask") if d else os.path.join(home, ".afd-msgs", ".ask")
+
+
+def dialog_of(project, held, sid, path):
+    """The card AFOS over there draws (CFG-1511): the question the hook HOLDS here — the slot's exact tool input, `held`, and the
+    session id its answer names (ask.answer) — else the transcript's open round read-only (`ask-console`: Claude Code's own picker
+    is up in this console and is never typed into from there, as locally since CFG-1503), else None."""
+    if held:
+        card = askslot.AskSlots.card(held, project, question_of)
+        if card:
+            return dict(card, sid=sid)
+    ask = ask_open(path) if path else None
+    if ask:
+        return {"kind": "ask-console", "id": ask["id"], "questions": ask["questions"], "label": f"{project} asks in its console"}
+    return None
+
+
 def session_entry(a, project, lv, conf, names, paths, now):
     pid = lv["pid"]
     rec = transcript.session_record(pid, a.proc, a.cc) or {}
     path = transcript.session_file(pid, a.proc, a.cc)
     status = rec.get("status") or lv["status"]
     confidential = project in conf
-    asking = bool(path) and ask_pending(path)
+    sid = rec.get("sessionId")
+    held = a.asks.held(sid) if sid else None   # its hook holds a question for AFOS (CFG-1511): a question too, as live_now reads it
+    asking = bool(held) or (bool(path) and ask_pending(path))
     if status != "waiting" and asking:
         status = "waiting"
     question = status == "waiting" or asking
-    dialog = None
-    if question and not confidential and path:
-        ask = ask_open(path)
-        if ask:
-            dialog = {"kind": "ask", "id": ask["id"], "questions": ask["questions"], "label": f"{project} asks"}
+    dialog = dialog_of(project, held, sid, path) if question and not confidential else None
     sc = pstate.scan(path, names) if path and not confidential else {"persona": None, "asked_at": None}
-    sid = rec.get("sessionId")
     live = {"status": status, "pid": pid, "context": lv["context"]}
     return {"project": project, "pid": pid, "sid": f"{pid}:{sid or ''}", "status": status, "context": lv["context"],
             "question": question, "asked_at": sc["asked_at"], "persona": sc["persona"], "idle_s": autocls.idle_seconds(rec, now),
@@ -174,11 +198,13 @@ def main(argv=None):
     ap.add_argument("--home", default=os.path.expanduser("~"))
     ap.add_argument("--fs", help="fleet-session.sh (default <fleet-root>/setup/scripts/fleet-session.sh)")
     ap.add_argument("--lib", help="remote-session-lib.sh (default beside fleet-session.sh)")
+    ap.add_argument("--ask-dir", help="the hooks' ask slots (default $AFD_MSG_DIR/.ask, else <home>/.afd-msgs/.ask)")
     ap.add_argument("--machine", default=socket.gethostname().split(".")[0].lower())
     ap.add_argument("--label", default=None)
     a = ap.parse_args(argv)
     a.fs = a.fs or os.path.join(a.fleet_root, "setup", "scripts", "fleet-session.sh")
     a.lib = a.lib or os.path.join(os.path.dirname(a.fs), "remote-session-lib.sh")
+    a.asks = askslot.AskSlots(a.ask_dir or ask_dir(a.home))
     a.label = a.label or a.machine.upper()
     if a.snapshot:
         out, rc = snapshot(a, names_from_stdin()), 0

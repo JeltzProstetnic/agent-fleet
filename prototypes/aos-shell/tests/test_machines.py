@@ -6,6 +6,8 @@ sessions stay grey until it answers, typing works as local (the gate on the targ
 = single-machine mode, exactly as today. Nothing here opens an ssh connection."""
 import base64
 import json
+import threading
+import time
 
 import pytest
 
@@ -205,6 +207,113 @@ def test_a_remote_dialog_client_answers_a_round_through_the_answer_verb_pinned_a
     assert fake.calls[-1][2] == {"pid": 502, "action": "dialog", "args": []} and scr["kind"] == "approval" and scr["shown"] == "folder-trust"
     fake.down.add("z8")
     assert d.answer_round(502, ask, [{"picks": [1], "text": ""}]) == (False, "the session driver could not be run") and d.read(502) is None
+
+
+def test_the_ask_slot_over_the_hop_the_beat_the_gone_and_the_answer_as_data():
+    """CFG-1511: the three ask.* verbs through the one seam — the heartbeat and the pagehide beacon forwarded, the card's answer
+    as the body (sid, id, answers | decline | chat) and the askslot CLI's own JSON back; a machine that does not answer gives
+    "unreachable", a dispatcher that refuses "hop" — never a raise, never a key."""
+    fake = Fake({("z8", "ask.answer"): ran(out=json.dumps({"ok": True}))})
+    clock = [1000.0]
+    m = Machines(CONFIG, runner=fake, now=lambda: clock[0])
+    assert m.beat_due("z8") is True and m.beat("z8") is True and fake.calls[-1] == ("z8", "ask.beat", {})
+    clock[0] += machines.BEAT_EVERY - 1
+    assert m.beat_due("z8") is False and m.beat("z8") is False and len([c for c in fake.calls if c[1] == "ask.beat"]) == 1, \
+        "within BEAT_EVERY s nothing goes: the Z8's hook reads its .afos as young for 150 s (AFD_AFOS_WINDOW), as a hidden page's minute beat here"
+    clock[0] += 2
+    assert m.beat_due("z8") is True and m.beat("z8") is True and len([c for c in fake.calls if c[1] == "ask.beat"]) == 2
+    assert m.gone("z8") is True and fake.calls[-1] == ("z8", "ask.gone", {})
+    assert m.beat_due("z8") is True and m.beat("z8") is True, "after a gone the next poll beats at once (a reloaded page gets its hold back within one poll)"
+    assert m.beat_due("wsl") is False, "never this machine itself"
+    r = m.answer_slot("z8", "s-502", "toolu_1", {"answers": [{"picks": [1], "text": ""}]})
+    assert r == {"ok": True}
+    assert fake.calls[-1] == ("z8", "ask.answer", {"sid": "s-502", "id": "toolu_1", "answers": [{"picks": [1], "text": ""}]}), \
+        "the card's body as data: the sid, the id, the answers — no pin, no --ordered words, nothing typed"
+    fake.answers[("z8", "ask.answer")] = ran(out=json.dumps({"ok": False, "why": "changed", "error": "the question changed or was answered in its console — nothing sent"}))
+    r = m.answer_slot("z8", "s-502", "toolu_1", {"decline": True})
+    assert r["ok"] is False and r["why"] == "changed" and fake.calls[-1][2] == {"sid": "s-502", "id": "toolu_1", "decline": True}
+    fake.answers[("z8", "ask.answer")] = {"ok": False, "error": "unknown argument(s): x"}   # the dispatcher's own refusal
+    r = m.answer_slot("z8", "s-502", "toolu_1", {"chat": "more"})
+    assert r["ok"] is False and r["why"] == "hop" and "unknown argument" in r["error"] and fake.calls[-1][2] == {"sid": "s-502", "id": "toolu_1", "chat": "more"}
+    fake.answers[("z8", "ask.answer")] = ran(2, out=json.dumps({"ok": False, "error": "sid must be a plain session id"}))   # the CLI's own refusal (exit 2)
+    r = m.answer_slot("z8", "s-502", "toolu_1", {"chat": "more"})
+    assert r["ok"] is False and r["why"] == "hop" and "plain session id" in r["error"]
+    fake.answers[("z8", "ask.answer")] = ran(out="not json")
+    r = m.answer_slot("z8", "s-502", "toolu_1", {"chat": "more"})
+    assert r["ok"] is False and r["why"] == "hop"
+    fake.down.add("z8")
+    r = m.answer_slot("z8", "s-502", "toolu_1", {"decline": True})
+    assert r["ok"] is False and r["why"] == "unreachable" and "Z8" in r["error"]
+    clock[0] += machines.BEAT_EVERY + 1
+    assert m.beat("z8") is False and m.gone("z8") is False, "a machine that does not answer: no beat, no gone, no error raised"
+    assert machines.hop_timeout("ask.answer", {}) >= 10, "the hop outlasts the CLI's wait for the hook's take (askslot.TAKE_WAIT)"
+
+
+class SlowFake(Fake):
+    """A runner whose `slow` verb blocks inside the hop until `release` is set, announcing `entered` — two hops in flight at once."""
+    def __init__(self, slow, **kw):
+        super().__init__(**kw)
+        self.slow, self.entered, self.release = slow, threading.Event(), threading.Event()
+
+    def __call__(self, m, verb, payload):
+        r = super().__call__(m, verb, payload)   # recorded on arrival, answered once released
+        if verb == self.slow:
+            self.entered.set()
+            self.release.wait(5)
+        return r
+
+
+def test_a_beat_and_a_gone_to_one_machine_never_reorder_over_the_hop():
+    """CFG-1511 review R2: the beacon's `ask.gone` and the next poll's `ask.beat` ran as two threads and could land in either
+    order — a beat landing BEFORE the gone left the Z8 without a heartbeat for BEAT_EVERY s while a page was open. Now the hops to
+    one machine are serialised, and a gone that a beat was issued after (the page is back) is dropped instead of undoing it."""
+    fake = SlowFake("ask.gone")
+    m = Machines(CONFIG, runner=fake)
+    t = threading.Thread(target=m.gone, args=("z8",), daemon=True)
+    t.start()
+    assert fake.entered.wait(5), "the gone is in flight"
+    b = threading.Thread(target=lambda: results.append(m.beat("z8")), daemon=True)
+    results = []
+    b.start()
+    b.join(0.5)
+    assert b.is_alive() and [c[1] for c in fake.calls] == ["ask.gone"], "the beat waits for the in-flight gone instead of overtaking it"
+    fake.release.set()
+    t.join(5); b.join(5)
+    assert [c[1] for c in fake.calls] == ["ask.gone", "ask.beat"] and results == [True], "gone first, then the beat: the Z8 ends with its heartbeat"
+    # the other order: a beat in flight, then the beacon — the gone is later, so it goes after the beat (the page did close)
+    fake2 = SlowFake("ask.beat")
+    m2 = Machines(CONFIG, runner=fake2)
+    t = threading.Thread(target=m2.beat, args=("z8",), daemon=True)
+    t.start()
+    assert fake2.entered.wait(5)
+    g = threading.Thread(target=lambda: results2.append(m2.gone("z8")), daemon=True)
+    results2 = []
+    g.start()
+    g.join(0.5)
+    assert g.is_alive() and [c[1] for c in fake2.calls] == ["ask.beat"]
+    fake2.release.set()
+    t.join(5); g.join(5)
+    assert [c[1] for c in fake2.calls] == ["ask.beat", "ask.gone"] and results2 == [True]
+    # a gone issued and, before either hop ran, a beat issued after it (a reloaded page polled): whichever thread gets the hop
+    # first, the gone is stale and is dropped — exactly one hop, the beat, and the Z8 keeps its heartbeat
+    fake3 = Fake()
+    m3 = Machines(CONFIG, runner=fake3)
+    with m3._hop_lock("z8"):   # nothing hops while this is held: both issues happen first
+        tg = threading.Thread(target=m3.gone, args=("z8",), daemon=True)
+        tg.start()
+        deadline = time.time() + 5
+        while m3._hop_seq.get("z8", 0) < 1 and time.time() < deadline:
+            time.sleep(0.01)
+        tb = threading.Thread(target=lambda: results3.append(m3.beat("z8")), daemon=True)
+        results3 = []
+        tb.start()
+        deadline = time.time() + 5
+        while m3._beat_issued.get("z8", 0) < 2 and time.time() < deadline:
+            time.sleep(0.01)
+        assert m3._beat_issued.get("z8") == 2 and fake3.calls == [], "both issued, nothing hopped yet"
+    tg.join(5); tb.join(5)
+    assert [c[1] for c in fake3.calls] == ["ask.beat"] and results3 == [True], "the stale gone never reaches the Z8"
+    assert m3.beat_due("z8") is False, "the beat stands: no re-beat storm"
 
 
 def test_the_fresh_question_is_read_again_before_an_answer_is_typed():

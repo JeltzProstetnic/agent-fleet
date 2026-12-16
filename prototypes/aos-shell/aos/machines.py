@@ -14,6 +14,9 @@ flips (design §2). The DEV's decisions (design §0): a chip on EVERY session, t
 key `project@machine`; a local session keeps its bare project key), an unreachable machine's sessions stay grey until it
 answers (input off), typing as local (the gate on the target decides and logs), files copied to the target's inbox (`put`),
 Start it offers both machines (default by config), a session outside tmux is read-only, the 3–5 warning counts both.
+CFG-1511: a question of a session over there is answered as DATA into the slot its own hook holds — `ask.beat` keeps that
+machine's heartbeat young so its hook holds, `ask.gone` forwards the pagehide beacon, `ask.answer` carries the card's body (beat,
+gone, answer_slot) — never a key pressed there; the driver's `answer` verb stays for permission dialogs on its screen.
 """
 import base64
 import json
@@ -32,6 +35,8 @@ SNAP_TTL = 4          # s between two snapshot reads of one machine (off the req
 VIEW_TTL = 3          # s a remote transcript view is kept
 CALL_TIMEOUT = 20     # s for one hop (a send waits for the submit confirmation; a round has its own timeout)
 ROUND_TIMEOUT = 250   # s for a whole answer round through the hop (dialog.ROUND_TIMEOUT + the hop)
+BEAT_EVERY = 30       # s between two ask.beat hops to one machine (CFG-1511): its hooks read .afos as young for AFD_AFOS_WINDOW s
+                      # (150, lib-afd-askslot.sh) — a hidden page beats its own machine once a minute, so 30 s is twice as often
 V = 1
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,15}$")
 
@@ -129,6 +134,8 @@ class Machines:
         self.enabled = bool(config)
         self.this = config["this"] if config else None
         self._snap = {}   # machine id → {"data": the last good snapshot | None, "up": True | False | None, "since": epoch down | None, "why"}
+        self._beat_at = {}   # machine id → when ask.beat last went there (CFG-1511)
+        self._hop_locks, self._hop_seq, self._beat_issued = {}, {}, {}   # one ask.* hop at a time per machine, in the order issued
         self._lock = threading.Lock()
 
     # ---- the config ----
@@ -225,6 +232,70 @@ class Machines:
             return None
         s = next((s for s in (data.get("sessions") or []) if s.get("project") == project), None)
         return (s or {}).get("dialog") or None
+
+    # ---- the ask slot over the hop (CFG-1511): a question HELD there is answered from here as data, never typed ----
+    def beat_due(self, mid):
+        """True when another machine of ours has not had ask.beat for BEAT_EVERY s."""
+        if mid in (None, self.this) or not self.machine(mid):
+            return False
+        with self._lock:
+            return self.now() - self._beat_at.get(mid, 0.0) >= BEAT_EVERY
+
+    def _hop_lock(self, mid):
+        """The one lock the ask.* hops to a machine take: a beat and a gone issued close together never land reordered."""
+        with self._lock:
+            return self._hop_locks.setdefault(mid, threading.Lock())
+
+    def _issue(self, mid):
+        """The next issue number for a machine's ask.* hops — what tells a stale gone from a current one."""
+        with self._lock:
+            self._hop_seq[mid] = self._hop_seq.get(mid, 0) + 1
+            return self._hop_seq[mid]
+
+    def beat(self, mid):
+        """The AFOS page's heartbeat for THAT machine's hooks: `ask.beat` touches their .afos there, so a question asked there is
+        HELD for this card (afd-ask.sh reads the same file there as here). At most every BEAT_EVERY s per machine; True when a beat
+        went and the machine took it, False when none was due or it did not answer (never a raise). The hop waits for any gone or
+        beat to that machine still in flight."""
+        if not self.beat_due(mid):
+            return False
+        with self._lock:
+            self._beat_at[mid] = self.now()
+            self._hop_seq[mid] = self._beat_issued[mid] = self._hop_seq.get(mid, 0) + 1
+        with self._hop_lock(mid):
+            return self.result(mid, "ask.beat", {})[0] == 0
+
+    def gone(self, mid):
+        """The page's pagehide beacon, forwarded (`ask.gone`): "no viewer" there, as here — a held question stays held (CFG-1503).
+        The next poll beats again at once. Serialised with the beats: a gone that a beat was issued AFTER (a reloaded page polled
+        before this hop ran) is dropped, never sent — otherwise it would undo that beat and leave the machine without a heartbeat
+        for BEAT_EVERY s while a page is open."""
+        issued = self._issue(mid)
+        with self._hop_lock(mid):
+            if self._beat_issued.get(mid, 0) > issued:
+                return False
+            with self._lock:
+                self._beat_at.pop(mid, None)
+            return self.result(mid, "ask.gone", {})[0] == 0
+
+    def answer_slot(self, mid, sid, qid, body):
+        """The card's answer for a question HELD on that machine, as data: `ask.answer` with the sid, the id and the body (answers |
+        decline | chat). The askslot CLI there checks it against the slot and waits for the hook's take exactly as the local card's
+        answer is checked (aos/askslot.AskSlots.answer), and its JSON comes back as it is: {"ok": true} | {"ok": false, "why", "error"}
+        — "unreachable" when the machine did not answer, "hop" when the dispatcher or the CLI refused or gave no JSON."""
+        rc, out, err = self.result(mid, "ask.answer", {"sid": sid, "id": qid, **body})
+        if rc == 255:
+            return {"ok": False, "why": "unreachable", "error": (err or "").strip() or f"{self.label(mid)} is unreachable — nothing sent"}
+        try:
+            j = json.loads(out)
+        except ValueError:
+            j = None
+        if not isinstance(j, dict) or "ok" not in j:
+            last = next((l for l in reversed((err or out or "").splitlines()) if l.strip()), f"{self.label(mid)} gave no answer for the slot")
+            return {"ok": False, "why": "hop", "error": last.strip()}
+        if not j.get("ok"):
+            return {"ok": False, "why": j.get("why") or "hop", "error": j.get("error") or "the answer did not reach the session"}
+        return {"ok": True}
 
     def remote_sessions(self, names, background, default_persona="persona:coordinator"):
         """{project@machine: entry} for every session of every other machine, each entry shaped like a local one in

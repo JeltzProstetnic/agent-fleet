@@ -21,7 +21,10 @@ Files, shared with global/hooks/lib-afd-askslot.sh (the hook's side), under $AFD
 The card is `kind: "ask"` with `held: true`; its answer goes into the slot. CFG-1503 (the 2026-12-13 lockout, the owner:
 "AFOS answers through the question's data, never by reading or typing into the console"): the slot is the ONLY answer path — a
 question no live hook holds is shown read-only as `ask-console` (server.question) and never answered from here; the keystroke
-driver is never run for a question. A session on another machine keeps its own path (its hook sees no AFOS here).
+driver is never run for a question. A session on another machine (CFG-1511): this server beats THAT machine's heartbeat through
+the forced-command hop (afos-remote.sh `ask.beat` / `ask.gone` → tools/askslot_cli.py there, at most every machines.BEAT_EVERY s),
+its hook holds the question in its own slot, the snapshot carries it as the card (`held`, `sid`), and the card's answer goes as
+`ask.answer` into that slot — the same `AskSlots.answer` run over there. Nothing is typed there either.
 """
 import json
 import os

@@ -61,7 +61,7 @@ def box(tmp_path):
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".claude" / ".context-budget-s-14.json").write_text(json.dumps({"pct": 31, "used_k": 62, "size": 200, "model": "Opus 4.6", "account": "ultra"}))
     env = dict(os.environ, RS_TMUX=str(tmux), RS_WSL="0", CONTEXT_BUDGET_DIR=str(tmp_path / ".claude"))
-    for k in ("LOOP_STATUS_FILE", "CARE_FILE", "CARE_AFK_FILE"):
+    for k in ("LOOP_STATUS_FILE", "CARE_FILE", "CARE_AFK_FILE", "AFD_MSG_DIR"):   # AFD_MSG_DIR: the slots are read under --home here (CFG-1511)
         env.pop(k, None)
     base = [sys.executable, CLI, "--fleet-root", str(fleet), "--proc", str(proc), "--cc", str(cc), "--home", str(tmp_path),
             "--fs", str(fs), "--lib", LIB, "--machine", "z8", "--label", "Z8"]
@@ -83,8 +83,9 @@ def test_the_snapshot_carries_every_session_with_what_afos_computes_locally_toda
     w = by["waity"]
     assert w["pid"] == 14 and w["sid"] == "14:s-14" and w["context"] == 30
     assert w["status"] == "waiting", "the record's status NOW wins over the list's (busy): the list is what fleet-session saw"
-    assert w["question"] is True and w["dialog"]["kind"] == "ask" and w["dialog"]["id"] == ROUND["id"] and len(w["dialog"]["questions"]) == 4
-    assert w["dialog"]["label"] == "waity asks"
+    # CFG-1511: no hook holds it — Claude Code's own picker is up in that console: shown read-only over there, as locally (CFG-1503)
+    assert w["question"] is True and w["dialog"]["kind"] == "ask-console" and w["dialog"]["id"] == ROUND["id"] and len(w["dialog"]["questions"]) == 4
+    assert w["dialog"]["label"] == "waity asks in its console" and "held" not in w["dialog"] and "sid" not in w["dialog"]
     assert w["statusline"]["context"] == {"pct": 31, "used_k": 62, "size": 200, "used_tokens": None} and w["statusline"]["model"] == "Opus 4.6"
     assert w["ctx"]["pct"] == 31 and w["ctx"]["band"]
     assert w["confidential"] is False and w["drivable"] is True and w["persona"] is None   # no bold name in that transcript
@@ -100,6 +101,39 @@ def test_the_snapshot_carries_every_session_with_what_afos_computes_locally_toda
     assert l["drivable"] is False, "no tmux pane: AFOS shows it read-only (Q-1321-7)"
     assert l["context"] is None, "no context in the list (no sidecar yet) still lists the session"
     assert "Q-LAYOUT" not in json.dumps(s) and "Q-LAYOUT" in json.dumps(w), "no transcript text of the confidential session anywhere in its entry"
+
+
+def hold(box, sid, ask, pid=None, project="waity"):
+    """The hook's slot for a session here (afd-ask.sh's shape), the holder this test unless `pid` says otherwise."""
+    d = box["tmp"] / ".afd-msgs" / ".ask"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{sid}.json").write_text(json.dumps({"pid": pid or os.getpid(), "sid": sid, "project": project, "cwd": "/w", "tool_use_id": ask["id"], "mode": "afos",
+                                               "q": "", "at": 1, "tool_input": {"questions": ask["questions"]}}) + "\n")
+
+
+def test_a_question_the_hook_holds_here_goes_in_the_snapshot_as_the_held_card_with_its_sid(box):
+    """CFG-1511: AFOS on the other machine beats this machine's heartbeat over the hop, so afd-ask.sh HOLDS a question asked here;
+    the snapshot carries that slot as the card — the exact tool input, `held`, the session id the answer verb names — and the
+    session counts as waiting even while its record says busy and its transcript shows no open tool_use yet."""
+    held_round = {"id": "toolu_held", "questions": [{"question": "Which way?", "header": "Way", "multiSelect": False,
+                                                      "options": [{"label": "Left", "description": "a"}, {"label": "Right", "description": "b"}]}]}
+    hold(box, "s-15", held_round, project="quiet")   # quiet: the record says idle, no question in its transcript — the hold alone makes it wait
+    hold(box, "s-16", held_round, project="sealed")   # sealed: confidential — its flags, never its text
+    hold(box, "s-17", held_round, pid=4000000, project="loose")   # a dead hook's leftover: no hold
+    rc, j = box["run"]("--snapshot")
+    assert rc == 0, j
+    by = {s["project"]: s for s in j["sessions"]}
+    q = by["quiet"]
+    assert q["status"] == "waiting" and q["question"] is True, "a held question is a question, as live_now reads it locally"
+    assert q["dialog"]["kind"] == "ask" and q["dialog"]["held"] is True and q["dialog"]["sid"] == "s-15" and q["dialog"]["id"] == "toolu_held"
+    assert q["dialog"]["label"] == "quiet asks" and q["dialog"]["questions"][0]["options"][1]["label"] == "Right" and q["dialog"]["questions"][0]["header"] == "Way"
+    s = by["sealed"]
+    assert s["question"] is True and s["dialog"] is None and "Which way" not in json.dumps(s), "confidential: held counts, the text stays here"
+    l = by["loose"]
+    assert l["dialog"] is None and l["question"] is False and l["status"] == "idle", "a dead hook's slot holds nothing"
+    assert not (box["tmp"] / ".afd-msgs" / ".ask" / "s-17.json").exists(), "… and is removed, as the local reader removes it"
+    w = by["waity"]
+    assert w["dialog"]["kind"] == "ask-console" and "held" not in w["dialog"], "the open round no hook holds stays read-only"
 
 
 def test_on_wsl_every_session_is_drivable_through_the_pty_injector(box):
