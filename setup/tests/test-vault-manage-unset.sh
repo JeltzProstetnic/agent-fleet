@@ -626,7 +626,7 @@ test_secrets_dir_tracks_the_programs_and_ignores_the_state() {
         [ "$rc" -eq 0 ] && tracked+=("$f:IGNORED") || tracked+=("$f:ok")
         assert_neq "0" "$rc" "setup/secrets/$f must NOT be gitignored (a clone needs it)" || return 1
     done
-    for f in vault.json .vault.lock .secret-fingerprints .fingerprint-salt vault.json.enc.prev vault.json.enc.new; do
+    for f in vault.json .vault.lock .secret-fingerprints .fingerprint-salt vault.json.enc.prev vault.json.enc.new .vault-keys .vault-keys.Ab12Cd; do
         rc=0; git -C "$REPO_ROOT" check-ignore -q "setup/secrets/$f" || rc=$?
         [ "$rc" -eq 0 ] && ignored+=("$f:ok") || ignored+=("$f:TRACKED")
         assert_eq "0" "$rc" "setup/secrets/$f must be gitignored (local state or plaintext)" || return 1
@@ -635,5 +635,140 @@ test_secrets_dir_tracks_the_programs_and_ignores_the_state() {
 }
 run_test "setup/secrets: git tracks vault-manage.sh + vault_edit.py and ignores the lock, fingerprints and every plaintext" \
     test_secrets_dir_tracks_the_programs_and_ignores_the_state
+
+# ── a passphrase-free index of key NAMES (setup/secrets/.vault-keys), listed by status ──
+# No plaintext vault.json exists between runs, so `status` printed no names and "does the vault
+# hold a login for X" needed a passphrase. Every verb that has the plaintext writes the dotted
+# key paths (names only, never a value) to a mode-600 gitignored index beside .secret-fingerprints;
+# `status` lists it and flags it stale when the ciphertext it names is not the one on disk.
+LEAK="IDX-LEAK-k9Qz7pW"   # planted as a VALUE; must appear in no index, no status, no keys output
+_idx() { printf '%s/.vault-keys' "$1"; }
+_idx_names() { grep '^[^#]' "$(_idx "$1")" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }   # the key paths, one line
+_idx_sha() { sed -n 's/^# .*sha256=\([0-9a-f]*\).*/\1/p' "$(_idx "$1")" 2>/dev/null | head -1; }
+_enc_sha() { sha256sum < "$1/vault.json.enc" | cut -c1-64; }
+_idx_tmps() { find "$1" -maxdepth 1 -name '.vault-keys.*' | wc -l | tr -d ' '; }   # mktemp leftovers
+_status() { env -u VAULT_PASS TMPDIR="$TEST_TMPDIR/tmp" VAULT_SHM_DIR="$TEST_TMPDIR/ram" bash "$1/vault-manage.sh" status 2>&1; }
+
+test_encrypt_writes_a_names_only_index() {
+    local sb names mode n k v; sb=$(_unset_vault) || return 1   # the fixture's encrypt is the write path
+    assert_file_exists "$(_idx "$sb")" "encrypt writes the key index beside .secret-fingerprints" || return 1
+    mode=$(stat -c %a "$(_idx "$sb")"); names=$(_idx_names "$sb"); n=$(grep -c '^[^#]' "$(_idx "$sb")")
+    echo "    measured: mode=$mode paths=$n sha-matches=$([ "$(_idx_sha "$sb")" = "$(_enc_sha "$sb")" ] && echo yes || echo no) names=[$names]"
+    assert_eq "600" "$mode" "the index is mode 600" || return 1
+    assert_eq "10" "$n" "every dotted leaf path is listed once (10 in the fixture)" || return 1
+    for k in nested.inner.leaf nested.keep old_survey_oauth.client_key old_survey_admin_pw.deploy_to github_personal.token empty_obj; do
+        assert_contains " $names " " $k " "dotted path $k is in the index" || return 1
+    done
+    assert_not_contains "$names" "_meta" "_meta is not a credential and is left out, as keys leaves it out" || return 1
+    for v in S3cret cid-svc ghpUnsetKeep0001 "vps:/opt" infrastructure; do   # not "survey": it is in the key names too
+        assert_not_contains "$(cat "$(_idx "$sb")")" "$v" "no value in the index ($v)" || return 1
+    done
+    assert_eq "$(_enc_sha "$sb")" "$(_idx_sha "$sb")" "the header names the ciphertext the index was taken from" || return 1
+    assert_eq "0" "$(_idx_tmps "$sb")" "no mktemp leftover beside the index"
+}
+run_test "encrypt writes a mode-600 index of dotted key NAMES, _meta left out, no value in it" \
+    test_encrypt_writes_a_names_only_index
+
+test_set_and_unset_refresh_the_index() {
+    local sb out rc=0 names; sb=$(_unset_vault) || return 1
+    out=$(printf '%s' "$LEAK" | _vm "$sb" - "$PASS" set example_web.login 2>&1) || rc=$?
+    names=$(_idx_names "$sb")
+    echo "    measured: set rc=$rc index-mentioned=$(printf '%s' "$out" | grep -c 'key index') names=[$names]"
+    assert_eq "0" "$rc" "set succeeds" || return 1
+    assert_contains " $names " " example_web.login " "set adds the new dotted path to the index" || return 1
+    assert_contains "$out" "key index" "set reports the index refresh" || return 1
+    assert_eq "$(_enc_sha "$sb")" "$(_idx_sha "$sb")" "the index names the ciphertext set just wrote" || return 1
+    assert_not_contains "$(cat "$(_idx "$sb")")$out" "$LEAK" "the stored value is in neither the index nor the output" || return 1
+    rc=0; out=$(_unset "$sb" - "$PASS" old_survey_oauth 2>&1) || rc=$?
+    names=$(_idx_names "$sb")
+    echo "    measured: unset rc=$rc names=[$names]"
+    assert_eq "0" "$rc" "unset succeeds" || return 1
+    assert_not_contains "$names" "old_survey_oauth" "unset drops the removed paths from the index (unlike fingerprints, which keep removed values)" || return 1
+    assert_contains " $names " " example_web.login " "other paths stay" || return 1
+    assert_eq "$(_enc_sha "$sb")" "$(_idx_sha "$sb")" "the index names the ciphertext unset just wrote" || return 1
+    assert_eq "0" "$(_idx_tmps "$sb")" "no mktemp leftover after two rewrites"
+}
+run_test "set and unset refresh the index (a new path appears, a removed one goes)" \
+    test_set_and_unset_refresh_the_index
+
+test_reencrypt_decrypt_and_deploy_refresh_the_index() {
+    local sb rc=0 r1 r2 r3 r4; sb=$(_unset_vault) || return 1
+    rm -f "$(_idx "$sb")"; _vm "$sb" - "$PASS" reencrypt >/dev/null 2>&1 || rc=$?
+    r1=$([ -s "$(_idx "$sb")" ] && [ "$(_idx_sha "$sb")" = "$(_enc_sha "$sb")" ] && echo yes || echo no)
+    rm -f "$(_idx "$sb")"; _vm "$sb" - "$PASS" decrypt >/dev/null 2>&1 || rc=$?
+    r2=$([ -s "$(_idx "$sb")" ] && echo yes || echo no)
+    assert_file_exists "$sb/vault.json" "decrypt leaves the plaintext for deploy to find" || return 1
+    rm -f "$(_idx "$sb")"; _vm "$sb" - "$PASS" deploy </dev/null >/dev/null 2>&1 || rc=$?   # plaintext already there
+    r3=$([ -s "$(_idx "$sb")" ] && echo yes || echo no)
+    assert_file_not_exists "$sb/vault.json" "non-interactive deploy removes the plaintext" || return 1
+    rm -f "$(_idx "$sb")"; _vm "$sb" - "$PASS" deploy </dev/null >/dev/null 2>&1 || rc=$?   # deploy decrypts itself
+    r4=$([ -s "$(_idx "$sb")" ] && [ "$(_idx_sha "$sb")" = "$(_enc_sha "$sb")" ] && echo yes || echo no)
+    echo "    measured: rc=$rc rewritten-after reencrypt=$r1 decrypt=$r2 deploy(plaintext)=$r3 deploy(ciphertext)=$r4"
+    assert_eq "0" "$rc" "all four verbs succeed on the fixture" || return 1
+    assert_eq "yes yes yes yes" "$r1 $r2 $r3 $r4" "reencrypt, decrypt and both deploy paths rewrite the index" || return 1
+    assert_file_not_exists "$sb/vault.json" "no plaintext left after deploy" || return 1
+    assert_not_contains "$(cat "$(_idx "$sb")")" "S3cret" "no value in the index after deploy"
+}
+run_test "reencrypt, decrypt and deploy (plaintext present or not) refresh the index" \
+    test_reencrypt_decrypt_and_deploy_refresh_the_index
+
+test_status_lists_the_index_without_a_passphrase_and_flags_stale() {
+    local sb out rc=0 stale cur; sb=$(_unset_vault) || return 1
+    out=$(_status "$sb") || rc=$?
+    echo "    measured: status rc=$rc lines=$(printf '%s\n' "$out" | wc -l | tr -d ' ') head=[$(printf '%s\n' "$out" | grep -m1 'Key index')]"
+    assert_eq "0" "$rc" "status needs no passphrase" || return 1
+    assert_contains "$out" "nested.inner.leaf" "status lists the dotted paths" || return 1
+    assert_contains "$out" "10 key paths" "status counts them" || return 1
+    assert_contains "$out" "current" "status says the index matches the ciphertext on disk" || return 1
+    assert_not_contains "$out" "STALE" "and does not call it stale" || return 1
+    # Another machine's write arrives by git pull: the ciphertext changes, the local index does not.
+    printf '# names only; vault.json.enc sha256=%s; written=2026-01-01T00:00:00Z\nold_svc.login\n' "$(printf 'a%.0s' {1..64})" > "$(_idx "$sb")"
+    stale=$(_status "$sb")
+    assert_contains "$stale" "STALE" "a header sha that is not the ciphertext's reads as stale" || return 1
+    assert_contains "$stale" "old_svc.login" "the stale names are still listed" || return 1
+    assert_contains "$stale" "keys" "and the refresh route is named" || return 1
+    _vm "$sb" - "$PASS" keys >/dev/null 2>&1 || return 1
+    cur=$(_status "$sb")
+    echo "    measured: after keys: stale=$(printf '%s' "$cur" | grep -c STALE) old_svc=$(printf '%s' "$cur" | grep -c old_svc)"
+    assert_not_contains "$cur" "STALE" "keys refreshes the index from the ciphertext" || return 1
+    assert_not_contains "$cur" "old_svc" "the stale name is gone" || return 1
+    assert_contains "$cur" "nested.inner.leaf" "the real names are back" || return 1
+    rm -f "$(_idx "$sb")"; rc=0; out=$(_status "$sb") || rc=$?
+    assert_eq "0" "$rc" "status without an index still exits 0" || return 1
+    assert_contains "$out" "none yet" "and says there is none yet"
+}
+run_test "status lists the index with no passphrase, flags a stale one, keys refreshes it" \
+    test_status_lists_the_index_without_a_passphrase_and_flags_stale
+
+test_no_value_leaks_into_index_status_or_keys() {
+    local sb st ks idx; sb=$(_unset_vault) || return 1
+    printf '%s' "$LEAK" | _vm "$sb" - "$PASS" set leak_probe.password >/dev/null 2>&1 || return 1
+    printf '%s' "$LEAK" | _vm "$sb" - "$PASS" set leak_probe.note >/dev/null 2>&1 || return 1   # a non-secret key name too
+    idx=$(cat "$(_idx "$sb")"); st=$(_status "$sb"); ks=$(_vm "$sb" - "$PASS" keys leak 2>&1)
+    echo "    measured: leak hits index=$(printf '%s' "$idx" | grep -c "$LEAK") status=$(printf '%s' "$st" | grep -c "$LEAK") keys=$(printf '%s' "$ks" | grep -c "$LEAK"); grep -r over sandbox=$(grep -rlF "$LEAK" "$sb" | grep -vc 'vault.json.enc' || true)"
+    assert_contains "$st" "leak_probe.password" "status names the key" || return 1
+    assert_contains "$st" "leak_probe.note" "both keys" || return 1
+    assert_not_contains "$idx" "$LEAK" "the value is not in the index" || return 1
+    assert_not_contains "$st" "$LEAK" "nor in status output" || return 1
+    assert_not_contains "$ks" "$LEAK" "nor in keys output" || return 1
+    assert_eq "" "$(grep -rlF "$LEAK" "$sb" "$TEST_TMPDIR/tmp" "$TEST_TMPDIR/ram" 2>/dev/null | grep -v 'vault.json.enc' || true)" \
+        "no file beside the ciphertext holds the value"
+}
+run_test "a planted value appears in no index, no status output and no keys output" \
+    test_no_value_leaks_into_index_status_or_keys
+
+test_index_never_blocks_a_vault_write() {
+    local sb rc=0 before st; sb=$(_unset_vault) || return 1
+    before=$(_enc_sha "$sb"); rm -f "$sb/vault_edit.py"   # the index program is gone: set must still work
+    printf 'v' | _vm "$sb" - "$PASS" set other.key >/dev/null 2>&1 || rc=$?
+    st=$(_status "$sb")
+    echo "    measured: set rc=$rc enc-changed=$([ "$before" != "$(_enc_sha "$sb")" ] && echo yes || echo no) status-stale=$(printf '%s' "$st" | grep -c STALE) tmps=$(_idx_tmps "$sb")"
+    assert_eq "0" "$rc" "set succeeds without the index program" || return 1
+    assert_neq "$before" "$(_enc_sha "$sb")" "the vault was rewritten" || return 1
+    assert_contains "$st" "STALE" "the old index is kept and status reports it as stale, never as current" || return 1
+    assert_eq "0" "$(_idx_tmps "$sb")" "no mktemp leftover"
+}
+run_test "a missing index program never fails a vault write; the kept index reads as stale" \
+    test_index_never_blocks_a_vault_write
 
 suite_summary

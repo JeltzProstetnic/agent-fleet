@@ -454,6 +454,43 @@ _need_tree() {  # before any prompt or decrypt: a copy of this script without it
 _unset_keys() { VAULT_TREE_PLAIN="$1" python3 "$VAULT_EDIT_PY" unset "${@:2}"; }   # <plain> [--yes] <key>…
 _list_keys() { VAULT_TREE_PLAIN="$1" python3 "$VAULT_EDIT_PY" keys "${@:2}"; }     # <plain> [<pattern>]
 
+# A passphrase-free index of the vault's dotted key NAMES (.vault-keys beside this script),
+# never a value, written by every verb that holds the plaintext (encrypt, set, unset, reencrypt,
+# decrypt, deploy, keys) and listed by `status`. No vault.json exists between runs, so without it
+# "does the vault hold a login for X" needs a passphrase. Mode 600, gitignored, replaced by one mv;
+# the header names the ciphertext it was taken from, so status can tell a stale copy (a git pull
+# brought another machine's write). Never fails the verb that calls it.
+KEY_INDEX=".vault-keys"
+_write_key_index() {  # [quiet] — quiet: no [OK] line (keys, whose stdout is the listing itself)
+  [ -f "$VAULT_PLAIN" ] && [ -f "$VAULT_EDIT_PY" ] && command -v python3 >/dev/null 2>&1 || return 0
+  local _tmp _n; _tmp=$(mktemp "$KEY_INDEX.XXXXXX" 2>/dev/null) || return 0   # 0600, beside the index
+  _VAULT_SCRATCH+=("$_tmp")   # shredded by the exit trap if this run dies before the mv
+  if { printf '# vault key NAMES only, never a value; %s sha256=%s; written=%s\n' \
+         "$VAULT_ENCRYPTED" "$(_sha "$VAULT_ENCRYPTED")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+       VAULT_TREE_PLAIN="$VAULT_PLAIN" python3 -I "$VAULT_EDIT_PY" index; } > "$_tmp" 2>/dev/null \
+     && chmod 600 "$_tmp" && mv -f "$_tmp" "$KEY_INDEX"; then
+    _n=$(grep -c '^[^#]' "$KEY_INDEX" || true)
+    [ "${1:-}" = quiet ] || echo "  [OK] key index: $_n key paths in $KEY_INDEX (names only)"
+  else
+    rm -f "$_tmp"; echo "  [WARN] key index not refreshed — $KEY_INDEX kept as it was" >&2
+  fi
+}
+_show_key_index() {  # status: list the index and say whether it still matches the ciphertext on disk
+  if [ ! -s "$KEY_INDEX" ]; then
+    echo "Key index ($KEY_INDEX): none yet — written by encrypt/set/unset/reencrypt/deploy/keys; VAULT_PASS=… vault-manage.sh keys"
+    return 0
+  fi
+  local _n _isha _csha="" _when _state="current (the live tree: VAULT_PASS=… vault-manage.sh keys [<prefix>])"
+  _n=$(grep -c '^[^#]' "$KEY_INDEX" || true)
+  _isha=$(sed -n 's/^# .*sha256=\([0-9a-f]*\).*/\1/p' "$KEY_INDEX" | head -1)
+  _when=$(sed -n 's/^# .*written=\([^; ]*\).*/\1/p' "$KEY_INDEX" | head -1)
+  [ ! -f "$VAULT_ENCRYPTED" ] || _csha=$(_sha "$VAULT_ENCRYPTED")
+  [ -n "$_isha" ] && [ "$_isha" = "$_csha" ] \
+    || _state="STALE: $VAULT_ENCRYPTED changed since (a git pull, or a write elsewhere) — refresh: VAULT_PASS=… vault-manage.sh keys"
+  echo "Key index ($KEY_INDEX, names only, written $_when): $_n key paths — $_state"
+  grep '^[^#]' "$KEY_INDEX" | sed 's/^/  /'
+}
+
 # ── Main command dispatch ──
 
 case "${1:-help}" in
@@ -470,6 +507,7 @@ case "${1:-help}" in
     echo "Encrypted: $VAULT_ENCRYPTED ($(_file_size "$VAULT_ENCRYPTED") bytes)"
     # Refresh the commit guard's fingerprints while the values still exist
     _write_fingerprints
+    _write_key_index
     # Auto-delete plaintext after verified encrypt (stale-plaintext hazard)
     rm -f "$VAULT_PLAIN"
     echo "Deleted plaintext $VAULT_PLAIN."
@@ -525,6 +563,7 @@ print("  [OK] set %s (value not shown)" % key)
       exit 1
     fi
     _write_fingerprints
+    _write_key_index
     _shred "$VAULT_PLAIN"
     echo "Stored. No plaintext left; fingerprints refreshed."
     ;;
@@ -549,6 +588,7 @@ print("  [OK] set %s (value not shown)" % key)
     _VAULT_STAGED="unset"; do_encrypt; _VAULT_STAGED=""
     printf '%s\n' "$_report"
     _write_fingerprints
+    _write_key_index
     echo "Removed. Ciphertext rewritten once; no plaintext left; fingerprints refreshed (removed values stay listed)."
     ;;
 
@@ -563,6 +603,7 @@ print("  [OK] set %s (value not shown)" % key)
     _need_tree; _prompt_pass
     _open_scratch
     _list_keys "$VAULT_PLAIN" "$@"
+    _write_key_index quiet   # the one verb that exists to list names leaves the index matching what it printed
     ;;
 
   shm)
@@ -646,7 +687,8 @@ print(len(val))
       exit 1
     fi
     _write_fingerprints
-    echo "Re-encrypted: $VAULT_ENCRYPTED ($(_file_size "$VAULT_ENCRYPTED") bytes). No plaintext left."
+    _write_key_index
+    echo "Re-encrypted:$VAULT_ENCRYPTED ($(_file_size "$VAULT_ENCRYPTED") bytes). No plaintext left."
     ;;
 
   kdf)
@@ -666,6 +708,7 @@ print(len(val))
     _vault_lock   # never hand out a copy read in the middle of another run's rewrite
     do_decrypt
     echo "Decrypted: $VAULT_PLAIN"
+    _write_key_index
     ;;
 
   deploy)
@@ -687,6 +730,7 @@ print(len(val))
       do_decrypt
       _VAULT_DEPLOY_DEC=1   # ours: the exit trap shreds it should the deploy fail
     fi
+    _write_key_index   # from the plaintext deploy holds, whether it decrypted it or found it
 
     echo "Deploying tokens to their target locations..."
     deploy_mcp_tokens
@@ -719,6 +763,7 @@ print(len(val))
     else
       echo "Vault (encrypted): not present"
     fi
+    _show_key_index   # key NAMES with no passphrase; the live tree: VAULT_PASS=… vault-manage.sh keys
     ;;
 
   *)
@@ -727,7 +772,7 @@ print(len(val))
     echo "  encrypt    — Encrypt vault.json -> vault.json.enc (password prompt)"
     echo "  decrypt    — Decrypt vault.json.enc -> vault.json (password prompt)"
     echo "  deploy     — Decrypt (if needed) + write tokens to MCP configs"
-    echo "  status     — Which vault files exist (key names only from a plaintext vault.json)"
+    echo "  status     — Which vault files exist + key NAMES from the .vault-keys index (no passphrase, no values)"
     echo "  keys [<prefix>] — Key names from the ciphertext, decrypted in tmpfs; never a value"
     echo "  set <key>  — Store a value read from stdin under a dotted key"
     echo "  unset <key> [<key>…] — Delete dotted keys in one rewrite; refuses if any is absent or _meta"
