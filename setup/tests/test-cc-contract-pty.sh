@@ -11,12 +11,14 @@ FX="$REPO_ROOT/setup/tests/fixtures"
 CANDIDATES="${CC_CANDIDATES_DIR:-${XDG_CACHE_HOME:-${REAL_HOME:-$HOME}/.cache}/cfg-agent-fleet/cc-candidates}"
 
 run_cc() { RC=0; OUT=$(bash "$CC" "$@" 2>&1) || RC=$?; }
-# scan <fixture> → ANCHORS (space-joined), MEMORY (space-joined memory file paths), RC
+# scan <fixture> → ANCHORS (space-joined), MEMORY (space-joined memory file paths), MODE (the footer's permission mode
+# in settings vocabulary, empty when no mode row is drawn), RC
 scan() {
     local json
     RC=0; json=$(python3 "$PROBE" --scan "$1" 2>&1) || RC=$?
     ANCHORS=$(printf '%s' "$json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(" ".join(d["anchors_seen"]))' 2>/dev/null || echo "<unparseable: $json>")
     MEMORY=$(printf '%s' "$json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(" ".join(d.get("memory_files") or []))' 2>/dev/null)
+    MODE=$(printf '%s' "$json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("permission_mode") or "")' 2>/dev/null)
 }
 # assert_anchors <fixture> <expected anchors, space-joined, sorted as the probe prints them>
 assert_anchors() {
@@ -106,6 +108,81 @@ test_prompt_reached_draws_no_dialog() {
     assert_anchors "$FX/cc280/prompt.txt" "prompt"
 }
 
+# CFG-1542 S5b (MG Q-1542-12 "Fleet setting wins"): the footer names the permission mode a session started in. With no
+# mode configured 2.1.348 starts in auto ("auto mode on"), 2.1.280 in manual ("manual mode on"); the probe reports it in
+# settings vocabulary (manual = `default`). Measured 2026-12-16.
+test_footer_mode_of_the_unconfigured_start() {
+    scan "$FX/cc348/prompt.txt"; echo "    measured: cc348/prompt.txt → mode='$MODE'"
+    assert_eq "auto" "$MODE" "2.1.348 starts in auto when no mode is configured"
+    scan "$FX/cc280/prompt.txt"; echo "    measured: cc280/prompt.txt → mode='$MODE'"
+    assert_eq "default" "$MODE" "2.1.280 starts in manual when no mode is configured"
+}
+
+# With `permissions.defaultMode: "default"` in the user settings (and the one-time nudge pre-answered, see below) BOTH
+# binaries start in manual mode — the fleet's setting, not 2.1.348's auto default, decides.
+test_mode_default_fixture_is_manual_on_both() {
+    local f
+    for f in "$FX/cc348/mode-default.txt" "$FX/cc280/mode-default.txt"; do
+        scan "$f"; echo "    measured: $(basename "$(dirname "$f")")/mode-default.txt → anchors='$ANCHORS' mode='$MODE'"
+        assert_eq "prompt" "$ANCHORS" "prompt reached, no dialog"
+        assert_eq "default" "$MODE" "the footer reads manual mode on"
+    done
+}
+
+# 2.1.348 draws a one-time selector when the user settings hold a NON-auto defaultMode and `.claude.json` lacks
+# `hasSeenAutoDefaultNudge`: "Make auto mode your default permission mode?" — a dialog, anchored by content words.
+test_auto_nudge_fixture() {
+    assert_anchors "$FX/cc348/auto-nudge.txt" "auto-nudge"
+    assert_eq "" "$MODE" "the selector replaces the footer: no mode row"
+}
+
+test_mode_row_wordings_both_binaries() {   # the footer rows captured 2026-12-16, mapped to settings vocabulary
+    local s="$TEST_TMPDIR/modes.txt" want got row
+    while IFS='|' read -r row want; do
+        printf '%s\n' "$row" > "$s"; scan "$s"
+        echo "    measured: '$row' → mode='$MODE'"
+        assert_eq "$want" "$MODE" "mode of '$row'"
+    done <<'ROWS'
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents|auto
+  ⏵⏵ auto mode on (shift+tab to cycle)|auto
+  ⏸ manual mode on · ? for shortcuts · ← for agents|default
+  ⏸ plan mode on (shift+tab to cycle) · ← for agents|plan
+  ⏵⏵ accept edits on (shift+tab to cycle) · ← for agents|acceptEdits
+ROWS
+}
+
+# The probe's mode and marketplace layouts, without a binary (CFG-1542 S5b): mode-template copies the template's own
+# permissions.defaultMode into the throwaway user settings and seeds nothing else; mode-default forces `default` and
+# pre-answers 2.1.348's one-time nudge (`hasSeenAutoDefaultNudge` in .claude.json); dialog-auto-nudge forces `default`
+# without it; marketplace keeps the template's CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL in the env block,
+# marketplace-unblocked drops it (the positive control); both marketplace scenarios run with egress.
+test_probe_seeds_mode_and_marketplace_layouts() {
+    local out
+    out=$(python3 - "$PROBE" "$TEST_TMPDIR" <<'PY' 2>&1
+import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("tui", sys.argv[1]); tui = importlib.util.module_from_spec(spec); spec.loader.exec_module(tui)
+tmpl_mode = json.load(open(tui.TEMPLATE))["permissions"]["defaultMode"]
+for scenario in ("mode-template", "mode-default", "dialog-auto-nudge", "marketplace", "marketplace-unblocked"):
+    base = os.path.join(sys.argv[2], scenario); os.makedirs(base)
+    home, cfg, proj = tui.seed(base, scenario, tui.TEMPLATE)
+    s = json.load(open(os.path.join(cfg, "settings.json"))); user = json.load(open(os.path.join(cfg, ".claude.json")))
+    mode = s.get("permissions", {}).get("defaultMode")
+    print(scenario, "mode=%s" % mode, "template_mode" if mode == tmpl_mode else "other_mode",
+          "nudge_seen" if user.get("hasSeenAutoDefaultNudge") is True else "nudge_unseen",
+          "switch=%s" % s.get("env", {}).get("CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL"),
+          "egress" if scenario in tui.EGRESS_SCENARIOS else "no_egress",
+          "trusted" if user["projects"].get(proj, {}).get("hasTrustDialogAccepted") else "untrusted")
+PY
+) || true
+    echo "    measured:"; printf '%s\n' "$out" | sed 's/^/      /'
+    local tmpl_mode; tmpl_mode=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["permissions"]["defaultMode"])' "$REPO_ROOT/setup/config/settings.json")
+    assert_contains "$out" "mode-template mode=$tmpl_mode template_mode nudge_unseen switch=1 no_egress trusted"
+    assert_contains "$out" "mode-default mode=default other_mode nudge_seen switch=1 no_egress trusted"
+    assert_contains "$out" "dialog-auto-nudge mode=default other_mode nudge_unseen switch=1 no_egress trusted"
+    assert_contains "$out" "marketplace mode=None other_mode nudge_unseen switch=1 egress trusted"
+    assert_contains "$out" "marketplace-unblocked mode=None other_mode nudge_unseen switch=None egress trusted"
+}
+
 test_context_all_lists_the_memory_files() {
     local f
     for f in "$FX/cc348/context.txt" "$FX/cc280/context.txt"; do
@@ -155,12 +232,26 @@ PY
     stub_json worktree '["prompt"]' 'null'
     stub_json worktree-nested '["prompt"]' 'null'
     stub_json worktree-mcp-unapproved '["mcp-server"]' 'null'
+    stub_mode_json mode-template auto auto
+    stub_mode_json mode-default default default
+    stub_market_json marketplace false policy_blocked
+    stub_market_json marketplace-unblocked true installed
     printf 'bin\n' > "$TEST_TMPDIR/claude"
 }
 # stub_json <scenario> <anchors json> <global_claudemd_loaded json> [memory_files json]
 stub_json() {
     printf '{"scenario": "%s", "anchors_seen": %s, "settled": true, "alive": true, "exit_status": null, "global_claudemd_loaded": %s, "memory_files": %s, "import_dialog": false, "frames": ["x"], "screen": "x"}\n' \
         "$1" "$2" "$3" "${4:-null}" > "$STUB_DIR/$1.json"
+}
+# stub_mode_json <scenario> <seeded mode> <footer mode> [anchors json]: a mode scenario's probe JSON
+stub_mode_json() {
+    printf '{"scenario": "%s", "anchors_seen": %s, "settled": true, "alive": true, "exit_status": null, "seeded_mode": "%s", "permission_mode": "%s", "mode_row": "stub footer", "frames": ["x"], "screen": "x"}\n' \
+        "$1" "${4:-[\"prompt\"]}" "$2" "$3" > "$STUB_DIR/$1.json"
+}
+# stub_market_json <scenario> <clone present json bool> <marketplace state>: a marketplace scenario's probe JSON
+stub_market_json() {
+    printf '{"scenario": "%s", "anchors_seen": ["prompt"], "settled": true, "alive": true, "exit_status": null, "marketplace_clone": %s, "marketplace_state": "%s", "clone_after_s": 2.0, "frames": ["x"], "screen": "x"}\n' \
+        "$1" "$2" "$3" > "$STUB_DIR/$1.json"
 }
 
 test_pty_all_good() {
@@ -177,8 +268,68 @@ test_pty_all_good() {
     assert_contains "$OUT" "PTY_OK worktree (prompt reached, no dialog)"
     assert_contains "$OUT" "PTY_OK worktree-nested (prompt reached, no dialog)"
     assert_contains "$OUT" "PTY_OK worktree-mcp-unapproved (mcp-server dialog drawn"
-    assert_contains "$OUT" "PTY_OK 7 scenarios"
+    assert_contains "$OUT" "MODE mode-template auto (seeded auto"
+    assert_contains "$OUT" "PTY_OK mode-template (prompt reached, no dialog)"
+    assert_contains "$OUT" "MODE mode-default default (seeded default"
+    assert_contains "$OUT" "PTY_OK mode-default (prompt reached, no dialog)"
+    assert_contains "$OUT" "MARKETPLACE marketplace blocked (policy_blocked)"
+    assert_contains "$OUT" "PTY_OK marketplace (prompt reached, no dialog)"
+    assert_contains "$OUT" "MARKETPLACE marketplace-unblocked cloned"
+    assert_contains "$OUT" "PTY_OK marketplace-unblocked (clone appeared — the oracle sees clones)"
+    assert_contains "$OUT" "PTY_OK 11 scenarios"
     assert_not_contains "$OUT" "PTY_FAIL"
+}
+
+# CFG-1542 S5b: a mode gate whose footer shows another mode than the one seeded fails naming both (2.1.348 starting in
+# auto despite the template's `default` would read `mode auto (want default)`).
+test_pty_fail_when_footer_mode_is_not_the_seeded_one() {
+    make_stub
+    stub_mode_json mode-default default auto
+    run_cc pty "$TEST_TMPDIR/claude" --probe "$STUB"
+    echo "    measured: rc=$RC; $(printf '%s\n' "$OUT" | tr '\n' ';')"
+    assert_eq 1 "$RC"
+    assert_contains "$OUT" "PTY_FAIL mode-default mode auto (want default)"
+    assert_contains "$OUT" "PTY_FAIL 1 of 11 scenarios"
+}
+
+test_pty_fail_when_footer_shows_no_mode() {
+    make_stub
+    stub_mode_json mode-template auto ""
+    run_cc pty "$TEST_TMPDIR/claude" --probe "$STUB"
+    echo "    measured: rc=$RC; $(printf '%s\n' "$OUT" | tr '\n' ';')"
+    assert_eq 1 "$RC"
+    assert_contains "$OUT" "PTY_FAIL mode-template mode-unreadable (want auto)"
+}
+
+test_pty_fail_when_mode_gate_draws_the_auto_nudge() {
+    make_stub
+    stub_mode_json mode-template default "" '["auto-nudge"]'
+    run_cc pty "$TEST_TMPDIR/claude" --probe "$STUB"
+    echo "    measured: rc=$RC; $(printf '%s\n' "$OUT" | tr '\n' ';')"
+    assert_eq 1 "$RC"
+    assert_contains "$OUT" "PTY_FAIL mode-template auto-nudge"
+}
+
+# CFG-1542 S5b (MG Q-1542-13 "Block it"): the official-marketplace clone appearing under the config dir fails the gate.
+test_pty_fail_when_marketplace_clone_appears() {
+    make_stub
+    stub_market_json marketplace true installed
+    run_cc pty "$TEST_TMPDIR/claude" --probe "$STUB"
+    echo "    measured: rc=$RC; $(printf '%s\n' "$OUT" | tr '\n' ';')"
+    assert_eq 1 "$RC"
+    assert_contains "$OUT" "MARKETPLACE marketplace cloned"
+    assert_contains "$OUT" "PTY_FAIL marketplace clone-present"
+    assert_contains "$OUT" "PTY_FAIL 1 of 11 scenarios"
+}
+
+test_pty_oracle_lost_when_unblocked_control_does_not_clone() {
+    make_stub
+    stub_market_json marketplace-unblocked false ""
+    run_cc pty "$TEST_TMPDIR/claude" --probe "$STUB"
+    echo "    measured: rc=$RC; $(printf '%s\n' "$OUT" | tr '\n' ';')"
+    assert_eq 1 "$RC"
+    assert_contains "$OUT" "ORACLE_LOST marketplace-unblocked drew no clone"
+    assert_contains "$OUT" "PTY_FAIL 1 of 11 scenarios"
 }
 
 # 2.1.348 draws the trust dialog's repository variant for a worktree: TWO dialog anchors (trust, worktree) on one
@@ -190,7 +341,7 @@ test_pty_control_passes_with_two_dialog_anchors() {
     echo "    measured: rc=$RC; $(printf '%s\n' "$OUT" | tr '\n' ';')"
     assert_eq 0 "$RC"
     assert_contains "$OUT" "PTY_OK worktree-untrusted (trust dialog drawn"
-    assert_contains "$OUT" "PTY_OK 7 scenarios"
+    assert_contains "$OUT" "PTY_OK 11 scenarios"
 }
 
 test_pty_oracle_lost_when_worktree_controls_draw_nothing() {
@@ -202,7 +353,7 @@ test_pty_oracle_lost_when_worktree_controls_draw_nothing() {
     assert_eq 1 "$RC"
     assert_contains "$OUT" "ORACLE_LOST worktree-untrusted drew no trust dialog"
     assert_contains "$OUT" "ORACLE_LOST worktree-mcp-unapproved drew no mcp-server dialog"
-    assert_contains "$OUT" "PTY_FAIL 2 of 7 scenarios"
+    assert_contains "$OUT" "PTY_FAIL 2 of 11 scenarios"
 }
 
 # A worktree gate that draws a dialog fails naming the FIRST dialog anchor (trust before worktree, as ANCHORS orders them).
@@ -215,7 +366,7 @@ test_pty_fail_worktree_gates_name_the_dialog() {
     assert_eq 1 "$RC"
     assert_contains "$OUT" "PTY_FAIL worktree trust"
     assert_contains "$OUT" "PTY_FAIL worktree-nested mcp-server"
-    assert_contains "$OUT" "PTY_FAIL 2 of 7 scenarios"
+    assert_contains "$OUT" "PTY_FAIL 2 of 11 scenarios"
 }
 
 test_pty_oracle_lost_when_unseeded_shows_no_trust() {
@@ -226,7 +377,7 @@ test_pty_oracle_lost_when_unseeded_shows_no_trust() {
     assert_eq 1 "$RC"
     assert_contains "$OUT" "ORACLE_LOST unseeded"
     assert_contains "$OUT" "prompt" "the anchors it did see are named"
-    assert_not_contains "$OUT" "PTY_OK 7 scenarios"
+    assert_not_contains "$OUT" "PTY_OK 11 scenarios"
 }
 
 test_pty_fail_names_scenario_and_anchor() {
@@ -238,7 +389,7 @@ test_pty_fail_names_scenario_and_anchor() {
     assert_contains "$OUT" "PTY_FAIL seeded mcp-server"
     assert_contains "$OUT" "PTY_OK unseeded" "the other scenarios still run and report"
     assert_contains "$OUT" "PTY_OK seeded-configdir-claudemd"
-    assert_contains "$OUT" "PTY_FAIL 1 of 7 scenarios"
+    assert_contains "$OUT" "PTY_FAIL 1 of 11 scenarios"
 }
 
 test_pty_fail_when_global_claudemd_does_not_load() {
@@ -294,8 +445,16 @@ test_live_pty() {
     assert_contains "$OUT" "PTY_OK worktree (prompt reached, no dialog)" "af's worktree inherits the main's trust and MCP approval"
     assert_contains "$OUT" "PTY_OK worktree-nested (prompt reached, no dialog)" "an EnterWorktree worktree inherits them too"
     assert_contains "$OUT" "PTY_OK worktree-mcp-unapproved (mcp-server dialog drawn" "without the main's approval the MCP dialog is drawn (oracle)"
+    assert_contains "$OUT" "PTY_OK mode-template (prompt reached, no dialog)" "the template's own defaultMode is the mode the session starts in (Q-1542-12)"
+    assert_contains "$OUT" "MODE mode-default default (seeded default" "a non-auto fleet setting wins over 2.1.348's auto default"
+    assert_contains "$OUT" "PTY_OK mode-default (prompt reached, no dialog)"
+    assert_contains "$OUT" "MARKETPLACE marketplace blocked (policy_blocked)" "the template's switch stops the official-marketplace clone (Q-1542-13)"
+    assert_contains "$OUT" "PTY_OK marketplace (prompt reached, no dialog)"
+    assert_contains "$OUT" "PTY_OK marketplace-unblocked (clone appeared" "without the switch the clone appears (oracle)"
     assert_live_fixture unseeded trust.txt "$fxdir" "$ver"
     assert_live_fixture worktree-untrusted worktree-trust.txt "$fxdir" "$ver"
+    assert_live_fixture mode-default mode-default.txt "$fxdir" "$ver"
+    assert_live_fixture dialog-auto-nudge auto-nudge.txt "$fxdir" "$ver"
 }
 # assert_live_fixture <scenario> <fixture file> <fixture dir> <version>: the committed frame is what the binary draws today
 assert_live_fixture() {
@@ -317,10 +476,20 @@ run_test "fixtures: external imports dialog" test_external_imports_dialog
 run_test "fixtures: login selector" test_login_selector
 run_test "fixtures: theme picker" test_theme_picker_is_the_onboarding_screen
 run_test "fixtures: prompt reached, no dialog" test_prompt_reached_draws_no_dialog
+run_test "fixtures: the unconfigured start is auto on 348, manual on 280 (footer mode)" test_footer_mode_of_the_unconfigured_start
+run_test "fixtures: defaultMode default → manual mode on both (S5b, Q-1542-12)" test_mode_default_fixture_is_manual_on_both
+run_test "fixtures: 2.1.348's auto-mode nudge is a dialog anchor" test_auto_nudge_fixture
+run_test "footer mode rows map to settings vocabulary" test_mode_row_wordings_both_binaries
+run_test "probe: mode and marketplace layouts (template mode, nudge seed, switch kept/dropped, egress)" test_probe_seeds_mode_and_marketplace_layouts
 run_test "fixtures: /context all lists both memory files" test_context_all_lists_the_memory_files
 run_test "anchors are content words, never key hints" test_anchors_are_content_words_not_key_hints
 run_test "--scan of a missing file exits 2" test_scan_missing_file_exit_2
-run_test "pty: all seven scenarios pass → PTY_OK, exit 0" test_pty_all_good
+run_test "pty: all eleven scenarios pass → PTY_OK, exit 0" test_pty_all_good
+run_test "pty: footer mode differs from the seeded mode → PTY_FAIL <scenario> mode <got> (want <seeded>)" test_pty_fail_when_footer_mode_is_not_the_seeded_one
+run_test "pty: no mode row on a mode gate → PTY_FAIL mode-unreadable" test_pty_fail_when_footer_shows_no_mode
+run_test "pty: the auto-mode nudge on a mode gate → PTY_FAIL <scenario> auto-nudge" test_pty_fail_when_mode_gate_draws_the_auto_nudge
+run_test "pty: the marketplace clone appears → PTY_FAIL marketplace clone-present" test_pty_fail_when_marketplace_clone_appears
+run_test "pty: the unblocked control does not clone → ORACLE_LOST" test_pty_oracle_lost_when_unblocked_control_does_not_clone
 run_test "pty: a control drawing two dialog anchors (348 worktree trust) passes" test_pty_control_passes_with_two_dialog_anchors
 run_test "pty: unseeded without trust → ORACLE_LOST, exit 1" test_pty_oracle_lost_when_unseeded_shows_no_trust
 run_test "pty: worktree controls drawing nothing → ORACLE_LOST each" test_pty_oracle_lost_when_worktree_controls_draw_nothing

@@ -41,8 +41,8 @@ case "$1" in
         for n in ${STUB_DIFF_NEW:-}; do echo "NEW_SWITCH $n"; done
         echo "DIFF installed=10 candidate=12 new=$(wc -w <<<"${STUB_DIFF_NEW:-}") gone=0 (installed $2, candidate $3)" ;;
     pty)
-        if [[ "${STUB_PTY_RC:-0}" == 0 ]]; then echo "PTY_OK unseeded (trust dialog drawn — the oracle sees dialogs)"; echo "PTY_OK 7 scenarios on $2"
-        else echo "PTY_OK unseeded (trust dialog drawn — the oracle sees dialogs)"; echo "PTY_FAIL seeded mcp-server"; echo "PTY_FAIL 1 of 7 scenarios on $2"; exit 1; fi ;;
+        if [[ "${STUB_PTY_RC:-0}" == 0 ]]; then echo "PTY_OK unseeded (trust dialog drawn — the oracle sees dialogs)"; echo "PTY_OK 11 scenarios on $2"
+        else echo "PTY_OK unseeded (trust dialog drawn — the oracle sees dialogs)"; echo "PTY_FAIL seeded mcp-server"; echo "PTY_FAIL 1 of 11 scenarios on $2"; exit 1; fi ;;
     turns)
         if [[ "${STUB_TURNS_RC:-0}" == 0 ]]; then echo "TURNS_OK ask-single (is_error=false; tool_result: \"x\")"; echo "TURNS_OK 3 scenarios on $2"
         else echo "TURNS_FAIL ask-single no-tool-result (main requests: 2, slot answer: true)"; echo "TURNS_FAIL 1 of 3 scenarios on $2"; exit 1; fi ;;
@@ -371,7 +371,8 @@ test_live_gate_on_the_cached_candidate() {
     assert_eq 0 "$RC" "the real gate passes on 2.1.348"
     assert_eq "CONTRACT_GATE PASS 2.1.348" "$(verdict)"
     assert_not_contains "$OUT" "npm must not be called" "nothing was downloaded"
-    assert_contains "$OUT" "PTY_OK 7 scenarios"
+    assert_contains "$OUT" "PTY_OK 11 scenarios"
+    assert_contains "$OUT" "MARKETPLACE marketplace blocked (policy_blocked)" "the template's switch keeps the official-marketplace clone closed (S5b)"
     assert_contains "$OUT" "TURNS_OK 3 scenarios"
     [[ ${#inst[@]} -eq 0 ]] || assert_contains "$OUT" "NEW_SWITCH" "2.1.348 carries switches 2.1.280 lacks (S0)"
 }

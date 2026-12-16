@@ -65,7 +65,7 @@ CC_CANDIDATES_KEEP=2
 
 PROTECTS_strings="the switches, hook fields, settings keys and result phrases the fleet's answering hooks depend on (S0)"
 PROTECTS_version="that the candidate is the version asked for"
-PROTECTS_pty="a seeded start that reaches the prompt with no trust, MCP, imports, account or Remote Control dialog (S1)"
+PROTECTS_pty="a seeded start that reaches the prompt with no trust, MCP, imports, account or Remote Control dialog (S1), in the template's own permission mode, with the official plugin marketplace never cloned into the config dir (S5b)"
 PROTECTS_turns="an AskUserQuestion answered from the AFOS slot, and a decline reaching the model, never a console picker (S3)"
 PROTECTS_box="the pty and turns checks: they execute the candidate and run only inside a fleet testbox"
 

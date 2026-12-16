@@ -289,7 +289,6 @@ run_test "SETTINGS: the same key with no vault-manage.sh in either layout still 
 # checker must carry them as a 4th, enumerated policy source or every update rolls back.
 CC_MIRROR_MANAGED_KEYS=(
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
-    CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL
     CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY
     DISABLE_AUTO_MIGRATE_TO_NATIVE
     DISABLE_BUG_COMMAND
@@ -312,7 +311,7 @@ test_cc_mirror_managed_env_keys_pass() {
     assert_eq "0" "$RC" "the cc-mirror-managed env key set must PASS (not drift)" || return 1
     assert_not_contains "$OUT" "FAIL: SETTINGS" "cc-mirror-managed keys must not trip SETTINGS"
 }
-run_test "SETTINGS: the 14 cc-mirror-managed env keys are policy, not drift" test_cc_mirror_managed_env_keys_pass
+run_test "SETTINGS: the 13 cc-mirror-managed env keys are policy, not drift" test_cc_mirror_managed_env_keys_pass
 
 # ── 10c2. SETTINGS: CLAUDE_CODE_DISABLE_AUTO_MEMORY is FLEET policy (CFG-201) ──
 # It used to sit in the cc-mirror-managed allowlist; since CFG-201 the fleet template sets it
@@ -333,6 +332,27 @@ test_auto_memory_key_not_exempt_without_template() {
     assert_contains "$OUT" "CLAUDE_CODE_DISABLE_AUTO_MEMORY" "without the template the key is no longer cc-mirror-exempt and must be named"
 }
 run_test "SETTINGS: CLAUDE_CODE_DISABLE_AUTO_MEMORY is no longer cc-mirror-exempt (CFG-201)" test_auto_memory_key_not_exempt_without_template
+
+# ── 10c3. SETTINGS: CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL is FLEET policy (CFG-1542 S5b) ──
+# It too sat in the cc-mirror-managed allowlist; since 2026-12-16 (MG Q-1542-13 "Block it") the fleet template sets it,
+# because cc-mirror's copy reaches only cc-mirror installs and the official-marketplace clone must stay closed on every
+# machine. Its only policy source is the template.
+test_marketplace_key_is_template_policy() {
+    fx 2.1.280 '^2.1.280' false
+    make_settings_template "$TMPL" CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL 1
+    fixture_settings_env "$MIRROR" CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL 1
+    guard
+    assert_not_contains "$OUT" "FAIL: SETTINGS" "the key set by the template must pass as policy"
+}
+run_test "SETTINGS: CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL passes when the template sets it (CFG-1542)" test_marketplace_key_is_template_policy
+
+test_marketplace_key_not_exempt_without_template() {
+    fx 2.1.280 '^2.1.280' false
+    fixture_settings_env "$MIRROR" CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL 1
+    guard
+    assert_contains "$OUT" "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL" "without the template the key is no longer cc-mirror-exempt and must be named"
+}
+run_test "SETTINGS: CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL is no longer cc-mirror-exempt (CFG-1542)" test_marketplace_key_not_exempt_without_template
 
 # ── 10d. SETTINGS: the allowlist stays a tripwire — an UNKNOWN key still fails ─
 test_cc_mirror_allowlist_still_a_tripwire() {

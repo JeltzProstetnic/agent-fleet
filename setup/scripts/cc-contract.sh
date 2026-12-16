@@ -14,22 +14,30 @@
 #       new=<n> gone=<n>`. Exit 0 — it informs; deciding each new name is the update procedure's job.
 #   cc-contract.sh pty <binary> [--probe <tui_probe.py>] [--fixture-dir <dir>]
 #       S1 (plan §2 A3): starts the binary under a pty in a throwaway home (setup/testbox/cc-contract/tui_probe.py,
-#       no credentials, no network) seven times. Positive controls MUST draw their dialog, else `ORACLE_LOST
-#       <scenario> drew no <dialog> dialog …` (the check would be blind; exit 1): `unseeded` — the project unknown to
-#       .claude.json — trust; `worktree-untrusted` — a linked git worktree of an UNTRUSTED main — trust;
-#       `worktree-mcp-unapproved` — a worktree of a trusted main without the MCP approval — mcp-server. Gates must
-#       reach the prompt with no dialog anchor (trust, worktree, mcp-server, external-imports, account,
-#       remote-control, login, theme): `seeded` — trust, the imports keys and the MCP approval seeded as the fleet
-#       seeds them; `seeded-configdir-claudemd` — plus $CLAUDE_CONFIG_DIR/CLAUDE.md importing ~/.claude/CLAUDE.md
-#       (CFG-1545); `worktree` (af's ~/.afleet-worktrees layout) and `worktree-nested` (<main>/.claude/worktrees/)
-#       — a worktree seeded with nothing of a main seeded as `seeded`: both binaries resolve a linked worktree to
-#       its main for trust and .claude/settings.local.json (S5a, measured 2026-12-16), so af seeds nothing for a
-#       worktree and this gate is what would catch a binary that stops inheriting. `PTY_OK <scenario> …` or
-#       `PTY_FAIL <scenario> <anchor|exited <n>|unsettled|no-prompt|global-claudemd-not-loaded>`; the configdir run
-#       also prints `IMPORT_DIALOG none|drawn` and `GLOBAL_CLAUDEMD loaded|not-loaded` from `/context all`. Last
-#       line `PTY_OK 7 scenarios …` (exit 0) or `PTY_FAIL <m> of 7 scenarios …` (exit 1). Exit 2: no python3, or
-#       the probe printed no JSON (a broken check is never a verdict). Run it inside `afx testbox` — never against
-#       the live config dir.
+#       no credentials; no network but for the two marketplace scenarios) eleven times. Positive controls MUST draw
+#       their dialog, else `ORACLE_LOST <scenario> drew no <dialog> dialog …` (the check would be blind; exit 1):
+#       `unseeded` — the project unknown to .claude.json — trust; `worktree-untrusted` — a linked git worktree of an
+#       UNTRUSTED main — trust; `worktree-mcp-unapproved` — a worktree of a trusted main without the MCP approval —
+#       mcp-server; `marketplace-unblocked` — the network open and the template's marketplace switch dropped — the
+#       official-marketplace clone under the config dir (`ORACLE_LOST … drew no clone` also when the box has no
+#       network). Gates must reach the prompt with no dialog anchor (trust, worktree, mcp-server, external-imports,
+#       account, remote-control, login, theme, auto-nudge): `seeded` — trust, the imports keys and the MCP approval
+#       seeded as the fleet seeds them; `seeded-configdir-claudemd` — plus $CLAUDE_CONFIG_DIR/CLAUDE.md importing
+#       ~/.claude/CLAUDE.md (CFG-1545); `worktree` (af's ~/.afleet-worktrees layout) and `worktree-nested`
+#       (<main>/.claude/worktrees/) — a worktree seeded with nothing of a main seeded as `seeded`: both binaries
+#       resolve a linked worktree to its main for trust and .claude/settings.local.json (S5a, measured 2026-12-16),
+#       so af seeds nothing for a worktree and this gate is what would catch a binary that stops inheriting;
+#       `mode-template` and `mode-default` (S5b, MG Q-1542-12 "Fleet setting wins") — the template's own
+#       permissions.defaultMode, and `default` with 2.1.348's one-time auto-mode nudge pre-answered, in the
+#       throwaway user settings: the footer must name the seeded mode (`MODE <scenario> <mode> (seeded <mode>; …)`,
+#       else `PTY_FAIL <scenario> mode <got> (want <seeded>)` / `mode-unreadable`); `marketplace` (S5b, MG Q-1542-13
+#       "Block it") — the network open, the template's CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL in the
+#       env block: `MARKETPLACE <scenario> blocked (<.claude.json record>)|cloned (after <n>s)`, a clone =
+#       `PTY_FAIL marketplace clone-present`. `PTY_OK <scenario> …` or `PTY_FAIL <scenario> <anchor|exited <n>|
+#       unsettled|no-prompt|global-claudemd-not-loaded|mode …|clone-present>`; the configdir run also prints
+#       `IMPORT_DIALOG none|drawn` and `GLOBAL_CLAUDEMD loaded|not-loaded` from `/context all`. Last line `PTY_OK 11
+#       scenarios …` (exit 0) or `PTY_FAIL <m> of 11 scenarios …` (exit 1). Exit 2: no python3, or the probe printed
+#       no JSON (a broken check is never a verdict). Run it inside `afx testbox` — never against the live config dir.
 #   cc-contract.sh turns <binary> [--probe <turns_probe.py>] [--scenarios <dir>]
 #       S3 (plan §2(b)): scripted model turns, no model. For every setup/testbox/cc-contract/scenarios/*.json the
 #       probe (setup/testbox/cc-contract/turns_probe.py) runs the binary interactively under a pty against the fake
@@ -56,10 +64,12 @@ DEFAULT_ANCHORS="$SETUP_DIR/config/cc-contract-anchors.conf"
 DEFAULT_PROBE="$SETUP_DIR/testbox/cc-contract/tui_probe.py"
 DEFAULT_TURNS_PROBE="$SETUP_DIR/testbox/cc-contract/turns_probe.py"
 DEFAULT_SCENARIOS="$SETUP_DIR/testbox/cc-contract/scenarios"
-PTY_SCENARIOS=(unseeded seeded seeded-configdir-claudemd worktree-untrusted worktree worktree-nested worktree-mcp-unapproved)
-# Positive controls: <scenario>=<the dialog anchor it MUST draw>; every other pty scenario is a gate (prompt, no dialog).
-PTY_CONTROLS=" unseeded=trust worktree-untrusted=trust worktree-mcp-unapproved=mcp-server "
-DIALOG_ANCHORS=" trust worktree mcp-server external-imports account remote-control login theme "
+PTY_SCENARIOS=(unseeded seeded seeded-configdir-claudemd worktree-untrusted worktree worktree-nested worktree-mcp-unapproved
+               mode-template mode-default marketplace marketplace-unblocked)
+# Positive controls: <scenario>=<the dialog anchor it MUST draw, or `clone`>; every other pty scenario is a gate.
+PTY_CONTROLS=" unseeded=trust worktree-untrusted=trust worktree-mcp-unapproved=mcp-server marketplace-unblocked=clone "
+PTY_EGRESS=" marketplace marketplace-unblocked "   # run with the network open (the probe forces it for them too)
+DIALOG_ANCHORS=" trust worktree mcp-server external-imports account remote-control login theme auto-nudge "
 KINDS=" switch hook-event hook-field config-key phrase phrase-info "
 # No leading \b: 2.1.348 packs strings back to back (`nsions_are_1disableAllHooksInChec`), so a name is often glued
 # to its neighbour. Presence on the other side is decided by fixed-string search, never by this regex.
@@ -224,13 +234,22 @@ pty_control_want() {
 # pty_verdict <scenario> <json> → prints the PTY_OK/PTY_FAIL/ORACLE_LOST line(s); returns 1 on a failure. One screen
 # can match several dialog anchors (2.1.348's worktree trust: trust + worktree), so they are kept as a list.
 pty_verdict() {
-    local scenario="$1" json="$2" anchors alive status settled a dialogs="" want mem loaded
+    local scenario="$1" json="$2" anchors alive status settled a dialogs="" want mem loaded clone="" state="" mode="" smode=""
     anchors=$(probe_field "$json" anchors_seen); alive=$(probe_field "$json" alive)
     status=$(probe_field "$json" exit_status); settled=$(probe_field "$json" settled)
     for a in $anchors; do [[ "$DIALOG_ANCHORS" == *" $a "* ]] && dialogs="$dialogs $a"; done
     dialogs="${dialogs# }"
     want=$(pty_control_want "$scenario")
-    if [[ -n "$want" ]]; then
+    if [[ "$scenario" == marketplace* ]]; then
+        clone=$(probe_field "$json" marketplace_clone); state=$(probe_field "$json" marketplace_state)
+        if [[ "$clone" == true ]]; then printf 'MARKETPLACE %s cloned (after %ss)\n' "$scenario" "$(probe_field "$json" clone_after_s)"
+        else printf 'MARKETPLACE %s blocked (%s)\n' "$scenario" "${state:-no clone, no record}"; fi
+    fi
+    if [[ "$want" == clone ]]; then
+        if [[ "$clone" == true ]]; then printf 'PTY_OK %s (clone appeared — the oracle sees clones)\n' "$scenario"; return 0; fi
+        printf 'ORACLE_LOST %s drew no clone within the window (record: %s; anchors: %s; no network in the box?)\n' "$scenario" "${state:-none}" "${anchors:-none}"
+        return 1
+    elif [[ -n "$want" ]]; then
         if [[ " $dialogs " == *" $want "* ]]; then printf 'PTY_OK %s (%s dialog drawn — the oracle sees dialogs)\n' "$scenario" "$want"; return 0; fi
         printf 'ORACLE_LOST %s drew no %s dialog (anchors: %s; alive=%s exit=%s)\n' "$scenario" "$want" "${anchors:-none}" "$alive" "${status:-none}"
         return 1
@@ -240,12 +259,22 @@ pty_verdict() {
         printf 'IMPORT_DIALOG %s\n' "$([[ " $dialogs " == *" external-imports "* ]] && echo drawn || echo none)"
         printf 'GLOBAL_CLAUDEMD %s (memory files: %s)\n' "$([[ "$loaded" == true ]] && echo loaded || echo not-loaded)" "${mem:-none}"
     fi
+    if [[ "$scenario" == mode-* ]]; then
+        mode=$(probe_field "$json" permission_mode); smode=$(probe_field "$json" seeded_mode)
+        printf 'MODE %s %s (seeded %s; footer: %s)\n' "$scenario" "${mode:-unreadable}" "${smode:-unset}" "$(probe_field "$json" mode_row)"
+    fi
     if [[ -n "$dialogs" ]]; then printf 'PTY_FAIL %s %s\n' "$scenario" "${dialogs%% *}"; return 1; fi
     if [[ "$alive" != true ]]; then printf 'PTY_FAIL %s exited %s (anchors: %s)\n' "$scenario" "${status:-?}" "${anchors:-none}"; return 1; fi
     if [[ "$settled" != true ]]; then printf 'PTY_FAIL %s unsettled (anchors: %s)\n' "$scenario" "${anchors:-none}"; return 1; fi
     if [[ " $anchors " != *" prompt "* ]]; then printf 'PTY_FAIL %s no-prompt (anchors: %s)\n' "$scenario" "${anchors:-none}"; return 1; fi
     if [[ "$scenario" == seeded-configdir-claudemd && "$loaded" != true ]]; then
         printf 'PTY_FAIL %s global-claudemd-not-loaded\n' "$scenario"; return 1
+    fi
+    if [[ "$clone" == true ]]; then printf 'PTY_FAIL %s clone-present\n' "$scenario"; return 1; fi
+    if [[ "$scenario" == mode-* ]]; then
+        if [[ -z "$smode" ]]; then printf 'PTY_FAIL %s template-sets-no-mode\n' "$scenario"; return 1; fi
+        if [[ -z "$mode" ]]; then printf 'PTY_FAIL %s mode-unreadable (want %s)\n' "$scenario" "$smode"; return 1; fi
+        if [[ "$mode" != "$smode" ]]; then printf 'PTY_FAIL %s mode %s (want %s)\n' "$scenario" "$mode" "$smode"; return 1; fi
     fi
     printf 'PTY_OK %s (prompt reached, no dialog)\n' "$scenario"
 }
@@ -265,7 +294,8 @@ cmd_pty() {
     need_file "$probe" "probe"
     command -v python3 >/dev/null 2>&1 || die2 "python3 is required for the pty check"
     for scenario in "${PTY_SCENARIOS[@]}"; do
-        json=$(python3 "$probe" "$bin" "$scenario" ${fxdir:+--fixture-dir "$fxdir"} 2>/dev/null); rc=$?
+        json=$(python3 "$probe" "$bin" "$scenario" ${fxdir:+--fixture-dir "$fxdir"} \
+            $([[ "$PTY_EGRESS" == *" $scenario "* ]] && echo --egress) 2>/dev/null); rc=$?
         [[ $rc -eq 0 ]] && probe_field "$json" scenario >/dev/null 2>&1 \
             || die2 "the probe printed no JSON for $scenario (exit $rc): ${json:0:200}"
         pty_verdict "$scenario" "$json" || failed=$((failed + 1))

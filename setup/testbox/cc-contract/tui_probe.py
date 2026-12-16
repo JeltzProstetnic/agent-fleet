@@ -43,13 +43,35 @@ Scenarios (all seed the user-level onboarding — without it the theme picker, n
   worktree-nested          the same under <main>/.claude/worktrees/<name> (Claude Code's own EnterWorktree layout)
   worktree-untrusted       the worktree of an UNTRUSTED main — the POSITIVE CONTROL for worktree trust
   worktree-mcp-unapproved  the worktree of a trusted main without the MCP approval — the POSITIVE CONTROL for MCP
+  mode-template            seeded + the fleet template's own permissions.defaultMode in the throwaway user settings
+                           (CFG-1542 S5b, MG Q-1542-12 "Fleet setting wins"): the footer must name that mode
+  mode-default             seeded + permissions.defaultMode "default" + hasSeenAutoDefaultNudge in .claude.json: the footer
+                           must read manual mode on both binaries. 2.1.348 draws a one-time selector ("Make auto mode your
+                           default permission mode?") for ANY non-auto user-settings mode until that key is set (measured
+                           2026-12-16 for default, acceptEdits and plan; 2.1.280 carries the same selector behind the
+                           remote flag tengu_maple_pier, off by default) — the fleet itself seeds the key nowhere yet
+  dialog-auto-nudge        mode-default WITHOUT the nudge key (captures 2.1.348's selector; 2.1.280 draws the prompt)
+  marketplace              seeded, NETWORK OPEN (CFG-1542 S5b, MG Q-1542-13 "Block it"): with the template's
+                           CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL in the env block, plugins/marketplaces/
+                           claude-plugins-official must NOT appear under the config dir within --clone-window seconds
+                           (without the switch both binaries fetch it ~2 s after a trusted start, GCS first, and
+                           .claude.json records officialMarketplaceAutoInstalled; with it .claude.json records
+                           policy_blocked and nothing is fetched — measured 2026-12-16; a process env var or a seeded
+                           policy_blocked in .claude.json block it too, the settings key blockedMarketplaces is a
+                           managed-policy list of objects and a Settings Error dialog as a user setting)
+  marketplace-unblocked    the same with the switch dropped from the env block — the POSITIVE CONTROL: the clone must
+                           appear (no network in the box = ORACLE_LOST, never a pass)
 
 Output: one JSON object — frames (the rendered screen at each settle point), screen (the last frame), anchors_seen (the
 content anchors on frames[0], the startup screen), anchors_final, settled (every settle point went quiet within --quiet
 seconds before --timeout), alive / exit_status, import_dialog (external-imports on the startup screen), memory_files
-and global_claudemd_loaded (the configdir scenario), elapsed, base (with --keep). --fixture-dir writes the last frame
-as DIR/<fixture name>.txt with the temp paths replaced by <base> / <home>. Exit 0 always when the probe ran (the verdict
-is cc-contract.sh's), 2 on usage or a missing file. Renders with setup/scripts/lib-rs-screen.py `render`.
+and global_claudemd_loaded (the configdir scenario), permission_mode (the footer's mode on the startup screen in
+settings vocabulary: auto, default, plan, acceptEdits; "" without a mode row) with mode_row and seeded_mode (the
+defaultMode the scenario wrote, else null), marketplace_clone / marketplace_state / clone_after_s (the marketplace
+scenarios: the clone dir present, .claude.json's record — installed, policy_blocked, …, or "" — and the seconds until
+the clone appeared), elapsed, base (with --keep). --fixture-dir writes the last frame as DIR/<fixture name>.txt with
+the temp paths replaced by <base> / <home>. Exit 0 always when the probe ran (the verdict is cc-contract.sh's), 2 on
+usage or a missing file. Renders with setup/scripts/lib-rs-screen.py `render`.
 Tests: setup/tests/test-cc-contract-pty.sh.
 """
 import argparse
@@ -87,14 +109,26 @@ ANCHORS = (
     ("login", re.compile(r"Select login method|Claude account with subscription|Anthropic Console account")),
     ("theme", re.compile(r"Choose the text style that looks best with your terminal|Let's get started")),
     ("offline", re.compile(r"Unable to connect to Anthropic services")),
+    ("auto-nudge", re.compile(r"Make auto mode your default permission mode|set auto mode as my default permission mode")),
 )
 PROMPT_ROW = re.compile(r"^❯\s*$")   # the empty input line: the prompt is up
 MEMORY_HEAD = re.compile(r"^\s*Memory files")
 MEMORY_ROW = re.compile(r"^\s*[├└]\s(.+: \S+ tokens?)\s*$")
+# The footer row naming the permission mode, in settings vocabulary (both binaries, captured 2026-12-16): "auto mode on",
+# "manual mode on" (= default), "plan mode on", "accept edits on".
+MODE_ROW = re.compile(r"(?:^|\s)(auto mode|manual mode|plan mode|accept edits) on\b")
+MODE_NAMES = {"auto mode": "auto", "manual mode": "default", "plan mode": "plan", "accept edits": "acceptEdits"}
+MODE_SCENARIOS = ("mode-template", "mode-default", "dialog-auto-nudge")
+EGRESS_SCENARIOS = ("marketplace", "marketplace-unblocked")   # run with the network open whatever --egress says
+MARKETPLACE_SWITCH = "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL"
+MARKETPLACE_DIR = ("plugins", "marketplaces", "claude-plugins-official")
+NUDGE_KEY = "hasSeenAutoDefaultNudge"
 FIXTURE_NAME = {"unseeded": "trust", "seeded": "prompt", "seeded-configdir-claudemd": "context", "dialog-mcp": "mcp-server",
                 "dialog-imports": "external-imports", "dialog-login": "login", "dialog-theme": "theme",
                 "dialog-nested-trust": "nested-trust", "worktree": "worktree-prompt", "worktree-nested": "worktree-nested-prompt",
-                "worktree-untrusted": "worktree-trust", "worktree-mcp-unapproved": "worktree-mcp-server"}
+                "worktree-untrusted": "worktree-trust", "worktree-mcp-unapproved": "worktree-mcp-server",
+                "mode-template": "mode-template", "mode-default": "mode-default", "dialog-auto-nudge": "auto-nudge",
+                "marketplace": "marketplace", "marketplace-unblocked": "marketplace-unblocked"}
 WT_NAME = "proj-20260101-000000"   # af names a worktree <project>-<timestamp>; fixed here so the fixtures stay stable
 APPROVED = {"hasTrustDialogAccepted": True, "hasClaudeMdExternalIncludesApproved": True,
             "hasClaudeMdExternalIncludesWarningShown": True}
@@ -114,6 +148,15 @@ def scan(rows):
     if any(PROMPT_ROW.match(r) for r in rows):
         seen.append("prompt")
     return seen
+
+
+def permission_mode(rows):
+    """(mode in settings vocabulary, the footer row) from the lowest row naming a mode; ("", "") without one."""
+    for r in reversed(rows):
+        m = MODE_ROW.search(r)
+        if m:
+            return MODE_NAMES[m.group(1)], r.strip()
+    return "", ""
 
 
 def memory_files(rows):
@@ -141,6 +184,35 @@ def template_env(path):
     except (OSError, ValueError):
         return {}
     return {k: str(v) for k, v in env.items() if SWITCH_RE.match(k)}
+
+
+def template_mode(path):
+    """The fleet template's permissions.defaultMode; None without the file or the key."""
+    try:
+        with open(path) as f:
+            return json.load(f).get("permissions", {}).get("defaultMode")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def seeded_mode(cfg):
+    """The permissions.defaultMode the throwaway user settings carry; None without one."""
+    return template_mode(os.path.join(cfg, "settings.json"))
+
+
+def marketplace_state(cfg):
+    """.claude.json's record of the official-marketplace auto-install: installed, a fail reason (policy_blocked, …),
+    attempted, or "" when the binary has not decided yet."""
+    try:
+        with open(os.path.join(cfg, ".claude.json")) as f:
+            user = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    if user.get("officialMarketplaceAutoInstalled"):
+        return "installed"
+    if user.get("officialMarketplaceAutoInstallAttempted"):
+        return user.get("officialMarketplaceAutoInstallFailReason") or "attempted"
+    return ""
 
 
 def write_json(path, data):
@@ -184,9 +256,27 @@ def seed(base, scenario, template, own_configdir_claudemd=True):
     if scenario != "dialog-imports":
         entry.update({"hasClaudeMdExternalIncludesApproved": True, "hasClaudeMdExternalIncludesWarningShown": True})
     user["projects"][proj] = entry
+    if scenario == "mode-default":
+        user[NUDGE_KEY] = True
     write_json(os.path.join(cfg, ".claude.json"), user)
     seed_project(base, home, cfg, proj, scenario, own_configdir_claudemd)
+    seed_settings(cfg, scenario, env, template)
     return home, cfg, proj
+
+
+def seed_settings(cfg, scenario, env, template):
+    """The throwaway user settings.json beyond the template's env switches: a permissions.defaultMode for the mode
+    scenarios (the template's own for mode-template, `default` for the others); marketplace-unblocked drops the
+    marketplace switch from the env block (the control must be free to clone)."""
+    path = os.path.join(cfg, "settings.json")
+    if scenario in MODE_SCENARIOS:
+        mode = template_mode(template) if scenario == "mode-template" else "default"
+        data = {"env": env}
+        if mode is not None:
+            data["permissions"] = {"defaultMode": mode}
+        write_json(path, data)
+    elif scenario == "marketplace-unblocked":
+        write_json(path, {"env": {k: v for k, v in env.items() if k != MARKETPLACE_SWITCH}})
 
 
 def seed_project(base, home, cfg, proj, scenario, own_configdir_claudemd=True):
@@ -343,15 +433,35 @@ def children_of(pid):
     return list(reversed(out))
 
 
+def watch_marketplace(sess, cfg, window):
+    """Poll for the official-marketplace clone under the config dir until `window` seconds after the start, draining the
+    pty meanwhile. Stops early when the clone appears, or two seconds after .claude.json records a decision that is not
+    an install (policy_blocked: the binary never fetches after it). Returns {"clone", "state", "after_s"}."""
+    mkt = os.path.join(cfg, *MARKETPLACE_DIR)
+    deadline, grace, after = sess.t0 + window, None, None
+    while time.time() < deadline and not sess.eof:
+        if os.path.isdir(mkt):
+            after = round(time.time() - sess.t0, 1)
+            break
+        state = marketplace_state(cfg)
+        if state and state != "installed":
+            grace = grace or time.time() + 2.0
+            if time.time() >= grace:
+                break
+        sess.settle(0.5, 1.0)
+    return {"clone": os.path.isdir(mkt), "state": marketplace_state(cfg), "after_s": after}
+
+
 def run_scenario(binary, scenario, args):
     render = load_render()
     base = tempfile.mkdtemp(prefix="tui-probe-")
     home, cfg, proj = seed(base, scenario, args.template, own_configdir_claudemd=not args.seed_cmd)
     seed_out = run_seed_cmd(args.seed_cmd, home, cfg, proj) if args.seed_cmd else None
-    sess = Session(binary, proj, build_env(home, cfg, args.egress))
+    sess = Session(binary, proj, build_env(home, cfg, args.egress or scenario in EGRESS_SCENARIOS))
     frames, settled = [], []
     settled.append(sess.settle(args.quiet, args.timeout))
     frames.append(render(sess.raw.decode("utf-8", "replace"), COLS))
+    market = watch_marketplace(sess, cfg, args.clone_window) if scenario in EGRESS_SCENARIOS else None
     typed = {"seeded-configdir-claudemd": "/context all", "dialog-login": "/login"}.get(scenario)
     if typed and not sess.eof:
         sess.type(typed)
@@ -359,6 +469,10 @@ def run_scenario(binary, scenario, args):
         frames.append(render(sess.raw.decode("utf-8", "replace"), COLS))
     alive, status = sess.end()
     result = report(binary, scenario, frames, settled, alive, status, time.time() - sess.t0)
+    result["seeded_mode"] = seeded_mode(cfg)
+    if market is not None:
+        result.update({"marketplace_clone": market["clone"], "marketplace_state": market["state"],
+                       "clone_after_s": market["after_s"]})
     if seed_out is not None:
         result["seed_cmd_output"] = seed_out
     if args.fixture_dir:
@@ -374,11 +488,12 @@ def report(binary, scenario, frames, settled, alive, status, elapsed):
     first, last = frames[0], frames[-1]
     anchors = scan(first)
     mem = memory_files(last) if scenario == "seeded-configdir-claudemd" else None
+    mode, mode_row = permission_mode(first)
     return {"binary": binary, "scenario": scenario, "frames": ["\n".join(f) for f in frames], "screen": "\n".join(last),
             "anchors_seen": anchors, "anchors_final": scan(last), "settled": all(settled), "alive": alive,
             "exit_status": status, "import_dialog": "external-imports" in anchors, "memory_files": mem,
             "global_claudemd_loaded": (any("/.claude/CLAUDE.md" in m for m in mem) if mem is not None else None),
-            "elapsed": round(elapsed, 1), "cols": COLS, "lines": LINES}
+            "permission_mode": mode, "mode_row": mode_row, "elapsed": round(elapsed, 1), "cols": COLS, "lines": LINES}
 
 
 def write_fixture(fixture_dir, scenario, rows, base, home):
@@ -398,7 +513,11 @@ def main(argv):
     ap.add_argument("--timeout", type=float, default=30.0)
     ap.add_argument("--quiet", type=float, default=2.0)
     ap.add_argument("--keep", action="store_true", help="leave the temp base in place (its path in `base`)")
-    ap.add_argument("--egress", action="store_true", help="do not block the network (default: dead proxy)")
+    ap.add_argument("--egress", action="store_true", help="do not block the network (default: dead proxy; the marketplace "
+                    "scenarios always run with it)")
+    ap.add_argument("--clone-window", type=float, default=20.0, metavar="S", help="marketplace scenarios: seconds after the "
+                    "start within which the official-marketplace clone must (control) / must not (gate) appear; the clone "
+                    "took ~2 s on both binaries 2026-12-16")
     ap.add_argument("--fixture-dir", help="also write the last frame as DIR/<fixture>.txt with placeholder paths")
     ap.add_argument("--template", default=TEMPLATE, help="settings.json whose env switches are copied in")
     ap.add_argument("--seed-cmd", metavar="CMD", help="run CMD after seeding, before the binary starts (sh -c, cwd = project, "
@@ -410,7 +529,9 @@ def main(argv):
             return 2
         with open(args.scan, encoding="utf-8", errors="replace") as f:
             rows = f.read().split("\n")
-        print(json.dumps({"anchors_seen": scan(rows), "memory_files": memory_files(rows)}))
+        mode, mode_row = permission_mode(rows)
+        print(json.dumps({"anchors_seen": scan(rows), "memory_files": memory_files(rows), "permission_mode": mode,
+                          "mode_row": mode_row}))
         return 0
     if not args.binary or not args.scenario:
         ap.print_usage(sys.stderr)
