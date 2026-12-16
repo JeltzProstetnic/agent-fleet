@@ -20,7 +20,7 @@ import pytest
 
 import server
 from aos import askslot, dialog
-from aos.dialog import DialogClient, ask_open, chat_args, decline_args, round_args
+from aos.dialog import LAST_RESORT_ASK, DialogClient, ask_open, chat_args, decline_args, round_args
 
 PREVIEW = "┌ layout ┐\n│ [x] a  │\n└────────┘"
 # CFG-1390: a research project's question shape — ~1,500 characters over several paragraphs (the driver's own fixture)
@@ -98,7 +98,8 @@ def test_ask_open_normalises_missing_fields(tmp_path):
 def test_round_args_one_question_uses_the_proven_answer_verb_with_its_pin():
     one = {"id": "x", "questions": ROUND["questions"][:1]}
     args, words = round_args(14, one, [{"picks": [2], "text": ""}])
-    assert args == ["14", "answer", "2", "question", "Q-LAYOUT — how should the questions of a round be shown?", "--ordered", words]
+    assert args == ["14", "answer", "2", "question", "Q-LAYOUT — how should the questions of a round be shown?",
+                    "--last-resort", LAST_RESORT_ASK, "--ordered", words]   # CFG-1542 S6: keys only as a labelled last resort
     assert "One card per question" in words and "Q-LAYOUT" in words
 
 
@@ -106,12 +107,13 @@ def test_round_args_several_questions_use_answer_all_one_group_per_question():
     answers = [{"picks": [1], "text": ""}, {"picks": [1, 2], "text": "and tooltips"}, {"picks": [], "text": "side by side please"}, {"picks": [1], "text": ""}]
     args, words = round_args(14, ROUND, answers)
     assert args[:2] == ["14", "answer-all"]
-    groups = " ".join(args[2:-2]).split("q ")[1:]
+    groups = " ".join(args[2:-4]).split("q ")[1:]
     assert len(groups) == 4
     assert args[2:6] == ["q", ROUND["questions"][0]["question"], "1", "q"]
     assert args[6:11] == [ROUND["questions"][1]["question"], "1 2", "text", "and tooltips", "q"]
     assert args[11:15] == [ROUND["questions"][2]["question"], "text", "side by side please", "q"]
-    assert args[15:17] == [ROUND["questions"][3]["question"], "1"] and args[-2] == "--ordered" and args[-1] == words
+    assert args[15:17] == [ROUND["questions"][3]["question"], "1"]
+    assert args[-4:] == ["--last-resort", LAST_RESORT_ASK, "--ordered", words], "the last-resort label before the user's words (S6)"
     assert "Descriptions, Previews" in words and "side by side please" in words
 
 
@@ -168,9 +170,11 @@ def test_round_args_sends_a_blank_question_as_skip_once_one_is_answered():
 def test_decline_and_chat_args_pin_the_first_question():
     from aos.dialog import chat_args, decline_args
     args, words = decline_args(14, ROUND)
-    assert args == ["14", "decline", "question", ROUND["questions"][0]["question"], "--ordered", words] and "declined in aos-shell" in words
+    assert args == ["14", "decline", "question", ROUND["questions"][0]["question"], "--last-resort", LAST_RESORT_ASK, "--ordered", words]
+    assert "declined in aos-shell" in words
     args, words = chat_args(14, ROUND, "  what does  layout mean here? ")
-    assert args == ["14", "chat-about", "question", ROUND["questions"][0]["question"], "--ordered", words]
+    assert args == ["14", "chat-about", "question", ROUND["questions"][0]["question"], "--ordered", words], \
+        "chat-about carries NO last-resort label: the driver presses no key for it (S6), it is the slot route or a refusal"
     assert "what does layout mean here?" in words
     with pytest.raises(ValueError):
         chat_args(14, ROUND, "   ")

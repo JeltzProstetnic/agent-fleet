@@ -19,6 +19,12 @@ TEXT_MAX = 2000     # the driver's limit for an Other text (rs_answer_args; 500 
 PIN_LEN = 200       # characters of a question's opening that make its pin (CFG-1390) — setup/scripts/lib-rs-screen.py OPENING, the same number
 PIN_MARK = "…"      # ends an opening pin: the driver then checks that the screen's question STARTS with it
 ROUND_TIMEOUT = 240   # s for a whole round through the driver (up to 4 questions × its 3 s + 15 s waits, the review page, slack)
+# CFG-1542 S6 (the owner, Q-1542-9): the driver presses keys in a console only as a labelled LAST RESORT — every keystroke verb
+# carries `--last-resort "<why>"` (logged by the driver as KEYSTROKE_ANSWER, reported on Telegram under AFK); without it the
+# driver refuses. A question the session's hook holds is answered through its slot by the driver with or without the flag (no
+# key) — and the server never runs the driver for an unheld question (CFG-1503) — so these reasons name the two cases left.
+LAST_RESORT_ASK = "AFOS: no hook holds this question for AFOS — its console draws Claude Code's own picker (CFG-1542 S6 last resort)"
+LAST_RESORT_DIALOG = "AFOS: a console dialog (permission or startup) has no slot route yet (CFG-1542 S4 pending; S6 last resort)"
 _HEAD = re.compile(r"^pid (\d+) shows (.+?) — (\d+) options")
 
 
@@ -146,26 +152,29 @@ def round_args(pid, ask, answers):
     if all(g == ["skip"] for _, g in groups):
         raise ValueError("at least one question needs a pick or a text — Decline is the way to answer none")
     words = f"answered in aos-shell: " + " · ".join(said)
+    tail = ["--last-resort", LAST_RESORT_ASK, "--ordered", words]   # keys only as a labelled last resort (CFG-1542 S6)
     if len(groups) == 1:
         q, g = groups[0]
-        return [str(pid), "answer", *g, "question", q, "--ordered", words], words
+        return [str(pid), "answer", *g, "question", q, *tail], words
     args = [str(pid), "answer-all"]
     for q, g in groups:
         args += ["q", q, *g]
-    return args + ["--ordered", words], words
+    return args + tail, words
 
 
 def decline_args(pid, ask):
     """The driver's `decline` (Esc on the round, Claude Code's own "Esc to cancel"), pinned to the round's first question
-    (the one its console shows first) — Q-1322-DECLINE."""
+    (the one its console shows first) — Q-1322-DECLINE; the Esc is a keystroke, so it carries the last-resort label (S6)."""
     q = norm(ask["questions"][0]["question"])
     words = f"declined in aos-shell: {q[:80]}"
-    return [str(pid), "decline", "question", pin(q), "--ordered", words], words
+    return [str(pid), "decline", "question", pin(q), "--last-resort", LAST_RESORT_ASK, "--ordered", words], words
 
 
 def chat_args(pid, ask, line):
-    """The driver's `chat-about` (Enter on the question's own `Chat about this`), pinned to the round's first question; the
-    user's line itself goes in afterwards with `send` (server.py). ValueError on an empty line."""
+    """The driver's `chat-about`, pinned to the round's first question; the user's line itself goes in afterwards with `send`
+    (server.py). Since CFG-1542 S6 the driver presses no key for it (Claude Code 2.1.339+ draws no `Chat about this` line): it
+    writes the slot's chat record while the session's hook holds the question, else refuses naming decline + send — so this
+    call carries NO last-resort label. ValueError on an empty line."""
     line = norm(line)
     if not line:
         raise ValueError("say what you want to chat about — the line goes to the session once the round is closed")
@@ -234,7 +243,7 @@ class DialogClient:
             if len(picks) != 1 or not d["shown"]:
                 return False
             words = f"picked {picks[0]}: {by_n[picks[0]]}"
-            args = [pid, "answer-dialog", d["shown"], picks[0], "--ordered", words]
+            args = [pid, "answer-dialog", d["shown"], picks[0], "--last-resort", LAST_RESORT_DIALOG, "--ordered", words]
         else:
             args = [pid, "answer"]
             if picks:
@@ -245,7 +254,7 @@ class DialogClient:
                 args += ["question", pin(d["question"])]   # a long screen question by its opening too (CFG-1390)
             chosen = "; ".join(f"{p}: {by_n[p]}" for p in picks) or f"text: {text}"
             words = f"picked {chosen}" + (f" ({norm(d['question'])[:80]})" if d["question"] else "")
-            args += ["--ordered", words]
+            args += ["--last-resort", LAST_RESORT_ASK, "--ordered", words]   # the screen path: keys, a labelled last resort (S6)
         r = self._run(*args)
         return r is not None and r.returncode == 0
 
@@ -260,7 +269,9 @@ class DialogClient:
         return self._round(decline_args, pid, ask)
 
     def chat_round(self, pid, ask, line):
-        """The card's "Chat about this": the round closed through the driver; the caller sends the line afterwards."""
+        """The card's "Chat about this": the round closed through the driver — the slot's chat record while the hook holds the
+        question; a question nobody holds is refused by the driver (no `Chat about this` key since Claude Code 2.1.339, CFG-1542
+        S6) and the reason reaches the card; the caller sends the line afterwards."""
         return self._round(chat_args, pid, ask, line)
 
     def _round(self, build, pid, *rest):

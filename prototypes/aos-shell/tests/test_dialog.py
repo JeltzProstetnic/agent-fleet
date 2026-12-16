@@ -1,5 +1,6 @@
 import stat
 
+from aos import dialog
 from aos.dialog import DialogClient, parse_dialog
 
 ASK = """pid 4242 shows an AskUserQuestion — 3 options, the cursor on 1:
@@ -65,6 +66,7 @@ def test_answer_single_pins_the_question_and_passes_the_users_pick(tmp_path, mon
     c = _client(tmp_path, monkeypatch, ASK)
     assert c.answer(4242, [2]) is True
     assert calls(tmp_path)[-1] == ["4242", "answer", "2", "question", "Keep the heredoc refusal?",
+                                  "--last-resort", dialog.LAST_RESORT_ASK,   # CFG-1542 S6: keys only as a labelled last resort
                                   "--ordered", "picked 2: Drop it (Keep the heredoc refusal?)"]
 
 
@@ -77,7 +79,9 @@ def test_answer_text_and_checklist_and_approval(tmp_path, monkeypatch):
     assert calls(tmp_path)[-1][:5] == ["7", "answer", "1 2", "question", "Which ones?"]
     c = _client(tmp_path, monkeypatch, TRUST)
     assert c.answer(9, [1]) is True
-    assert calls(tmp_path)[-1] == ["9", "answer-dialog", "folder-trust", "1", "--ordered", "picked 1: Yes, proceed"]
+    assert calls(tmp_path)[-1] == ["9", "answer-dialog", "folder-trust", "1", "--last-resort", dialog.LAST_RESORT_DIALOG,
+                                  "--ordered", "picked 1: Yes, proceed"]
+    assert "S6" in dialog.LAST_RESORT_DIALOG and "AFOS" in dialog.LAST_RESORT_ASK, "the labels name who presses and why"
 
 
 def test_answer_pins_a_long_screen_question_by_its_opening(tmp_path, monkeypatch):

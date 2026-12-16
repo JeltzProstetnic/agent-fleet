@@ -196,8 +196,12 @@ def test_a_remote_dialog_client_answers_a_round_through_the_answer_verb_pinned_a
     assert (ok, why) == (True, "")
     assert fake.calls[-1][:2] == ("z8", "answer")
     pl = fake.calls[-1][2]
-    assert pl["pid"] == 502 and pl["action"] == "answer" and pl["args"][:3] == ["1", "question", "Go?"] and pl["args"][3] == "--ordered"
-    assert "answered in aos-shell" in pl["args"][4]
+    assert pl["pid"] == 502 and pl["action"] == "answer" and pl["args"][:3] == ["1", "question", "Go?"]
+    # CFG-1542 S6: the keystroke answer is a last resort with a stated reason, and still carries the user's words (--ordered);
+    # afos-remote.sh accepts exactly these two options (setup/tests/test-afos-remote.sh)
+    opts = pl["args"][3:]
+    assert "--ordered" in opts and "answered in aos-shell" in opts[opts.index("--ordered") + 1]
+    assert "--last-resort" in opts and opts[opts.index("--last-resort") + 1].strip()
     fake.answers[("z8", "answer")] = ran(3, "", "remote-session: pid 502's screen asks 'Other?', not the pinned 'Go?' — nothing typed")
     ok, why = d.answer_round(502, ask, [{"picks": [2], "text": ""}])
     assert ok is False and "not the pinned" in why
