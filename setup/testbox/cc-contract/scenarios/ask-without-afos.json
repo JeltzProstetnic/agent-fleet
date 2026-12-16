@@ -1,0 +1,22 @@
+{
+  "name": "ask-without-afos",
+  "about": "POSITIVE CONTROL: the same question with no AFOS heartbeat — the hook does not hold, Claude Code draws its own picker and sends no tool_result while it waits (the oracle sees pickers; CFG-1542 S3).",
+  "prompt": "Ask me the probe question.",
+  "afos": false,
+  "slot": null,
+  "turns": [
+    {"content": [
+      {"type": "text", "text": "I will ask one question."},
+      {"type": "tool_use", "name": "AskUserQuestion", "input": {"questions": [
+        {"question": "Q-TURNS: which route carries this answer?", "header": "Route", "multiSelect": false,
+         "options": [
+           {"label": "The built-in picker", "description": "Keys pressed in the console."},
+           {"label": "The AFOS slot (Recommended)", "description": "Data written into the hold slot, never a key."},
+           {"label": "Telegram", "description": "The AFK relay."}
+         ]}
+      ]}}
+    ], "stop_reason": "tool_use"},
+    {"content": [{"type": "text", "text": "TURNS_PROBE_TURN2_DONE"}], "stop_reason": "end_turn"}
+  ],
+  "expect": {"picker": true, "tool_result": "none"}
+}

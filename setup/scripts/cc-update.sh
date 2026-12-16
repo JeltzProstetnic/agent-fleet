@@ -21,10 +21,14 @@
 #      Phase 1 backup is restored, ROLLED BACK is printed and the exit is non-zero.
 #      Exit 0 means VERIFIED — never "the installer returned 0".
 #   7. After a verified update the last-known-good snapshot is written.
-#   8. CFG-1545 (Phase 8.5, after the verified install, before the post-condition): for a target
-#      >= 2.1.347, cc-configdir-claudemd.sh ensure writes $CLAUDE_CONFIG_DIR/CLAUDE.md = `@~/.claude/CLAUDE.md`
-#      (+ rules symlink) — those versions stop reading ~/.claude/CLAUDE.md when CLAUDE_CONFIG_DIR is set.
-#      Below 2.1.347 the helper writes nothing (unmeasured double-load risk). A failing ensure ROLLS BACK.
+#   8. CFG-1545 (Phase 8.5, after the verified install, before the post-condition), version-switched:
+#      for a target >= 2.1.347, cc-configdir-claudemd.sh ensure writes $CLAUDE_CONFIG_DIR/CLAUDE.md =
+#      `@~/.claude/CLAUDE.md` (+ rules symlink) — those versions stop reading ~/.claude/CLAUDE.md when
+#      CLAUDE_CONFIG_DIR is set; a failing ensure ROLLS BACK. For a target BELOW 2.1.347 (a rollback such as
+#      `--allow-downgrade --version 2.1.280`) the helper's retract moves the file ensure wrote (exact content
+#      only) to CLAUDE.md.bak-<stamp> and removes the rules symlink it made — on those versions a config-dir
+#      CLAUDE.md is unmeasured for projects under $HOME; a hand-edited file stays, with a WARNING naming it.
+#      A rollback() after a failed post-condition retracts the same way for the version it restores.
 #
 # Paths are $HOME-anchored on purpose: CC_MIRROR_DIR/CONFIG_REPO are exported into every
 # shell a session spawns, and honouring them here would let a sandboxed test reach the
@@ -236,18 +240,28 @@ for _c in "${CC_CONFIGDIR_CLAUDEMD:-}" "$(dirname "$0")/cc-configdir-claudemd.sh
     if [[ -n "$_c" && -f "$_c" ]]; then CONFIGDIR_CLAUDEMD="$_c"; break; fi
 done
 CONFIG_DIR_PATH=$(_json_field "$VARIANT_JSON" configDir); [[ -n "$CONFIG_DIR_PATH" ]] || CONFIG_DIR_PATH="$MIRROR_DIR/config"
+CONFIGDIR_CLAUDEMD_MIN="2.1.347"   # mirrors CCD_MIN_VERSION in the helper: the first version that needs the import file
 
-# ensure_configdir_claudemd <version> — Claude Code >= 2.1.347 stops reading ~/.claude/CLAUDE.md and ~/.claude/rules
-# when CLAUDE_CONFIG_DIR is set (CFG-1545); the import file in the config dir restores them. The helper decides by
-# version (nothing below 2.1.347) and says what it did. Returns the helper's rc; without the helper, a WARNING naming
-# the exact fix and rc 0 — the SessionStart check and the anti-lockout gate catch it on the next start.
-ensure_configdir_claudemd() {
+# configdir_claudemd_verb <version> → ensure (>= 2.1.347: the import file is needed) | retract (below: a rollback)
+configdir_claudemd_verb() { if _ver_lt "$1" "$CONFIGDIR_CLAUDEMD_MIN"; then printf 'retract'; else printf 'ensure'; fi; }
+
+# configdir_claudemd_step <version> — Claude Code >= 2.1.347 stops reading ~/.claude/CLAUDE.md and ~/.claude/rules
+# when CLAUDE_CONFIG_DIR is set (CFG-1545); the import file in the config dir restores them. Version-switched: ensure
+# for >= 2.1.347, retract below it (a rollback — the file ensure wrote is moved to a dated backup, a hand-edited one
+# stays with a WARNING; the helper says what it did). Sets CONFIGDIR_VERB. Returns the helper's rc; without the
+# helper, a WARNING naming the exact fix and rc 0 — the SessionStart check and the anti-lockout gate catch it later.
+configdir_claudemd_step() {
+    CONFIGDIR_VERB=$(configdir_claudemd_verb "$1")
     if [[ -z "$CONFIGDIR_CLAUDEMD" ]]; then
-        printf "  WARNING: cc-configdir-claudemd.sh not found (beside this script, ~/cfg-agent-fleet, ~/agent-fleet) — the config-dir CLAUDE.md import was NOT ensured.\n"
-        printf "           On Claude Code >= 2.1.347 no global CLAUDE.md loads until you run: afx cc-configdir-claudemd ensure %s %s\n" "$CONFIG_DIR_PATH" "$1"
+        printf "  WARNING: cc-configdir-claudemd.sh not found (beside this script, ~/cfg-agent-fleet, ~/agent-fleet) — the config-dir CLAUDE.md step (%s) did NOT run.\n" "$CONFIGDIR_VERB"
+        if [[ "$CONFIGDIR_VERB" == "ensure" ]]; then
+            printf "           On Claude Code >= %s no global CLAUDE.md loads until you run: afx cc-configdir-claudemd ensure %s %s\n" "$CONFIGDIR_CLAUDEMD_MIN" "$CONFIG_DIR_PATH" "$1"
+        else
+            printf "           On Claude Code %s a config-dir CLAUDE.md is unmeasured for projects under \$HOME; run: afx cc-configdir-claudemd retract %s %s\n" "$1" "$CONFIG_DIR_PATH" "$1"
+        fi
         return 0
     fi
-    CC_CONFIGDIR_GLOBAL_DIR="$HOME/.claude" bash "$CONFIGDIR_CLAUDEMD" ensure "$CONFIG_DIR_PATH" "$1" 2>&1 | sed 's/^/  /'
+    CC_CONFIGDIR_GLOBAL_DIR="$HOME/.claude" bash "$CONFIGDIR_CLAUDEMD" "$CONFIGDIR_VERB" "$CONFIG_DIR_PATH" "$1" 2>&1 | sed 's/^/  /'
     return "${PIPESTATUS[0]}"
 }
 
@@ -264,8 +278,8 @@ if $DRY_RUN; then
     printf "[dry-run] Current entry: %s (%s)\n" "$ENTRY_POINT" "$ENTRY_TYPE"
     printf "[dry-run] Launcher:      %s (exec line rewritten; update-checker wired if the fleet repo exists under \$HOME)\n" "$LAUNCHER"
     printf "[dry-run] variant.json:  %s (binaryPath, npmVersion, claudeOrig → %s)\n" "$VARIANT_JSON" "$TARGET_VERSION"
-    printf "[dry-run] Config-dir CLAUDE.md: %s ensure %s %s (CFG-1545; written only for >= 2.1.347, ROLLED BACK on failure)\n" \
-        "${CONFIGDIR_CLAUDEMD:-<cc-configdir-claudemd.sh not found>}" "$CONFIG_DIR_PATH" "$TARGET_VERSION"
+    printf "[dry-run] Config-dir CLAUDE.md: %s %s %s %s (CFG-1545; ensure for >= %s — ROLLED BACK on failure; retract below it — the file ensure wrote goes to a dated backup)\n" \
+        "${CONFIGDIR_CLAUDEMD:-<cc-configdir-claudemd.sh not found>}" "$(configdir_claudemd_verb "$TARGET_VERSION")" "$CONFIG_DIR_PATH" "$TARGET_VERSION" "$CONFIGDIR_CLAUDEMD_MIN"
     printf "[dry-run] Post-condition: %s --expect-version %s → ROLLED BACK on failure\n" "${INVARIANTS:-<cc-install-invariants.sh not found>}" "$TARGET_VERSION"
     exit 0
 fi
@@ -306,10 +320,10 @@ if [[ "$CURRENT_VERSION" == "$TARGET_VERSION" ]]; then
     # told anyone it had started drifting again.
     wire_update_checker
     # Same reasoning for CFG-1545: an install at >= 2.1.347 without the import file has no rules at the next start.
-    # The helper is idempotent and writes nothing below 2.1.347.
-    _rc=0; ensure_configdir_claudemd "$CURRENT_VERSION" || _rc=$?
+    # The helper is idempotent; below 2.1.347 it retracts a leftover ensure-written file instead (nothing else).
+    _rc=0; configdir_claudemd_step "$CURRENT_VERSION" || _rc=$?
     if [[ "$_rc" -ne 0 ]]; then
-        printf "Already up to date, but the config-dir CLAUDE.md import could not be ensured (above) — not exit 0.\n"
+        printf "Already up to date, but the config-dir CLAUDE.md step (%s) failed (above) — not exit 0.\n" "$CONFIGDIR_VERB"
         exit 1
     fi
     _rc=0; run_invariants --write-snapshot || _rc=$?
@@ -349,6 +363,11 @@ rollback() {
         _n=$(basename "$_d")
         grep -qx "$_n" <<<"$PRE_SKILLS" || { rm -rf "$_d"; printf "  removed skill the installer added: %s\n" "$_n"; }
     done
+    # CFG-1545: Phase 8.5 may already have written the import file for the version we are now leaving; on a restored
+    # version below 2.1.347 that file is the unmeasured case, so retract it (NOT_NEEDED when the restored version keeps it).
+    if [[ -n "$CONFIGDIR_CLAUDEMD" ]]; then
+        CC_CONFIGDIR_GLOBAL_DIR="$HOME/.claude" bash "$CONFIGDIR_CLAUDEMD" retract "$CONFIG_DIR_PATH" "$CURRENT_VERSION" 2>&1 | sed 's/^/  /' || true
+    fi
     printf "ROLLED BACK to %s — the update did NOT happen; exit status is non-zero on purpose.\n" "$CURRENT_VERSION"
 }
 
@@ -464,15 +483,20 @@ if [[ "$REPORTED_VERSION" != *"$TARGET_VERSION"* ]]; then
 fi
 printf "  Binary reports: %s\n" "$REPORTED_VERSION"
 
-# Phase 8.5: config-dir CLAUDE.md import (CFG-1545) — after the verified install, before the post-condition.
-# Exit 0 below also means "the global CLAUDE.md loads on this version"; a failed ensure restores the backup.
-printf "Phase 8.5: config-dir CLAUDE.md import (CFG-1545) → %s\n" "$CONFIG_DIR_PATH"
+# Phase 8.5: config-dir CLAUDE.md (CFG-1545) — after the verified install, before the post-condition. ensure for
+# >= 2.1.347: exit 0 below also means "the global CLAUDE.md loads on this version", so a failed ensure restores the
+# backup. retract below it (a rollback): the import file ensure wrote goes to a dated backup; a failed retract is a
+# WARNING, not a rollback of the rollback — the residual risk is an unmeasured double-load, not rules silently gone.
+printf "Phase 8.5: config-dir CLAUDE.md — %s (CFG-1545) → %s\n" "$(configdir_claudemd_verb "$NEW_VERSION")" "$CONFIG_DIR_PATH"
 _cd_rc=0
-ensure_configdir_claudemd "$NEW_VERSION" || _cd_rc=$?
-if [[ "$_cd_rc" -ne 0 ]]; then
+configdir_claudemd_step "$NEW_VERSION" || _cd_rc=$?
+if [[ "$_cd_rc" -ne 0 && "$CONFIGDIR_VERB" == "ensure" ]]; then
     printf "  ERROR: the config-dir CLAUDE.md import could not be ensured (rc=%s) — on %s no global CLAUDE.md would load.\n" "$_cd_rc" "$NEW_VERSION"
     rollback
     exit 1
+elif [[ "$_cd_rc" -ne 0 ]]; then
+    printf "  WARNING: the config-dir CLAUDE.md could not be retracted (rc=%s) — review %s/CLAUDE.md by hand; on %s it is unmeasured for projects under \$HOME.\n" \
+        "$_cd_rc" "$CONFIG_DIR_PATH" "$NEW_VERSION"
 fi
 
 # Phase 9: Post-condition — the install as a whole, against the last-known-good snapshot.

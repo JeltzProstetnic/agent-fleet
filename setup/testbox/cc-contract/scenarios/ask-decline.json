@@ -1,0 +1,22 @@
+{
+  "name": "ask-decline",
+  "about": "The same question, AFOS running: the slot declines; the deny reason lib-afd-askslot.sh words (Claude Code's own Esc wording) must reach the model as the tool_result (CFG-1542 S3).",
+  "prompt": "Ask me the probe question.",
+  "afos": true,
+  "slot": {"decline": true},
+  "turns": [
+    {"content": [
+      {"type": "text", "text": "I will ask one question."},
+      {"type": "tool_use", "name": "AskUserQuestion", "input": {"questions": [
+        {"question": "Q-TURNS: which route carries this answer?", "header": "Route", "multiSelect": false,
+         "options": [
+           {"label": "The built-in picker", "description": "Keys pressed in the console."},
+           {"label": "The AFOS slot (Recommended)", "description": "Data written into the hold slot, never a key."},
+           {"label": "Telegram", "description": "The AFK relay."}
+         ]}
+      ]}}
+    ], "stop_reason": "tool_use"},
+    {"content": [{"type": "text", "text": "TURNS_PROBE_TURN2_DONE"}], "stop_reason": "end_turn"}
+  ],
+  "expect": {"picker": false, "tool_result": "deny"}
+}

@@ -14,28 +14,51 @@
 #       new=<n> gone=<n>`. Exit 0 — it informs; deciding each new name is the update procedure's job.
 #   cc-contract.sh pty <binary> [--probe <tui_probe.py>] [--fixture-dir <dir>]
 #       S1 (plan §2 A3): starts the binary under a pty in a throwaway home (setup/testbox/cc-contract/tui_probe.py,
-#       no credentials, no network) three times. `unseeded` — the project unknown to .claude.json — MUST draw the
-#       folder-trust dialog, else `ORACLE_LOST unseeded …` (the check would be blind; exit 1). `seeded` — trust,
-#       the imports keys and the MCP approval seeded as the fleet seeds them — and `seeded-configdir-claudemd` —
-#       plus $CLAUDE_CONFIG_DIR/CLAUDE.md importing ~/.claude/CLAUDE.md (CFG-1545) — must reach the prompt with no
-#       dialog anchor (trust, worktree, mcp-server, external-imports, account, remote-control, login, theme):
-#       `PTY_OK <scenario> …` or `PTY_FAIL <scenario> <anchor|exited <n>|unsettled|no-prompt|
-#       global-claudemd-not-loaded>`; the configdir run also prints `IMPORT_DIALOG none|drawn` and
-#       `GLOBAL_CLAUDEMD loaded|not-loaded` from `/context all`. Last line `PTY_OK 3 scenarios …` (exit 0) or
-#       `PTY_FAIL <m> of 3 scenarios …` (exit 1). Exit 2: no python3, or the probe printed no JSON (a broken check
-#       is never a verdict). Run it inside `afx testbox` — never against the live config dir.
+#       no credentials, no network) seven times. Positive controls MUST draw their dialog, else `ORACLE_LOST
+#       <scenario> drew no <dialog> dialog …` (the check would be blind; exit 1): `unseeded` — the project unknown to
+#       .claude.json — trust; `worktree-untrusted` — a linked git worktree of an UNTRUSTED main — trust;
+#       `worktree-mcp-unapproved` — a worktree of a trusted main without the MCP approval — mcp-server. Gates must
+#       reach the prompt with no dialog anchor (trust, worktree, mcp-server, external-imports, account,
+#       remote-control, login, theme): `seeded` — trust, the imports keys and the MCP approval seeded as the fleet
+#       seeds them; `seeded-configdir-claudemd` — plus $CLAUDE_CONFIG_DIR/CLAUDE.md importing ~/.claude/CLAUDE.md
+#       (CFG-1545); `worktree` (af's ~/.afleet-worktrees layout) and `worktree-nested` (<main>/.claude/worktrees/)
+#       — a worktree seeded with nothing of a main seeded as `seeded`: both binaries resolve a linked worktree to
+#       its main for trust and .claude/settings.local.json (S5a, measured 2026-12-16), so af seeds nothing for a
+#       worktree and this gate is what would catch a binary that stops inheriting. `PTY_OK <scenario> …` or
+#       `PTY_FAIL <scenario> <anchor|exited <n>|unsettled|no-prompt|global-claudemd-not-loaded>`; the configdir run
+#       also prints `IMPORT_DIALOG none|drawn` and `GLOBAL_CLAUDEMD loaded|not-loaded` from `/context all`. Last
+#       line `PTY_OK 7 scenarios …` (exit 0) or `PTY_FAIL <m> of 7 scenarios …` (exit 1). Exit 2: no python3, or
+#       the probe printed no JSON (a broken check is never a verdict). Run it inside `afx testbox` — never against
+#       the live config dir.
+#   cc-contract.sh turns <binary> [--probe <turns_probe.py>] [--scenarios <dir>]
+#       S3 (plan §2(b)): scripted model turns, no model. For every setup/testbox/cc-contract/scenarios/*.json the
+#       probe (setup/testbox/cc-contract/turns_probe.py) runs the binary interactively under a pty against the fake
+#       Messages API (fake_anthropic.py, loopback) with the template's AskUserQuestion hooks installed and this
+#       tree's global/hooks/ behind them; the fake's turn 1 is a real tool_use AskUserQuestion, the slot answer (or
+#       decline) is written as data through aos-shell's askslot code, and the tool_result Claude Code sends back is
+#       read off its next request. `TURNS_OK <scenario> (tool_result: …)` when the slot's mapping — computed with
+#       lib-afd-askslot.sh itself — is in that tool_result and no picker was drawn; `TURNS_FAIL <scenario>
+#       <no-prompt|no-slot|held-without-afos|no-tool-result|picker-drawn|answer-missing|reason-missing|
+#       deny-not-error|tool-result-is-error|tool-result-sent-while-picker>`. The positive control (ask-without-afos:
+#       no heartbeat) MUST draw Claude Code's own picker, else `ORACLE_LOST …` (exit 1). Last line `TURNS_OK <n>
+#       scenarios …` (exit 0) or `TURNS_FAIL <m> of <n> scenarios …` (exit 1). Exit 2: no python3, no scenario
+#       files, or the probe printed no JSON. Inside `afx testbox` only — never against the live config dir.
 #
 # A pre-extracted strings file (tests) reads the same as a binary: printable runs of 6+ characters. Without
 # the `strings` tool (binutils) the runs are cut with `grep -a`. Exit 2: usage, an unreadable input or a
 # malformed anchors file (the line is named). Reads only; writes nothing but a temp file it removes (pty: the
 # probe's temp home, removed by the probe).
-# Tests: setup/tests/test-cc-contract.sh, setup/tests/test-cc-contract-pty.sh.
+# Tests: setup/tests/test-cc-contract.sh, setup/tests/test-cc-contract-pty.sh, setup/tests/test-cc-contract-turns.sh.
 set -uo pipefail
 
 SETUP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEFAULT_ANCHORS="$SETUP_DIR/config/cc-contract-anchors.conf"
 DEFAULT_PROBE="$SETUP_DIR/testbox/cc-contract/tui_probe.py"
-PTY_SCENARIOS=(unseeded seeded seeded-configdir-claudemd)
+DEFAULT_TURNS_PROBE="$SETUP_DIR/testbox/cc-contract/turns_probe.py"
+DEFAULT_SCENARIOS="$SETUP_DIR/testbox/cc-contract/scenarios"
+PTY_SCENARIOS=(unseeded seeded seeded-configdir-claudemd worktree-untrusted worktree worktree-nested worktree-mcp-unapproved)
+# Positive controls: <scenario>=<the dialog anchor it MUST draw>; every other pty scenario is a gate (prompt, no dialog).
+PTY_CONTROLS=" unseeded=trust worktree-untrusted=trust worktree-mcp-unapproved=mcp-server "
 DIALOG_ANCHORS=" trust worktree mcp-server external-imports account remote-control login theme "
 KINDS=" switch hook-event hook-field config-key phrase phrase-info "
 # No leading \b: 2.1.348 packs strings back to back (`nsions_are_1disableAllHooksInChec`), so a name is often glued
@@ -46,6 +69,7 @@ usage() {
     printf 'Usage: %s strings <binary|strings-file> [--anchors <conf>]\n' "$(basename "$0")" >&2
     printf '       %s diff <installed binary|strings-file> <candidate binary|strings-file>\n' "$(basename "$0")" >&2
     printf '       %s pty <binary> [--probe <tui_probe.py>] [--fixture-dir <dir>]\n' "$(basename "$0")" >&2
+    printf '       %s turns <binary> [--probe <turns_probe.py>] [--scenarios <dir>]\n' "$(basename "$0")" >&2
     exit 2
 }
 
@@ -190,23 +214,33 @@ d = json.loads(sys.argv[1]); v = d.get(sys.argv[2])
 print(" ".join(str(x) for x in v) if isinstance(v, list) else "" if v is None else str(v).lower() if isinstance(v, bool) else v)' "$1" "$2"
 }
 
-# pty_verdict <scenario> <json> → prints the PTY_OK/PTY_FAIL/ORACLE_LOST line(s); returns 1 on a failure
+# pty_control_want <scenario> → the dialog anchor a positive-control scenario must draw; nothing for a gate scenario
+pty_control_want() {
+    local rest="${PTY_CONTROLS#* $1=}"
+    [[ "$rest" != "$PTY_CONTROLS" ]] && printf '%s\n' "${rest%% *}"
+    return 0
+}
+
+# pty_verdict <scenario> <json> → prints the PTY_OK/PTY_FAIL/ORACLE_LOST line(s); returns 1 on a failure. One screen
+# can match several dialog anchors (2.1.348's worktree trust: trust + worktree), so they are kept as a list.
 pty_verdict() {
-    local scenario="$1" json="$2" anchors alive status settled a dialog="" mem loaded
+    local scenario="$1" json="$2" anchors alive status settled a dialogs="" want mem loaded
     anchors=$(probe_field "$json" anchors_seen); alive=$(probe_field "$json" alive)
     status=$(probe_field "$json" exit_status); settled=$(probe_field "$json" settled)
-    for a in $anchors; do [[ "$DIALOG_ANCHORS" == *" $a "* ]] && dialog="$a"; done
-    if [[ "$scenario" == unseeded ]]; then
-        if [[ "$dialog" == trust ]]; then printf 'PTY_OK unseeded (trust dialog drawn — the oracle sees dialogs)\n'; return 0; fi
-        printf 'ORACLE_LOST unseeded drew no trust dialog (anchors: %s; alive=%s exit=%s)\n' "${anchors:-none}" "$alive" "${status:-none}"
+    for a in $anchors; do [[ "$DIALOG_ANCHORS" == *" $a "* ]] && dialogs="$dialogs $a"; done
+    dialogs="${dialogs# }"
+    want=$(pty_control_want "$scenario")
+    if [[ -n "$want" ]]; then
+        if [[ " $dialogs " == *" $want "* ]]; then printf 'PTY_OK %s (%s dialog drawn — the oracle sees dialogs)\n' "$scenario" "$want"; return 0; fi
+        printf 'ORACLE_LOST %s drew no %s dialog (anchors: %s; alive=%s exit=%s)\n' "$scenario" "$want" "${anchors:-none}" "$alive" "${status:-none}"
         return 1
     fi
     if [[ "$scenario" == seeded-configdir-claudemd ]]; then
         mem=$(probe_field "$json" memory_files); loaded=$(probe_field "$json" global_claudemd_loaded)
-        printf 'IMPORT_DIALOG %s\n' "$([[ "$dialog" == external-imports ]] && echo drawn || echo none)"
+        printf 'IMPORT_DIALOG %s\n' "$([[ " $dialogs " == *" external-imports "* ]] && echo drawn || echo none)"
         printf 'GLOBAL_CLAUDEMD %s (memory files: %s)\n' "$([[ "$loaded" == true ]] && echo loaded || echo not-loaded)" "${mem:-none}"
     fi
-    if [[ -n "$dialog" ]]; then printf 'PTY_FAIL %s %s\n' "$scenario" "$dialog"; return 1; fi
+    if [[ -n "$dialogs" ]]; then printf 'PTY_FAIL %s %s\n' "$scenario" "${dialogs%% *}"; return 1; fi
     if [[ "$alive" != true ]]; then printf 'PTY_FAIL %s exited %s (anchors: %s)\n' "$scenario" "${status:-?}" "${anchors:-none}"; return 1; fi
     if [[ "$settled" != true ]]; then printf 'PTY_FAIL %s unsettled (anchors: %s)\n' "$scenario" "${anchors:-none}"; return 1; fi
     if [[ " $anchors " != *" prompt "* ]]; then printf 'PTY_FAIL %s no-prompt (anchors: %s)\n' "$scenario" "${anchors:-none}"; return 1; fi
@@ -242,9 +276,108 @@ cmd_pty() {
     printf 'PTY_OK %d scenarios on %s\n' "${#PTY_SCENARIOS[@]}" "$bin"
 }
 
+# ── turns (S3) ──────────────────────────────────────────────────────────────────────────────────────────────────────
+# probe_nested <json> <field> <subfield> → the subfield as text (bools lower-cased, null/absent empty)
+probe_nested() {
+    python3 -c '
+import json, sys
+v = (json.loads(sys.argv[1]).get(sys.argv[2]) or {}).get(sys.argv[3])
+print("" if v is None else str(v).lower() if isinstance(v, bool) else v)' "$1" "$2" "$3"
+}
+
+# scenario_meta <scenario file> → `name<TAB>afos<TAB>expect.picker<TAB>expect.tool_result` (bools lower-cased)
+scenario_meta() {
+    python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1])); e = d.get("expect") or {}
+print("\t".join([str(d.get("name", "")), str(bool(d.get("afos"))).lower(), str(bool(e.get("picker"))).lower(), str(e.get("tool_result", ""))]))' "$1"
+}
+
+# answers_missing <json> → the expected questions/answers (lib-afd-askslot.sh's mapping) NOT found in the tool_result text
+answers_missing() {
+    python3 -c '
+import json, sys
+d = json.loads(sys.argv[1]); text = (d.get("tool_result") or {}).get("text") or ""
+exp = (d.get("expected") or {}).get("answers") or {}
+print("; ".join("%s=%s" % (q, a) for q, a in exp.items() if q not in text or a not in text))' "$1"
+}
+
+# turns_why <json> <afos> <want picker> <want tool_result> → the failure word (with detail), or nothing when OK
+turns_why() {
+    local json="$1" afos="$2" want_picker="$3" want="$4" reached slot main picker text is_error exp_kind reason missing
+    reached=$(probe_field "$json" prompt_reached); slot=$(probe_field "$json" slot_seen); main=$(probe_field "$json" main_requests)
+    picker=$(probe_field "$json" picker_drawn); text=$(probe_nested "$json" tool_result text)
+    is_error=$(probe_nested "$json" tool_result is_error); exp_kind=$(probe_nested "$json" expected kind)
+    if [[ "$reached" != true ]]; then echo "no-prompt"; return; fi
+    if [[ "$afos" == true && "$slot" != true ]]; then echo "no-slot (AFOS running, the hook never published the question; main requests: $main)"; return; fi
+    if [[ "$afos" != true && "$slot" == true ]]; then echo "held-without-afos (no heartbeat, yet the question was held)"; return; fi
+    if [[ "$want" == none ]]; then
+        [[ "$main" == 1 ]] || echo "tool-result-sent-while-picker (main requests: $main)"
+        return
+    fi
+    if [[ -z "$text" ]]; then echo "no-tool-result (main requests: $main, slot answer: $(probe_nested "$json" slot_answer ok))"; return; fi
+    if [[ "$picker" == true && "$want_picker" != true ]]; then echo "picker-drawn ($(probe_field "$json" picker_anchors))"; return; fi
+    if [[ "$want" == answers ]]; then
+        missing=$(answers_missing "$json")
+        [[ "$exp_kind" == answers && -z "$missing" ]] || { echo "answer-missing (expected ${missing:-an answers mapping, got kind '$exp_kind'}; tool_result: \"$text\")"; return; }
+        [[ "$is_error" != true ]] || echo "tool-result-is-error (\"$text\")"
+    elif [[ "$want" == deny ]]; then
+        reason=$(probe_nested "$json" expected reason)
+        [[ "$exp_kind" == deny && -n "$reason" && "$text" == *"$reason"* ]] || { echo "reason-missing (expected \"$reason\"; tool_result: \"$text\")"; return; }
+        [[ "$is_error" == true ]] || echo "deny-not-error (\"$text\")"
+    fi
+}
+
+# turns_verdict <name> <json> <afos> <want picker> <want tool_result> → the TURNS_OK / TURNS_FAIL / ORACLE_LOST line; 1 on failure
+turns_verdict() {
+    local name="$1" json="$2" why
+    if [[ "$5" == none && "$(probe_field "$json" picker_drawn)" != true && "$(probe_field "$json" prompt_reached)" == true \
+          && "$(probe_field "$json" slot_seen)" != true ]]; then
+        printf 'ORACLE_LOST %s drew no picker without AFOS (main requests: %s; the oracle would not see a picker)\n' "$name" "$(probe_field "$json" main_requests)"
+        return 1
+    fi
+    why=$(turns_why "$json" "$3" "$4" "$5")
+    if [[ -n "$why" ]]; then printf 'TURNS_FAIL %s %s\n' "$name" "$why"; return 1; fi
+    if [[ "$5" == none ]]; then
+        printf 'TURNS_OK %s (picker drawn: %s; %s main request, no tool_result)\n' "$name" "$(probe_field "$json" picker_anchors)" "$(probe_field "$json" main_requests)"
+    else
+        printf 'TURNS_OK %s (is_error=%s; tool_result: "%s")\n' "$name" "$(probe_nested "$json" tool_result is_error)" "$(probe_nested "$json" tool_result text)"
+    fi
+}
+
+cmd_turns() {
+    local bin="" probe="$DEFAULT_TURNS_PROBE" dir="$DEFAULT_SCENARIOS" f json rc name afos picker want n=0 failed=0
+    while (($#)); do
+        case "$1" in
+            --probe) [[ $# -ge 2 ]] || usage; probe="$2"; shift 2 ;;
+            --scenarios) [[ $# -ge 2 ]] || usage; dir="$2"; shift 2 ;;
+            -*) usage ;;
+            *) [[ -z "$bin" ]] || usage; bin="$1"; shift ;;
+        esac
+    done
+    [[ -n "$bin" ]] || usage
+    need_file "$bin" "binary"
+    need_file "$probe" "probe"
+    command -v python3 >/dev/null 2>&1 || die2 "python3 is required for the turns check"
+    ls "$dir"/*.json >/dev/null 2>&1 || die2 "no scenario files in $dir"
+    for f in "$dir"/*.json; do
+        IFS=$'\t' read -r name afos picker want < <(scenario_meta "$f") || die2 "unreadable scenario: $f"
+        n=$((n + 1))
+        json=$(python3 "$probe" "$bin" "$f" 2>/dev/null); rc=$?
+        [[ $rc -eq 0 ]] && probe_field "$json" scenario >/dev/null 2>&1 \
+            || die2 "the probe printed no JSON for $name (exit $rc): ${json:0:200}"
+        turns_verdict "$name" "$json" "$afos" "$picker" "$want" || failed=$((failed + 1))
+    done
+    if ((failed > 0)); then
+        printf 'TURNS_FAIL %d of %d scenarios on %s\n' "$failed" "$n" "$bin"; return 1
+    fi
+    printf 'TURNS_OK %d scenarios on %s\n' "$n" "$bin"
+}
+
 case "${1:-}" in
     strings) shift; cmd_strings "$@" ;;
     diff) shift; cmd_diff "$@" ;;
     pty) shift; cmd_pty "$@" ;;
+    turns) shift; cmd_turns "$@" ;;
     *) usage ;;
 esac

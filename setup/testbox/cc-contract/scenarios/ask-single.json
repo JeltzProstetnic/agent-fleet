@@ -1,0 +1,22 @@
+{
+  "name": "ask-single",
+  "about": "One single-select question, AFOS running: afd-ask.sh holds it, the slot answers option 2, Claude Code's tool_result must carry lib-afd-askslot.sh's mapping of that answer and no picker is drawn (CFG-1542 S3).",
+  "prompt": "Ask me the probe question.",
+  "afos": true,
+  "slot": {"answers": [{"picks": [2], "text": ""}]},
+  "turns": [
+    {"content": [
+      {"type": "text", "text": "I will ask one question."},
+      {"type": "tool_use", "name": "AskUserQuestion", "input": {"questions": [
+        {"question": "Q-TURNS: which route carries this answer?", "header": "Route", "multiSelect": false,
+         "options": [
+           {"label": "The built-in picker", "description": "Keys pressed in the console."},
+           {"label": "The AFOS slot (Recommended)", "description": "Data written into the hold slot, never a key."},
+           {"label": "Telegram", "description": "The AFK relay."}
+         ]}
+      ]}}
+    ], "stop_reason": "tool_use"},
+    {"content": [{"type": "text", "text": "TURNS_PROBE_TURN2_DONE"}], "stop_reason": "end_turn"}
+  ],
+  "expect": {"picker": false, "tool_result": "answers"}
+}

@@ -357,6 +357,9 @@ pre_pull_all_repos() {
 # Updates global TARGET_DIR to the new worktree path so launch_mclaude cd's there.
 # Also sets AFLEET_WORKTREE_MODE=1 + AFLEET_WORKTREE_MAIN + AFLEET_WORKTREE_BRANCH
 # so post_session_cleanup can prompt to merge/clean up on exit.
+# No trust or MCP seeding for the new path: Claude Code resolves a linked worktree to its main checkout for folder
+# trust (.claude.json) and for .claude/settings.local.json — measured on 2.1.280 and 2.1.348 (CFG-1542 S5a), pinned by
+# the `worktree*` scenarios of `cc-contract.sh pty`, which fail the update gate if a binary stops inheriting.
 _create_worktree_and_retarget() {
     local main_dir="$1"
     local ts branch wt_root wt_path

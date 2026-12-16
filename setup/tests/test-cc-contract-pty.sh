@@ -41,6 +41,51 @@ test_mcp_server_dialog() {
     assert_anchors "$FX/cc280/mcp-server.txt" "mcp-server"
 }
 
+# CFG-1542 S5a: a linked git worktree (af's ~/.afleet-worktrees layout) whose MAIN checkout is untrusted draws trust —
+# 2.1.348 the repository variant, 2.1.280 the plain one; the same worktree with the main's MCP approval missing draws
+# the MCP dialog. These are the positive controls of the inheritance the gate scenarios below rely on.
+test_worktree_trust_fixture_is_the_repository_variant_on_348() {
+    assert_anchors "$FX/cc348/worktree-trust.txt" "trust worktree"
+    assert_anchors "$FX/cc280/worktree-trust.txt" "trust"
+}
+
+test_worktree_mcp_fixture() {
+    assert_anchors "$FX/cc348/worktree-mcp-server.txt" "mcp-server"
+    assert_anchors "$FX/cc280/worktree-mcp-server.txt" "mcp-server"
+}
+
+# The probe's worktree layouts, without a binary: the project is a linked worktree of a seeded MAIN (its .git is a
+# file naming the main's gitdir); the worktree path itself has no .claude.json entry and no settings.local.json;
+# worktree-untrusted leaves the main untrusted; worktree-mcp-unapproved leaves the main without the MCP approval;
+# worktree-nested puts the worktree under <main>/.claude/worktrees/ (Claude Code's own EnterWorktree layout).
+test_probe_seeds_worktree_layouts() {
+    local out
+    out=$(python3 - "$PROBE" "$TEST_TMPDIR" <<'PY' 2>&1
+import importlib.util, json, os, subprocess, sys
+spec = importlib.util.spec_from_file_location("tui", sys.argv[1]); tui = importlib.util.module_from_spec(spec); spec.loader.exec_module(tui)
+for scenario in ("worktree", "worktree-nested", "worktree-untrusted", "worktree-mcp-unapproved"):
+    base = os.path.join(sys.argv[2], scenario); os.makedirs(base)
+    home, cfg, wt = tui.seed(base, scenario, tui.TEMPLATE)
+    main = os.path.join(base, "proj")
+    user = json.load(open(os.path.join(cfg, ".claude.json")))
+    gitfile = open(os.path.join(wt, ".git")).read().strip()
+    common = subprocess.run(["git", "-C", wt, "rev-parse", "--git-common-dir"], capture_output=True, text=True).stdout.strip()
+    print(scenario, "wt_under_home" if wt.startswith(home) else "wt_in_main" if wt.startswith(main + "/.claude/worktrees/") else "wt_elsewhere:" + wt,
+          "linked" if gitfile.startswith("gitdir: ") and os.path.realpath(common) == os.path.realpath(os.path.join(main, ".git")) else "not-linked:" + gitfile,
+          "main_trusted" if user["projects"].get(main, {}).get("hasTrustDialogAccepted") else "main_untrusted",
+          "wt_entry" if wt in user["projects"] else "no_wt_entry",
+          "main_slj" if os.path.exists(os.path.join(main, ".claude", "settings.local.json")) else "no_main_slj",
+          "wt_slj" if os.path.exists(os.path.join(wt, ".claude", "settings.local.json")) else "no_wt_slj",
+          "mcp_json" if os.path.exists(os.path.join(wt, ".mcp.json")) else "no_mcp_json")
+PY
+) || true
+    echo "    measured:"; printf '%s\n' "$out" | sed 's/^/      /'
+    assert_contains "$out" "worktree wt_under_home linked main_trusted no_wt_entry main_slj no_wt_slj mcp_json"
+    assert_contains "$out" "worktree-nested wt_in_main linked main_trusted no_wt_entry main_slj no_wt_slj mcp_json"
+    assert_contains "$out" "worktree-untrusted wt_under_home linked main_untrusted no_wt_entry main_slj no_wt_slj mcp_json"
+    assert_contains "$out" "worktree-mcp-unapproved wt_under_home linked main_trusted no_wt_entry no_main_slj no_wt_slj mcp_json"
+}
+
 test_external_imports_dialog() {
     assert_anchors "$FX/cc348/external-imports.txt" "external-imports"
     assert_anchors "$FX/cc280/external-imports.txt" "external-imports"
@@ -106,6 +151,10 @@ PY
     stub_json unseeded '["trust"]' 'null'
     stub_json seeded '["prompt"]' 'null'
     stub_json seeded-configdir-claudemd '["prompt"]' 'true' '["~/.cc-mirror/mclaude/config/CLAUDE.md: 15 tokens", "~/.claude/CLAUDE.md: 12 tokens"]'
+    stub_json worktree-untrusted '["trust"]' 'null'
+    stub_json worktree '["prompt"]' 'null'
+    stub_json worktree-nested '["prompt"]' 'null'
+    stub_json worktree-mcp-unapproved '["mcp-server"]' 'null'
     printf 'bin\n' > "$TEST_TMPDIR/claude"
 }
 # stub_json <scenario> <anchors json> <global_claudemd_loaded json> [memory_files json]
@@ -124,8 +173,49 @@ test_pty_all_good() {
     assert_contains "$OUT" "PTY_OK seeded-configdir-claudemd"
     assert_contains "$OUT" "GLOBAL_CLAUDEMD loaded"
     assert_contains "$OUT" "IMPORT_DIALOG none"
-    assert_contains "$OUT" "PTY_OK 3 scenarios"
+    assert_contains "$OUT" "PTY_OK worktree-untrusted (trust dialog drawn"
+    assert_contains "$OUT" "PTY_OK worktree (prompt reached, no dialog)"
+    assert_contains "$OUT" "PTY_OK worktree-nested (prompt reached, no dialog)"
+    assert_contains "$OUT" "PTY_OK worktree-mcp-unapproved (mcp-server dialog drawn"
+    assert_contains "$OUT" "PTY_OK 7 scenarios"
     assert_not_contains "$OUT" "PTY_FAIL"
+}
+
+# 2.1.348 draws the trust dialog's repository variant for a worktree: TWO dialog anchors (trust, worktree) on one
+# screen. The control must pass on the anchor it waits for, whatever else the same dialog matches.
+test_pty_control_passes_with_two_dialog_anchors() {
+    make_stub
+    stub_json worktree-untrusted '["trust", "worktree"]' 'null'
+    run_cc pty "$TEST_TMPDIR/claude" --probe "$STUB"
+    echo "    measured: rc=$RC; $(printf '%s\n' "$OUT" | tr '\n' ';')"
+    assert_eq 0 "$RC"
+    assert_contains "$OUT" "PTY_OK worktree-untrusted (trust dialog drawn"
+    assert_contains "$OUT" "PTY_OK 7 scenarios"
+}
+
+test_pty_oracle_lost_when_worktree_controls_draw_nothing() {
+    make_stub
+    stub_json worktree-untrusted '["prompt"]' 'null'
+    stub_json worktree-mcp-unapproved '["prompt"]' 'null'
+    run_cc pty "$TEST_TMPDIR/claude" --probe "$STUB"
+    echo "    measured: rc=$RC; $(printf '%s\n' "$OUT" | tr '\n' ';')"
+    assert_eq 1 "$RC"
+    assert_contains "$OUT" "ORACLE_LOST worktree-untrusted drew no trust dialog"
+    assert_contains "$OUT" "ORACLE_LOST worktree-mcp-unapproved drew no mcp-server dialog"
+    assert_contains "$OUT" "PTY_FAIL 2 of 7 scenarios"
+}
+
+# A worktree gate that draws a dialog fails naming the FIRST dialog anchor (trust before worktree, as ANCHORS orders them).
+test_pty_fail_worktree_gates_name_the_dialog() {
+    make_stub
+    stub_json worktree '["trust", "worktree"]' 'null'
+    stub_json worktree-nested '["mcp-server"]' 'null'
+    run_cc pty "$TEST_TMPDIR/claude" --probe "$STUB"
+    echo "    measured: rc=$RC; $(printf '%s\n' "$OUT" | tr '\n' ';')"
+    assert_eq 1 "$RC"
+    assert_contains "$OUT" "PTY_FAIL worktree trust"
+    assert_contains "$OUT" "PTY_FAIL worktree-nested mcp-server"
+    assert_contains "$OUT" "PTY_FAIL 2 of 7 scenarios"
 }
 
 test_pty_oracle_lost_when_unseeded_shows_no_trust() {
@@ -136,7 +226,7 @@ test_pty_oracle_lost_when_unseeded_shows_no_trust() {
     assert_eq 1 "$RC"
     assert_contains "$OUT" "ORACLE_LOST unseeded"
     assert_contains "$OUT" "prompt" "the anchors it did see are named"
-    assert_not_contains "$OUT" "PTY_OK 3 scenarios"
+    assert_not_contains "$OUT" "PTY_OK 7 scenarios"
 }
 
 test_pty_fail_names_scenario_and_anchor() {
@@ -148,7 +238,7 @@ test_pty_fail_names_scenario_and_anchor() {
     assert_contains "$OUT" "PTY_FAIL seeded mcp-server"
     assert_contains "$OUT" "PTY_OK unseeded" "the other scenarios still run and report"
     assert_contains "$OUT" "PTY_OK seeded-configdir-claudemd"
-    assert_contains "$OUT" "PTY_FAIL 1 of 3 scenarios"
+    assert_contains "$OUT" "PTY_FAIL 1 of 7 scenarios"
 }
 
 test_pty_fail_when_global_claudemd_does_not_load() {
@@ -188,8 +278,8 @@ test_pty_missing_binary_exit_2() {
 # ── live: one run per candidate binary ──────────────────────────────────────────────────────────────────────────
 live_binaries() { ls -d "$CANDIDATES"/*/package/claude 2>/dev/null || true; }
 
-# The three gate scenarios on a real binary, plus the unseeded frame against the committed fixture (the fixture
-# stays what the binary draws). LIVE_BIN is set by the caller.
+# The seven gate scenarios on a real binary, plus the unseeded and worktree-untrusted frames against the committed
+# fixtures (a fixture stays what the binary draws). LIVE_BIN is set by the caller.
 test_live_pty() {
     local ver fxdir out
     ver=$(basename "$(dirname "$(dirname "$LIVE_BIN")")"); fxdir="$FX/cc${ver##*.}"
@@ -200,17 +290,29 @@ test_live_pty() {
     assert_contains "$OUT" "PTY_OK seeded "
     assert_contains "$OUT" "PTY_OK seeded-configdir-claudemd"
     assert_contains "$OUT" "GLOBAL_CLAUDEMD loaded"
-    if [[ -f "$fxdir/trust.txt" ]]; then
-        out=$(python3 "$PROBE" "$LIVE_BIN" unseeded --fixture-dir "$TEST_TMPDIR/fx" >/dev/null 2>&1; diff "$fxdir/trust.txt" "$TEST_TMPDIR/fx/trust.txt" 2>&1 || true)
-        echo "    measured: fixture diff lines=$(printf '%s' "$out" | grep -c . || true)"
-        assert_eq "" "$out" "the committed $fxdir/trust.txt is what $ver draws today"
-    fi
+    assert_contains "$OUT" "PTY_OK worktree-untrusted (trust dialog drawn" "an untrusted main's worktree draws trust (oracle)"
+    assert_contains "$OUT" "PTY_OK worktree (prompt reached, no dialog)" "af's worktree inherits the main's trust and MCP approval"
+    assert_contains "$OUT" "PTY_OK worktree-nested (prompt reached, no dialog)" "an EnterWorktree worktree inherits them too"
+    assert_contains "$OUT" "PTY_OK worktree-mcp-unapproved (mcp-server dialog drawn" "without the main's approval the MCP dialog is drawn (oracle)"
+    assert_live_fixture unseeded trust.txt "$fxdir" "$ver"
+    assert_live_fixture worktree-untrusted worktree-trust.txt "$fxdir" "$ver"
+}
+# assert_live_fixture <scenario> <fixture file> <fixture dir> <version>: the committed frame is what the binary draws today
+assert_live_fixture() {
+    local out
+    [[ -f "$3/$2" ]] || return 0
+    out=$(python3 "$PROBE" "$LIVE_BIN" "$1" --fixture-dir "$TEST_TMPDIR/fx" >/dev/null 2>&1; diff "$3/$2" "$TEST_TMPDIR/fx/$2" 2>&1 || true)
+    echo "    measured: $2 fixture diff lines=$(printf '%s' "$out" | grep -c . || true)"
+    assert_eq "" "$out" "the committed $3/$2 is what $4 draws today"
 }
 
 suite_header "cc-contract.sh pty + tui_probe.py (CFG-1542 S1)"
 run_test "fixtures: trust dialog, both versions" test_trust_dialog_both_versions
 run_test "fixtures: nested-repo trust is trust (+worktree variant on 348)" test_nested_repo_trust_names_the_repository_variant_on_348
 run_test "fixtures: MCP server dialog" test_mcp_server_dialog
+run_test "fixtures: worktree of an untrusted main draws trust (+worktree variant on 348)" test_worktree_trust_fixture_is_the_repository_variant_on_348
+run_test "fixtures: worktree without the main's MCP approval draws the MCP dialog" test_worktree_mcp_fixture
+run_test "probe: worktree layouts (linked worktree, main seeded, worktree bare)" test_probe_seeds_worktree_layouts
 run_test "fixtures: external imports dialog" test_external_imports_dialog
 run_test "fixtures: login selector" test_login_selector
 run_test "fixtures: theme picker" test_theme_picker_is_the_onboarding_screen
@@ -218,8 +320,11 @@ run_test "fixtures: prompt reached, no dialog" test_prompt_reached_draws_no_dial
 run_test "fixtures: /context all lists both memory files" test_context_all_lists_the_memory_files
 run_test "anchors are content words, never key hints" test_anchors_are_content_words_not_key_hints
 run_test "--scan of a missing file exits 2" test_scan_missing_file_exit_2
-run_test "pty: all three scenarios pass → PTY_OK, exit 0" test_pty_all_good
+run_test "pty: all seven scenarios pass → PTY_OK, exit 0" test_pty_all_good
+run_test "pty: a control drawing two dialog anchors (348 worktree trust) passes" test_pty_control_passes_with_two_dialog_anchors
 run_test "pty: unseeded without trust → ORACLE_LOST, exit 1" test_pty_oracle_lost_when_unseeded_shows_no_trust
+run_test "pty: worktree controls drawing nothing → ORACLE_LOST each" test_pty_oracle_lost_when_worktree_controls_draw_nothing
+run_test "pty: a dialog on a worktree gate → PTY_FAIL <scenario> <first dialog anchor>" test_pty_fail_worktree_gates_name_the_dialog
 run_test "pty: a dialog on the seeded start → PTY_FAIL <scenario> <anchor>" test_pty_fail_names_scenario_and_anchor
 run_test "pty: global CLAUDE.md not loaded → PTY_FAIL" test_pty_fail_when_global_claudemd_does_not_load
 run_test "pty: binary exited → PTY_FAIL <scenario> exited <n>" test_pty_fail_when_no_prompt_and_no_dialog

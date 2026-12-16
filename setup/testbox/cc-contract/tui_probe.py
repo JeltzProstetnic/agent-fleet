@@ -36,6 +36,13 @@ Scenarios (all seed the user-level onboarding — without it the theme picker, n
   dialog-login             seeded, then `/login` (the login selector)
   dialog-theme             nothing seeded at all (the first-run theme picker)
   dialog-nested-trust      unseeded, the project a plain folder inside a parent repo (2.1.348 draws the repository variant)
+  worktree                 the project is a LINKED GIT WORKTREE (af's <home>/.afleet-worktrees/<name>-<stamp>) of a main
+                           seeded as `seeded` seeds a project; the worktree path itself is seeded with nothing — no
+                           .claude.json entry, no settings.local.json (CFG-1542 S5a: both binaries resolve the
+                           worktree to its main for trust and for .claude/settings.local.json, measured 2026-12-16)
+  worktree-nested          the same under <main>/.claude/worktrees/<name> (Claude Code's own EnterWorktree layout)
+  worktree-untrusted       the worktree of an UNTRUSTED main — the POSITIVE CONTROL for worktree trust
+  worktree-mcp-unapproved  the worktree of a trusted main without the MCP approval — the POSITIVE CONTROL for MCP
 
 Output: one JSON object — frames (the rendered screen at each settle point), screen (the last frame), anchors_seen (the
 content anchors on frames[0], the startup screen), anchors_final, settled (every settle point went quiet within --quiet
@@ -86,7 +93,11 @@ MEMORY_HEAD = re.compile(r"^\s*Memory files")
 MEMORY_ROW = re.compile(r"^\s*[├└]\s(.+: \S+ tokens?)\s*$")
 FIXTURE_NAME = {"unseeded": "trust", "seeded": "prompt", "seeded-configdir-claudemd": "context", "dialog-mcp": "mcp-server",
                 "dialog-imports": "external-imports", "dialog-login": "login", "dialog-theme": "theme",
-                "dialog-nested-trust": "nested-trust"}
+                "dialog-nested-trust": "nested-trust", "worktree": "worktree-prompt", "worktree-nested": "worktree-nested-prompt",
+                "worktree-untrusted": "worktree-trust", "worktree-mcp-unapproved": "worktree-mcp-server"}
+WT_NAME = "proj-20260101-000000"   # af names a worktree <project>-<timestamp>; fixed here so the fixtures stay stable
+APPROVED = {"hasTrustDialogAccepted": True, "hasClaudeMdExternalIncludesApproved": True,
+            "hasClaudeMdExternalIncludesWarningShown": True}
 
 
 def load_render():
@@ -164,6 +175,8 @@ def seed(base, scenario, template, own_configdir_claudemd=True):
     env = template_env(template)
     if env:
         write_json(os.path.join(cfg, "settings.json"), {"env": env})
+    if scenario.startswith("worktree"):
+        return home, cfg, seed_worktree(home, cfg, proj, scenario, user)
     if scenario in ("unseeded", "dialog-nested-trust"):
         write_json(os.path.join(cfg, ".claude.json"), user)
         return home, cfg, proj
@@ -191,6 +204,34 @@ def seed_project(base, home, cfg, proj, scenario, own_configdir_claudemd=True):
         write_text(os.path.join(home, ".claude", "CLAUDE.md"), "# global\n\nPROBE_GLOBAL_MARKER_LINE\n")
         if own_configdir_claudemd:
             write_text(os.path.join(cfg, "CLAUDE.md"), "@%s/.claude/CLAUDE.md\n" % home)
+
+
+def seed_worktree(home, cfg, main, scenario, user):
+    """The project is a LINKED GIT WORKTREE of `main` (CFG-1542 S5a): af's layout <home>/.afleet-worktrees/<name>-<stamp>,
+    or for worktree-nested Claude Code's own <main>/.claude/worktrees/<name>. Only the MAIN is seeded, as `seeded` seeds a
+    project (trust + imports in .claude.json, .mcp.json and CLAUDE.md committed, the MCP approval in its gitignored
+    .claude/settings.local.json); the worktree gets what `git worktree add` leaves — no .claude.json entry, no
+    settings.local.json. worktree-untrusted leaves the main untrusted (control: trust must be drawn);
+    worktree-mcp-unapproved leaves the main without the MCP approval (control: the MCP dialog must be drawn).
+    Returns the worktree path — the probe's cwd."""
+    write_json(os.path.join(main, ".mcp.json"), FAKE_SERVER)
+    write_text(os.path.join(main, "CLAUDE.md"), "# project\n\nPROBE_PROJECT_MARKER_LINE\n")
+    write_text(os.path.join(main, ".gitignore"), ".claude/settings.local.json\n.claude/worktrees/\n")
+    git = ["git", "-C", main, "-c", "user.name=probe", "-c", "user.email=probe@localhost"]
+    subprocess.run(git + ["add", "-A"], check=True)
+    subprocess.run(git + ["commit", "-q", "-m", "probe"], check=True)
+    if scenario != "worktree-mcp-unapproved":
+        write_json(os.path.join(main, ".claude", "settings.local.json"), {"enableAllProjectMcpServers": True})
+    if scenario != "worktree-untrusted":
+        user["projects"][main] = dict(APPROVED)
+    write_json(os.path.join(cfg, ".claude.json"), user)
+    if scenario == "worktree-nested":
+        wt = os.path.join(main, ".claude", "worktrees", "probe")
+    else:
+        wt = os.path.join(home, ".afleet-worktrees", WT_NAME)
+    os.makedirs(os.path.dirname(wt), exist_ok=True)
+    subprocess.run(git + ["worktree", "add", "-q", "-b", "probe-worktree", wt, "HEAD"], check=True)
+    return wt
 
 
 def run_seed_cmd(cmd, home, cfg, proj):

@@ -717,6 +717,80 @@ test_missing_helper_warns_with_the_fix_named() {
 }
 run_test "CFG-1545: without the helper beside it the wrapper warns and names the fix" test_missing_helper_warns_with_the_fix_named
 
+# ── CFG-1545 follow-up: a ROLLBACK below 2.1.347 retracts the import file ensure wrote ──────────────────────
+# On 2.1.280 a config-dir CLAUDE.md is unmeasured for projects under $HOME, so Phase 8.5 is version-switched:
+# ensure for a target >= 2.1.347, retract below it. retract moves ONLY the file ensure wrote (exact content) to a
+# dated backup and says so; a hand-edited file is left alone with a WARNING naming it.
+CONFIGDIR_HELPER="$REPO_ROOT/setup/scripts/cc-configdir-claudemd.sh"
+CONFIGDIR_DIR_REL=".cc-mirror/mclaude/config"
+n_configdir_baks() { ls "$HOME/$CONFIGDIR_DIR_REL"/CLAUDE.md.bak-* 2>/dev/null | wc -l | tr -d ' '; }
+
+test_rollback_to_280_retracts_the_configdir_claudemd() {
+    create_cc_mirror_sandbox "2.1.348"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    local f="$HOME/$CONFIGDIR_FILE_REL" before bak out rc=0
+    bash "$CONFIGDIR_HELPER" ensure "$HOME/$CONFIGDIR_DIR_REL" 2.1.348 >/dev/null
+    before=$(cat "$f")
+    setup_mock_npm "2.1.280"
+    out=$(bash "$CC_UPDATE" --allow-downgrade --version 2.1.280 2>&1) || rc=$?
+    bak=$(ls "$HOME/$CONFIGDIR_DIR_REL"/CLAUDE.md.bak-* 2>/dev/null | head -1 || true)
+    echo "    measured: rc=$rc; backup=${bak:-<none>}; $(printf '%s\n' "$out" | grep -E 'Phase 8.5|RETRACTED' | head -2 | tr '\n' ';' | cut -c1-240)"
+    assert_eq 0 "$rc" "the rollback completes" || return 1
+    assert_contains "$out" "Update complete"
+    assert_file_not_exists "$f" "the import file ensure wrote is gone on 2.1.280"
+    [[ -n "$bak" ]] || { echo "    no dated backup of the retracted file" >&2; return 1; }
+    assert_eq "$before" "$(cat "$bak")" "the backup holds exactly what ensure wrote"
+    assert_contains "$out" "$bak" "cc-update's output names the backup"
+}
+run_test "CFG-1545: a rollback to 2.1.280 moves the ensure-written config-dir CLAUDE.md to a dated backup and says so" test_rollback_to_280_retracts_the_configdir_claudemd
+
+test_rollback_to_280_leaves_a_hand_edited_configdir_claudemd() {
+    create_cc_mirror_sandbox "2.1.348"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    local f="$HOME/$CONFIGDIR_FILE_REL" out rc=0
+    mkdir -p "$HOME/$CONFIGDIR_DIR_REL"; printf '# mine\n@~/.claude/CLAUDE.md\n' > "$f"
+    setup_mock_npm "2.1.280"
+    out=$(bash "$CC_UPDATE" --allow-downgrade --version 2.1.280 2>&1) || rc=$?
+    echo "    measured: rc=$rc; $(printf '%s\n' "$out" | grep -E 'WARNING' | head -1 | cut -c1-240)"
+    assert_eq 0 "$rc" "a foreign file is a warning, not a failure" || return 1
+    assert_contains "$out" "Update complete"
+    assert_eq "$(printf '# mine\n@~/.claude/CLAUDE.md')" "$(cat "$f")" "a hand-edited file is left as it is"
+    assert_eq 0 "$(n_configdir_baks)" "no backup of a file that is not ours"
+    assert_contains "$out" "WARNING" || return 1
+    assert_contains "$out" "$f" "the warning names the file"
+}
+run_test "CFG-1545: a rollback to 2.1.280 leaves a hand-edited config-dir CLAUDE.md alone, WARNING names it" test_rollback_to_280_leaves_a_hand_edited_configdir_claudemd
+
+test_up_to_date_at_348_leaves_the_configdir_claudemd_untouched() {
+    create_cc_mirror_sandbox "2.1.348"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    local f="$HOME/$CONFIGDIR_FILE_REL" before out rc=0
+    bash "$CONFIGDIR_HELPER" ensure "$HOME/$CONFIGDIR_DIR_REL" 2.1.348 >/dev/null
+    before=$(cat "$f")
+    out=$(bash "$CC_UPDATE" --skip-npm --version 2.1.348 2>&1) || rc=$?
+    echo "    measured: rc=$rc; $(printf '%s\n' "$out" | grep -E 'up to date|UNCHANGED|RETRACTED' | head -2 | tr '\n' ';' | cut -c1-200)"
+    assert_eq 0 "$rc"
+    assert_contains "$out" "Already up to date"
+    assert_eq "$before" "$(cat "$f")" "the import file is byte-identical"
+    assert_eq 0 "$(n_configdir_baks)" "no backup was made"
+    assert_not_contains "$out" "RETRACTED" "nothing was retracted at 2.1.348"
+}
+run_test "CFG-1545: an up-to-date 2.1.348 install leaves the ensure-written config-dir CLAUDE.md untouched" test_up_to_date_at_348_leaves_the_configdir_claudemd_untouched
+
+test_dry_run_of_a_rollback_names_retract_and_writes_nothing() {
+    create_cc_mirror_sandbox "2.1.348"
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    local f="$HOME/$CONFIGDIR_FILE_REL" before out
+    bash "$CONFIGDIR_HELPER" ensure "$HOME/$CONFIGDIR_DIR_REL" 2.1.348 >/dev/null
+    before=$(cat "$f")
+    out=$(bash "$CC_UPDATE" --dry-run --skip-npm --allow-downgrade --version 2.1.280 2>&1 || true)
+    echo "    measured: $(printf '%s\n' "$out" | grep -i 'configdir' | head -1 | cut -c1-200)"
+    assert_contains "$out" "retract" "the dry run names the retract step for a target below 2.1.347"
+    assert_eq "$before" "$(cat "$f")" "a dry run writes nothing"
+    assert_eq 0 "$(n_configdir_baks)" "a dry run moves nothing"
+}
+run_test "CFG-1545: --dry-run of a rollback names the retract step and writes nothing" test_dry_run_of_a_rollback_names_retract_and_writes_nothing
+
 # ══════════════════════════════════════════════════════════════════════════════
 # CFG-1087 slice 2: the launcher path comes from lib-portable (_cc_launcher_find), so a
 # ~/.cc-mirror/bin/mclaude.cmd (where cc-mirror writes it on native Windows) is the one
