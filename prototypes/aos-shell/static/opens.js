@@ -12,6 +12,13 @@ const Opens = (() => {
     const ok = Array.isArray(places) && typeof place === "string" && places.includes(place) && (place === CHAT || /^chatw-\d{1,4}$/.test(place));
     return ok ? place : CHAT;
   }
+  // CFG-1563 (the owner, 2026-12-17: "your renders open in the left tab on top of the console, they should go to the middle
+  // widget"): a website the server already loaded in a browser pane's window (win) — that pane, while it is on the desk; else
+  // null, and the open docks as before
+  function paneOf(o, panes) {
+    const ok = o && o.kind === "web" && Number.isInteger(o.win) && typeof o.place === "string" && /^pane-\d{1,4}$/.test(o.place);
+    return ok && Array.isArray(panes) && panes.includes(o.place) ? o.place : null;
+  }
   // the address the docked window gets: a file AFOS serves itself (/open/<id>/<name>) on this page's own origin; an http(s)
   // address as it is; anything else nothing — never javascript:, file: or a protocol-relative one
   function href(h, origin) {
@@ -30,6 +37,6 @@ const Opens = (() => {
     }
     return out;
   }
-  return { CHAT, placeOn, href, fresh };
+  return { CHAT, placeOn, paneOf, href, fresh };
 })();
 if (typeof module !== "undefined") module.exports = Opens;

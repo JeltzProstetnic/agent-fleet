@@ -88,6 +88,46 @@ def place_for(project, main, chatws, coordinator=None):
     return CHAT
 
 
+def _origin(url):
+    """(scheme, host, port) of an http(s) address — the port filled in from the scheme — or None."""
+    try:
+        u = urllib.parse.urlsplit(url) if isinstance(url, str) and url else None
+        return (u.scheme.lower(), (u.hostname or "").lower(), u.port or {"http": 80, "https": 443}.get(u.scheme.lower())) \
+            if u and u.scheme.lower() in ("http", "https") and u.hostname else None
+    except ValueError:
+        return None
+
+
+def _pane_tabs(wins, panes, desk):
+    """(window, its active tab, place) of every docked window living in a browser pane of the active desktop, front ones first."""
+    out = []
+    for w in wins if isinstance(wins, list) else []:
+        home = w.get("home") if isinstance(w, dict) else None
+        if not isinstance(home, dict) or home.get("desk") != desk or home.get("place") not in (panes or []) or not isinstance(w.get("id"), int):
+            continue
+        act = next((t for t in w.get("tabs") or [] if isinstance(t, dict) and t.get("active") and isinstance(t.get("id"), int)), None)
+        if act and isinstance(act.get("url"), str) and act["url"]:
+            out.append((w, act, home["place"]))
+    return sorted(out, key=lambda x: x[0].get("front") is not True)
+
+
+def pane_for(url, wins, panes, desk):
+    """CFG-1563, the owner 2026-12-17: "your renders open in the left tab on top of the console, they should go to the middle
+    widget" — the browser pane (a docked-browser widget, never the chat or a chat widget) of the active desktop whose window shows
+    that address, else that address's origin (scheme, host, port), in its active tab: {place, win, tab}; None — today's place.
+    wins: aos/dock.Dock.view()["windows"]; panes: the desktop's browser panes; desk: the active desktop."""
+    want = _origin(url)
+    if want is None:
+        return None
+    cands = _pane_tabs(wins, panes, desk)
+    exact = [c for c in cands if c[1]["url"] == urllib.parse.urldefrag(url)[0]]
+    same = exact or [c for c in cands if _origin(c[1]["url"]) == want]
+    if not same:
+        return None
+    w, tab, place = same[0]
+    return {"place": place, "win": w["id"], "tab": tab["id"]}
+
+
 def clean(v, n):
     """A string from the caller, control characters out, at most n characters; anything else: ''."""
     return _CLEAN.sub("", v)[:n] if isinstance(v, str) else ""
@@ -120,9 +160,11 @@ class Opens:
         self.clock, self.token, self.keep = clock, token, KEEP
         self.items, self.lock = [], threading.Lock()
 
-    def add(self, kind, name, place, project, path=None, url=None, key=None, words=""):
+    def add(self, kind, name, place, project, path=None, url=None, key=None, words="", win=None):
+        """win (CFG-1563): the browser pane's docked window the server already navigated to the address — the page brings it
+        forward in that pane and docks nothing."""
         rec = {"id": self.token(), "kind": kind, "name": name, "place": place, "project": project or None, "ts": int(self.clock()),
-               "words": words or "", "key": key, "taken": False}
+               "words": words or "", "key": key, "taken": False, **({"win": win} if isinstance(win, int) else {})}
         rec["href"] = url if url else (f"/open/{rec['id']}/{urllib.parse.quote(name, safe='')}" if path else None)
         with self.lock:
             self.items.append({**rec, "path": path})

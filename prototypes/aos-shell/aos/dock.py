@@ -423,6 +423,19 @@ class Dock:
             out["window"] = window
         return out
 
+    def go(self, win, tab, url):
+        """CFG-1563: a session's open lands in the browser pane already showing its origin — that window's tab loads the address
+        (Chrome navigates and so reloads it; no new window). True when the extension did it."""
+        if not _wid(win) or not _wid(tab) or not websites.valid_url(url) or not self.hands.connected():
+            return False
+        with self.lock:
+            mine = any(w["id"] == win and any(t["id"] == tab for t in w["tabs"]) for w in self.wins)
+        if not mine:
+            return False
+        with self.relay_lock:
+            r = self.hands.relay({"cmd": "dock.go", "tab": tab, "url": url})
+        return isinstance(r, dict) and r.get("ok") is True
+
     def op(self, body):
         """POST /api/dock {op: show|hide|close|home|forget} → (status, answer); open is App.dock_op's (the address)."""
         op = body.get("op") if isinstance(body, dict) else None

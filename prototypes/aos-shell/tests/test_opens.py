@@ -68,6 +68,36 @@ def test_place_for_the_opening_sessions_tab_else_the_primary_chat_widget():
     assert opens.place_for("beta", {"tabs": ["beta@z8"], "active_tab": "beta@z8"}, none, "cfg-agent-fleet") == "chat"
 
 
+def _w(wid, place, url, desk="default", front=True, more=()):
+    """A docked window as aos/dock.Dock.view() lists it: its tabs (the first the active one), its home."""
+    tabs = [{"id": wid * 10, "url": url, "title": "", "active": True}] + [{"id": wid * 10 + i + 1, "url": u, "title": "", "active": False}
+                                                                        for i, u in enumerate(more)]
+    return {"id": wid, "tabs": tabs, "max": False, "home": {"desk": desk, "place": place}, "front": front}
+
+
+def test_pane_for_a_browser_pane_showing_the_same_origin_takes_the_open_cfg_1563():
+    """CFG-1563, the owner 2026-12-17: "your renders open in the left tab on top of the console, they should go to the middle
+    widget" — an address whose origin a browser pane of the active desktop shows lands in THAT pane, its tab navigated there."""
+    url = "http://127.0.0.1:8472/avatars.html"
+    wins = [_w(1, "chat", url), _w(2, "pane-4", "http://127.0.0.1:8472/index.html"), _w(3, "chatw-1", url)]
+    assert opens.pane_for(url, wins, ["pane-4"], "default") == {"place": "pane-4", "win": 2, "tab": 20}
+    # an exact address beats an origin match, in another pane too; a pane's window behind its front one counts as well
+    wins += [_w(5, "pane-6", "https://example.org/x"), _w(6, "pane-6", url, front=False)]
+    assert opens.pane_for(url, wins, ["pane-4", "pane-6"], "default") == {"place": "pane-6", "win": 6, "tab": 60}
+    # same origin = scheme, host and port: another port, another scheme, another host is no match
+    for other in ("http://127.0.0.1:8473/avatars.html", "https://127.0.0.1:8472/avatars.html", "http://localhost:8472/avatars.html"):
+        assert opens.pane_for(other, wins, ["pane-4", "pane-6"], "default") is None, other
+    # only browser panes of the ACTIVE desktop, only a window's ACTIVE tab: the chat and chat widgets stay today's way
+    assert opens.pane_for(url, [_w(1, "chat", url), _w(3, "chatw-1", url)], ["pane-4"], "default") is None
+    assert opens.pane_for(url, [_w(2, "pane-4", url, desk="other")], ["pane-4"], "default") is None
+    assert opens.pane_for(url, [_w(2, "pane-9", url)], ["pane-4"], "default") is None   # a pane that left the desk
+    assert opens.pane_for(url, [_w(2, "pane-4", "https://a.example/", more=[url])], ["pane-4"], "default") is None
+    # nothing to compare: no address, a window without tabs or home, his new-tab page ("")
+    assert opens.pane_for("", wins, ["pane-4"], "default") is None and opens.pane_for(None, wins, ["pane-4"], "default") is None
+    assert opens.pane_for(url, [{"id": 2, "tabs": []}, {"id": 3}, _w(4, "pane-4", "")], ["pane-4"], "default") is None
+    assert opens.pane_for(url, None, None, "default") is None
+
+
 def test_the_opens_store_keeps_a_bounded_number_of_records_and_takes_each_once():
     o = opens.Opens(clock=lambda: 1000.0, token=iter(f"id{i}" for i in range(100)).__next__)
     o.keep = 3
@@ -293,3 +323,66 @@ def test_a_stale_page_counts_as_none(afos, tmp_path):
     _page_polls(port)
     assert _post(port, "/api/opens", {"op": "request", "path": str(pdf)})[1]["ok"] is True
     assert time.monotonic() - app.page_at < 5
+
+
+def test_an_address_whose_origin_a_browser_pane_shows_lands_in_that_pane_reloaded_cfg_1563(afos):
+    """CFG-1563 CLOSES ON: a session's 3D viewer covered its console in the chat widget while he already had a browser pane on
+    that very page — now the open lands in that pane: its tab is navigated to the address (and so reloaded), no new window is
+    docked, and the answer names the pane, so open-file.sh says where it landed. Another origin stays today's way."""
+    from aos import dock
+    from test_dock import GEO, FakeHands
+    port, app = afos
+    h = FakeHands([{"ok": True, "created": False, "tab": 41, "window": 4}, {"ok": True, "created": False, "tab": 51, "window": 5}])
+    app.hands.connected = lambda: True   # a browser is paired; the dock speaks to the fake extension
+    app.dock = dock.Dock(app.cfg.state_dir, h, spawn=lambda f: f(), places=app.dock_places)
+    app.dock.settle_s = 0
+    with app.lock:
+        save_json(app._dp("learned.json"), dict(app.learned(), __panes__={"pane-4": {"tab": dock.TAB}}))
+    app.desks.set_tabs(app.desks.active(), ["alpha"], "alpha")
+    assert app.dock.open("http://127.0.0.1:8472/index.html", GEO, place="pane-4")["window"] == 4
+    assert app.dock.open("https://example.org/", GEO, place="chat")["window"] == 5
+    h.on_dock({"type": "event", "event": "dock.tabs", "current": 4, "windows": [
+        {"id": 4, "tabs": [{"id": 41, "url": "http://127.0.0.1:8472/index.html", "title": "viewer", "active": True}]},
+        {"id": 5, "tabs": [{"id": 51, "url": "https://example.org/", "title": "x", "active": True}]}]})
+    _page_polls(port)
+    n = len(h.sent)
+    url = "http://127.0.0.1:8472/avatars.html"
+    st, r = _post(port, "/api/opens", {"op": "request", "url": url, "project": "alpha", "words": ""})
+    assert (st, r["ok"], r["kind"], r["place"]) == (200, True, "web", "pane-4"), r
+    print("the open asked the extension:", h.sent[n:])
+    assert h.sent[n:] == [{"cmd": "dock.go", "tab": 41, "url": url}], "the pane's own tab navigated, no new docked window"
+    o = _page_polls(port)["opens"][-1]
+    assert (o["place"], o["win"], o["href"]) == ("pane-4", 4, url), "the page brings that pane's window forward, docks nothing"
+    # the same address again: the pane shows it now (exact match), reloaded again
+    h.on_dock({"type": "event", "event": "dock.tabs", "current": 4, "windows": [
+        {"id": 4, "tabs": [{"id": 41, "url": url, "title": "viewer", "active": True}]},
+        {"id": 5, "tabs": [{"id": 51, "url": "https://example.org/", "title": "x", "active": True}]}]})
+    m = len(h.sent)
+    assert _post(port, "/api/opens", {"op": "request", "url": url, "project": "alpha"})[1]["place"] == "pane-4"
+    assert h.sent[m:] == [{"cmd": "dock.go", "tab": 41, "url": url}]
+    # an origin only the chat shows, or none: today's way — the opening session's chat place, nothing relayed, no window named
+    k = len(h.sent)
+    for other in ("https://example.org/paper", "https://elsewhere.example/"):
+        st, r = _post(port, "/api/opens", {"op": "request", "url": other, "project": "alpha"})
+        assert (st, r["ok"], r["place"]) == (200, True, "chat"), (other, r)
+        assert "win" not in _page_polls(port)["opens"][-1]
+    assert h.sent[k:] == []
+
+
+def test_a_pane_open_the_browser_refuses_falls_back_to_todays_place_cfg_1563(afos):
+    """The extension refuses the navigation (the tab went meanwhile): the open docks as today, in the session's chat place."""
+    from aos import dock
+    from test_dock import GEO, FakeHands
+    port, app = afos
+    h = FakeHands([{"ok": True, "created": False, "tab": 41, "window": 4}, {"ok": False, "error": "not a tab of the docked window"}])
+    app.hands.connected = lambda: True
+    app.dock = dock.Dock(app.cfg.state_dir, h, spawn=lambda f: f(), places=app.dock_places)
+    with app.lock:
+        save_json(app._dp("learned.json"), dict(app.learned(), __panes__={"pane-4": {"tab": dock.TAB}}))
+    app.dock.open("http://127.0.0.1:8472/index.html", GEO, place="pane-4")
+    h.on_dock({"type": "event", "event": "dock.tabs", "current": 4, "windows": [
+        {"id": 4, "tabs": [{"id": 41, "url": "http://127.0.0.1:8472/index.html", "title": "viewer", "active": True}]}]})
+    _page_polls(port)
+    st, r = _post(port, "/api/opens", {"op": "request", "url": "http://127.0.0.1:8472/avatars.html", "project": "alpha"})
+    assert (st, r["ok"], r["place"]) == (200, True, "chat"), r
+    assert "win" not in _page_polls(port)["opens"][-1]

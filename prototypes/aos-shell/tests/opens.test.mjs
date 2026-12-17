@@ -18,6 +18,18 @@ test("placeOn: the server's place while it is on the desk, else the primary chat
   assert.equal(O.placeOn("chatw-1", null), "chat");
 });
 
+test("paneOf (CFG-1563): a website the server sent to a browser pane's window stays in that pane while it is on the desk", () => {
+  const panes = ["pane-4", "pane-6"];
+  assert.equal(O.paneOf({ kind: "web", place: "pane-4", win: 4 }, panes), "pane-4");   // that pane's window comes forward: nothing docked
+  assert.equal(O.paneOf({ kind: "web", place: "pane-9", win: 4 }, panes), null);   // the pane left the desk meanwhile: today's way
+  assert.equal(O.paneOf({ kind: "web", place: "chat", win: 4 }, panes), null);   // never the chat or a chat widget
+  assert.equal(O.paneOf({ kind: "web", place: "chatw-1", win: 4 }, [...panes, "chatw-1"]), null);
+  assert.equal(O.paneOf({ kind: "web", place: "pane-4" }, panes), null);   // no window named: the server navigated nothing
+  assert.equal(O.paneOf({ kind: "office", place: "pane-4", win: 4 }, panes), null);
+  for (const o of [null, undefined, {}, { kind: "web", place: "pane-4", win: "4" }]) assert.equal(O.paneOf(o, panes), null, JSON.stringify(o));
+  assert.equal(O.paneOf({ kind: "web", place: "pane-4", win: 4 }, null), null);
+});
+
 test("href: a file AFOS serves gets this page's origin; an http(s) address stays; anything else is nothing", () => {
   assert.equal(O.href("/open/ab12/report%20one.pdf", "http://127.0.0.1:8431"), "http://127.0.0.1:8431/open/ab12/report%20one.pdf");
   assert.equal(O.href("https://example.org/paper?x=1", "http://127.0.0.1:8431"), "https://example.org/paper?x=1");

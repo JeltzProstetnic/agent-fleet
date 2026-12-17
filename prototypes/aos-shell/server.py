@@ -3054,6 +3054,10 @@ class App:
             return 200, {"ok": False, "error": opens.CANNOT}
         if kind == "web" and not self.hands.connected():
             return 200, {"ok": False, "error": opens.NO_BROWSER}
+        hit = self.opens_pane(req["url"]) if kind == "web" else None
+        if hit:   # CFG-1563: the browser pane already showing that origin has it now, reloaded
+            rec = self.opens.add(kind, req["name"], hit["place"], req["project"], url=req["url"], words=req["words"], win=hit["win"])
+            return 200, {"ok": True, "id": rec["id"], "kind": kind, "place": hit["place"], "name": rec["name"], "href": rec["href"], "key": None}
         with self.lock:   # Q-1474-TAB "The opening session's tab" — for a website and a document alike
             place = opens.place_for(req["project"], self.desks.view(), chatwidgets.of(self.learned()), self.cfg.coordinator)
         if kind == "office":
@@ -3063,6 +3067,18 @@ class App:
             key, place = r["key"], r["place"]
         rec = self.opens.add(kind, req["name"], place, req["project"], path=req["path"], url=req["url"], key=key, words=req["words"])
         return 200, {"ok": True, "id": rec["id"], "kind": kind, "place": place, "name": rec["name"], "href": rec["href"], "key": key}
+
+    def opens_pane(self, url):
+        """CFG-1563, the owner 2026-12-17: "your renders open in the left tab on top of the console, they should go to the middle
+        widget" — an address whose page (else its origin) a browser pane of the active desktop shows is loaded in that pane's tab
+        (navigated, so reloaded), never docked anew over the session's chat: {place, win, tab}; None — today's place (no such
+        pane, or the browser refused). Outside the App's lock: the extension answers in its own time."""
+        if not url:
+            return None
+        with self.lock:
+            p = self.dock_places()
+        hit = opens.pane_for(url, self.dock.view()["windows"], [k for k in p["panes"] if not k.startswith("chatw-")], p["desk"])
+        return hit if hit and self.dock.go(hit["win"], hit["tab"], url) else None
 
     def opens_office(self, win, place):
         """A session's office document (CFG-1474): LibreOffice starts now, docked in `place` — the opening session's chat widget,

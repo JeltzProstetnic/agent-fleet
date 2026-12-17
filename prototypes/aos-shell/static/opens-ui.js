@@ -20,6 +20,8 @@ async function opensTake(o) {
   if (r && r.ok && r.open) opensShow(r.open);   // not ok: another page took it
 }
 function opensShow(o) {
+  const pane = Opens.paneOf(o, typeof dockPaneKeys === "function" ? dockPaneKeys() : []);
+  if (pane) { dockActivate(o.win, pane); setTimeout(dockTabsLoad, 500); return; }   // CFG-1563: that pane's window, reloaded there by the server
   const place = Opens.placeOn(o.place, ["chat", ...(typeof chatwIds === "function" ? chatwIds() : [])]);
   if (o.kind === "web") {
     const url = Opens.href(o.href, location.origin);
