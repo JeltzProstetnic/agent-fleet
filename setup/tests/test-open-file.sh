@@ -384,6 +384,20 @@ else
     pass "UN-059: without --ordered, no log line written"
 fi
 
+# ── CFG-1570: the default log is the fleet repo open-file.sh lives in, never a hard-coded repo name ──
+# The public template carried "$HOME/cfg-agent-fleet/…" — the private repo's name, and a template install never logged.
+_fleet="$_tmp/some-fleet"; mkdir -p "$_fleet/setup/scripts" "$_fleet/prototypes/aos-shell/state" "$_tmp/fake-home/cfg-agent-fleet/prototypes/aos-shell/state"
+cp "$HELPER" "$_fleet/setup/scripts/open-file.sh"
+( unset OPEN_FILE_ORDERED_LOG; HOME="$_tmp/fake-home" OPEN_FILE_DRY=1 OPEN_FILE_MACHINE=wsl OPEN_FILE_WIN_STAGE="$_ordered_stage" \
+    bash "$_fleet/setup/scripts/open-file.sh" --ordered "open it" "$(_mk default-log.png)" >/dev/null 2>&1 )
+if [ -s "$_fleet/prototypes/aos-shell/state/ordered-opens.jsonl" ] && [ ! -e "$_tmp/fake-home/cfg-agent-fleet/prototypes/aos-shell/state/ordered-opens.jsonl" ]; then
+    pass "CFG-1570: default ordered log lands in the script's own fleet repo, not \$HOME/cfg-agent-fleet"
+else
+    fail "CFG-1570: default ordered log went to: $(ls "$_fleet/prototypes/aos-shell/state" "$_tmp/fake-home/cfg-agent-fleet/prototypes/aos-shell/state" 2>&1 | tr '\n' ' ')"
+fi
+if grep -q 'cfg-agent-fleet' "$HELPER"; then fail "CFG-1570: open-file.sh names the private repo: $(grep -n 'cfg-agent-fleet' "$HELPER" | head -2 | tr '\n' ' ')"
+else pass "CFG-1570: open-file.sh names no repo"; fi
+
 # ── Log directory missing → no file created but open still succeeds ──────
 _missing_dir_log="$_tmp/nonexistent-dir/ordered-opens.jsonl"
 _miss_file="$(_mk miss-test.txt)"

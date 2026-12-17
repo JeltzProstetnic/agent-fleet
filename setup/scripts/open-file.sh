@@ -290,7 +290,8 @@ _open_url() {
 # user's words are escaped correctly. The log directory must already exist — the script never
 # creates it, so on machines without aos-shell this is a silent no-op.
 _ORDERED_WORDS=""
-_ORDERED_LOG="${OPEN_FILE_ORDERED_LOG:-$HOME/cfg-agent-fleet/prototypes/aos-shell/state/ordered-opens.jsonl}"
+# CFG-1570: the fleet repo this script lives in (<repo>/setup/scripts), not a hard-coded repo name
+_ORDERED_LOG="${OPEN_FILE_ORDERED_LOG:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../prototypes/aos-shell/state/ordered-opens.jsonl}"
 
 _log_ordered() {   # <abs-linux-path> <windows-path-or-empty>
     local lpath="$1" wpath="$2"
