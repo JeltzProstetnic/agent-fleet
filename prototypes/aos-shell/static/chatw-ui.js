@@ -24,9 +24,10 @@ const chatwInput = (k) => `.area.chatw[data-w='${k}'] .pane-in`;
 function chatwSet(k, rec, redraw = true) {   // its tabs and the one it shows: here at once, and kept with the desktop on the server
   const was = chatwRec(k).view, view = rec.view ?? was;   // its own chat | console switch stays (Q-1455-B1)
   S.chatw = { ...(S.chatw || {}), [k]: { tabs: [...(rec.tabs || [])], active: rec.active ?? null, ...(view ? { view } : {}) } };
-  api("/api/chatw", { op: "tabs", id: k, tabs: S.chatw[k].tabs, active: S.chatw[k].active });
-  if (rec.view && rec.view !== was) api("/api/chatw", { op: "view", id: k, view: rec.view });
+  const saved = [api("/api/chatw", { op: "tabs", id: k, tabs: S.chatw[k].tabs, active: S.chatw[k].active })];
+  if (rec.view && rec.view !== was) saved.push(api("/api/chatw", { op: "view", id: k, view: rec.view }));
   if (redraw) render();
+  return Promise.all(saved);   // a caller about to reload the state waits for it (CFG-1494: a tab moved out of this widget)
 }
 // Q-1455-B1 (the user: "Switch per widget"): its own chat | console switch, kept with its tabs on the server; a widget that has
 // never been switched (made before, or just now) takes the chat's view the first time it is drawn, and keeps it from then on
@@ -52,6 +53,57 @@ async function chatwOpen(k, t) {   // "+" › Project session…, a live session
   chatwSet(k, ChatW.open(chatwRec(k), t));
   focusInput(chatwInput(k));
 }
+// ---- CFG-1494: tabs move between the chat and the chat widgets by drag (dnd-ui.js) — the user 2026-12-13: "dragging the
+// [project] chat into it split the widget into two" ----
+async function chatwLeave(from, t) {   // the tab leaves the place it came from: the chat's hand tabs, or another chat widget's row
+  if (from === "chat") {
+    tabs = tabs.filter((x) => x !== t);
+    if (activeTab === t) activeTab = S.coordinator;
+    saveTabs();
+  } else if (isChatW(from)) await chatwSet(from, ChatW.close(chatwRec(from), t), false);
+}
+async function chatwTake(k, t, from) {   // a tab let go on chat widget k: its tab, shown, the caret in its input box — never a second widget
+  if (t === S.coordinator && from === "chat") return;   // Home stays the chat's own
+  await chatwLeave(from, t);
+  touch(isPersonaTab(t) ? PChat.personaOf(t) : "project:" + Machines.project(t));
+  chatwSet(k, ChatW.open(chatwRec(k), t));
+  focusInput(chatwInput(k));
+  toast(`${aliased(t === S.coordinator ? "Home" : t)} is a tab of ${chatwName(k)} now`);
+}
+async function chatwToMain(from, t) {   // a tab dragged out of a chat widget onto the chat: the chat's again, in front
+  await chatwLeave(from, t);
+  openTab(t, true);
+  focusInput();
+}
+async function chatwBack(k) {   // the deliberate move only — its header dragged onto the chat under Ctrl (dnd-ui.js dndDropWidget): its
+  // session and persona tabs go into the chat's row, the one it showed in front, its websites close, an empty widget keeps its place
+  const r = chatwRec(k), back = r.tabs.filter((t) => t !== S.coordinator && !tabs.includes(t));
+  if (back.length) { tabs.push(...back); saveTabs(); }
+  if (r.active && r.tabs.includes(r.active) && r.active !== S.coordinator) openTab(r.active, true);   // before the close: one redraw shows both
+  await closeWidget(k);
+}
+// ---- its ✕ closes like a tab's × (the user, CFG-1494; Q-1494-X "Ask + end, like a tab") ----
+// The live sessions in its tabs are asked about ONCE — one: the tab's own question; N: "Do you want to end these N sessions?" —
+// Yes ends each as a tab's × does (the ENDING mark, the red ×, endOp) and closes the widget with its websites (an empty widget
+// keeps the place); No leaves everything as it is; with no live session in it the widget closes at once. Its tabs go with it:
+// none goes back into the chat's row (that is chatwBack, the deliberate move). A session already shutting down or restarting is
+// not asked about again: the widget closes around it, its tab comes back by itself when and where the fleet state says
+async function chatwClose(k) {
+  const r = chatwRec(k), ends = r.tabs.filter((t) => t !== S.coordinator && tabEndable(t) && !tabEnding(t) && !tabRestarting(t));
+  if (ends.length && !(await dupAsk(EndTab.endManyQ(ends.length)))) return;
+  for (const p of ends) { ENDING[p] = Date.now(); if (!tabs.includes(p)) chatwForget(p); }
+  if (ends.length) { endPaint(); saveTabs(); }
+  await Promise.all(ends.map((p) => endOp(p, "end")));   // a failed end says so (endOp) and drops its mark
+  const failed = ends.filter((p) => !ENDING[p]);
+  for (const p of failed) delete closed[p];
+  if (failed.length) { saveTabs(); return; }   // the widget stays with the session that did not end
+  await closeWidget(k);
+}
+function chatwForget(p) {   // ended from here: it does not come back as an automatic tab while it shuts down (hideTab's bookkeeping, CFG-1333/1391)
+  const rec = AutoTabs.closing(FS, p, S.coordinator);
+  if (rec) closed[p] = rec; else delete closed[p];
+  delete tabSeen[p]; tabLinger = tabLinger.filter((t) => t !== p);
+}
 function chatwFocus(k, t) {   // a tile or a question of a session open here: shown here, the widget flashes
   chatwShow(k, t, false);
   requestAnimationFrame(() => {
@@ -67,13 +119,14 @@ function chatwFocus(k, t) {   // a tile or a question of a session open here: sh
 function chatwArea(key) {
   chatwViewInit(key);   // never switched: the chat's view, from now on its own (Q-1455-B1)
   const head = el("h2", { class: "chatw-hd favhead", onmousedown: (e) => startDrag(e, key),   // the handle under Ctrl, as every widget's (UN-073)
-    title: "a chat widget of its own: its tabs, its websites — drag its header under Ctrl to move it" },
+    title: "a chat widget of its own: its tabs, its websites — drag its header under Ctrl to move it, or onto the chat to hand it your tabs" },
     // its name, and his bookmarks bar in its place on hover, as the chat's (CFG-1454): a bookmark opens a website in this widget
     el("span", { class: "ctitle", text: chatwName(key) }), favBar((url) => openSite(url, key)),
     el("span", { class: "tools" }, edgeTool(key),
-      el("button", { class: "mini chatw-x", text: "✕", title: "close this chat widget — its sessions go on, its websites close; an empty widget keeps the place",
-        onclick: (e) => { e.stopPropagation(); closeWidget(key); } })),
-    el("button", { class: "mini wx", text: "✕", title: "close: an empty widget keeps this place", onclick: () => closeWidget(key) }));
+      // CFG-1494 (Q-1494-X "Ask + end, like a tab"): asks once to end the live sessions in its tabs, then closes it with its websites
+      el("button", { class: "mini chatw-x", text: "✕", title: "close this chat widget — asks to end the live sessions in its tabs, then closes it with its websites; an empty widget keeps the place",
+        onclick: (e) => { e.stopPropagation(); chatwClose(key); } })),
+    el("button", { class: "mini wx", text: "✕", title: "close: asks to end the live sessions in its tabs; an empty widget keeps this place", onclick: () => chatwClose(key) }));
   const body = el("div", { class: "body" }, el("div", { class: "chat chatw-chat" }, chatwTabs(key), chatwContent(key)));
   return el("section", { class: "area chatw", "data-w": key, style: { flexGrow: "1", viewTransitionName: vt("area:" + key) } }, head, body);
 }

@@ -38,6 +38,11 @@ def _tab_ok(t):
     return isinstance(t, str) and 0 < len(t) <= TAB_MAX and t == t.strip() and t != BROWSER and not t.startswith(("web:", "office:"))
 
 
+def tab_ok(t):
+    """Whether `t` can be a chat widget's tab: a session's or a persona chat's, never the browser's or a document's."""
+    return _tab_ok(t)
+
+
 def _clean(rec):
     raw = rec.get("tabs") if isinstance(rec, dict) else None
     tabs = []

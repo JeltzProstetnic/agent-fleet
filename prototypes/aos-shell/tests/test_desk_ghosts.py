@@ -67,8 +67,9 @@ def test_at_the_empty_widget_cap_a_ghost_column_goes_with_its_width():
 
 
 def test_a_panes_x_on_the_last_widget_of_a_column_leaves_an_empty_widget_there():
-    _, l, pid, _ = layout.pane_add({}, {"tab": "waity", "layout": {"cols": ["left", "c1", "center", "right"], "sides": {"pane:new": "c1"},
-                                                                   "order": ["pane:new"]}}, AREAS)
+    # CFG-1494: the browser's tab is the one that is still a pane (a session's tab dragged out is a chat widget, tests/test_chatw_out.py)
+    _, l, pid, _ = layout.pane_add({}, {"tab": "web:dock", "layout": {"cols": ["left", "c1", "center", "right"], "sides": {"pane:new": "c1"},
+                                                                      "order": ["pane:new"]}}, AREAS)
     ok, l, _tab = layout.pane_remove(l, pid)
     out = layout.unghost(l, AREAS, COLS)
     assert ok and out["__side__"] == {"empty-1": "c1"} and layout.view(out, COLS)["cols"] == ["left", "c1", "center", "right"]
@@ -210,16 +211,17 @@ def test_the_chat_closed_and_picked_comes_back_as_before():
 
 # ---- the user ~18:1x/~18:2x: "dragging the session tab back INTO the original coordinator chat widget didnt work and left behind
 # a ghost area again", "it went into an additional new row in the layout" — a drop onto an empty widget fills its place ----
-def test_a_tab_dropped_onto_an_empty_widget_is_a_pane_in_its_place():
+def test_the_browsers_tab_dropped_onto_an_empty_widget_is_a_pane_in_its_place():
+    # CFG-1494: a session's tab dropped there is a chat widget in its place (tests/test_chatw_out.py); the browser's tab a pane
     l, eid = _empty_in("c1")
-    ok, out, pid, why = layout.pane_add(l, {"op": "add", "tab": "waity", "fill": {"id": eid, "order": BASE_ORDER + [eid], "side": "c1"}}, AREAS, did=COLS)
+    ok, out, pid, why = layout.pane_add(l, {"op": "add", "tab": "web:dock", "fill": {"id": eid, "order": BASE_ORDER + [eid], "side": "c1"}}, AREAS, did=COLS)
     assert ok and pid == "pane-1" and why is None
     assert out["__side__"] == {"pane-1": "c1"} and out["__order__"] == BASE_ORDER + ["pane-1"] and out["__empty__"] == [], "no new row"
     l, eid = layout.add_empty({})
     seq = ["projects", "people", "chat", eid, "next", "topics", "entertainment"]
-    ok, out, pid, _ = layout.pane_add(l, {"op": "add", "tab": "waity", "fill": {"id": eid, "order": seq}}, AREAS, did=MOS)
+    ok, out, pid, _ = layout.pane_add(l, {"op": "add", "tab": "web:dock", "fill": {"id": eid, "order": seq}}, AREAS, did=MOS)
     assert ok and out["__mosaic__"]["order"] == ["projects", "people", "chat", "pane-1", "next", "topics", "entertainment"] and out["__empty__"] == []
-    ok, same, pid, why = layout.pane_add(l, {"op": "add", "tab": "waity", "fill": {"id": "empty-9", "order": seq}}, AREAS, did=MOS)
+    ok, same, pid, why = layout.pane_add(l, {"op": "add", "tab": "web:dock", "fill": {"id": "empty-9", "order": seq}}, AREAS, did=MOS)
     assert not ok and same == l and pid is None and why, "a place that is not there refuses all of it"
 
 
@@ -279,10 +281,12 @@ def test_a_ghost_already_stored_is_read_as_a_column_with_an_empty_widget(live):
 
 
 def test_a_panes_x_over_http_leaves_an_empty_widget_and_its_x_removes_the_column(live):
-    r = _post(live + "/api/panes", {"op": "add", "tab": "demo", "layout": {"cols": ["left", "center", "c1", "right"], "sides": {"pane:new": "c1"},
-                                                                          "order": ["pane:new"]}})
+    # CFG-1494: the browser's tab is the one that is still a pane (a session's tab dragged out is a chat widget, tests/test_chatw_out.py)
+    r = _post(live + "/api/panes", {"op": "add", "tab": "web:dock", "layout": {"cols": ["left", "center", "c1", "right"], "sides": {"pane:new": "c1"},
+                                                                              "order": ["pane:new"]}})
     assert r == {"ok": True, "id": "pane-1"}
-    assert _post(live + "/api/panes", {"op": "remove", "id": "pane-1"}) == {"ok": True, "tab": "demo"}
+    r = _post(live + "/api/panes", {"op": "remove", "id": "pane-1"})
+    assert r["ok"] and r["tab"] == "web:dock"
     st = _get(live + "/api/state")
     assert st["layout"]["cols"] == ["left", "center", "c1", "right"] and st["layout"]["empty"] == ["empty-1"]
     assert st["areas"]["empty-1"]["side"] == "c1"
@@ -322,11 +326,13 @@ def test_reset_layout_lets_the_chat_widgets_go(live):
 def test_drops_onto_an_empty_widget_and_back_onto_the_chat_over_http(live):
     assert _post(live + "/api/layout", {"cols": ["left", "center", "c1", "right"]}) == {"ok": True}
     eid = _get(live + "/api/state")["layout"]["empty"][0]
-    r = _post(live + "/api/panes", {"op": "add", "tab": "demo", "fill": {"id": eid, "order": BASE_ORDER + [eid], "side": "c1"}})
-    assert r == {"ok": True, "id": "pane-1"}   # the tab onto the empty widget: a pane in its place
+    # CFG-1494: the browser's tab is the one that is still a pane (a session's tab dropped there is a chat widget, tests/test_chatw_out.py)
+    r = _post(live + "/api/panes", {"op": "add", "tab": "web:dock", "fill": {"id": eid, "order": BASE_ORDER + [eid], "side": "c1"}})
+    assert r == {"ok": True, "id": "pane-1"}   # the browser's tab onto the empty widget: a pane in its place
     st = _get(live + "/api/state")
     assert st["areas"]["pane-1"]["side"] == "c1" and st["layout"]["empty"] == [] and st["layout"]["cols"] == ["left", "center", "c1", "right"]
-    assert _post(live + "/api/panes", {"op": "remove", "id": "pane-1"}) == {"ok": True, "tab": "demo"}   # back onto the chat
+    r = _post(live + "/api/panes", {"op": "remove", "id": "pane-1"})   # back onto the chat
+    assert r["ok"] and r["tab"] == "web:dock"
     st = _get(live + "/api/state")
     eid = st["layout"]["empty"][0]
     assert st["panes"] == {} and st["areas"][eid]["side"] == "c1", "the place it left holds an empty widget"

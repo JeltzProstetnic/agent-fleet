@@ -507,17 +507,56 @@ def _subst(v, old, new):
     return v
 
 
+def chat_out(learned, tab, coordinator=None):
+    """CFG-1494 (the owner 2026-12-13: the second chat had no title line and no way to add tabs — further chats or websites — and a
+    chat dragged into it split the widget in two): a session's or a persona chat's tab dragged out of a chat is a
+    CHAT WIDGET of its own holding that tab (aos/chatwidgets.py) — the same widget "Chat" in the picker makes, with its title line,
+    its tab row and its "+" — never a bare pane. (learned, chat widget id); (learned, None) for a tab that cannot be one (not a
+    tab, the browser's, a document's, the Coordinator's) or at the chat widgets' cap."""
+    if not chatwidgets.tab_ok(tab) or (coordinator and tab == coordinator):
+        return learned, None
+    out, cid = chatwidgets.add(learned)
+    if cid is None:
+        return learned, None
+    return chatwidgets.set_tabs(out, cid, [tab], tab), cid
+
+
+def adopt_panes(learned, coordinator=None):
+    """CFG-1494: every session or persona-chat pane a desktop still has from before (CFG-1373's `pane-<n>`) becomes a chat widget
+    holding its tab, in the very same place — column, slot, height, order, mosaic cell, shape, hover panel, edge panel; the browser's
+    panes (CFG-1449) stay panes. The state read applies it (server.settle_layout), so the desk he has today is right at the next
+    page load. A pane that cannot become one (the chat widgets' cap) stays as it is. `coordinator` is accepted for the callers'
+    symmetry and not used: a Coordinator pane he made is adopted too (a chat widget may hold Home, CFG-1455)."""
+    out = learned
+    for pid, rec in panes.panes_of(learned).items():
+        if rec["tab"] in panes.MULTI:
+            continue
+        rest, _tab = panes.without(out, pid)
+        nxt, cid = chat_out(rest, rec["tab"])
+        if cid is None:
+            continue
+        out = dict(_subst({k: v for k, v in nxt.items() if k != chatwidgets.KEY}, pid, cid), **{chatwidgets.KEY: nxt[chatwidgets.KEY]})
+    return out
+
+
 def pane_add(learned, body, areas, coordinator=None, did=DEFAULT_DESKTOP):
-    """(ok, learned, pane id, why not): the tab as a pane — a new one, or the one it has — placed where the page dropped it,
-    all at once: "layout" (the Columns desk's parts, as POST /api/layout), "mosaic" (as POST /api/mosaic), "edge" (onto that
-    edge panel), each naming the new pane "pane:new"; "fill" (let go on an empty widget: {id, order, side} as the picker
-    posts them) puts it in that widget's place (the user 2026-12-10: "it went into an additional new row"). One part that does not
-    fit refuses the whole of it."""
+    """(ok, learned, widget id, why not): the tab dragged out — since CFG-1494 a chat widget holding it (chat_out); the docked
+    browser's tab a pane, a new one each time (CFG-1449) — placed where the page dropped it, all at once: "layout" (the Columns
+    desk's parts, as POST /api/layout), "mosaic" (as POST /api/mosaic), "edge" (onto that edge panel), each naming the new widget
+    "pane:new"; "fill" (let go on an empty widget: {id, order, side} as the picker posts them) puts it in that widget's place (the
+    user 2026-12-10: "it went into an additional new row"). One part that does not fit refuses the whole of it."""
     if not isinstance(body, dict):
         return False, learned, None, "nothing to add"
-    out, pid = panes.add(learned, body.get("tab"), coordinator)
+    tab = body.get("tab")
+    if tab in panes.MULTI:
+        out, pid = panes.add(learned, tab, coordinator)
+        why = "that tab cannot be a pane"
+    else:
+        out, pid = chat_out(learned, tab, coordinator)
+        why = "that tab cannot go there" if not chatwidgets.tab_ok(tab) or (coordinator and tab == coordinator) \
+            else f"that is enough chat widgets ({chatwidgets.MAX})"
     if pid is None:
-        return False, learned, None, "that tab cannot be a pane"
+        return False, learned, None, why
     if isinstance(body.get("fill"), dict):
         ok, out = fill_widget(out, dict(body["fill"], key=pid), areas, did)
         if not ok:

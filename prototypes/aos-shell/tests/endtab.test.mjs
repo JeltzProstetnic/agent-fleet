@@ -15,6 +15,12 @@ test("the two questions are the user's, word for word", () => {
   assert.equal(E.INTERRUPT_Q, "Session is already shutting down. Interrupt the shutdown?");
 });
 
+test("a chat widget's ✕ asks once for all its live sessions — one session asks the tab's own question (CFG-1494, Q-1494-X)", () => {
+  assert.equal(E.endManyQ(1), E.END_Q);
+  assert.equal(E.endManyQ(2), "Do you want to end these 2 sessions?");
+  assert.equal(E.endManyQ(3), "Do you want to end these 3 sessions?");
+});
+
 test("the × ends a live session's tab only; a persona's chat, a window, a document, a dead project: the tab alone goes", () => {
   assert.equal(E.endable(true, false, false), true);
   assert.equal(E.endable(false, false, false), false, "no live session: nothing to end");

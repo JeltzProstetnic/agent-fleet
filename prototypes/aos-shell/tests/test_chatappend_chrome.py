@@ -30,7 +30,7 @@ def long_desk(desk):  # noqa: F811
     return dict(desk, tr=tr)
 
 
-@pytest.mark.parametrize("target", ["chat", "pane", "chatw"])   # chatw: a chat widget beside the chat (CFG-1455)
+@pytest.mark.parametrize("target", ["chat", "pane", "chatw"])   # pane: the tab dragged out (a chat widget since CFG-1494); chatw: the picker's chat widget (CFG-1455)
 @pytest.mark.parametrize("layout", ["columns", "mosaic"])
 @pytest.mark.parametrize("mode", ["chat", "console"])
 def test_the_line_he_reads_does_not_move_when_text_is_appended(long_desk, mode, layout, target):

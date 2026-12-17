@@ -10,6 +10,9 @@
 const EndTab = (() => {
   const END_Q = "Do you want to end this session?";
   const INTERRUPT_Q = "Session is already shutting down. Interrupt the shutdown?";
+  // CFG-1494, the user: a chat widget's ✕ "just like close in main chat tab" — Q-1494-X "Ask + end, like a tab": one question for
+  // all the live sessions in its tabs; one session asks the tab's own question
+  const endManyQ = (n) => (n === 1 ? END_Q : `Do you want to end these ${n} sessions?`);
   const LOCAL_MS = 20000;   // his Yes marks the × at once; the fleet state confirms within its next polls, else the mark falls away
   const ACTIVE = new Set(["running", "interrupting"]);
   const OUTCOMES = new Set(["done", "failed", "interrupted"]);
@@ -77,7 +80,7 @@ const EndTab = (() => {
     const n = (r.stopped || []).length;
     return `${p}: ${n} background process${n === 1 ? "" : "es"} stopped`;
   }
-  return { END_Q, INTERRUPT_Q, LOCAL_MS, ending, endable, finished, interruptFailed, toast, xTitle, KILL, HIDE, CANCEL, jobsLeft, jobsQ, killToast,
+  return { END_Q, INTERRUPT_Q, endManyQ, LOCAL_MS, ending, endable, finished, interruptFailed, toast, xTitle, KILL, HIDE, CANCEL, jobsLeft, jobsQ, killToast,
     RESTART_T, restarting, restartToast, loopToast };
 })();
 if (typeof module !== "undefined") module.exports = EndTab;

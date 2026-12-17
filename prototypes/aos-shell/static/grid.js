@@ -141,6 +141,31 @@ const Grid = (() => {
     }
     return out;
   }
+  // CFG-1495 (the user: "each layout size change handle needs also a (+) button for adding layout rows or columns in place"):
+  // the INNER gaps only — between two neighbouring columns of a desk row (a new column there, before the right-hand one) and
+  // between two stacked widgets of a column that takes rows (a new row there, before the lower one) — each a `band`-square
+  // centred on the gap, where the resize handle sits: [{ kind: "col", before, x, y, w, h }, { kind: "row", col, before, … }]
+  function gaps(rows, { band = 18 } = {}) {
+    const out = [], r2 = (v) => Math.round(v);
+    for (const row of rows || []) {
+      const cs = row.cols || [];
+      cs.forEach((c, i) => {
+        if (!i) return;
+        const p = cs[i - 1], x = (p.x + p.w + c.x) / 2, y = (Math.max(p.y, c.y) + Math.min(p.y + p.h, c.y + c.h)) / 2;
+        out.push({ kind: "col", before: c.id, x: r2(x - band / 2), y: r2(y - band / 2), w: band, h: band });
+      });
+      for (const c of cs) {
+        if (!c.into) continue;
+        const it = c.items || [];
+        it.forEach((w, i) => {
+          if (!i) return;
+          const p = it[i - 1], y = (p.y + p.h + w.y) / 2, x = c.x + c.w / 2;
+          out.push({ kind: "row", col: c.id, before: w.key, x: r2(x - band / 2), y: r2(y - band / 2), w: band, h: band });
+        });
+      }
+    }
+    return out;
+  }
   // the placeholder under the pointer: inside its rect grown by pad on every side; of several, the one whose centre line is
   // nearest (a column bar and a row bar meet at a column's corners)
   function hit(list, x, y, pad = 10) {
@@ -154,6 +179,6 @@ const Grid = (() => {
   }
 
   return { BASE, isPane, keys, find, nextId, without, removeEmpty, insertColumn, insertRow, moveWidget, place, paneOf, tabToPane,
-    paneToTab, fromColumns, toColumns, fromMosaic, toMosaic, dump, load, placeholders, hit, clamp };
+    paneToTab, fromColumns, toColumns, fromMosaic, toMosaic, dump, load, placeholders, gaps, hit, clamp };
 })();
 if (typeof module !== "undefined") module.exports = Grid;

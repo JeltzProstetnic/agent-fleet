@@ -186,14 +186,17 @@ function paneFocus(key) {   // a paned tab opened from elsewhere (a tile, a ques
 }
 
 // ---- out of the tab row, back into it ----
-async function paneOut(tab, target, want) {   // the tab as a pane where it was dropped (target: dnd-ui.js); want: the website (its window) shown there
+// the tab where it was dropped (target: dnd-ui.js) — since CFG-1494 a session's or a persona chat's tab is a CHAT WIDGET holding it
+// (the server decides: aos/layout.py chat_out), the browser's a pane; want: the website (its window) shown there; from: the place
+// the tab came from — the chat, or a chat widget's row (CFG-1494)
+async function paneOut(tab, target, want, from = "chat") {
   const body = { op: "add", tab, ...(target.kind === "edge" ? { edge: target.edge }
     : target.kind === "fill" ? { fill: { id: target.id, ...placed(target.id) } } : dndPlace("pane:new", target)) };   // onto an empty widget: its place (the user 2026-12-10)
   const r = await post("/api/panes", body);
   if (!r.ok) { toast(r.error || "That tab could not go there"); return; }
   const site = Dock.isDock(tab) && Number.isInteger(want);
-  if (!Dock.isDock(tab)) tabs = tabs.filter((t) => t !== tab);
-  if (activeTab === tab && !site) activeTab = S.coordinator;
+  if (!Dock.isDock(tab)) { if (from === "chat") tabs = tabs.filter((t) => t !== tab); else if (isChatW(from)) await chatwSet(from, ChatW.close(chatwRec(from), tab), false); }
+  if (activeTab === tab && !site && from === "chat") activeTab = S.coordinator;
   saveTabs();
   // a website's button dragged out (CFG-1440; CFG-1449: always a browser widget of its own): that website lives there now, every
   // other one stays where it was
@@ -205,7 +208,9 @@ async function paneOut(tab, target, want) {   // the tab as a pane where it was 
   await load();
   if (site) await dockTabsLoad(true);
   refreshTab();
+  if (isChatW(r.id)) focusInput(chatwInput(r.id));   // CFG-1494: his drop, so the caret goes into the new widget's box (as CFG-1450 for a tab)
   toast(site ? "That website is a browser widget of its own now — drag its button to move it, ✕ closes the widget and its websites"
+    : isChatW(r.id) ? `${chatwName(r.id)} holds ${aliased(tab === S.coordinator ? "Home" : tab)} now — a chat widget like the chat: + for more tabs or a website, drop a tab onto it, ✕ puts its tabs back`
     : `${aliased(paneTitle(r.id))} is a pane now — ✕ or drag its header onto the chat's tabs to put it back`, 4000);
 }
 // the pane leaves the desk; its tab is back in the chat's tab row, in front. CFG-1449 (Q-1449-REMOVE "Close them"): a browser widget

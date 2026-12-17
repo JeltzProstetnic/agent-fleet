@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import random
+import tempfile
 
 
 def default_seed(key):
@@ -18,11 +19,21 @@ def load_json(path, default):
 
 
 def save_json(path, data):
+    """One complete write, atomically in place. Each writer has a temp file of its own (CFG-1494 found two threads saving
+    desktops.json at once: with one shared `<path>.tmp` the second rename found no file, the request handler died and the page
+    saw "Failed to fetch"); the last rename wins, and a writer that fails leaves no temp file behind."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=1, sort_keys=True)
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=os.path.dirname(path) or ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=1, sort_keys=True)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 class SeedStore:

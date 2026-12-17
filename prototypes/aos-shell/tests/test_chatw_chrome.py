@@ -95,5 +95,13 @@ def test_a_second_chat_widget_beside_the_chat(desk, layout):  # noqa: F811
     ws = out["website"]   # a website in the widget: posted for this place, its button and its slot in the widget, none in the chat
     assert [p["place"] for p in ws["posted"]] == ["chatw-1"] and ws["posted"][0]["blank"] is True, ws["posted"]
     assert ws["widget"]["sites"] == ["chatw-1"] and ws["widget"]["slot"] and ws["mainSites"] == 0, ws
+    # its ✕ closes like a tab's × (CFG-1494, Q-1494-X "Ask + end, like a tab"): one question for its three live sessions; No keeps
+    # everything; Yes ends them and closes the widget, no tab goes back into the chat's row
+    xa = out["xAsk"]
+    assert xa["dialog"] and xa["dialog"]["text"] == "Do you want to end these 3 sessions?" and xa["dialog"]["yes"] and xa["dialog"]["no"], xa["dialog"]
+    xn = out["xNo"]
+    assert xn["dialog"] is None and xn["widget"] and xn["widget"]["tabs"] == ["alpha", "waity", "waity2"] and xn["ended"] == [] and "chatw-1" in xn["stored"], xn
     cl = out["closed"]
-    assert cl["widget"] is None and cl["stored"] == {} and cl["empty"] >= 1 and cl["main"]["strip"][0] == coord, cl
+    assert sorted(cl["ended"]) == ["/api/session/alpha/end", "/api/session/waity/end", "/api/session/waity2/end"], cl["ended"]
+    assert cl["widget"] is None and cl["stored"] == {} and cl["empty"] >= 1 and cl["dialog"] is None, cl
+    assert cl["main"]["strip"][0] == coord and "alpha" not in cl["main"]["strip"] and "waity" not in cl["main"]["strip"], cl["main"]   # waity2 was the chat's own hand tab already

@@ -501,16 +501,20 @@ def test_cfg1449_the_page_opens_in_a_place_and_a_browser_widget_removed_through_
     assert gone == [("close", "default", r["id"]), ("move", "default", r2["id"], "chat")], gone
     assert "web:dock" not in app.desks.view()["tabs"]   # the browser is no hand tab: its websites are its buttons
     assert _post(port, "/api/desktops/tabs", {"tabs": ["waity", "alpha"], "active": "waity"})[1]["ok"] is True
-    st, r = _post(port, "/api/panes", {"op": "add", "tab": "alpha"})
+    st, r = _post(port, "/api/panes", {"op": "add", "tab": "alpha"})   # CFG-1494: a session's tab dragged out is a chat widget holding it
+    assert st == 200 and r["id"].startswith("chatw-"), r
     assert _post(port, "/api/desktops/tabs", {"tabs": ["waity"], "active": "waity"})[1]["ok"] is True   # the page took it out (paneOut)
-    assert _post(port, "/api/panes", {"op": "remove", "id": r["id"]}) == (200, {"ok": True, "tab": "alpha"})
-    assert app.desks.view()["tabs"] == ["waity", "alpha"], app.desks.view()["tabs"]
-    assert len(gone) == 2   # a session's pane: nothing of the browser's
+    gone_before = list(gone)
+    assert _post(port, "/api/widget", {"op": "close", "key": r["id"], "order": [r["id"]]})[1]["ok"] is True   # its ✕ (the page ended its session first)
+    assert app.desks.view()["tabs"] == ["waity"], "the tab goes with the widget, not back into the row (the user: 'just like close in main chat tab')"
+    assert gone == gone_before + [("close", "default", r["id"])]   # a chat widget's websites close with it, as a browser widget's
+    gone[:] = gone_before
     st, r = _post(port, "/api/panes", {"op": "add", "tab": "web:dock"})
-    _post(port, "/api/panes", {"op": "add", "tab": "alpha"})
+    _, ra = _post(port, "/api/panes", {"op": "add", "tab": "alpha"})   # a chat widget (CFG-1494): Reset layout lets it go, its websites to the chat (CFG-1455)
     _post(port, "/api/reset-layout", {})
     print("after Reset layout:", _get(port, "/api/state")["panes"])
-    assert _get(port, "/api/state")["panes"] == {r["id"]: {"tab": "web:dock"}} and len(gone) == 2   # the browser widget stays, its websites in it
+    assert _get(port, "/api/state")["panes"] == {r["id"]: {"tab": "web:dock"}}   # the browser widget stays, its websites in it
+    assert gone == gone_before + [("move", "default", ra["id"], "chat")], gone
     closed = []
     app.dock.close_desk = lambda did: closed.append(did) or 0
     st, f = _post(port, "/api/desktops/fork", {"name": "Spare", "icon": app.desks.view()["list"][0]["icon"]})

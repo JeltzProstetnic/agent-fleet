@@ -215,8 +215,6 @@ function mosaicBody(model) {
   return { cols: st.cols, order: [...st.order, ...seq.filter((k) => !st.order.includes(k))] };
 }
 async function dropOnMosaic(key, before) {   // the widget takes that place and the rest flow on; a hover panel dropped here comes back
-  const isNew = key === "empty:new";
-  if (isNew && !(key = (await api("/api/empty", { op: "add" })).id)) { toast("That is enough empty widgets"); return; }
   if (before === key) return;
   let body;
   if (mosaicCols().length) {   // with columns (CFG-1373): into `before`'s column above it; "+" (or the chat's place) a column of its own
@@ -230,5 +228,5 @@ async function dropOnMosaic(key, before) {   // the widget takes that place and 
   }
   if (S.layout.mosaic.hover[key]) body.hover = { [key]: null };
   await api("/api/mosaic", body); await load();
-  toast(isNew ? "An empty widget — free space, outlined while you hold Ctrl" : body.hover ? `${titleOf(key)} is back in the mosaic` : `${titleOf(key)} moved — I'll remember that`);
+  toast(body.hover ? `${titleOf(key)} is back in the mosaic` : `${titleOf(key)} moved — I'll remember that`);
 }

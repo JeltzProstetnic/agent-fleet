@@ -175,6 +175,22 @@ test("placeholders: between and around columns, and between widgets in a column;
   assert.deepEqual(twoRows.filter((p) => p.kind === "col").map((p) => p.before), ["m1", "m2", "m3", "m3", null]);
 });
 
+// CFG-1495 (the user: "each layout size change handle needs also a (+) button for adding layout rows or columns in place")
+test("gaps: a (+) place on every gap between two columns and between two stacked widgets — none at the outer edges", () => {
+  const col = (id, x, keys, into = true) => ({ id, x, y: 10, w: 100, h: 300, into, items: keys.map((k, i) => ({ key: k, x, y: 10 + i * 100, w: 100, h: 90 })) });
+  const g = G.gaps([{ cols: [col("left", 20, ["a", "b"]), col("center", 136, ["chat"], false), col("right", 252, ["c", "d", "e"])] }], { band: 18 });
+  const cs = g.filter((p) => p.kind === "col"), rs = g.filter((p) => p.kind === "row");
+  console.log(`  columns: ${cs.map((p) => `${p.before}@${p.x},${p.y}`).join(" ")}; rows: ${rs.map((p) => `${p.col}:${p.before}@${p.x},${p.y}`).join(" ")}`);
+  assert.deepEqual(cs.map((p) => p.before), ["center", "right"], "a (+) before each column but the first");
+  assert.deepEqual(cs.map((p) => [p.x, p.y, p.w, p.h]), [[119, 151, 18, 18], [235, 151, 18, 18]], "centred on the gap, at half the columns' height");
+  assert.deepEqual(rs.map((p) => `${p.col}:${p.before}`), ["left:b", "right:d", "right:e"], "between stacked widgets; none above the first, none below the last, none in the chat's column");
+  const lb = rs.find((p) => p.before === "b");
+  assert.deepEqual([lb.x, lb.y, lb.w, lb.h], [61, 96, 18, 18], "centred on the gap between a and b, in the column's middle");
+  const two = G.gaps([{ cols: [col("m1", 0, ["a"]), col("m2", 120, ["b"])], next: "m3" }, { cols: [col("m3", 0, ["c"])] }]);
+  assert.deepEqual(two.map((p) => `${p.kind}:${p.before}`), ["col:m2"], "a desk row of one column has no gap; never one between desk rows");
+  assert.deepEqual(G.gaps([]), []);
+});
+
 test("hit: the placeholder under the pointer, generous around its thin line; nothing far from every one", () => {
   const ph = [{ kind: "col", before: "a", x: 100, y: 0, w: 12, h: 300 }, { kind: "row", col: "a", before: "x", x: 0, y: 200, w: 90, h: 12 }];
   const at = (x, y) => G.hit(ph, x, y, 10)?.before ?? null;

@@ -1136,8 +1136,10 @@ html.phone .buildnote { padding: 2px; } html.phone .buildnote > span { display: 
 .snap { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); width: min(660px, 46vw); z-index: 70; user-select: none;
   background: #12161ef5; border: 1px solid #ffffff24; border-radius: 14px; padding: 10px 12px 12px; box-shadow: 0 18px 60px #000b; backdrop-filter: blur(16px); }
 .snap-hd { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--ink2); margin-bottom: 8px; }
-.snap-add { margin-left: auto; flex: none; background: transparent; border: 1px dashed var(--ink3); border-radius: 999px; padding: 3px 12px; font-size: 12px; color: var(--ink); }
-.snap-add:hover { border-color: var(--acc); color: var(--acc); }
+/* CFG-1495: the (+) on every handle under Ctrl — between two columns, between two stacked widgets (app.js plusHandles) */
+.sep-add { position: fixed; z-index: 47; width: 18px; height: 18px; padding: 0; border-radius: 50%; border: 1px solid var(--acc); background: #1b1406;
+  color: var(--acc); font-size: 15px; font-weight: 700; line-height: 16px; text-align: center; cursor: pointer; box-shadow: 0 2px 8px #0008; }
+.sep-add:hover { background: var(--acc); color: #1b1406; }
 /* below the map's header: the templates to come (UN-073) and, in the mosaic, its modes (UN-084) */
 .snap-tpl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 0 8px; font-size: 11.5px; color: var(--ink3); }
 .snap-tpl .seg button { font-size: 11.5px; padding: 2px 9px; }

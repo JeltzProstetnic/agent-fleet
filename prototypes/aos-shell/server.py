@@ -747,12 +747,13 @@ class App:
 
     def settle_layout(self):
         """No ghost columns (the user 2026-12-10): a spawned column whose last widget went gets an empty widget, kept (layout.unghost).
-        The lab's desktop gets the brain and the wiring in What's next's and People's places, once (CFG-1313)."""
+        The lab's desktop gets the brain and the wiring in What's next's and People's places, once (CFG-1313). A session's pane
+        from before CFG-1494 is a chat widget holding its tab, in its place (layout.adopt_panes)."""
         with self.lock:
             learned, did = self.learned(), self.desks.active()
-            out = layout.unghost(learned, AREA_BASE, did)
+            out = layout.unghost(layout.adopt_panes(learned, self.cfg.coordinator), AREA_BASE, did)
             if self.lab is not None and (self.desk_name() or "").casefold() == labwall.desk_name().casefold():
-                out = labwall.seed(out, did, AREA_BASE)
+                out = labwall.seed_wiring(labwall.seed(out, did, AREA_BASE), did, AREA_BASE)   # CFG-1313; CFG-1496: the wiring into the bottom-left empty widget, once
             if out != learned:
                 save_json(self._dp("learned.json"), out)
 
@@ -2784,7 +2785,8 @@ class App:
             if ok:
                 save_json(self._dp("learned.json"), learned)
         if op == "close" and ok:
-            if chatwidgets.is_id(body.get("key")):   # a chat widget's websites close with it, as a browser widget's (Q-1449-REMOVE)
+            if chatwidgets.is_id(body.get("key")):   # a chat widget's websites close with it, as a browser widget's (Q-1449-REMOVE); its
+                # tabs go with it — the page's ✕ ended their sessions first (CFG-1494, Q-1494-X "Ask + end, like a tab")
                 self.dock.close_place(did, body["key"])
             return {"ok": ok, "id": eid}
         if op == "fill" and ok and chatwidgets.is_id(wid):

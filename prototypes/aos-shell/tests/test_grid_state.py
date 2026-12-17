@@ -140,15 +140,17 @@ def test_panes_stop_at_their_cap():
     assert panes.add(learned, "one-more") == (learned, None)
 
 
-def test_pane_add_places_it_in_a_new_column_in_columns_and_in_the_mosaic():
-    body = {"op": "add", "tab": "waity", "layout": {"cols": ["left", "c1", "center", "right"], "order": ["projects", "pane:new"], "sides": {"pane:new": "c1"}}}
+def test_pane_add_places_the_browsers_tab_in_a_new_column_in_columns_and_in_the_mosaic():
+    # CFG-1494: a session's or a persona chat's tab dragged out is a chat widget (tests/test_chatw_out.py); the docked browser's
+    # tab is the one that is still a pane — a browser widget each time (CFG-1449)
+    body = {"op": "add", "tab": "web:dock", "layout": {"cols": ["left", "c1", "center", "right"], "order": ["projects", "pane:new"], "sides": {"pane:new": "c1"}}}
     ok, out, pid, why = layout.pane_add({}, body, AREAS, coordinator="coord")
     assert ok and pid == "pane-1" and why is None
     assert out["__side__"] == {"pane-1": "c1"} and out["__cols__"] == ["left", "c1", "center", "right"] and out["__order__"] == ["projects", "pane-1"]
-    mos = {"op": "add", "tab": "persona:companion", "mosaic": {"cols": [{"id": "m1", "rows": [["chat"]]}, {"id": "m2", "rows": [["pane:new"]]}]}}
+    mos = {"op": "add", "tab": "web:dock", "mosaic": {"cols": [{"id": "m1", "rows": [["chat"]]}, {"id": "m2", "rows": [["pane:new"]]}]}}
     ok, out, pid, _ = layout.pane_add(out, mos, AREAS)
     assert ok and pid == "pane-2" and out["__mosaic__"]["cols"][1] == {"id": "m2", "rows": [["pane-2"]]}
-    ok, out, pid, _ = layout.pane_add(out, {"op": "add", "tab": "alpha", "edge": "left"}, AREAS)
+    ok, out, pid, _ = layout.pane_add(out, {"op": "add", "tab": "web:dock", "edge": "left"}, AREAS)
     assert ok and edges.edges_of(out) == {"left": "pane-3"}
 
 
@@ -161,11 +163,11 @@ def test_pane_add_refuses_all_of_it_when_its_place_does_not_fit():
 
 
 def test_pane_remove_forgets_every_place_and_gives_the_tab_back():
-    _, learned, _, _ = layout.pane_add({}, {"op": "add", "tab": "waity", "layout": {"cols": ["left", "c1", "center", "right"], "sides": {"pane:new": "c1"},
-                                                                                    "order": ["pane:new"], "heights": {"pane:new": 0.5}}}, AREAS)
+    _, learned, _, _ = layout.pane_add({}, {"op": "add", "tab": "web:dock", "layout": {"cols": ["left", "c1", "center", "right"], "sides": {"pane:new": "c1"},
+                                                                                       "order": ["pane:new"], "heights": {"pane:new": 0.5}}}, AREAS)
     learned = edges.put(learned, "pane-1", "top", layout.widgets(AREAS, learned))[1]
     ok, out, tab = layout.pane_remove(learned, "pane-1")
-    assert ok and tab == "waity"
+    assert ok and tab == "web:dock"
     assert panes.panes_of(out) == {} and out["__side__"] == {} and out["__order__"] == [] and out["__heights__"] == {}
     assert edges.edges_of(out) == {}
     assert layout.view(out, "d-x")["cols"] == ["left", "center", "right"], "its emptied column is gone"
@@ -206,22 +208,24 @@ def _post(url, obj):
 def test_a_pane_round_trip_over_http_survives_a_reload_and_reset_forgets_it(live):
     st = _get(live + "/api/state")
     assert st["panes"] == {} and st["layout"]["cols"] == ["left", "center", "right"]
-    r = _post(live + "/api/panes", {"op": "add", "tab": "demo", "layout": {"cols": ["left", "center", "c1", "right"], "sides": {"pane:new": "c1"},
-                                                                          "order": ["pane:new"]}})
+    # CFG-1494: the browser's tab is the one that is still a pane (a session's tab dragged out is a chat widget, tests/test_chatw_out.py)
+    r = _post(live + "/api/panes", {"op": "add", "tab": "web:dock", "layout": {"cols": ["left", "center", "c1", "right"], "sides": {"pane:new": "c1"},
+                                                                              "order": ["pane:new"]}})
     assert r == {"ok": True, "id": "pane-1"}
     st = _get(live + "/api/state")
-    assert st["panes"] == {"pane-1": {"tab": "demo"}}
+    assert st["panes"] == {"pane-1": {"tab": "web:dock"}}
     assert st["layout"]["cols"] == ["left", "center", "c1", "right"] and st["areas"]["pane-1"]["side"] == "c1"
     assert _post(live + "/api/panes", {"op": "add", "tab": st["coordinator"]})["ok"] is False   # the Coordinator stays the chat's own
     assert _post(live + "/api/mosaic", {"cols": [{"id": "m1", "rows": [["chat"]]}, {"id": "m2", "rows": [["pane-1"], ["people"]]}]}) == {"ok": True}
     assert _get(live + "/api/state")["layout"]["mosaic"]["cols"][1] == {"id": "m2", "rows": [["pane-1"], ["people"]]}
     r = _post(live + "/api/panes", {"op": "remove", "id": "pane-1"})
-    assert r == {"ok": True, "tab": "demo"}
+    assert r["ok"] and r["tab"] == "web:dock"
     st = _get(live + "/api/state")
     assert st["panes"] == {} and "pane-1" not in st["areas"] and st["layout"]["cols"] == ["left", "center", "right"]
     assert st["layout"]["mosaic"]["cols"] == [{"id": "m1", "rows": [["chat"]]}, {"id": "m2", "rows": [["people"]]}]
     assert _post(live + "/api/panes", {"op": "remove", "id": "pane-1"})["ok"] is False
     assert _post(live + "/api/panes", {"op": "explode"})["ok"] is False
-    _post(live + "/api/panes", {"op": "add", "tab": "demo"})
+    assert _post(live + "/api/panes", {"op": "add", "tab": "demo"}) == {"ok": True, "id": "chatw-1"}   # a session's tab: a chat widget (CFG-1494)
+    assert _get(live + "/api/state")["chatw"] == {"chatw-1": {"tabs": ["demo"], "active": "demo"}}
     _post(live + "/api/reset-layout", {})
-    assert _get(live + "/api/state")["panes"] == {}
+    assert _get(live + "/api/state")["chatw"] == {} and _get(live + "/api/state")["panes"] == {}

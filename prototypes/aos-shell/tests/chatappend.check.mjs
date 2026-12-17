@@ -3,8 +3,8 @@
 // longer than the window of its transcript the server sends (the chat's last 60 entries, the console's last 200) — read further
 // up; then new turns are appended to its transcript. After each way the page takes them in — the 4-s tab refresh, a full redraw
 // (render), the 60-s state check (load(true)) — the first line he sees must be the same line at the same offset from the log's
-// top edge, to the pixel. A reader at the end stays at the end. target: "chat" (the chat widget's log) or "pane" (the session's
-// tab dragged out as a pane, CFG-1373). Prints one JSON line.
+// top edge, to the pixel. A reader at the end stays at the end. target: "chat" (the chat widget's log), "pane" (the session's
+// tab dragged out — a chat widget holding it since CFG-1494) or "chatw" (a chat widget the picker made, CFG-1455). Prints one JSON line.
 // Usage: node tests/chatappend.check.mjs <afos-base> <transcript.jsonl> <chat|console> <columns|mosaic> <chat|pane>
 import { mkdtempSync, existsSync, readdirSync, appendFileSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
@@ -27,9 +27,9 @@ await page.goto(base + "/", { waitUntil: "domcontentloaded" });
 await page.waitForSelector(".tile[data-id='project:waity']", { timeout: 30000 });
 await page.click(".tile[data-id='project:waity']");
 await page.waitForFunction(() => activeTab === "waity" && document.querySelector("#chat-log [data-key]"), null, { timeout: 15000 });
-if (target === "pane") {   // the tab as a pane in an empty widget's place (CFG-1373)
+if (target === "pane") {   // the tab dragged out into an empty widget's place (CFG-1373) — a chat widget holding it since CFG-1494
   await page.evaluate(async () => { const r = await api("/api/empty", { op: "add" }); await load(); await paneOut("waity", { kind: "fill", id: r.id }); });
-  await page.waitForSelector(".area.pane[data-tab='waity'] .pane-log [data-key]", { timeout: 15000 });
+  await page.waitForSelector(".area.chatw .pane-log[data-tab='waity'] [data-key]", { timeout: 15000 });
 }
 if (target === "chatw") {   // a chat widget (CFG-1455) in an empty widget's place, showing the session
   await page.evaluate(async (mode) => { const r = await api("/api/empty", { op: "add" }); await load();
@@ -38,7 +38,7 @@ if (target === "chatw") {   // a chat widget (CFG-1455) in an empty widget's pla
   await page.waitForSelector(".area.chatw .pane-log[data-tab='waity'] [data-key]", { timeout: 15000 });
 }
 await page.waitForTimeout(600);
-const LOG = target === "pane" ? ".area.pane[data-tab='waity'] .pane-log" : target === "chatw" ? ".area.chatw .pane-log[data-tab='waity']" : "#chat-log";
+const LOG = target === "chat" ? "#chat-log" : ".area.chatw .pane-log[data-tab='waity']";   // pane (dragged out) and chatw (the picker's): both chat widgets
 const fetchNow = target === "chat" ? "await refreshTab()" : "await paneFetch('waity')";
 
 let turn = 1000;

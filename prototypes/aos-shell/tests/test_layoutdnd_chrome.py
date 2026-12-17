@@ -103,8 +103,8 @@ def test_the_edge_panels_take_a_dragged_widget_or_tab_one_per_edge(desk, layout)
     left = next(t for t in e2["targets"] if t["edge"] == "left")
     assert left["taken"] and "Projects is there" in left["text"], e2["targets"]
     assert e2["lit"]["edge"] == "right", e2["lit"]
-    pane = next(iter(out["panes2"]), None)
-    assert out["panes2"] == {pane: {"tab": "alpha"}} and out["edges2"] == {"left": "projects", "right": pane}, (out["panes2"], out["edges2"])
+    pane = next(iter(out["panes2"]), None)   # CFG-1494: a chat widget holding alpha (a pane before)
+    assert out["panes2"] == {pane: {"tabs": ["alpha"], "active": "alpha", "view": "chat"}} and out["edges2"] == {"left": "projects", "right": pane}, (out["panes2"], out["edges2"])
     assert "alpha" not in out["strip2"], out["strip2"]
     p = out["panel2"]
     assert p["open"] and p["tab"] == "alpha" and "on it" in p["log"] and p["input"], p
@@ -113,7 +113,8 @@ def test_the_edge_panels_take_a_dragged_widget_or_tab_one_per_edge(desk, layout)
 
 
 @pytest.mark.parametrize("layout", ["columns", "mosaic"])
-def test_a_tab_dragged_out_is_a_pane_beside_the_chat_and_goes_back(desk, layout):  # noqa: F811
+def test_a_tab_dragged_out_is_a_chat_widget_beside_the_chat_and_goes_back(desk, layout):  # noqa: F811
+    # CFG-1494 (the owner: the second chat had no title line and no way to add tabs): a pane before, a chat widget holding the tab now
     out = run(desk, "panes", layout)
     assert {"alpha", "waity"} <= set(out["stripBefore"]), out["stripBefore"]
     d = out["drag1"]
@@ -122,10 +123,10 @@ def test_a_tab_dragged_out_is_a_pane_beside_the_chat_and_goes_back(desk, layout)
     assert sorted(d["edges"]) == ["bottom", "left", "right", "top"], d["edges"]
     p = out["pane1"]
     assert p and p["input"] and "on it" in p["log"], p
-    assert p["title"] == "alpha" and p["colKids"] == [p["key"]], f"a column of its own: {p}"
+    assert p["title"] == "Chat 2" and p["tabs"] == ["alpha"] and p["add"] and p["colKids"] == [p["key"]], f"a chat widget, in a column of its own: {p}"
     assert p["col"].startswith("c" if layout == "columns" else "m"), p["col"]
     assert "alpha" not in out["stripAfter1"], out["stripAfter1"]
-    assert out["stored1"] == {p["key"]: {"tab": "alpha"}}, out["stored1"]
+    assert out["stored1"] == {p["key"]: {"tabs": ["alpha"], "active": "alpha", "view": "chat"}}, out["stored1"]
     s = out["side"]   # two chats side by side: the chat and the pane, no horizontal overlap, both tall, both with an input box
     assert s["overlapX"] == 0 and s["chat"]["h"] > 300 and s["pane"]["h"] > 300 and s["inputs"] == 2, s
     p2 = out["pane2"]
@@ -134,13 +135,13 @@ def test_a_tab_dragged_out_is_a_pane_beside_the_chat_and_goes_back(desk, layout)
     assert p2["card"] and out["pinnedWaity"] is False, "waity's question is in its pane, not pinned over the chat"
     hello = [s for s in out["sent"] if s["url"] == "/api/session/alpha/send" and s["body"]["text"] == "hello from the pane"]
     assert len(hello) == 1 and set(hello[0]["body"]) == {"text", "ui"}, out["sent"]
-    assert hello[0]["body"]["ui"]["typed"] == "pane alpha" and "alpha" in hello[0]["body"]["ui"]["panes"], hello   # CFG-1441: typed in this pane
+    assert hello[0]["body"]["ui"]["typed"] == "Chat 2, tab alpha" and {"alpha", "waity"} <= set(hello[0]["body"]["ui"]["panes"]), hello   # CFG-1441: typed in this widget
     r = out["reload"]
     assert r["alpha"]["col"] == p["col"] and r["waity"]["col"] == p["col"] and "alpha" not in r["strip"], r
     assert out["drag3"]["lit"]["strip"] is True, out["drag3"]
-    b = out["back"]
+    b = out["back"]   # alpha is the chat's again; its widget stays, empty (+ fills it, ✕ closes it), waity's keeps waity
     assert b["pane"] is None and "alpha" in b["strip"] and b["active"] == "alpha", b
-    assert list(b["stored"].values()) == [{"tab": "waity"}], b["stored"]
+    assert sorted(v["tabs"] for v in b["stored"].values()) == [[], ["waity"]], b["stored"]
     dk = out["dock"]
     assert out["siteButton"] and dk["pane"] and dk["pane"]["slot"] and not dk["siteInStrip"], dk
     for snap in (dk, out["dockResized"]):   # the Chrome window is placed on the pane's slot, and follows it
@@ -156,8 +157,11 @@ def test_the_last_widget_of_a_column_removed_or_dragged_away_leaves_an_empty_wid
     out = run(desk, "ghost", "columns")
     col = out["pane1"]["col"]
     assert col.startswith("c"), out["pane1"]
-    x = out["afterX"]   # the pane's ✕: its tab is back, its column shows an empty widget with the picker
-    assert "waity2" in x["strip"] and col in x["cols"], x
+    # the widget's ✕ (CFG-1494, Q-1494-X): asks to end waity2's session; Yes ends it and closes the widget — its tab goes with it,
+    # not back into the chat's row; its column shows an empty widget with the picker
+    assert out["xAsk"] == "Do you want to end this session?", out["xAsk"]
+    x = out["afterX"]
+    assert x["ended"] == ["/api/session/waity2/end"] and x["widget"] is None and "waity2" not in x["strip"] and col in x["cols"], x
     assert x["col"] and not x["col"]["hidden"] and x["col"]["w"] > 100 and x["col"]["picker"] and len(x["col"]["kids"]) == 1, x
     assert out["afterPick"]["kids"] == ["people"], f"the picker fills the column: {out['afterPick']}"
     d = out["afterDrag"]   # People dragged out again: an empty widget again

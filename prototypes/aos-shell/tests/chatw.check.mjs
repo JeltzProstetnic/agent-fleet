@@ -20,7 +20,7 @@ const ctx = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), "a
   { executablePath: exe, headless: true, chromiumSandbox: true, viewport: { width: 2200, height: 1100 } });
 const page = await ctx.newPage();
 const errors = [], out = { errors, layout };
-page.on("pageerror", (e) => errors.push(String(e.message || e).slice(0, 200)));
+page.on("pageerror", (e) => errors.push(String(e.stack || e.message || e).slice(0, 400)));
 const post = async (p, body) => (await fetch(base + p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
 const state = async () => (await fetch(base + "/api/state")).json();
 const wait = (ms) => page.waitForTimeout(ms);
@@ -188,9 +188,21 @@ await wait(1500);
 await page.evaluate(() => dockTabsLoad(true));
 await wait(800);
 out.website = { posted: docked.filter((d) => d.op === "open"), widget: await widget(), mainSites: await page.evaluate(() => [...document.querySelectorAll(".area.chat .tabs > .site-tab")].length) };
-// 13. its ✕: gone, an empty widget keeps the place; the chat stays
+// 13. its ✕ closes like a tab's × (CFG-1494, Q-1494-X "Ask + end, like a tab"): ONE question for its live sessions (alpha, waity,
+// waity2); No keeps everything; Yes ends each (the end mocked: never a live session here) and closes the widget with its websites —
+// an empty widget keeps the place, the chat stays, no tab goes back into the chat's row
+const ended = [];
+await page.route("**/api/session/*/end", (route) => { ended.push(decodeURIComponent(route.request().url().replace(base, ""))); route.fulfill({ json: { ok: true, op: "end" } }); });
 await page.click(`${W} h2 .tools .chatw-x`);
+await wait(500);
+out.xAsk = { dialog: await dialog(), widget: await widget() };
+await page.click("#askdup .dup-no");
+await wait(700);
+out.xNo = { dialog: await dialog(), widget: await widget(), ended: [...ended], stored: (await state()).chatw };
+await page.click(`${W} h2 .tools .chatw-x`);
+await wait(500);
+await page.click("#askdup .dup-yes");
 await wait(1500);
-out.closed = { widget: await widget(), stored: (await state()).chatw, empty: (await state()).layout.empty.length, main: await main() };
+out.closed = { widget: await widget(), stored: (await state()).chatw, empty: (await state()).layout.empty.length, main: await main(), ended: [...ended], dialog: await dialog() };
 console.log(JSON.stringify(out));
 await ctx.close();

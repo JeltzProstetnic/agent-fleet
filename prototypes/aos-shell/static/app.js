@@ -195,10 +195,25 @@ async function load(quiet) {   // quiet: the 60-s timer — no redraw when only 
   lastSig = sig;
   if (quiet && same && !first && !switched) return;
   // under Ctrl the user arranges by hand: redraw at once, no morph that would swallow the next drag (UN-073)
-  if (!quiet && document.startViewTransition && !ctrlHeld()) document.startViewTransition(render); else if (quiet) pollRender(); else render();
+  if (!quiet && document.startViewTransition && !ctrlHeld()) morph(); else if (quiet) pollRender(); else render();
   if (first || switched || !viewIn(activeTab, placeView("chat"))) refreshTab();
   // a first start no longer opens the five cards over the desk: render() draws the first run (CFG-1327 S2, Q-1327-6)
 }
+// CFG-1494: the desk morph — render() inside a view transition — one at a time, and NO bare render() while one is capturing the
+// old desk. A redraw that rebuilt the desk between the morph's capture frame and its update callback (a session's document landing
+// in the chat right after a chat widget closed: openTab → render while load()'s morph was still capturing) stopped headless
+// Chromium 1200's renderer main thread for good — blocked at 0 CPU inside the task posted by cc/trees/layer_tree_host.cc
+// NotifyTransitionRequestsFinished (a Chrome trace of a hung run), the page answering nothing, "Target crashed" on the Z8 and, by
+// timing, in the testbox (tests/test_vt_race_chrome.py forces the order). While a morph is pending, render() leaves the drawing
+// to the morph's callback, which draws the current state anyway; a second morph asked for meanwhile is that same callback.
+let VT = null;
+function morph() {
+  if (VT) return;   // its callback draws the newest state when the capture is done
+  const t = VT = document.startViewTransition(() => { if (VT === t) VT = null; render(); });
+  const late = setTimeout(() => { if (VT === t) { VT = null; render(); } }, 1500);   // a morph whose callback never came: the desk is drawn all the same
+  t.finished.catch(() => {}).finally(() => { clearTimeout(late); if (VT === t) VT = null; });   // skipped before its callback ran: nothing stays pending
+}
+const morphPending = () => VT !== null;
 // CFG-1440: a pane that left the desk without this page asking (a session removed it through POST /api/panes): its session's or
 // persona chat's tab comes back into the tab row — this page had taken it out, and only its own ✕ put it back (paneBack); the
 // browser's websites are the chat's again (the server says so)
@@ -249,6 +264,7 @@ document.addEventListener("selectionchange", () => {
 });
 function render() {
   if (DRAG) return;   // a Ctrl drag in flight keeps the desk it started on (UN-073)
+  if (morphPending()) return;   // a desk morph is capturing the old desk: its callback draws the current state (CFG-1494, morph)
   RENDER_DUE = false;
   const ae = document.activeElement;   // the chat box is rebuilt below: keep its focus and cursor (the DEV ~19:5x)
   CHAT_KEEP = ae && ae.id === "chat-in" ? [ae.selectionStart, ae.selectionEnd] : null;
@@ -438,10 +454,10 @@ window.addEventListener("blur", ctrlOff);
 function snapMap() {   // a small map of the desk, like Win 11's snap layouts: every widget is a place to drop on; Columns | Mosaic (UN-084)
   const mosaic = mosaicMode();
   $("#snap").replaceChildren(el("div", { class: "snap-hd" }, modeSwitch(),
-    el("span", { text: mosaic ? "Drag a widget's header onto a place · drag a corner to reshape it, flat for a hover panel · let go of Ctrl to close"
-      : "Drag a widget's header onto a place · drag the lines to resize · let go of Ctrl to close" }),
-    el("button", { class: "snap-add", text: "+ empty", title: "an empty widget: free space you place and size like any other (click, or drag it onto a place)",
-      onmousedown: (e) => startDrag(e, "empty:new"), onclick: addEmpty })),
+    // CFG-1495 (the user: 'the "+empty" in the layout diagram is worthless'): no "+ empty" here — the (+) on every handle adds a
+    // column or a row in place (plusHandles)
+    el("span", { text: mosaic ? "Drag a widget's header onto a place · drag a corner to reshape it, flat for a hover panel · (+) on a gap adds a column or a row there · let go of Ctrl to close"
+      : "Drag a widget's header onto a place · drag the lines to resize · (+) on a line adds a column or a row there · let go of Ctrl to close" })),
     // below the header (the DEV ~16:2x: "should have two column template below that and a mural option and maybe 1-2 more"): the
     // templates still to come (UN-073, CFG-1205) and, in the mosaic, its modes — fixed is today's (UN-084) — as placeholders
     el("div", { class: "snap-tpl" }, el("span", { class: "lbl", text: "Templates" }), el("span", { class: "seg" }, Nyi.GROUPS.templates.map((k) => nyi(k))),
@@ -475,7 +491,26 @@ function seps() {   // thin handles in the gaps: between columns (their widths),
       out.push(el("div", { class: "sep h", "data-a": p.dataset.w, "data-b": s.dataset.w, title: "drag: the heights of these two widgets",
         style: { top: (rp.bottom + rs.top) / 2 - 7 + "px", left: rp.left + "px", width: rp.width + "px" }, onmousedown: (e) => dragRows(e, c, p, s) })); });
   }
-  $("#seps").replaceChildren(...out, ...sectionSeps());
+  $("#seps").replaceChildren(...out, ...sectionSeps(), ...plusHandles());
+}
+// CFG-1495 (the user 2026-12-13: "each layout size change handle needs also a (+) button for adding layout rows or columns in
+// place. the \"+empty\" in the layout diagram is worthless."): under Ctrl a (+) sits on every gap between two columns and between
+// two stacked widgets — on the Columns desk exactly where its resize handle is, in the mosaic on the gaps between its cells (which
+// have no handles; a corner reshapes a cell). A click puts a new empty widget right there: a column of its own, or a row between the
+// two; its picker fills it. The gaps come from the same geometry the drag placeholders use (dnd-ui.js dndRows, Grid.gaps).
+function plusHandles() {
+  if (phoneOn()) return [];
+  const word = (g) => (g.kind === "col" ? "column" : "row");
+  return Grid.gaps(dndRows("widget", "empty:new"), { band: 18 }).map((g) => el("button", { class: "sep-add " + g.kind, "data-kind": g.kind,
+    "data-before": g.before ?? "", "data-col": g.col ?? "", text: "+", title: `add a ${word(g)} here: a new empty widget, its picker fills it`,
+    style: px4(g), onmousedown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); addAt(g); } }));
+}
+async function addAt(g) {   // the (+): a new empty widget exactly at that gap, as a widget dropped on that placeholder would land
+  const r = await api("/api/empty", { op: "add" });
+  if (!r.id) { toast("That is enough empty widgets"); return; }
+  const b = dndPlace(r.id, g), ok = (b.layout ? await post("/api/layout", b.layout) : await post("/api/mosaic", b.mosaic)).ok;
+  await load();
+  toast(ok ? `An empty widget — a new ${g.kind === "col" ? "column" : "row"} here; its picker fills it` : "That place could not be added");
 }
 // Inside What's next, between Day, Week and Tasks (Q-NEXT-SLIDERS: only under Ctrl, like every separator)
 const MIN_SEC = 40;
@@ -512,7 +547,7 @@ function startDrag(e, key) {   // a widget, by its header or its place in the ma
   const b = e.target.closest("button, input, select");
   if (e.button !== 0 || !ctrlHeld() || (b && b !== e.currentTarget)) return;
   e.preventDefault();
-  const ghost = el("div", { class: "snap-ghost", text: key === "empty:new" ? "+ empty" : titleOf(key) });
+  const ghost = el("div", { class: "snap-ghost", text: titleOf(key) });
   let over = null;
   const at = (ev) => {   // a place in the map; in the mosaic also a cell on the desk (a hover panel dragged back in, UN-084)
     ghost.style.left = ev.clientX + 14 + "px"; ghost.style.top = ev.clientY + 10 + "px";
@@ -524,7 +559,7 @@ function startDrag(e, key) {   // a widget, by its header or its place in the ma
     dndShow(strong || (z ? null : dndOnto(ev.clientX, ev.clientY)));
   };
   document.body.append(ghost);
-  if (key !== "empty:new") dndBegin("widget", key);
+  dndBegin("widget", key);
   dragging(at, () => { ghost.remove(); const t = dndEnd();
     if (over) dropOn(key, over.dataset.col, (over.classList.contains("mcell") ? over.dataset.w : over.dataset.before) || null); else if (t) dndDropWidget(key, t); },
   () => { ghost.remove(); dndEnd(); });
@@ -533,23 +568,18 @@ function startDrag(e, key) {   // a widget, by its header or its place in the ma
 async function dropOn(key, col, before) {   // the widget goes in place of `before` (that one moves down), or to the bottom
   if (before === key) return;
   // an empty widget's place in the map takes the widget, as on the desk (the user 2026-12-10: "it went into an additional new row")
-  if (isEmptyW(before) && key !== "chat" && key !== "empty:new" && !isEmptyW(key)) return dndFill(key, before);
+  if (isEmptyW(before) && key !== "chat" && !isEmptyW(key)) return dndFill(key, before);
   if (mosaicMode()) return dropOnMosaic(key, before);   // in the mosaic the rest flow on (UN-084, mosaic-ui.js)
   if (key === "chat") { if (col !== "center") swapCols("center", col); return; }   // the chat takes its column along (UN-069)
-  const isNew = key === "empty:new";
-  if (isNew && !(key = (await api("/api/empty", { op: "add" })).id)) { toast("That is enough empty widgets"); return; }
   const C = Object.fromEntries(colKeys().filter(colEl).map((c) => [c, movableIn(c).map((s) => s.dataset.w).filter((k) => k !== "chat" && k !== key)]));
   const i = C[col].indexOf(before);
   C[col].splice(i < 0 ? C[col].length : i, 0, key);
-  const moved = isNew || sideOf(key) !== col;   // a new column forgets the height dragged in the old one (server side)
+  const moved = sideOf(key) !== col;   // a new column forgets the height dragged in the old one (server side)
   await api("/api/layout", { order: S.layout.cols.flatMap((c) => C[c] || []), ...(moved ? { sides: { [key]: col } } : {}) });
   await load();
-  toast(isNew ? "An empty widget — free space, outlined while you hold Ctrl" : `${titleOf(key)} moved — I'll remember that`);
+  toast(`${titleOf(key)} moved — I'll remember that`);
 }
-function addEmpty() {   // a click on "+ empty": at the bottom of the side column holding fewer widgets; in the mosaic at its end
-  if (mosaicMode()) return dropOnMosaic("empty:new", null);
-  dropOn("empty:new", widgetsIn("left").length < widgetsIn("right").length ? "left" : "right", null);
-}
+// (the map's "+ empty" and its addEmpty went with CFG-1495: the (+) on every handle adds an empty widget in place, plusHandles)
 async function removeEmpty(id) { await api("/api/empty", { op: "remove", id }); await load(); }
 function emptyArea(id) {   // free real estate: semi-transparent (UN-081); outline and header only under Ctrl; the picker always
   return el("section", { class: "area empty", "data-w": id, style: { flexGrow: "1", viewTransitionName: vt("area:" + id) } },
@@ -620,7 +650,7 @@ async function closeWidget(key) {   // the widget leaves the desk (hidden); an e
   await load();
   toast(!r.ok ? `${name} could not be closed` : isWebW(key) ? `${name} closed — the empty widget there takes a new website, or anything else`   // gone for good (CFG-1230)
     : isDropW(key) ? `${name} closed — its basket stays under Documents › baskets`   // CFG-1273
-    : isChatW(key) ? `${name} closed — its sessions go on; the empty widget there takes a new chat widget`   // CFG-1455
+    : isChatW(key) ? `${name} closed — the empty widget there takes a new chat widget`   // CFG-1455, CFG-1494 (its ✕ ended its sessions first)
     : isLabW(key) ? `${name} closed — the empty widget there takes a new one, or anything else`   // CFG-1313
     : r.id ? `${name} closed — the empty widget there brings it back, or say "show ${key}"`
     : `${name} closed — that is enough empty widgets, so none took its place`);
@@ -2425,8 +2455,10 @@ const widgetLabel = (k) => (k === "chat" ? "the chat" : isPaneW(k) ? `pane ${tab
   : isWebW(k) ? "website widget" : isEmptyW(k) ? null : titleOf(k));
 function uiView(area) {   // area: the widget whose input box he typed in — "chat", a pane's key, a chat widget's
   const now = Date.now(), last = TOUCHED.find(([k, at]) => k !== area && now - at <= WIDGET_RECENT_MS);
+  // panes: what is open beside the chat — the panes' tabs and (CFG-1494: a tab dragged out is a chat widget now) every chat widget's
   return { typed: area === "chat" ? "the chat" : isChatW(area) ? chatwLabel(area) : `pane ${tabLabel(paneTab(area), area)}`, chat: tabLabel(activeTab),
-    panes: Object.keys(S.panes || {}).map((k) => tabLabel(paneTab(k), k)).filter(Boolean), widget: last ? widgetLabel(last[0]) : null };
+    panes: [...Object.keys(S.panes || {}).map((k) => tabLabel(paneTab(k), k)), ...chatwIds().flatMap((k) => chatwRec(k).tabs.map((t) => tabLabel(t, k)))].filter(Boolean),
+    widget: last ? widgetLabel(last[0]) : null };
 }
 // CFG-1442: a fresh view of p's transcript — the queue follows it (confirm, settle) and an entry it has not shown for
 // SendQ.STALE_MIN idle minutes turns "not confirmed"; only here, on a view just fetched, never on an old one a redraw reuses

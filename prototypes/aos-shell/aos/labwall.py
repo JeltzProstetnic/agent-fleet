@@ -34,6 +34,7 @@ KINDS = ("brain", "wiring")
 PICKS = {"lab:brain": "brain", "lab:wiring": "wiring"}   # the picker's entries → the kind they make
 LAB_ID = re.compile(r"^lab-(brain|wiring)-\d+$")
 KEY, SEED = "__lab__", "__lab_seed__"
+SEED_WIRING = "__lab_seed_wiring__"   # CFG-1496: the wiring put into the bottom-left empty widget, once
 MAX_LAB = 8
 TIMEOUT, TTL, PROXY_TIMEOUT = 2.0, 5.0, 20.0
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.html")   # a viewer's file name, as the display server exports them
@@ -233,9 +234,9 @@ class Display:
 # ---- the swap on the lab's desktop, once ----
 def _page_keys(learned):
     """The widgets in the order the page lists them before ranking (app.js columnPlan)."""
-    from aos import baskets, panes, websites
+    from aos import baskets, chatwidgets, panes, websites
     return [*DEFAULT_SIDE, *learned.get("__empty__", []), *websites.webs(learned), *baskets.drops(learned),
-            *panes.panes_of(learned), *labs(learned)]
+            *panes.panes_of(learned), *chatwidgets.of(learned), *labs(learned)]
 
 
 def _page_order(learned):
@@ -298,3 +299,55 @@ def seed(learned, did, areas=None):
     hidden = set(out.get("__hidden__") or []) | {"area:" + old for old, _ in SWAP}
     out.update({"__order__": order, "__side__": sides, "__heights__": heights, "__mosaic__": m, "__hidden__": sorted(hidden), SEED: 1})
     return out
+
+
+# ---- the wiring into the bottom-left empty widget, once (CFG-1496) ----
+def _bottom_left_empty(learned, did):
+    """The empty widget where the wiring goes: on the Columns desk the lowest empty widget of the leftmost column (else of any
+    column), in the mosaic the last row of its first column (else the last empty widget in its sequence); None without one."""
+    from aos import layout
+    empties = [e for e in learned.get("__empty__", []) if isinstance(e, str)]
+    if not empties:
+        return None
+    if layout.mode_of(learned, did) == "mosaic":
+        m = layout.mosaic_of(learned)
+        for c in m.get("cols") or []:
+            rows = c.get("rows") or []
+            if rows and rows[-1] and rows[-1][0] in empties:
+                return rows[-1][0]
+            break   # the first column has no empty widget at its bottom
+        order = m.get("order") or []
+        return next((k for k in reversed(order) if k in empties), empties[-1])
+    cols, order = layout.cols_of(learned), _page_order(learned)
+    for col in (cols[:1] if cols else []) + [None]:
+        here = [e for e in empties if col is None or _side(learned, e) == col]
+        if here:
+            return max(here, key=order.index)
+    return None
+
+
+def seed_wiring(learned, did, areas=None):
+    """CFG-1496 (the owner 2026-12-13: the bottom-left empty widget of the lab's desktop is where the wiring belongs in any case):
+    the lab's desktop, once — a desk that holds no wiring widget gets a new one in the place of its bottom-left empty widget (its
+    column, slot, height, mosaic cell, shape); a desk that holds one only gets the mark. The mark stays, so a wiring widget he closes
+    afterwards stays closed. Without an empty widget nothing changes and no mark is set: the next read with one tries again."""
+    from aos import layout
+    if not isinstance(learned, dict) or learned.get(SEED_WIRING) or not learned.get(SEED):
+        return learned
+    if "wiring" in labs(learned).values():
+        return dict(learned, **{SEED_WIRING: 1})
+    eid = _bottom_left_empty(learned, did)
+    if eid is None:
+        return learned
+    out, wid = add(learned, "wiring")
+    if wid is None:
+        return learned
+    if layout.mode_of(out, did) == "mosaic":
+        m = layout.mosaic_of(out)
+        order = m["order"] if eid in m["order"] else _initial_mosaic(out)
+        body = {"id": eid, "key": wid, "order": order}
+    else:   # the desktop's kept order, as the page would post it; the page's full list when it does not list the empty widget yet
+        kept = out.get("__order__")
+        body = {"id": eid, "key": wid, "order": kept if isinstance(kept, list) and eid in kept else _page_order(out), "side": _side(out, eid)}
+    ok, out = layout.fill_widget(out, body, areas or {}, did)
+    return dict(out, **{SEED_WIRING: 1}) if ok else learned
