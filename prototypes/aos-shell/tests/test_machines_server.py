@@ -267,6 +267,46 @@ def test_a_held_round_is_answered_declined_and_chatted_about_through_the_slot_ov
     assert r["ok"] is True and _calls(two, "answer")[-1][2]["args"][:2] == ["folder-trust", "2"] and _calls(two, "answer")[-1][2]["action"] == "answer-dialog"
 
 
+PERM = {"kind": "permission", "id": "perm-s-502-p9", "label": "notes asks permission", "held": True, "sid": "s-502", "tool": "Bash",
+        "what": "echo PROBE > probe.txt", "description": "Write the probe marker", "reason": None, "always": "access to /n for this session", "mode": "default"}
+
+
+def test_a_permission_request_held_on_the_z8_is_answered_through_its_slot_over_the_hop_never_typed(two):
+    """CFG-1542 S4: the Z8 snapshot carries the permission request afd-permission.sh holds there as the card (`held`, `sid`); the
+    card's Allow once / Always / Deny go as DATA over the hop (`perm.answer` with the sid, the id and the permission body) after the
+    request is read again; answer-dialog is never run for it; a changed or vanished request sends nothing."""
+    snap = json.loads(json.dumps(SNAP))
+    snap["sessions"][1]["dialog"] = PERM
+    two["fake"].answers[("z8", "snapshot")] = ran(out=json.dumps(snap))
+    two["fake"].answers[("z8", "perm.answer")] = ran(out=json.dumps({"ok": True}))
+    two["app"]._cache.clear()
+    code, v = _get(two["base"] + "/api/session/notes%40z8")
+    d = v["dialog"]
+    assert d["kind"] == "permission" and d["held"] is True and d["machine"] == "z8" and d["label"] == "notes asks permission (Z8)", d
+    assert d["tool"] == "Bash" and d["what"] == "echo PROBE > probe.txt" and d["always"] == "access to /n for this session"
+    code, fs = _get(two["base"] + "/api/fleet-state")
+    assert fs["sessions"]["notes@z8"]["question"] is True
+    assert any(q["project"] == "notes@z8" and q["dialog"]["kind"] == "permission" for q in fs.get("questions") or []), "pinned too"
+    code, r = _post(two["base"] + "/api/session/notes%40z8/answer", {"id": "perm-s-502-p9", "permission": {"allow": True}})
+    assert code == 200 and r == {"ok": True}, r
+    a = _calls(two, "perm.answer")[-1]
+    assert a[0] == "z8" and a[2] == {"sid": "s-502", "id": "perm-s-502-p9", "permission": {"allow": True}}, a
+    assert _calls(two)[-2][1] == "snapshot", "the request was read again right before the answer went"
+    code, r = _post(two["base"] + "/api/session/notes%40z8/answer", {"id": "perm-s-502-p9", "permission": {"deny": True, "text": "use tmp"}})
+    assert r["ok"] is True and _calls(two, "perm.answer")[-1][2]["permission"] == {"deny": True, "text": "use tmp"}
+    code, r = _post(two["base"] + "/api/session/notes%40z8/answer", {"id": "perm-s-502-OLD", "permission": {"allow": True}})
+    assert r["ok"] is False and r["why"] == "changed" and len(_calls(two, "perm.answer")) == 2, "a changed id sends nothing"
+    assert not _calls(two, "answer") and not _calls(two, "ask.answer"), "never the keystroke driver, never the question verb"
+    two["fake"].answers[("z8", "perm.answer")] = ran(out=json.dumps({"ok": False, "why": "changed", "error": "this permission request is no longer held for AFOS on its machine — it was answered in its console or ended; nothing sent"}))
+    code, r = _post(two["base"] + "/api/session/notes%40z8/answer", {"id": "perm-s-502-p9", "permission": {"allow": True}})
+    assert r["ok"] is False and r["why"] == "changed" and "answered in its console" in r["error"], "the CLI's own refusal comes back as it is"
+    snap["sessions"][1]["dialog"] = None
+    two["fake"].answers[("z8", "snapshot")] = ran(out=json.dumps(snap))
+    two["app"]._cache.clear()
+    code, r = _post(two["base"] + "/api/session/notes%40z8/answer", {"id": "perm-s-502-p9", "permission": {"allow": True}})
+    assert r["ok"] is False and r["why"] == "changed", "the request is gone from the snapshot: nothing sent"
+
+
 def test_a_question_no_hook_holds_on_the_z8_is_read_only_here_and_every_answer_is_refused(two):
     """CFG-1511 binds the remote card to the slot as CFG-1503 bound the local one: a question the Z8's hook does not hold —
     its transcript's open round in a snapshot from before this change (`ask`, no `held`) or after it (`ask-console`), or a

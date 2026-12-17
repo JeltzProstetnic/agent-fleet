@@ -37,7 +37,8 @@ D = os.environ["DLG"]; F = D + "/state.json"; s = json.load(open(F))
 HEAD = {"folder-trust": ["Accessing workspace:", "/tmp/proj",
                          "Quick safety check: Is this a project you created or one you trust? (Like your own code)"],
         "external-imports": ["Allow external CLAUDE.md file imports?", "External imports:", "/tmp/other/x.md"],
-        "mcp-server": ["New MCP server found in this project: dummy"]}
+        "mcp-server": ["New MCP server found in this project: dummy"],
+        "permission": ["Bash command", "Write the probe marker", "echo PROBE > probe.txt", "Do you want to proceed?"]}   # CFG-1542 S4: numbered options
 n, ck = len(s["opts"]), s["kind"] == "checklist"
 if sys.argv[1] == "key":
     k = sys.argv[2]
@@ -239,6 +240,30 @@ t_wrong_label() {
     g_teardown
 }
 run_test "a dialog other than the one named is refused, nothing typed (exit 3)" t_wrong_label
+
+t_permission_prompt_reported_once_numbered_and_never_answered_by_key() {
+    # CFG-1542 S4: a tool permission prompt on screen (no hook holding it — e.g. a session without the S4 hook) is READ with each
+    # option's number once (was "1. 1. Yes"), named with its routes, and answer-dialog never types into it
+    g_setup permission single 1 "1. Yes" "2. Yes, and always allow access to /tmp/proj from this project" "3. No"
+    local out rc; out=$(g_run dialog); rc=$?
+    assert_eq 0 "$rc" "dialog reads it: $out" || { g_teardown; return 1; }
+    assert_contains "$out" "shows a tool permission prompt (\"Do you want to proceed?\" — held for AFOS by its hook while AFOS is open, CFG-1542 S4" "named with its routes" || { g_teardown; return 1; }
+    assert_contains "$out" "  1. Yes" "the first option, its number once" || { g_teardown; return 1; }
+    assert_not_contains "$out" "1. 1. Yes" "never doubled" || { g_teardown; return 1; }
+    assert_contains "$out" "  3. No" "the last option" || { g_teardown; return 1; }
+    assert_contains "$out" "a tool permission prompt: answer-dialog does not answer it — the AFOS card does while its hook holds it" "and how it is answered" || { g_teardown; return 1; }
+    assert_not_contains "$out" "answer with:" "no key line" || { g_teardown; return 1; }
+    out=$(g_run answer-dialog folder-trust 1 "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "answer-dialog on a permission prompt → exit 3: $out" || { g_teardown; return 1; }
+    assert_eq "" "$(g_keys)" "nothing typed" || { g_teardown; return 1; }
+    assert_contains "$out" "shows the permission dialog, not folder-trust" "the report names the dialog that IS up"
+    out=$(g_run answer-dialog permission 1 "${ORD[@]}"); rc=$?
+    assert_eq 2 "$rc" "answer-dialog permission is a usage error: $out" || { g_teardown; return 1; }
+    assert_contains "$out" "never answers a tool permission prompt" "naming the AFOS route" || { g_teardown; return 1; }
+    assert_eq "" "$(g_keys)" "still nothing typed"
+    g_teardown
+}
+run_test "S4: a permission prompt is reported with each number once and named with its routes; answer-dialog refuses it (exit 3 / usage 2), nothing typed" t_permission_prompt_reported_once_numbered_and_never_answered_by_key
 
 t_out_of_range() {
     g_setup folder-trust single 1 "No, exit" "Yes, I trust this folder"

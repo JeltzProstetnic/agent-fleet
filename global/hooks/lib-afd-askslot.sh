@@ -43,7 +43,8 @@
 # live test). Free text as an "Other" answer is not taken at the console while held: the AFOS card has the field.
 #
 # Sourced by afd-ask.sh and (for a held question's console line) lib-afd-console.sh; the statusline and remote-session read
-# the files directly. Needs python3 for the mapping and the console rule.
+# the files directly. Needs python3 for the mapping and the console rule. A tool PERMISSION request held the same way lives in
+# lib-afd-permslot.sh (CFG-1542 S4; files <sid>.perm.json / .perm.answer, so none of the readers above takes one for a question).
 
 # _python3 (lib-portable.sh, CFG-1087): on native Windows a bare python3 can be the Microsoft Store
 # stub; everywhere else it is python3, unchanged. Fallback for a hooks dir without the lib.

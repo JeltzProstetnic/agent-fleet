@@ -12,7 +12,10 @@ take awaited. Nothing is ever typed into a session.
 Output: one JSON object. --beat {"ok": true, "beat": true}; --gone {"ok": true, "gone": <removed?>}; --answer {"ok": true} or
 {"ok": false, "why": console | changed | pending | invalid | slot, "error"} — the card's own refusals (exit 0: the answer is the
 JSON) — or {"ok": false, "error"} with exit 2 for a body that is not the shape above (the dispatcher refused it before; this is
-the second check). Knobs (tests): --dir (the slot dir), --wait (seconds to wait for the hook's take). Tests: tests/test_askslot_cli.py
+the second check). --permission (CFG-1542 S4, the `perm.answer` verb): the permission card's answer for a tool permission request
+afd-permission.sh holds here — {"sid", "id", "permission": {"allow": true, "always"?: bool} | {"deny": true, "text"?: "…"}} on
+stdin, checked against the slot (aos/permslot.PermSlots), the same answers. Knobs (tests): --dir (the slot dir), --wait (seconds
+to wait for the hook's take). Tests: tests/test_askslot_cli.py
 """
 import argparse
 import json
@@ -23,7 +26,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-from aos import askslot  # noqa: E402
+from aos import askslot, permslot  # noqa: E402
 
 SID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")     # a Claude Code session id (a uuid), or a test's plain name
 QID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")    # a tool_use id, or the hold's own held-<sid>
@@ -80,12 +83,47 @@ def answer(asks, d):
     return {"ok": True} if ok else {"ok": False, "why": why, "error": err}
 
 
+PERM_GONE = "this permission request is no longer held for AFOS on its machine — it was answered in its console or ended; nothing sent"
+
+
+def perm_shape(d):
+    """Why a --permission body is refused (exit 2), or None: a plain sid and id, and permission = {allow: true [, always: bool]} |
+    {deny: true [, text: str]}, nothing else."""
+    if d is None:
+        return "the body must be one JSON object"
+    sid, qid, p = d.get("sid"), d.get("id"), d.get("permission")
+    if not isinstance(sid, str) or not SID.fullmatch(sid) or ".." in sid:
+        return "sid must be a plain session id (letters, digits, . _ -)"
+    if not isinstance(qid, str) or not QID.fullmatch(qid):
+        return "id must be a plain request id"
+    if set(d) != {"sid", "id", "permission"} or not isinstance(p, dict):
+        return "exactly sid, id and permission, the last an object"
+    if p.get("allow") is True and set(p) <= {"allow", "always"} and isinstance(p.get("always", False), bool):
+        return None
+    if p.get("deny") is True and set(p) <= {"deny", "text"} and isinstance(p.get("text", ""), str):
+        return None
+    return "permission must be {allow: true [, always: bool]} or {deny: true [, text: string]}"
+
+
+def permission(perms, d):
+    """The permission card's answer into afd-permission.sh's slot (CFG-1542 S4): the slot must be live and the id this request's
+    (else `changed`), the body the slot's rules (PermSlots.answer: `invalid`, `pending`, `slot`)."""
+    slot = perms.held(d["sid"])
+    if slot is None:
+        return {"ok": False, "why": "changed", "error": PERM_GONE}
+    if d["id"] != permslot.PermSlots.card_id(slot):
+        return {"ok": False, "why": "changed", "error": "the permission request changed — nothing sent"}
+    ok, why, err = perms.answer(d["sid"], slot, {"permission": d["permission"]})
+    return {"ok": True} if ok else {"ok": False, "why": why, "error": err}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--beat", action="store_true", help="touch the heartbeat the hooks here read as 'AFOS is running'")
     g.add_argument("--gone", action="store_true", help="the page's pagehide beacon: remove the heartbeat")
     g.add_argument("--answer", action="store_true", help="the card's answer for a held question, as JSON on stdin")
+    g.add_argument("--permission", action="store_true", help="the permission card's answer for a held tool permission request, as JSON on stdin (CFG-1542 S4)")
     ap.add_argument("--dir", default=None, help="the slot dir (default $AFD_MSG_DIR/.ask, else ~/.afd-msgs/.ask)")
     ap.add_argument("--wait", type=float, default=None, help="seconds to wait for the hook's take (tests)")
     a = ap.parse_args(argv)
@@ -97,6 +135,13 @@ def main(argv=None):
         out = {"ok": True, "beat": True} if beat else {"ok": False, "beat": False, "error": f"the heartbeat could not be written at {asks.path}"}
     elif a.gone:
         out = {"ok": True, "gone": asks.gone()}
+    elif a.permission:
+        d = read_body()
+        why = perm_shape(d)
+        if why:
+            print(json.dumps({"ok": False, "error": why}))
+            return 2
+        out = permission(permslot.PermSlots(asks.path), d)
     else:
         d = read_body()
         why = shape(d)

@@ -27,7 +27,7 @@ dialog_label() {
         folder-trust)     echo "the folder-trust dialog (\"Is this a project you created or one you trust?\")" ;;
         external-imports) echo "the external-imports dialog (\"Allow external CLAUDE.md file imports?\")" ;;
         mcp-server)       echo "the MCP-server approval dialog (\"New MCP server found in this project\")" ;;
-        permission)       echo "a tool permission prompt (\"Do you want to proceed?\" — answered from its console; CFG-1542 S4 brings its slot)" ;;
+        permission)       echo "a tool permission prompt (\"Do you want to proceed?\" — held for AFOS by its hook while AFOS is open, CFG-1542 S4; else answered at its console)" ;;
         auto-nudge)       echo "the auto-mode default nudge (\"Make auto mode your default permission mode?\", Claude Code 2.1.348)" ;;
         login)            echo "the /login selector (\"Select login method\" — the user logs in at the console)" ;;
         theme)            echo "the first-run theme picker" ;;
@@ -146,7 +146,7 @@ rs_answer_dialog() {
     shift 2; RS_REASON="" RS_ANSWER_TYPED=0 RS_ANSWER_PICKED=""
     shown=$(rs_screen_dialog "$pid") || { RS_REASON="pid $pid shows no dialog — nothing typed"; return 3; }
     [[ "$shown" == ask ]] && { RS_REASON="pid $pid shows $(dialog_label ask), not $label — answer-dialog never answers it; nothing typed"; return 3; }
-    [[ "$shown" == "$label" ]] || { RS_REASON="pid $pid shows the $shown dialog, not $label — nothing typed"; return 3; }
+    [[ "$shown" == "$label" ]] || { RS_REASON="pid $pid shows the $shown dialog, not $label — nothing typed"; return 3; }   # incl. permission (never a label, CFG-1542 S4)
     rs_read_dialog "$pid" || { RS_REASON="the options of pid $pid's $label dialog cannot be read from its screen — nothing typed"; return 3; }
     case "$RS_DLG_KIND" in
         single|checklist) ;;
@@ -212,7 +212,7 @@ rs_dialog_report() {
     echo "pid $1 shows $(dialog_label "$shown") — $RS_DLG_N options, the cursor on $RS_DLG_CURSOR:"
     for (( i = 1; i <= RS_DLG_N; i++ )); do
         mark=""; [[ "${RS_DLG_BOX[i]}" == 1 ]] && mark="[✔] "; [[ "${RS_DLG_BOX[i]}" == 0 ]] && mark="[ ] "
-        echo "  $i. $mark${RS_DLG_TEXT[i]}"
+        local t="${RS_DLG_TEXT[i]}"; [[ "$RS_DLG_KIND" == numbered && "$t" == "$i. "* ]] && t="${t#"$i. "}"; echo "  $i. $mark$t"   # S4: the number once, not "1. 1. Yes"
     done
     case "$RS_DLG_KIND" in
         single)    how="<one number>" ;;
@@ -233,7 +233,8 @@ rs_dialog_report() {
             # the pin to paste: the whole question, or — long — its opening ending in … (CFG-1390; the whole text would be over the cap)
             [[ -n "$q" ]] && echo "  and add: question $(printf %q "$(_rs_pin_short "$q")")   (the answer is then refused when another question stands there)"
             return 0 ;;
-        *)         echo "this is not an approval dialog: answer-dialog does not answer it"; return 0 ;;
+        *)         if [[ "$shown" == permission ]]; then echo "a tool permission prompt: answer-dialog does not answer it — the AFOS card does while its hook holds it for AFOS (CFG-1542 S4), else answer it at the session's own console"
+                   else echo "this is not an approval dialog: answer-dialog does not answer it"; fi; return 0 ;;
     esac
     [[ " $RS_ANSWER_LABELS " == *" $shown "* ]] || { echo "answer-dialog does not answer this dialog (unnamed selector)"; return 0; }
     echo "answer with: remote-session.sh $1 answer-dialog $shown $how (the user's pick only — in a care shift or by the user's explicit order)"

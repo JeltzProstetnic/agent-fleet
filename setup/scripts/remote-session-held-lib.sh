@@ -150,8 +150,13 @@ print("  and add: question %s   (the answer is then refused when another questio
 PY
 }
 
-# rs_held_dry <pid> — the dry-run line for an answer verb while the question is held
+# rs_held_dry <pid> — the dry-run line for an answer verb while the question is held (a held permission's line: rs_perm_dry)
 rs_held_dry() {
     rs_held_slot "$1" && echo "  (pid $1's question is held for AFOS by its hook: a real run writes the answer into $RS_HELD_SLOT's slot, no key)"
+    declare -F rs_perm_dry >/dev/null && rs_perm_dry "$1"
     return 0
 }
+
+# CFG-1542 S4: a tool PERMISSION request held for AFOS — its own lib, sourced here so the driver needs no further source line
+# shellcheck source=remote-session-perm-lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/remote-session-perm-lib.sh" 2>/dev/null || true

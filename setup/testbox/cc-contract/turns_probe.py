@@ -15,7 +15,13 @@ Scenario JSON: {"name", "prompt": <typed at the prompt>, "afos": true|false (the
 true = the hook holds the question for AFOS), "slot": {"answers": [{"picks": [...], "text": ""} per question]} |
 {"decline": true} | {"chat": "..."} | null (written into the slot once it appears; null = nobody answers), "turns":
 [fake_anthropic.py turns], "expect": {"picker": bool, "tool_result": "answers"|"deny"|"none"} (read by cc-contract.sh
-turns, not here)}.
+turns, not here)}. CFG-1542 S4 — a PERMISSION scenario: "event": "PermissionRequest" installs the template's PermissionRequest
+hooks (afd-permission.sh) instead of the AskUserQuestion ones, "main_tool": "Bash" tells the fake's main loop, "settings"
+puts the binary in `default` mode (measured 2026-12-17: both binaries draw their own console dialog WHILE the hook holds, so
+`expect.picker` is true for a held permission — the dialog is the "picker" here, anchored on "Do you want to proceed?"), the
+slot is <sid>.perm.json, "slot": {"permission": {"allow": true [, "always": true]} | {"deny": true, "text": "…"}} is written
+through askslot_cli.py --permission, and "expect.tool_result" is "allow" (the tool ran: a tool_result that is no error) or
+"deny" (is_error with the hook's message).
 
 Env of the binary, built from scratch (no credential of the caller can leak in): ANTHROPIC_BASE_URL = the fake,
 ANTHROPIC_AUTH_TOKEN=fake, no ANTHROPIC_API_KEY (as setup/scripts/afleet-local-model.sh), HTTP(S)_PROXY a dead loopback
@@ -48,9 +54,12 @@ TREE = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 HOOKS_DIR = os.path.join(TREE, "global", "hooks")
 ASKSLOT_CLI = os.path.join(TREE, "prototypes", "aos-shell", "tools", "askslot_cli.py")
 SLOT_LIB = os.path.join(HOOKS_DIR, "lib-afd-askslot.sh")
+PERM_LIB = os.path.join(HOOKS_DIR, "lib-afd-permslot.sh")
 # Claude Code's own AskUserQuestion picker, content words only (never a key hint): 2.1.280 draws "Type something." /
 # "Type something" (multiSelect) and a "Chat about this" option; 2.1.348 draws "Type something else" (its __other__ row).
-PICKER = (("type-something", re.compile(r"Type something")), ("chat-about", re.compile(r"Chat about this")))
+# A permission scenario's "picker" is the console permission dialog (both binaries draw it while the hook holds, S4).
+PICKER = (("type-something", re.compile(r"Type something")), ("chat-about", re.compile(r"Chat about this")),
+          ("proceed", re.compile(r"Do you want to proceed\?")))
 KEYS = {"down": "\x1b[B", "up": "\x1b[A", "space": " ", "enter": "\r", "tab": "\t", "esc": "\x1b"}   # press_keys (captures)
 
 
@@ -65,14 +74,18 @@ tui = load("tui_probe", os.path.join(HERE, "tui_probe.py"))
 fake = load("fake_anthropic", os.path.join(HERE, "fake_anthropic.py"))
 
 
-def template_hooks(path, matcher="AskUserQuestion"):
-    """The template's PreToolUse entries whose matcher is exactly `matcher`, verbatim (command, timeout)."""
+def template_hooks(path, matcher="AskUserQuestion", event="PreToolUse"):
+    """The template's `event` entries whose matcher is exactly `matcher` (None: every entry), verbatim (command, timeout)."""
     try:
         with open(path) as f:
-            hooks = json.load(f).get("hooks", {}).get("PreToolUse", [])
+            hooks = json.load(f).get("hooks", {}).get(event, [])
     except (OSError, ValueError):
         return []
-    return [e for e in hooks if isinstance(e, dict) and e.get("matcher") == matcher]
+    return [e for e in hooks if isinstance(e, dict) and (matcher is None or e.get("matcher") == matcher)]
+
+
+def is_permission(scenario):
+    return scenario.get("event") == "PermissionRequest"
 
 
 def seed(base, scenario, template, hooks_dir):
@@ -90,13 +103,16 @@ def seed(base, scenario, template, hooks_dir):
     user.update(scenario.get("claude_json") or {})   # S6 captures: e.g. hasSeenAutoDefaultNudge for a non-auto mode
     tui.write_json(os.path.join(cfg, ".claude.json"), user)
     tui.write_json(os.path.join(proj, ".claude", "settings.local.json"), {"enableAllProjectMcpServers": True})
-    settings = {"env": tui.template_env(template), "hooks": {"PreToolUse": template_hooks(template)}}
+    if is_permission(scenario):   # S4: the template's PermissionRequest hooks (afd-permission.sh), verbatim
+        settings = {"env": tui.template_env(template), "hooks": {"PermissionRequest": template_hooks(template, None, "PermissionRequest")}}
+    else:
+        settings = {"env": tui.template_env(template), "hooks": {"PreToolUse": template_hooks(template)}}
     settings.update(scenario.get("settings") or {})   # S6 captures: e.g. permissions.defaultMode for a permission prompt
     tui.write_json(os.path.join(cfg, "settings.json"), settings)
     os.makedirs(os.path.join(home, ".claude"))
     os.symlink(hooks_dir, os.path.join(home, ".claude", "hooks"))
     if scenario.get("afos"):
-        tui.write_text(os.path.join(home, ".config", "afos", "ask-hold"), "")
+        tui.write_text(os.path.join(home, ".config", "afos", "ask-hold" if not is_permission(scenario) else "perm-hold"), "")   # the hold switches (default OFF)
         beat(msg_dir)
     return home, cfg, proj, msg_dir
 
@@ -117,19 +133,34 @@ def build_env(home, cfg, base_url, msg_dir):
     return env
 
 
-def slot_file(msg_dir):
-    """The held question's file (<sid>.json in the slot dir), or None."""
+def slot_file(msg_dir, permission=False):
+    """The held question's file (<sid>.json in the slot dir) — or, for a permission scenario, <sid>.perm.json — or None."""
     d = os.path.join(msg_dir, ".ask")
     for name in sorted(os.listdir(d)):
-        if name.endswith(".json") and not name.startswith("."):
+        if name.startswith("."):
+            continue
+        if permission and name.endswith(".perm.json"):
+            return os.path.join(d, name)
+        if not permission and name.endswith(".json") and not name.endswith(".perm.json"):
             return os.path.join(d, name)
     return None
 
 
-def answer_slot(msg_dir, slot, body):
-    """Write the scenario's answer through the AFOS code (askslot_cli.py --answer); returns its JSON result."""
-    payload = dict(body, sid=slot["sid"], id=slot.get("tool_use_id") or "held-" + slot["sid"])
-    r = subprocess.run([sys.executable, ASKSLOT_CLI, "--answer", "--dir", os.path.join(msg_dir, ".ask"), "--wait", "15"],
+def perm_card_id(slot):
+    """aos/permslot.PermSlots.card_id: the id the permission card and perm.answer name."""
+    return "perm-" + str(slot.get("sid", "")) + "-" + str(slot.get("prompt_id") or slot.get("at") or "")
+
+
+def answer_slot(msg_dir, slot, body, permission=False):
+    """Write the scenario's answer through the AFOS code (askslot_cli.py --answer, or --permission for a permission slot);
+    returns its JSON result."""
+    if permission:
+        payload = {"sid": slot["sid"], "id": perm_card_id(slot), "permission": body["permission"]}
+        verb = "--permission"
+    else:
+        payload = dict(body, sid=slot["sid"], id=slot.get("tool_use_id") or "held-" + slot["sid"])
+        verb = "--answer"
+    r = subprocess.run([sys.executable, ASKSLOT_CLI, verb, "--dir", os.path.join(msg_dir, ".ask"), "--wait", "15"],
                        input=json.dumps(payload), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/")})
     try:
@@ -140,10 +171,31 @@ def answer_slot(msg_dir, slot, body):
     return out
 
 
-def expected_for(slot, body):
+def expected_perm(slot, body):
+    """What lib-afd-permslot.sh itself produces for a permission answer: {"kind": "allow"[, "updatedPermissions"]} | {"kind": "deny", "message"}."""
+    p = body.get("permission") or {}
+    rec = {"kind": "allow", "always": bool(p.get("always"))} if p.get("allow") else {"kind": "deny", "text": p.get("text", "")}
+    rec["via"] = "afos"
+    hook_input = json.dumps({"tool_name": slot.get("tool_name"), "tool_input": slot.get("tool_input") or {},
+                             "permission_suggestions": slot.get("permission_suggestions") or []})
+    r = subprocess.run(["bash", "-c", 'source "$1" && afd_permslot_output "$2" "$3"', "x", PERM_LIB, hook_input, json.dumps(rec)],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                       env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/")})
+    try:
+        dec = json.loads(r.stdout)["hookSpecificOutput"]["decision"]
+    except (ValueError, KeyError):
+        return {"kind": "error", "error": "the lib printed no decision: %s" % r.stderr.strip()[:300]}
+    if dec.get("behavior") == "allow":
+        return {"kind": "allow", "updatedPermissions": dec.get("updatedPermissions")}
+    return {"kind": "deny", "reason": dec.get("message", "")}
+
+
+def expected_for(slot, body, permission=False):
     """What lib-afd-askslot.sh itself produces for this answer: the hook's decision JSON, reduced."""
     if slot is None or body is None:
         return {"kind": "none"}
+    if permission:
+        return expected_perm(slot, body)
     rec = {"kind": "decline"} if body.get("decline") else {"kind": "chat", "line": body.get("chat", "")} if "chat" in body \
         else {"kind": "answers", "answers": body.get("answers")}
     rec["via"] = "afos"
@@ -234,14 +286,15 @@ class Run:
         return len([n for n in os.listdir(self.rec_dir) if n.startswith("main-")]) if os.path.isdir(self.rec_dir) else 0
 
     def take_slot(self):
-        """Read the held question once it is published; answer it when the scenario says so."""
-        f = slot_file(self.msg_dir)
+        """Read the held question (or permission request) once it is published; answer it when the scenario says so."""
+        perm = is_permission(self.scenario)
+        f = slot_file(self.msg_dir, perm)
         if not f:
             return
         with open(f) as fh:
             self.slot = json.load(fh)
         if self.scenario.get("slot"):
-            self.slot_answer = answer_slot(self.msg_dir, self.slot, self.scenario["slot"])
+            self.slot_answer = answer_slot(self.msg_dir, self.slot, self.scenario["slot"], perm)
 
     def watch(self, deadline):
         """After the prompt was typed: answer the slot when it appears; stop when the round-trip's second request came
@@ -299,7 +352,8 @@ class Run:
                "slot_answer": self.slot_answer, "main_requests": len(main), "side_requests": side, "other_paths": other,
                "main_tools": [t.get("name") for t in (main[0]["body"].get("tools") or []) if isinstance(t, dict)] if main else [],
                "tool_use_id": tool_use_id, "tool_result": tool_result,
-               "expected": expected_for(self.slot, self.scenario.get("slot")) if self.slot else {"kind": "none"},
+               "expected": expected_for(self.slot, self.scenario.get("slot"), is_permission(self.scenario)) if self.slot else {"kind": "none"},
+               "marker_written": os.path.exists(os.path.join(self.proj, "probe-permission.txt")),   # S4: the Bash tool_use of the permission scenarios writes it when allowed
                "picker_drawn": bool(anchors), "picker_anchors": anchors, "frames": ["\n".join(f) for f in self.frames],
                "screen": "\n".join(self.frames[-1]) if self.frames else "", "alive": alive, "exit_status": status,
                "elapsed": round(time.time() - self.t0, 1)}

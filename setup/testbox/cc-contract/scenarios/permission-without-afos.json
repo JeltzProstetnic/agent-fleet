@@ -1,0 +1,19 @@
+{
+  "name": "permission-without-afos",
+  "about": "CFG-1542 S4 positive control: the same Bash tool_use with NO AFOS heartbeat — afd-permission.sh steps aside (exit 0, no output), no slot is published, and Claude Code's own permission dialog ('Do you want to proceed?') must be drawn (else the oracle is blind); nobody answers, so one main request and no tool_result.",
+  "event": "PermissionRequest",
+  "main_tool": "Bash",
+  "prompt": "Run the probe command.",
+  "afos": false,
+  "slot": null,
+  "settings": {"permissions": {"defaultMode": "default"}},
+  "claude_json": {"hasSeenAutoDefaultNudge": true},
+  "turns": [
+    {"content": [
+      {"type": "text", "text": "I will run one command."},
+      {"type": "tool_use", "name": "Bash", "input": {"command": "echo PROBE_PERMISSION_LINE > probe-permission.txt", "description": "Write the probe marker"}}
+    ], "stop_reason": "tool_use"},
+    {"content": [{"type": "text", "text": "TURNS_PROBE_TURN2_DONE"}], "stop_reason": "end_turn"}
+  ],
+  "expect": {"picker": true, "tool_result": "none"}
+}

@@ -33,6 +33,7 @@ from aos.dialog import TEXT_MAX, DialogClient, ask_open, ask_pending, option_pic
 from aos.fleet import FleetClient, is_busy, parse_list
 from aos.model import ModelClient
 from aos import askslot   # a question HELD for AFOS by the session's hook: the card's source and where its answer goes (CFG-1395)
+from aos import permslot  # a tool PERMISSION request held the same way by afd-permission.sh (CFG-1542 S4)
 from aos.dialog import _question as question_of   # one question of a round, normalised as the card shows it
 from aos.dialog import norm as dialog_norm
 from aos import panes   # chat tabs as panes on the desk (CFG-1373)
@@ -509,6 +510,7 @@ class App:
         # CFG-1395: a session's question HELD for AFOS by its hook (afd-ask.sh) — the slot is the card's source and takes the
         # answer as data; the keystroke path (self.dialogs) stays for permission dialogs and for a question no hook holds
         self.asks = askslot.AskSlots(cfg.ask_dir or os.path.join(cfg.home, ".afd-msgs", ".ask"))
+        self.perms = permslot.PermSlots(self.asks.path)   # CFG-1542 S4: the permission slots live in the same dir, their own suffix
         # CFG-1474: what a session opens for the user (open-file.sh → POST /api/opens) waits here until a page takes it; a page is
         # open while one polled within opens.PAGE_WINDOW s (page_at: every copy, so a test copy can take opens too)
         self.opens, self.page_at = opens.Opens(), 0.0
@@ -1583,7 +1585,7 @@ class App:
         if not live:
             return live
         status = (self.session_record(live["pid"]) or {}).get("status") or live["status"]
-        if status != "waiting" and path and (self.asks.held(askslot.sid_of(path)) or ask_pending(path)):   # a hook's hold is a question too (CFG-1395)
+        if status != "waiting" and path and (self.asks.held(askslot.sid_of(path)) or self.perms.held(askslot.sid_of(path)) or ask_pending(path)):   # a hook's hold is a question too (CFG-1395; a permission, S4)
             status = "waiting"
         return live if status == live["status"] else {**live, "status": status}
 
@@ -1599,6 +1601,9 @@ class App:
             card = askslot.AskSlots.card(held, project, question_of)
             if card:
                 return card
+        perm = self.perms.held(askslot.sid_of(path)) if path else None   # CFG-1542 S4: a tool permission request its hook holds
+        if perm:
+            return permslot.PermSlots.card(perm, project)
         ask = ask_open(path) if path else None
         if ask:   # CFG-1503: no hook holds it — Claude Code's own picker is up in the session's console; shown here, answered there
             return {"kind": "ask-console", "id": ask["id"], "questions": ask["questions"], "label": f"{project} asks in its console"}
@@ -1619,6 +1624,14 @@ class App:
         console; every answer, Decline and chat for it is refused (`console`) — the keystroke driver is never run for a
         question (in the lockout it refused every answer AND the Decline against a console that drew no picker)."""
         sid = askslot.sid_of(path)
+        if "permission" in body:   # CFG-1542 S4: the permission card's Allow once / Always / Deny into afd-permission.sh's slot
+            perm = self.perms.held(sid) if path else None
+            if not perm:
+                return {"ok": False, "why": "changed", "error": "this permission request is no longer held for AFOS — it was answered in its console or ended; nothing sent"}
+            if body.get("id") != permslot.PermSlots.card_id(perm):
+                return {"ok": False, "why": "changed", "error": "the permission request changed — nothing sent"}
+            ok, why, err = self.perms.answer(sid, perm, body)
+            return {"ok": True} if ok else {"ok": False, "why": why, "error": err}
         held = self.asks.held(sid) if path else None
         if not held:
             return {"ok": False, "why": "console", "error": CONSOLE_ONLY}
@@ -1630,7 +1643,8 @@ class App:
     def asks_now(self, pid, path):
         """The ? flag (Q-1283-SIGNAL): an unanswered AskUserQuestion in the transcript, read at most every DIALOG_TTL s — or
         one its hook holds for AFOS right now (CFG-1395; a file test, not cached)."""
-        return bool(path) and (bool(self.asks.held(askslot.sid_of(path))) or self._cached(f"askpend-{pid}", DIALOG_TTL, lambda: ask_pending(path)))
+        return bool(path) and (bool(self.asks.held(askslot.sid_of(path))) or bool(self.perms.held(askslot.sid_of(path)))
+                               or self._cached(f"askpend-{pid}", DIALOG_TTL, lambda: ask_pending(path)))
 
     def project_hue(self, name):
         """The project's colour where AFOS has one: the hue its tile's gradient starts with (art.icon_hue, the same seed and
@@ -1756,7 +1770,7 @@ class App:
         client, out = self.fleet_client.at(project), {}
         again = body.get("again")   # "send again" of a refused line: its send id (CFG-1457 hold)
         blocker = again if isinstance(again, int) and not isinstance(again, bool) and again == self.sends.blocker(project) else None
-        if verb == "answer" and (isinstance(body.get("answers"), list) or body.get("decline") or "chat" in body):   # a whole round (CFG-1283 / CFG-1322)
+        if verb == "answer" and (isinstance(body.get("answers"), list) or body.get("decline") or "chat" in body or "permission" in body):   # a whole round (CFG-1283 / CFG-1322), or a permission (S4)
             if not view["live"] or view["confidential"]:
                 return 200, {"ok": False, "why": "closed", "error": "this session takes no answers from here"}
             out = self.answer_round(view, self.transcript_for(view["live"]["pid"]), body)
@@ -1838,6 +1852,8 @@ class App:
         open round (`ask-console`; a snapshot from before this change says `ask` without `held`) — is Claude Code's own picker in
         that console: read-only here, as locally since CFG-1503, and never typed into. The card names the machine (S3)."""
         label = self.machines.label(mid)
+        if d.get("kind") == "permission" and d.get("held") and d.get("sid"):   # CFG-1542 S4: answered as data over the hop (perm.answer)
+            return dict(d, label=f"{project} asks permission ({label})", machine=mid)
         if d.get("kind") == "ask" and d.get("held") and d.get("sid"):
             return dict(d, label=f"{project} asks ({label})", machine=mid)
         if d.get("kind") in ("ask", "ask-console"):
@@ -1944,6 +1960,14 @@ class App:
         pid = view["live"]["pid"]
         if view["confidential"]:
             return False, {"why": "closed", "error": "this session takes no answers from here"}
+        if "permission" in body:   # CFG-1542 S4: the permission card's answer into the slot afd-permission.sh holds THERE (perm.answer)
+            d = self.machines.question_now(mid, project)
+            if not d or d.get("kind") != "permission" or d.get("id") != body.get("id"):
+                return False, {"why": "changed", "error": "the permission request changed or was answered in its console — nothing sent"}
+            if not (d.get("held") and d.get("sid")):
+                return False, {"why": "changed", "error": "this permission request is no longer held for AFOS — nothing sent"}
+            r = self.machines.answer_slot(mid, d["sid"], d["id"], {"permission": body["permission"]}, verb="perm.answer")
+            return bool(r.get("ok")), ({} if r.get("ok") else {"why": r.get("why") or "hop", "error": r.get("error") or "the answer did not reach the session"})
         if not (isinstance(body.get("answers"), list) or body.get("decline") or "chat" in body):
             d = self._cached(f"dialog-{key}", DIALOG_TTL, lambda: machines.RemoteDialogClient(self.machines, mid).read(pid))
             if d and d.get("kind") in ("ask-single", "ask-multi"):   # an AskUserQuestion on that screen is never typed into

@@ -216,4 +216,58 @@ test_dialog_without_a_hold_reads_the_screen_as_before() {
 }
 run_test "8: without a hold, dialog reads the screen exactly as before" test_dialog_without_a_hold_reads_the_screen_as_before
 
+# ── CFG-1542 S4: a tool PERMISSION request held for AFOS by afd-permission.sh (<sid>.perm.json) ──────────────────────────
+h_perm() {   # the permission slot for H_PID's session (holder = this test shell); $1 = 1 for no suggestions
+    PERM_SLOT="$AFD_MSG_DIR/.ask/sid-$H_PID.perm.json"
+    python3 - "$PERM_SLOT" "$$" "${1:-0}" <<'PY'
+import json, sys
+sugg = [] if sys.argv[3] == "1" else [{"type": "addDirectories", "directories": ["/tmp/proj"], "destination": "session"}]
+json.dump({"pid": int(sys.argv[2]), "kind": "permission", "sid": "sid-x", "project": "proj", "cwd": "/tmp/proj", "prompt_id": "p1", "tool_use_id": "",
+           "mode": "afos", "q": "", "at": 1, "tool_name": "Bash", "tool_input": {"command": "echo PROBE > probe.txt", "description": "Write the probe marker"},
+           "permission_suggestions": sugg, "permission_mode": "default"}, open(sys.argv[1], "w"))
+PY
+}
+
+test_dialog_reports_a_held_permission_and_answer_dialog_refuses() {
+    h_setup; rm -f "$SLOT"; h_perm
+    local out rc=0
+    out=$(h_run dialog) || rc=$?
+    assert_eq "0" "$rc" "dialog on a held permission prints a report (rc=$rc, out: $out)"
+    assert_contains "$out" "pid $H_PID shows a tool permission prompt (\"Do you want to proceed?\") held for AFOS by its hook" "the head names the hold"
+    assert_contains "$out" "Allow once / Deny with words / Always allow" "and the card's buttons, the Always only because the binary offered a suggestion"
+    assert_contains "$out" "  tool: Bash" "the tool"
+    assert_contains "$out" "  what: echo PROBE > probe.txt" "the command"
+    assert_contains "$out" "  description: Write the probe marker" "the description"
+    assert_contains "$out" "answer-dialog does not answer it" "and that no key answers it from here"
+    assert_not_contains "$out" "answer with:" "no answer line"
+    h_perm 1
+    out=$(h_run dialog) || rc=$?
+    assert_not_contains "$out" "Always allow" "no suggestion, no Always"
+    rc=0; out=$(h_run answer-dialog folder-trust 1 "${ORD[@]}" --last-resort "fixture") || rc=$?
+    assert_eq "3" "$rc" "answer-dialog while the permission is held: refused, exit 3 (out: $out)"
+    assert_contains "$out" "held for AFOS by its hook" "naming the hold"
+    assert_contains "$out" "answer it from the AFOS card" "and the route"
+    assert_eq "0" "$(grep -c . "$TEST_TMPDIR/keys" 2>/dev/null || echo 0)" "no key went in"
+    rc=0; out=$(h_run answer-dialog permission 1 "${ORD[@]}" --last-resort "fixture") || rc=$?
+    assert_eq "2" "$rc" "answer-dialog permission is a usage error naming the slot route (out: $out)"
+    assert_contains "$out" "never answers a tool permission prompt" "…"
+    assert_file_exists "$PERM_SLOT" "the slot is untouched"
+    h_teardown
+}
+run_test "9: dialog on a held permission request reports tool, command and description and names the AFOS card; answer-dialog refuses (exit 3), nothing typed (CFG-1542 S4)" test_dialog_reports_a_held_permission_and_answer_dialog_refuses
+
+test_dead_permission_hook_slot_is_dropped() {
+    h_setup; rm -f "$SLOT"; h_perm
+    python3 - "$PERM_SLOT" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["pid"] = 4000000; json.dump(d, open(sys.argv[1], "w"))
+PY
+    local out rc=0
+    out=$(h_run dialog) || rc=$?
+    assert_file_not_exists "$PERM_SLOT" "a dead hook's permission slot is removed on the first look"
+    assert_not_contains "$out" "held for AFOS" "and not reported as a hold (out: $out)"
+    h_teardown
+}
+run_test "10: a dead hook's permission slot is dropped, and dialog reads the screen as before" test_dead_permission_hook_slot_is_dropped
+
 suite_summary

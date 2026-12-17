@@ -34,7 +34,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-from aos import askslot, autocls, constatus, nightcare, pstate, sources, transcript  # noqa: E402
+from aos import askslot, autocls, constatus, nightcare, permslot, pstate, sources, transcript  # noqa: E402
 from aos.dialog import _question as question_of, ask_open, ask_pending  # noqa: E402
 
 _LIST = re.compile(r"^([^:\s]+): (\w+), pid (\d+)(?:, context (\d+) %)?")   # fleet-session.sh list; context only with a sidecar
@@ -117,14 +117,17 @@ def ask_dir(home):
     return os.path.join(d, ".ask") if d else os.path.join(home, ".afd-msgs", ".ask")
 
 
-def dialog_of(project, held, sid, path):
+def dialog_of(project, held, sid, path, perm=None):
     """The card AFOS over there draws (CFG-1511): the question the hook HOLDS here — the slot's exact tool input, `held`, and the
-    session id its answer names (ask.answer) — else the transcript's open round read-only (`ask-console`: Claude Code's own picker
-    is up in this console and is never typed into from there, as locally since CFG-1503), else None."""
+    session id its answer names (ask.answer) — or the tool permission request afd-permission.sh holds (CFG-1542 S4; its answer
+    names the sid too, perm.answer) — else the transcript's open round read-only (`ask-console`: Claude Code's own picker is up in
+    this console and is never typed into from there, as locally since CFG-1503), else None."""
     if held:
         card = askslot.AskSlots.card(held, project, question_of)
         if card:
             return dict(card, sid=sid)
+    if perm:
+        return dict(permslot.PermSlots.card(perm, project), sid=sid)
     ask = ask_open(path) if path else None
     if ask:
         return {"kind": "ask-console", "id": ask["id"], "questions": ask["questions"], "label": f"{project} asks in its console"}
@@ -139,11 +142,12 @@ def session_entry(a, project, lv, conf, names, paths, now):
     confidential = project in conf
     sid = rec.get("sessionId")
     held = a.asks.held(sid) if sid else None   # its hook holds a question for AFOS (CFG-1511): a question too, as live_now reads it
-    asking = bool(held) or (bool(path) and ask_pending(path))
+    perm = a.perms.held(sid) if sid else None   # or a tool permission request (CFG-1542 S4)
+    asking = bool(held) or bool(perm) or (bool(path) and ask_pending(path))
     if status != "waiting" and asking:
         status = "waiting"
     question = status == "waiting" or asking
-    dialog = dialog_of(project, held, sid, path) if question and not confidential else None
+    dialog = dialog_of(project, held, sid, path, perm) if question and not confidential else None
     sc = pstate.scan(path, names) if path and not confidential else {"persona": None, "asked_at": None}
     live = {"status": status, "pid": pid, "context": lv["context"]}
     return {"project": project, "pid": pid, "sid": f"{pid}:{sid or ''}", "status": status, "context": lv["context"],
@@ -205,6 +209,7 @@ def main(argv=None):
     a.fs = a.fs or os.path.join(a.fleet_root, "setup", "scripts", "fleet-session.sh")
     a.lib = a.lib or os.path.join(os.path.dirname(a.fs), "remote-session-lib.sh")
     a.asks = askslot.AskSlots(a.ask_dir or ask_dir(a.home))
+    a.perms = permslot.PermSlots(a.asks.path)
     a.label = a.label or a.machine.upper()
     if a.snapshot:
         out, rc = snapshot(a, names_from_stdin()), 0

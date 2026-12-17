@@ -1,0 +1,25 @@
+{
+  "name": "permission-not-for-questions",
+  "about": "CFG-1542 S4 guard: both binaries raise a PermissionRequest for an AskUserQuestion too (measured 2026-12-17). With only the PermissionRequest hook installed (no afd-ask.sh), AFOS running and the perm-hold switch on, afd-permission.sh must step aside for the question: NO permission slot, Claude Code's own question picker drawn (the oracle), one main request and no tool_result. Held as a permission it would become an Allow/Deny card and be DENIED at the hold cap.",
+  "event": "PermissionRequest",
+  "main_tool": "AskUserQuestion",
+  "prompt": "Ask me the probe question.",
+  "afos": true,
+  "slot": null,
+  "settings": {"permissions": {"defaultMode": "default"}},
+  "claude_json": {"hasSeenAutoDefaultNudge": true},
+  "turns": [
+    {"content": [
+      {"type": "text", "text": "I will ask one question."},
+      {"type": "tool_use", "name": "AskUserQuestion", "input": {"questions": [
+        {"question": "Q-TURNS: which route carries this answer?", "header": "Route", "multiSelect": false,
+         "options": [
+           {"label": "The built-in picker", "description": "Keys pressed in the console."},
+           {"label": "The AFOS slot (Recommended)", "description": "Data written into the hold slot, never a key."}
+         ]}
+      ]}}
+    ], "stop_reason": "tool_use"},
+    {"content": [{"type": "text", "text": "TURNS_PROBE_TURN2_DONE"}], "stop_reason": "end_turn"}
+  ],
+  "expect": {"picker": true, "tool_result": "none", "slot": false}
+}

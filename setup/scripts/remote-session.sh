@@ -229,7 +229,7 @@ take_text() {
     [[ "$ACTION" == decline || "$ACTION" == chat-about ]] && { rs_pin_args "$@" || die "$RS_REASON"; return 0; }   # CFG-1322
     if [[ "$ACTION" == answer-dialog ]]; then   # <label> "<N | N M …>" (CFG-1023)
         (( $# == 2 )) || die "usage: remote-session.sh <pid|project> answer-dialog <$(tr ' ' '|' <<<"$RS_ANSWER_LABELS")> <N | \"N M …\">"
-        [[ " $RS_ANSWER_LABELS " == *" $1 "* ]] || die "answer-dialog answers $RS_ANSWER_LABELS — not '$1'"
+        [[ " $RS_ANSWER_LABELS " == *" $1 "* ]] || die "$(rs_perm_label_error "$1" "$RS_ANSWER_LABELS")"   # S4: `permission` names its routes
         [[ "$2" =~ ^[1-9][0-9]{0,2}( +[1-9][0-9]{0,2})*$ ]] || die "answer-dialog takes option numbers as shown by the dialog action (got: $2)"
         ANS_LABEL="$1"; read -r -a ANS_OPTS <<<"$2"; return 0
     fi
@@ -536,8 +536,8 @@ main() {
     PID="$RS_RESOLVED"
     if [[ "$ACTION" == dialog ]]; then   # read-only: no key, so no typing gate (CFG-1023)
         rs_is_claude "$PID" || die "pid $PID is not a live Claude Code session" 2
-        # CFG-1395: a question its hook holds for AFOS shows no picker — the report comes from the hook's slot, same format
-        declare -F rs_held_report >/dev/null && rs_held_report "$PID" && return 0
+        # CFG-1395: a question its hook holds for AFOS shows no picker — the report comes from the hook's slot, same format (S4: a permission too)
+        declare -F rs_held_report >/dev/null && { rs_held_report "$PID" || { declare -F rs_perm_report >/dev/null && rs_perm_report "$PID"; }; } && return 0
         rs_dialog_report "$PID" || die "pid $PID shows no dialog with options on its screen" 1
         return 0
     fi
@@ -574,7 +574,7 @@ main() {
 # do_answer — the answer verbs on PID: while the target's hook holds its question for AFOS (no picker on its screen) they write the
 # hook's slot (CFG-1395, held lib); else keys only as a labelled last resort (CFG-1542 S6: rs_keystroke_gate before, rs_keystroke_log after)
 do_answer() {
-    local rc=0
+    local rc=0; declare -F rs_perm_refuse >/dev/null && rs_perm_refuse "$PID" "$ACTION"   # CFG-1542 S4: no key into a held permission prompt
     if [[ "$ACTION" =~ ^(answer|answer-all|decline|chat-about)$ ]] && declare -F rs_held_slot >/dev/null && rs_held_slot "$PID"; then
         rs_held_answer "$PID" "$ACTION" || rc=$?
         case $rc in

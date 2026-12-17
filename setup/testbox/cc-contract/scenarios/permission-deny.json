@@ -1,0 +1,19 @@
+{
+  "name": "permission-deny",
+  "about": "CFG-1542 S4: the same Bash tool_use, the AFOS card's Deny with words — the hook returns behavior deny with the words in its message; Claude Code sends that message back as the tool_result (is_error) and the command does NOT run (no marker file).",
+  "event": "PermissionRequest",
+  "main_tool": "Bash",
+  "prompt": "Run the probe command.",
+  "afos": true,
+  "slot": {"permission": {"deny": true, "text": "not into that folder, use tmp/ instead"}},
+  "settings": {"permissions": {"defaultMode": "default"}},
+  "claude_json": {"hasSeenAutoDefaultNudge": true},
+  "turns": [
+    {"content": [
+      {"type": "text", "text": "I will run one command."},
+      {"type": "tool_use", "name": "Bash", "input": {"command": "echo PROBE_PERMISSION_LINE > probe-permission.txt", "description": "Write the probe marker"}}
+    ], "stop_reason": "tool_use"},
+    {"content": [{"type": "text", "text": "TURNS_PROBE_TURN2_DONE"}], "stop_reason": "end_turn"}
+  ],
+  "expect": {"picker": true, "tool_result": "deny"}
+}

@@ -136,6 +136,28 @@ def test_a_question_the_hook_holds_here_goes_in_the_snapshot_as_the_held_card_wi
     assert w["dialog"]["kind"] == "ask-console" and "held" not in w["dialog"], "the open round no hook holds stays read-only"
 
 
+def test_a_permission_request_the_hook_holds_here_goes_in_the_snapshot_as_the_card_with_its_sid(box):
+    """CFG-1542 S4: afd-permission.sh holds a tool permission request as <sid>.perm.json; the snapshot carries it as the permission
+    card (`held`, the session id perm.answer names), and the session counts as waiting while its record says idle."""
+    ask = box["tmp"] / ".afd-msgs" / ".ask"
+    ask.mkdir(parents=True, exist_ok=True)
+    slot = {"pid": os.getpid(), "kind": "permission", "sid": "s-15", "project": "quiet", "cwd": "/q", "prompt_id": "p7", "tool_use_id": "",
+            "mode": "afos", "q": "", "at": 1, "tool_name": "Bash", "tool_input": {"command": "echo PROBE > probe.txt", "description": "Write the probe marker"},
+            "permission_suggestions": [{"type": "addDirectories", "directories": ["/q"], "destination": "session"}], "permission_mode": "default"}
+    (ask / "s-15.perm.json").write_text(json.dumps(slot) + "\n")
+    (ask / "s-17.perm.json").write_text(json.dumps(dict(slot, sid="s-17", pid=4000000)) + "\n")   # a dead hook's leftover
+    rc, j = box["run"]("--snapshot")
+    assert rc == 0, j
+    by = {s["project"]: s for s in j["sessions"]}
+    q = by["quiet"]
+    assert q["status"] == "waiting" and q["question"] is True, "a held permission is a question, as live_now reads it locally"
+    d = q["dialog"]
+    assert d["kind"] == "permission" and d["held"] is True and d["sid"] == "s-15" and d["id"] == "perm-s-15-p7", d
+    assert d["tool"] == "Bash" and d["what"] == "echo PROBE > probe.txt" and d["description"] == "Write the probe marker"
+    assert d["always"] == "access to /q for this session" and d["label"] == "quiet asks permission"
+    assert by["loose"]["dialog"] is None and by["loose"]["question"] is False and not (ask / "s-17.perm.json").exists(), "a dead hook's slot holds nothing and is removed"
+
+
 def test_on_wsl_every_session_is_drivable_through_the_pty_injector(box):
     rc, j = box["run"]("--snapshot", env_extra={"RS_WSL": "1"})
     assert rc == 0

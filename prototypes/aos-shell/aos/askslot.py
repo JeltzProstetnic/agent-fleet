@@ -52,11 +52,19 @@ def _pid_alive(pid):
 
 
 class AskSlots:
+    SUFFIX = ""   # the slot files: <sid><SUFFIX>.json / .answer — a permission slot (aos/permslot.py, CFG-1542 S4) has its own
+
     def __init__(self, path, pid_alive=None, sleep=time.sleep, now=time.monotonic):
         self.path = path
         self.pid_alive = pid_alive or _pid_alive
         self.sleep, self.now = sleep, now
         self._beat_at = 0.0
+
+    def slot_path(self, sid):
+        return os.path.join(self.path, sid + self.SUFFIX + ".json")
+
+    def answer_path(self, sid):
+        return os.path.join(self.path, sid + self.SUFFIX + ".answer")
 
     # ---- the heartbeat ----
     def beat(self):
@@ -92,14 +100,14 @@ class AskSlots:
         """The slot of `sid` while its hook is alive, else None. A dead hook's leftover (SIGKILL skips its trap) is removed."""
         if not sid:
             return None
-        p = os.path.join(self.path, sid + ".json")
+        p = self.slot_path(sid)
         try:
             with open(p, encoding="utf-8") as fh:
                 slot = json.load(fh)
         except (OSError, ValueError):
             return None
         if not isinstance(slot, dict) or not self.pid_alive(slot.get("pid")):
-            for f in (p, p[:-5] + ".answer"):
+            for f in (p, self.answer_path(sid)):
                 try:
                     os.remove(f)
                 except OSError:
@@ -162,13 +170,13 @@ class AskSlots:
             rec = self.check(slot, body)
         except ValueError as e:
             return False, "invalid", str(e)
-        p = os.path.join(self.path, sid + ".answer")
+        p = self.answer_path(sid)
         if os.path.exists(p):
             return False, "pending", "an answer to this question is already on its way to the session"
         if self.held(sid) is None:
             return False, "changed", "the question changed or was answered in its console — nothing sent"
         rec.update(via="afos", at=int(time.time()))
-        tmp = os.path.join(self.path, f".{sid}.answer.tmp.{os.getpid()}")
+        tmp = os.path.join(self.path, f".{sid}{self.SUFFIX}.answer.tmp.{os.getpid()}")
         try:
             with open(tmp, "w", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec) + "\n")

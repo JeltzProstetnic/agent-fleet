@@ -24,7 +24,8 @@ ROUND_TIMEOUT = 240   # s for a whole round through the driver (up to 4 question
 # driver refuses. A question the session's hook holds is answered through its slot by the driver with or without the flag (no
 # key) — and the server never runs the driver for an unheld question (CFG-1503) — so these reasons name the two cases left.
 LAST_RESORT_ASK = "AFOS: no hook holds this question for AFOS — its console draws Claude Code's own picker (CFG-1542 S6 last resort)"
-LAST_RESORT_DIALOG = "AFOS: a console dialog (permission or startup) has no slot route yet (CFG-1542 S4 pending; S6 last resort)"
+LAST_RESORT_DIALOG = "AFOS: a console dialog no hook holds for AFOS (a startup dialog, or a permission prompt of a session without the S4 hook) — S6 last resort"
+_NUMBERED = re.compile(r"^(\d+)\.\s+")
 _HEAD = re.compile(r"^pid (\d+) shows (.+?) — (\d+) options")
 
 
@@ -200,7 +201,11 @@ def parse_dialog(text):
         m = _OPT.match(line)
         if m and not line.startswith("answer with"):
             box = m.group(2)
-            opts.append({"n": int(m.group(1)), "text": m.group(3).strip(),
+            text = m.group(3).strip()
+            dup = _NUMBERED.match(text)   # CFG-1542 S4: a numbered picker (a permission prompt) read as "1. 1. Yes" — the number once
+            if dup and dup.group(1) == m.group(1):
+                text = text[dup.end():].strip()
+            opts.append({"n": int(m.group(1)), "text": text,
                          "checked": None if box is None else box.startswith("[✔")})
         elif line.strip().startswith("the question:"):
             question = line.split("the question:", 1)[1].strip()

@@ -278,12 +278,13 @@ class Machines:
                 self._beat_at.pop(mid, None)
             return self.result(mid, "ask.gone", {})[0] == 0
 
-    def answer_slot(self, mid, sid, qid, body):
+    def answer_slot(self, mid, sid, qid, body, verb="ask.answer"):
         """The card's answer for a question HELD on that machine, as data: `ask.answer` with the sid, the id and the body (answers |
-        decline | chat). The askslot CLI there checks it against the slot and waits for the hook's take exactly as the local card's
-        answer is checked (aos/askslot.AskSlots.answer), and its JSON comes back as it is: {"ok": true} | {"ok": false, "why", "error"}
-        — "unreachable" when the machine did not answer, "hop" when the dispatcher or the CLI refused or gave no JSON."""
-        rc, out, err = self.result(mid, "ask.answer", {"sid": sid, "id": qid, **body})
+        decline | chat) — or `perm.answer` for a permission request held there (CFG-1542 S4: {"permission": {allow | deny}}). The
+        askslot CLI there checks it against the slot and waits for the hook's take exactly as the local card's answer is checked
+        (aos/askslot.AskSlots.answer), and its JSON comes back as it is: {"ok": true} | {"ok": false, "why", "error"} —
+        "unreachable" when the machine did not answer, "hop" when the dispatcher or the CLI refused or gave no JSON."""
+        rc, out, err = self.result(mid, verb, {"sid": sid, "id": qid, **body})
         if rc == 255:
             return {"ok": False, "why": "unreachable", "error": (err or "").strip() or f"{self.label(mid)} is unreachable — nothing sent"}
         try:

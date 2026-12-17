@@ -1,0 +1,19 @@
+{
+  "name": "permission-allow",
+  "about": "CFG-1542 S4: a Bash tool_use in `default` (manual) mode with AFOS running — afd-permission.sh HOLDS the PermissionRequest as a `permission` slot while Claude Code draws its own console dialog alongside (measured: both binaries); the AFOS card's Allow once goes through askslot_cli.py --permission, the hook returns behavior allow and the command RUNS (its tool_result is no error, the marker file is written).",
+  "event": "PermissionRequest",
+  "main_tool": "Bash",
+  "prompt": "Run the probe command.",
+  "afos": true,
+  "slot": {"permission": {"allow": true}},
+  "settings": {"permissions": {"defaultMode": "default"}},
+  "claude_json": {"hasSeenAutoDefaultNudge": true},
+  "turns": [
+    {"content": [
+      {"type": "text", "text": "I will run one command."},
+      {"type": "tool_use", "name": "Bash", "input": {"command": "echo PROBE_PERMISSION_LINE > probe-permission.txt", "description": "Write the probe marker"}}
+    ], "stop_reason": "tool_use"},
+    {"content": [{"type": "text", "text": "TURNS_PROBE_TURN2_DONE"}], "stop_reason": "end_turn"}
+  ],
+  "expect": {"picker": true, "tool_result": "allow"}
+}

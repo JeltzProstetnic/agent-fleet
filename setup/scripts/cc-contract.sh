@@ -47,10 +47,15 @@
 #       read off its next request. `TURNS_OK <scenario> (tool_result: …)` when the slot's mapping — computed with
 #       lib-afd-askslot.sh itself — is in that tool_result and no picker was drawn; `TURNS_FAIL <scenario>
 #       <no-prompt|no-slot|held-without-afos|no-tool-result|picker-drawn|answer-missing|reason-missing|
-#       deny-not-error|tool-result-is-error|tool-result-sent-while-picker>`. The positive control (ask-without-afos:
-#       no heartbeat) MUST draw Claude Code's own picker, else `ORACLE_LOST …` (exit 1). Last line `TURNS_OK <n>
-#       scenarios …` (exit 0) or `TURNS_FAIL <m> of <n> scenarios …` (exit 1). Exit 2: no python3, no scenario
-#       files, or the probe printed no JSON. Inside `afx testbox` only — never against the live config dir.
+#       deny-not-error|tool-result-is-error|tool-result-sent-while-picker|allow-missing|tool-not-run>`. The positive
+#       control (ask-without-afos: no heartbeat) MUST draw Claude Code's own picker, else `ORACLE_LOST …` (exit 1).
+#       CFG-1542 S4 — the permission scenarios ("event": "PermissionRequest", `default` mode): afd-permission.sh holds a
+#       Bash tool_use's PermissionRequest as a `permission` slot while the binary draws its own console dialog alongside
+#       (measured on both; `expect.picker` true), the card's Allow once lets the tool RUN (`allow`: no error, the marker
+#       file written) and its Deny with words comes back as the tool_result (`deny`); permission-without-afos is the
+#       control (the dialog alone, no slot). Last line `TURNS_OK <n> scenarios …` (exit 0) or `TURNS_FAIL <m> of <n>
+#       scenarios …` (exit 1). Exit 2: no python3, no scenario files, or the probe printed no JSON. Inside `afx testbox`
+#       only — never against the live config dir.
 #   cc-contract.sh realsmoke <binary> --i-started-this [--model <id>]
 #       S3b: the update-day REAL-MODEL smoke — MG-started only, NEVER run by the gate or any automatic path (owner
 #       decision 2026-12-16: automatic tests use the fake server only; this runs on top, with extra safety). Refuses
@@ -329,12 +334,14 @@ v = (json.loads(sys.argv[1]).get(sys.argv[2]) or {}).get(sys.argv[3])
 print("" if v is None else str(v).lower() if isinstance(v, bool) else v)' "$1" "$2" "$3"
 }
 
-# scenario_meta <scenario file> → `name<TAB>afos<TAB>expect.picker<TAB>expect.tool_result` (bools lower-cased)
+# scenario_meta <scenario file> → `name<TAB>want slot<TAB>expect.picker<TAB>expect.tool_result` (bools lower-cased); the slot
+# is wanted when AFOS runs, unless expect.slot says false (S4: a question's PermissionRequest must NOT be held as a permission)
 scenario_meta() {
     python3 -c '
 import json, sys
 d = json.load(open(sys.argv[1])); e = d.get("expect") or {}
-print("\t".join([str(d.get("name", "")), str(bool(d.get("afos"))).lower(), str(bool(e.get("picker"))).lower(), str(e.get("tool_result", ""))]))' "$1"
+slot = bool(d.get("afos")) if e.get("slot") is None else bool(e.get("slot"))
+print("\t".join([str(d.get("name", "")), str(slot).lower(), str(bool(e.get("picker"))).lower(), str(e.get("tool_result", ""))]))' "$1"
 }
 
 # answers_missing <json> → the expected questions/answers (lib-afd-askslot.sh's mapping) NOT found in the tool_result text
@@ -354,13 +361,19 @@ turns_why() {
     is_error=$(probe_nested "$json" tool_result is_error); exp_kind=$(probe_nested "$json" expected kind)
     if [[ "$reached" != true ]]; then echo "no-prompt"; return; fi
     if [[ "$afos" == true && "$slot" != true ]]; then echo "no-slot (AFOS running, the hook never published the question; main requests: $main)"; return; fi
-    if [[ "$afos" != true && "$slot" == true ]]; then echo "held-without-afos (no heartbeat, yet the question was held)"; return; fi
+    if [[ "$afos" != true && "$slot" == true ]]; then echo "held-without-afos (no heartbeat, yet the request was held — or a question held as a permission, S4)"; return; fi
     if [[ "$want" == none ]]; then
         [[ "$main" == 1 ]] || echo "tool-result-sent-while-picker (main requests: $main)"
         return
     fi
     if [[ -z "$text" ]]; then echo "no-tool-result (main requests: $main, slot answer: $(probe_nested "$json" slot_answer ok))"; return; fi
     if [[ "$picker" == true && "$want_picker" != true ]]; then echo "picker-drawn ($(probe_field "$json" picker_anchors))"; return; fi
+    if [[ "$want" == allow ]]; then   # S4: the slot's allow let the tool RUN — a tool_result that is no error, the marker written
+        [[ "$exp_kind" == allow ]] || { echo "allow-missing (the lib produced kind '$exp_kind'; tool_result: \"$text\")"; return; }
+        [[ "$is_error" != true ]] || { echo "tool-result-is-error (\"$text\")"; return; }
+        [[ "$(probe_field "$json" marker_written)" == true ]] || echo "tool-not-run (no marker file; tool_result: \"$text\")"
+        return
+    fi
     if [[ "$want" == answers ]]; then
         missing=$(answers_missing "$json")
         [[ "$exp_kind" == answers && -z "$missing" ]] || { echo "answer-missing (expected ${missing:-an answers mapping, got kind '$exp_kind'}; tool_result: \"$text\")"; return; }
@@ -384,6 +397,9 @@ turns_verdict() {
     if [[ -n "$why" ]]; then printf 'TURNS_FAIL %s %s\n' "$name" "$why"; return 1; fi
     if [[ "$5" == none ]]; then
         printf 'TURNS_OK %s (picker drawn: %s; %s main request, no tool_result)\n' "$name" "$(probe_field "$json" picker_anchors)" "$(probe_field "$json" main_requests)"
+    elif [[ "$5" == allow ]]; then
+        printf 'TURNS_OK %s (tool ran: marker=%s, is_error=%s; console dialog drawn alongside: %s; tool_result: "%s")\n' "$name" \
+            "$(probe_field "$json" marker_written)" "$(probe_nested "$json" tool_result is_error)" "$(probe_field "$json" picker_anchors)" "$(probe_nested "$json" tool_result text)"
     else
         printf 'TURNS_OK %s (is_error=%s; tool_result: "%s")\n' "$name" "$(probe_nested "$json" tool_result is_error)" "$(probe_nested "$json" tool_result text)"
     fi

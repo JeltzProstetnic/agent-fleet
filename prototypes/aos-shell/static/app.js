@@ -2176,6 +2176,7 @@ function questionCard(p, d) {
     setTimeout(refreshTab, 2000);
   };
   if (d.kind === "ask") return askCard(p, d);   // the whole round, held by the session's hook for AFOS: the answer goes into its slot (CFG-1395)
+  if (d.kind === "permission") return permissionCard(p, d);   // a tool permission request held by afd-permission.sh (CFG-1542 S4)
   if (d.kind === "ask-console") return consoleAskCard(p, d);   // CFG-1503: no hook holds it — Claude Code's own picker is up in the console
   if (d.kind === "confidential") return el("div", { class: "qcard" }, el("b", { text: `${p} waits for you at its console.` }), el("div", { class: "w", text: "Confidential: the question stays there." }));
   if (d.kind === "console-only") return el("div", { class: "qcard" }, el("b", { text: `${p} waits at a question this view cannot read.` }), el("div", { class: "w", text: "Answer it in its console." }));
@@ -2188,6 +2189,53 @@ function questionCard(p, d) {
   const other = el("input", { placeholder: "Or answer in your own words", onkeydown: (e) => { if (e.key === "Enter" && other.value.trim()) answer([], other.value.trim()); } });
   return el("div", { class: "qcard" }, head, el("div", { class: "qbtns" }, d.options.map((o) => el("button", { class: "soft", text: o.text, onclick: () => answer([o.n]) }))),
     d.kind === "ask-single" ? other : null);
+}
+// A tool PERMISSION request ("Do you want to proceed?") held by the session's PermissionRequest hook for AFOS (CFG-1542 S4; the
+// permission part of CFG-1523). The card shows the tool, the command or file, the description and Claude Code's reason when it
+// sends one (the owner, Q-1542-1), then Allow once / Deny — a Deny may carry words that reach the session as the reason — and "Always
+// allow …" only when Claude Code itself offered it (its permission_suggestions, in words). The answer goes into the hook's slot
+// as data; the session's own console dialog is drawn alongside, so a request answered there reads `changed` here. The card is
+// built once per request and put back on every refresh, so typed words survive.
+const permDraft = {};
+function permissionCard(p, d) {
+  const had = permDraft[p];
+  if (had && had.id === d.id && had.card) return had.card;
+  const st = { id: d.id, card: null, busy: false, done: null };
+  permDraft[p] = st;
+  const err = el("div", { class: "qerr", hidden: true });
+  const words = el("textarea", { class: "qother", rows: "1", placeholder: "why not, or what to do instead (optional — goes to the session with a Deny)",
+    oninput: () => { words.style.height = "auto"; words.style.height = (words.scrollHeight + words.offsetHeight - words.clientHeight) + "px"; } });
+  const allow = el("button", { class: "solid qsend", text: "Allow once", title: "this one call runs; the next asks again" });
+  const deny = el("button", { class: "soft qdecline", text: "Deny", title: "the call is not run; the session is told, with your words if you wrote any" });
+  const always = d.always ? el("button", { class: "soft", text: `Always allow: ${d.always}`, title: "exactly what Claude Code itself offers for this request (its own 'always allow' option)" }) : null;
+  const update = () => { for (const b of [allow, deny, always]) if (b) b.disabled = st.busy || !!st.done; };
+  const go = async (permission, outcome) => {
+    st.busy = true; err.hidden = true; update(); allow.textContent = "Sending…";
+    const r = await api(`/api/session/${encodeURIComponent(p)}/answer`, { id: d.id, permission });
+    if (r.ok) {
+      st.done = outcome; allow.textContent = outcome === "allowed" ? "Allowed" : "Denied"; update();
+      toast(outcome === "allowed" ? "Allowed" : "Denied");
+      pinAnswered(p, d.id); setTimeout(refreshTab, 2000); return;
+    }
+    st.busy = false; allow.textContent = "Allow once"; update();
+    err.textContent = r.why === "changed" ? "Not sent: this request was answered in the session's console or has ended."
+      : `Not sent: ${r.error || "the session did not take it"}`;
+    err.hidden = false;
+    if (r.why === "changed") setTimeout(refreshTab, 500);
+  };
+  allow.onclick = () => go({ allow: true }, "allowed");
+  if (always) always.onclick = () => go({ allow: true, always: true }, "allowed");
+  deny.onclick = () => go({ deny: true, text: words.value.trim() }, "denied");
+  st.card = el("div", { class: "qcard permission", "data-qid": d.id },
+    el("div", { class: "qhead" }, el("b", { text: d.label || `${p} asks permission` }),
+      el("span", { class: "w", text: `Claude Code asks "Do you want to proceed?"${d.mode ? ` · ${d.mode} mode` : ""}` })),
+    el("div", { class: "qq" },
+      el("div", { class: "qt" }, el("span", { class: "qh", text: d.tool || "?" }), d.description ? el("span", { class: "qtext", text: d.description }) : null),
+      el("pre", { class: "qprev qwhat", text: d.what || "" }),
+      d.reason ? el("div", { class: "w qreason", text: `Claude Code's reason: ${d.reason}` }) : null),
+    words, err, el("div", { class: "qfoot" }, el("div", { class: "qalt" }, deny, always), allow));
+  update();
+  return st.card;
 }
 // CFG-1503 (the 2026-12-13 lockout: with the hook's slot gone, the card fell back to typing into a console that drew no picker and
 // every answer and Decline was refused): a question no live hook holds is Claude Code's OWN picker in the session's console. The

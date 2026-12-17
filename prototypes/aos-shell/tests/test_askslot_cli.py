@@ -161,3 +161,84 @@ def test_hostile_or_malformed_input_is_refused_before_anything_is_touched(tmp_pa
     assert r.returncode == 2 and not r.stdout.strip(), "a verb is required"
     r = subprocess.run([sys.executable, "-I", CLI, "--beat", "--gone"], capture_output=True, text=True, timeout=30)
     assert r.returncode == 2, "one verb at a time"
+
+
+# ---- CFG-1542 S4: --permission, the perm.answer verb's CLI — a tool permission request afd-permission.sh holds here ----
+def perm_slot(ask_dir, sid="s-502", pid=None, suggestions=True):
+    ask_dir.mkdir(parents=True, exist_ok=True)
+    rec = {"pid": pid or os.getpid(), "kind": "permission", "sid": sid, "project": "notes", "cwd": "/n", "prompt_id": "p9", "tool_use_id": "",
+           "mode": "afos", "q": "", "at": 1, "tool_name": "Bash", "tool_input": {"command": "echo x > y", "description": "d"},
+           "permission_suggestions": [{"type": "addDirectories", "directories": ["/n"], "destination": "session"}] if suggestions else [],
+           "permission_mode": "default"}
+    (ask_dir / f"{sid}.perm.json").write_text(json.dumps(rec) + "\n")
+    return rec
+
+
+def perm_taker(ask_dir, sid="s-502", after=0.3):
+    got = {}
+
+    def go():
+        end = time.monotonic() + 10
+        while time.monotonic() < end and not (ask_dir / f"{sid}.perm.answer").exists():
+            time.sleep(0.02)
+        time.sleep(after)
+        try:
+            got["rec"] = json.loads((ask_dir / f"{sid}.perm.answer").read_text())
+            os.remove(ask_dir / f"{sid}.perm.answer")
+        except OSError:
+            got["rec"] = None
+        try:
+            os.remove(ask_dir / f"{sid}.perm.json")
+        except OSError:
+            pass
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    got["thread"] = t
+    return got
+
+
+def test_permission_answers_go_into_the_perm_slot_and_the_hooks_take_is_awaited(tmp_path):
+    ask = tmp_path / "home" / ".afd-msgs" / ".ask"
+    for body, want in (({"allow": True}, {"kind": "allow", "always": False}), ({"allow": True, "always": True}, {"kind": "allow", "always": True}),
+                       ({"deny": True, "text": " no,  use tmp "}, {"kind": "deny", "text": "no, use tmp"}), ({"deny": True}, {"kind": "deny", "text": ""})):
+        perm_slot(ask)
+        got = perm_taker(ask)
+        rc, j, _ = run(ask, "--permission", stdin=json.dumps({"sid": "s-502", "id": "perm-s-502-p9", "permission": body}))
+        got["thread"].join(5)
+        assert (rc, j) == (0, {"ok": True}), (body, rc, j)
+        rec = got["rec"]
+        assert {k: rec[k] for k in want} == want and rec["via"] == "afos" and isinstance(rec["at"], int), rec
+    assert not (ask / "s-502.perm.answer").exists() and not (ask / "s-502.json").exists(), "nothing of the question slot is touched"
+
+
+def test_permission_refusals_changed_invalid_pending_slot_and_malformed(tmp_path):
+    ask = tmp_path / "home" / ".afd-msgs" / ".ask"
+    ask.mkdir(parents=True)
+    body = {"sid": "s-502", "id": "perm-s-502-p9", "permission": {"allow": True}}
+    rc, j, _ = run(ask, "--permission", stdin=json.dumps(body))
+    assert rc == 0 and j["ok"] is False and j["why"] == "changed" and "no longer held" in j["error"], "no hook holds it: answered in its console or ended"
+    perm_slot(ask, pid=DEAD_PID)
+    rc, j, _ = run(ask, "--permission", stdin=json.dumps(body))
+    assert j["ok"] is False and j["why"] == "changed" and not (ask / "s-502.perm.json").exists(), "a dead hook's slot is dropped"
+    perm_slot(ask)
+    rc, j, _ = run(ask, "--permission", stdin=json.dumps(dict(body, id="perm-s-502-OLD")))
+    assert j["ok"] is False and j["why"] == "changed"
+    perm_slot(ask, suggestions=False)
+    rc, j, _ = run(ask, "--permission", stdin=json.dumps({"sid": "s-502", "id": "perm-s-502-p9", "permission": {"allow": True, "always": True}}))
+    assert j["ok"] is False and j["why"] == "invalid" and "offered no" in j["error"], "always only from the binary's own suggestions"
+    perm_slot(ask)
+    rc, j, _ = run(ask, "--permission", "--wait", "0.3", stdin=json.dumps(body))
+    assert j["ok"] is False and j["why"] == "slot" and (ask / "s-502.perm.answer").exists()
+    rc, j, _ = run(ask, "--permission", stdin=json.dumps(dict(body, permission={"deny": True})))
+    assert j["ok"] is False and j["why"] == "pending", "the first answer wins"
+    before = sorted(os.listdir(ask))
+    for bad in ({"sid": "s-502", "id": "perm-s-502-p9"}, {"sid": "s-502", "id": "perm-s-502-p9", "permission": {}},
+                {"sid": "s-502", "id": "perm-s-502-p9", "permission": {"allow": True, "deny": True}},
+                {"sid": "s-502", "id": "perm-s-502-p9", "permission": {"allow": "yes"}},
+                {"sid": "s-502", "id": "perm-s-502-p9", "permission": {"deny": True, "text": 5}},
+                {"sid": "s-502", "id": "perm-s-502-p9", "permission": {"allow": True}, "chat": "x"},
+                {"sid": "../x", "id": "perm-s-502-p9", "permission": {"allow": True}}, {"sid": "s-502", "id": "a b", "permission": {"allow": True}},
+                ["s-502"], "s"):
+        rc, j, _ = run(ask, "--permission", stdin=json.dumps(bad))
+        assert rc == 2 and j["ok"] is False and "why" not in j, (bad, rc, j)
+    assert sorted(os.listdir(ask)) == before, "nothing written, nothing removed"

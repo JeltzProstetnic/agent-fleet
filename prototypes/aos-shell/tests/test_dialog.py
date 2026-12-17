@@ -24,6 +24,29 @@ answer with: remote-session.sh 9 answer-dialog folder-trust <one number> (the us
 """
 
 
+PERMISSION = """pid 4711 shows a tool permission prompt ("Do you want to proceed?" — held for AFOS by its hook while AFOS is open, CFG-1542 S4; else answered at its console) — 4 options, the cursor on 1:
+  1. 1. Yes
+  2. 2. Yes, and always allow access to /tmp/proj from this project
+  3. 3. Yes, and switch to auto mode · auto mode handles these prompts for you
+  4. 4. No
+a tool permission prompt: answer-dialog does not answer it — the AFOS card does while its hook holds it for AFOS (CFG-1542 S4), else answer it at the session's own console
+"""
+
+
+def test_parse_a_numbered_permission_prompt_shows_each_number_once():
+    """CFG-1542 S4: a permission prompt's options are numbered on screen, and an older driver's report repeats the number
+    ("1. 1. Yes"); the card shows it once. A report that already has it once is unchanged."""
+    d = parse_dialog(PERMISSION)
+    assert [o["text"] for o in d["options"]] == ["Yes", "Yes, and always allow access to /tmp/proj from this project",
+                                                 "Yes, and switch to auto mode · auto mode handles these prompts for you", "No"]
+    assert d["kind"] == "approval" and d["shown"] is None, "no answer-dialog line: the card offers no key path for it"
+    d = parse_dialog(PERMISSION.replace("1. 1. Yes", "1. Yes").replace("4. 4. No", "4. No"))
+    assert [o["text"] for o in d["options"]][0] == "Yes" and [o["text"] for o in d["options"]][3] == "No"
+    assert parse_dialog(ASK)["options"][1]["text"] == "Drop it", "a question's option text never starts with its number: untouched"
+    d = parse_dialog("pid 1 shows a Claude Code selector (an option list waiting for a key) — 2 options, the cursor on 1:\n  1. 2. Second\n  2. 1. First\n")
+    assert [o["text"] for o in d["options"]] == ["2. Second", "1. First"], "a different number is text, not a duplicate"
+
+
 def test_parse_single_question():
     d = parse_dialog(ASK)
     assert d["kind"] == "ask-single" and d["question"] == "Keep the heredoc refusal?"
