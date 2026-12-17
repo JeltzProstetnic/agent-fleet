@@ -11,7 +11,7 @@ VAULT_SCRIPT="$REPO_ROOT/secrets/vault-manage.sh"
 
 suite_header "vault-manage.sh deploy_mcp_tokens — refuse a non-conforming MCP config, --rebuild-mcp (CFG-1518)"
 
-_MCP_VAULT='{"_meta": {"comment": "test fixture"}, "github_personal": {"token": "FIXTURE_GH_TOKEN"}, "google_workspace": {"client_id": "FIXTURE_G_ID", "client_secret": "FIXTURE_G_SECRET", "email": "fixture@example.invalid"}, "twitter": {"api_key": "FIXTURE_TW_KEY", "api_secret": "FIXTURE_TW_SECRET", "access_token": "FIXTURE_TW_AT", "access_secret": "FIXTURE_TW_AS"}, "jira": {"url": "https://jira.fixture.invalid", "username": "u@example.invalid", "api_token": "FIXTURE_JIRA_TOKEN"}}'
+_MCP_VAULT='{"_meta": {"comment": "test fixture"}, "github_personal": {"token": "FIXTURE_GH_TOKEN"}, "google_workspace": {"client_id": "FIXTURE_G_ID", "client_secret": "FIXTURE_G_SECRET", "email": "hostinger-mail@example.invalid", "gmail_email": "fixture@example.invalid"}, "twitter": {"api_key": "FIXTURE_TW_KEY", "api_secret": "FIXTURE_TW_SECRET", "access_token": "FIXTURE_TW_AT", "access_secret": "FIXTURE_TW_AS"}, "jira": {"url": "https://jira.fixture.invalid", "username": "u@example.invalid", "api_token": "FIXTURE_JIRA_TOKEN"}}'
 _FIXTURE_MCP='{"mcpServers": {"x": {"command": "true"}}}'
 
 _mcp_sandbox() {   # [vault-json] → SB (secrets sandbox, encrypted fixture vault), H (fake home), MCPF (canonical file), MREPO
@@ -110,7 +110,7 @@ PY
     _mcp_deploy
     echo "    measured (email in vault): rc=$DEPLOY_RC, USER_GOOGLE_EMAIL=$(_mcp_field "$MCPF" google-workspace USER_GOOGLE_EMAIL)"
     assert_eq "0" "$DEPLOY_RC" "a conforming file with the 2026-12-13 leftover placeholder is accepted" || return 1
-    assert_eq "fixture@example.invalid" "$(_mcp_field "$MCPF" google-workspace USER_GOOGLE_EMAIL)" "and the token fill fills USER_GOOGLE_EMAIL from google_workspace.email" || return 1
+    assert_eq "fixture@example.invalid" "$(_mcp_field "$MCPF" google-workspace USER_GOOGLE_EMAIL)" "and the token fill fills USER_GOOGLE_EMAIL from google_workspace.gmail_email (the Gmail account the OAuth token is for, never the Hostinger address in .email)" || return 1
     _mcp_sandbox '{"github_personal": {"token": "FIXTURE_GH_TOKEN"}, "google_workspace": {"client_id": "FIXTURE_G_ID", "client_secret": "FIXTURE_G_SECRET"}, "twitter": {"api_key": "FIXTURE_TW_KEY", "api_secret": "FIXTURE_TW_SECRET", "access_token": "FIXTURE_TW_AT", "access_secret": "FIXTURE_TW_AS"}, "jira": {"url": "https://jira.fixture.invalid", "username": "u@example.invalid", "api_token": "FIXTURE_JIRA_TOKEN"}}' || return 1
     _mcp_deploy --rebuild-mcp
     local out; out=$(cat "$SB/out")
@@ -118,7 +118,7 @@ PY
     assert_eq "0" "$DEPLOY_RC" "the rebuild still completes" || return 1
     assert_not_contains "$(_mcp_servers "$MCPF")" "google-workspace" "google-workspace is LEFT OUT rather than written with __GOOGLE_EMAIL__" || return 1
     assert_contains "$out" "WARNING: google-workspace LEFT OUT" "loudly" || return 1
-    assert_contains "$out" "google_workspace.email" "naming the vault key to set"
+    assert_contains "$out" "google_workspace.gmail_email" "naming the vault key to set"
 }
 run_test "a plain deploy fills USER_GOOGLE_EMAIL from the vault; a rebuild without that key leaves google-workspace out, loudly" \
     test_deploy_fills_google_email_or_leaves_server_out

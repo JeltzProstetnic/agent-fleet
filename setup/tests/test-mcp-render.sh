@@ -16,7 +16,7 @@ _FULL_VAULT=$(cat <<'JSON'
 {
   "_meta": {"comment": "test fixture"},
   "github_personal": {"token": "FIXTURE_GH_TOKEN"},
-  "google_workspace": {"client_id": "FIXTURE_G_ID", "client_secret": "FIXTURE_G_SECRET", "email": "fixture@example.invalid"},
+  "google_workspace": {"client_id": "FIXTURE_G_ID", "client_secret": "FIXTURE_G_SECRET", "email": "hostinger-mail@example.invalid", "gmail_email": "fixture@example.invalid"},
   "twitter": {"api_key": "FIXTURE_TW_KEY", "api_secret": "FIXTURE_TW_SECRET", "access_token": "FIXTURE_TW_AT", "access_secret": "FIXTURE_TW_AS"},
   "jira": {"url": "https://jira.fixture.invalid", "username": "jira-user@example.invalid", "api_token": "FIXTURE_JIRA_TOKEN"},
   "postgres": {"url": "postgresql://fixture:FIXTURE_PG_PW@db.fixture.invalid/db"},
@@ -70,7 +70,7 @@ test_placeholders_enumerates_the_template() {
     local p; for p in $_TEMPLATE_PLACEHOLDERS; do assert_contains "$OUTPUT" "$p" "$p is listed" || return 1; done
     assert_not_contains "$OUTPUT" "unmapped" "every placeholder of the real template has a source" || return 1
     assert_contains "$OUTPUT" "__GOOGLE_EMAIL__" "the email placeholder the 2026-12-13 restore left unfilled is known" || return 1
-    assert_contains "$OUTPUT" "google_workspace.email" "and maps to a vault key"
+    assert_contains "$OUTPUT" "google_workspace.gmail_email" "and maps to a vault key"
 }
 run_test "placeholders lists every __X__ of the real template with its source" test_placeholders_enumerates_the_template
 
@@ -85,7 +85,7 @@ test_render_full_vault() {
     local want; want=$(tr ' ' '\n' <<< "$_TEMPLATE_SERVERS" | grep -vx memory | tr '\n' ' ' | sed 's/ $//')
     assert_eq "$want" "$(_servers "$OUT")" "every template server except the excluded memory" || return 1
     assert_eq "0" "$(grep -c '__[A-Z][A-Z0-9_]*__' "$OUT" || true)" "no placeholder survives" || return 1
-    assert_eq "fixture@example.invalid" "$(_field "$OUT" google-workspace env USER_GOOGLE_EMAIL)" "USER_GOOGLE_EMAIL comes from google_workspace.email" || return 1
+    assert_eq "fixture@example.invalid" "$(_field "$OUT" google-workspace env USER_GOOGLE_EMAIL)" "USER_GOOGLE_EMAIL comes from google_workspace.gmail_email (the Gmail account the OAuth token is for, never the Hostinger address in .email)" || return 1
     assert_eq "FIXTURE_GH_TOKEN" "$(_field "$OUT" github env GITHUB_PERSONAL_ACCESS_TOKEN)" "the GitHub token is filled" || return 1
     assert_eq "$BIN/npx" "$(_field "$OUT" github command)" "npx resolves to the binary on PATH" || return 1
     assert_eq "$BIN/uvx" "$(_field "$OUT" serena command)" "__SERENA_CMD__ is uvx" || return 1
@@ -99,7 +99,7 @@ test_render_full_vault() {
 run_test "render: full vault → every server but the excluded one, placeholders all filled, mode 600, no value printed" test_render_full_vault
 
 test_render_leaves_out_unfillable_servers_loudly() {
-    _stage '{"github_personal": {"token": "FIXTURE_GH_TOKEN"}, "google_workspace": {"client_id": "FIXTURE_G_ID", "client_secret": "FIXTURE_G_SECRET", "email": "fixture@example.invalid"}, "jira": {"url": "https://jira.fixture.invalid", "username": "u@example.invalid", "api_token": "PASTE_HERE"}}'
+    _stage '{"github_personal": {"token": "FIXTURE_GH_TOKEN"}, "google_workspace": {"client_id": "FIXTURE_G_ID", "client_secret": "FIXTURE_G_SECRET", "email": "hostinger-mail@example.invalid", "gmail_email": "fixture@example.invalid"}, "jira": {"url": "https://jira.fixture.invalid", "username": "u@example.invalid", "api_token": "PASTE_HERE"}}'
     _render
     echo "    measured: rc=$RC; servers: [$(_servers "$OUT" 2>/dev/null)]"
     assert_eq "0" "$RC" "a left-out server is loud, not fatal" || return 1

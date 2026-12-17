@@ -60,7 +60,7 @@ SOURCES = {
     "GITHUB_TOKEN": (VAULT, "github_personal.token"),
     "GOOGLE_CLIENT_ID": (VAULT, "google_workspace.client_id"),
     "GOOGLE_CLIENT_SECRET": (VAULT, "google_workspace.client_secret"),  # vault key name — pragma: allowlist secret
-    "GOOGLE_EMAIL": (VAULT, "google_workspace.email"),
+    "GOOGLE_EMAIL": (VAULT, "google_workspace.gmail_email"),   # the Gmail account the OAuth token is for (CFG-1554), never .email
     "TWITTER_API_KEY": (VAULT, "twitter.api_key"),
     "TWITTER_API_SECRET": (VAULT, "twitter.api_secret"),  # vault key name — pragma: allowlist secret
     "TWITTER_ACCESS_TOKEN": (VAULT, "twitter.access_token"),
