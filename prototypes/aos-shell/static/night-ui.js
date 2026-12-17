@@ -14,7 +14,7 @@
 //   spot (renderNight → renderAc) are autocls-ui.js.
 // Uses app.js's el, api, toast, getJSON, openPanel, openTab, setRow, bar, nyi, glyph, S — all there by the time anything here runs.
 let FS = null, fsSig = "", fsJob = "", bgSig = "";
-const fsTabs = () => document.querySelectorAll(".area.chat .tabs .tab[data-tab] .tst");
+const fsTabs = () => document.querySelectorAll(".area.chat .tabs .tab[data-tab] .tst, .area.chatw .chatw-tabs .tab[data-tab] .tst");   // the chat's row and every chat widget's (CFG-1494)
 
 async function loadFS() {
   const fs = await getJSON("/api/fleet-state", null);
@@ -288,6 +288,11 @@ function tabState(p) {
   if (cls) kids.push(cls);
   return kids;
 }
+// the marks beside a session tab's name — ONE function for the chat's row and every chat widget's row (CFG-1494, the user: the
+// tab in the widget "doesn't show the loop symbol", "and also not the context fill symbol"): ↻▾ the loop control, ☾ under care,
+// the parked-decisions badge, the CRI context ring, the ? of a question, the automatic cls's mark; decorateTabs refreshes them
+// in every row on each fleet-state change
+const tabMarks = (p) => el("span", { class: "tst", "data-tab": p }, tabState(p));
 function decorateTabs() {   // each tab's marks, replaced only where they changed (CFG-1392)
   if (typeof endPaint === "function") endPaint();   // the × red and blinking while its session shuts down — the chat's row and the widgets' (CFG-1451, app.js)
   for (const t of fsTabs()) {

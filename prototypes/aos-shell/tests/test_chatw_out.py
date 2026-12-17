@@ -148,7 +148,7 @@ def test_the_owners_stored_state_is_repaired_once_and_a_deliberate_second_window
         json.dump(learned, fh)
     assert _tabs(live) == (["waity"], None)
     # once: the deliberate second window (CFG-1455, "are you sure you want to open it in a second window?" → Yes) stays in the row
-    assert _post(live + "/api/desktops/tabs", {"tabs": ["waity", "demo"], "active": "demo"}) == {"ok": True}
+    assert _post(live + "/api/desktops/tabs", {"tabs": ["waity", "demo"], "active": "demo", "page": 2}) == {"ok": True}
     assert _tabs(live) == (["waity", "demo"], "demo")
     assert _tabs(live) == (["waity", "demo"], "demo"), "and stays on the next read"
 
@@ -185,3 +185,21 @@ def test_a_pane_stored_before_cfg_1494_is_read_as_a_chat_widget_in_its_place(liv
     assert os.path.exists(path)
     assert _post(live + "/api/panes", {"op": "remove", "id": "pane-1"})["ok"] is False, "there is no pane any more"
     assert json.loads(urllib.request.urlopen(live + "/api/state", timeout=10).read())["chatw"]["chatw-1"]["tabs"] == ["demo"]
+
+
+def test_a_tab_list_from_a_page_older_than_cfg_1494_cannot_put_a_held_tab_back_into_the_row(live):  # noqa: F811
+    """CFG-1494, live 2026-12-17: the Steam Deck's AFOS page still ran the pre-1494 JS and wrote its old row (with the tab its pane
+    had held) back after every repair. A tab list without the page marker comes from such a page: a tab a chat widget holds is
+    dropped from it. The current page sends the marker, so its deliberate second window (CFG-1455) still stays."""
+    app = _APP["app"]
+    with open(app._dp("learned.json"), encoding="utf-8") as fh:
+        learned = json.load(fh)
+    learned.update({"__chatw__": {"chatw-1": {"tabs": ["demo"], "active": "demo", "view": "console"}},
+                    "__side__": {"chatw-1": "c1"}, "__cols__": ["left", "center", "c1", "right"],
+                    "__order__": BASE_ORDER + ["chatw-1"], layout.TABS_REPAIRED: True})
+    with open(app._dp("learned.json"), "w", encoding="utf-8") as fh:
+        json.dump(learned, fh)
+    assert _post(live + "/api/desktops/tabs", {"tabs": ["waity", "demo"], "active": "waity"}) == {"ok": True}
+    assert _tabs(live) == (["waity"], "waity"), "an old page's list loses the held tab"
+    assert _post(live + "/api/desktops/tabs", {"tabs": ["waity", "demo"], "active": "demo", "page": 2}) == {"ok": True}
+    assert _tabs(live) == (["waity", "demo"], "demo"), "the current page's deliberate second window stays"

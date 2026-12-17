@@ -41,10 +41,17 @@ def test_a_tab_a_chat_widget_holds_never_shows_in_the_chats_row_too(desk):  # no
     out = json.loads(r.stdout.strip().splitlines()[-1])
     print(json.dumps(out, indent=1)[:6000])
     assert out["errors"] == [] and "fatal" not in out, (out["errors"], out.get("fatal"))
-    for name in ("first", "later", "reload"):
+    for name in ("first", "later", "afterPaneGone", "reload"):
         o = out[name]
         assert o["stored"] == ["waity"], (name, o["stored"])
         assert "alpha" not in o["strip"] and "waity" in o["strip"] and "alpha" not in o["hand"], (name, o["strip"], o["hand"])
         assert o["widgets"] == [{"key": "chatw-1", "tabs": ["alpha"], "on": "alpha"}], (name, o["widgets"])
         assert o["active"] == "waity", (name, o["active"])
+    assert out["paneGone"] == ["waity"], f"a pane the server adopted, gone from a page's old state: its tab stays the widget's — {out['paneGone']}"
     assert out["reload"]["chatw"] == {"chatw-1": {"tabs": ["alpha"], "active": "alpha", "view": "console"}}, out["reload"]["chatw"]
+    # the owner: the tab in the widget "doesn't show the loop symbol", "and also not the context fill symbol" — the widget's session
+    # tab carries the marks the chat's row draws, from the same function, and a fleet-state change refreshes them there too
+    for m in (out["marks"], out["reload"]["marks"]):
+        assert m["widget"] == m["shared"] and "tloop" in m["widget"], m
+        assert m["main"] == m["sharedMain"] and "tloop" in m["main"], m
+    assert "tcare" in out["marksCare"] and "tloop" in out["marksCare"], out["marksCare"]

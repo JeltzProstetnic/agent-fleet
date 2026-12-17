@@ -63,6 +63,8 @@ def test_a_second_chat_widget_beside_the_chat(desk, layout):  # noqa: F811
     assert d["after"]["dialog"] is None and "waity2" not in d["after"]["widget"]["tabs"], d["after"]
     y = out["dupYes"]
     assert y["widget"]["tabs"] == ["alpha", "waity", "waity2"] and y["widget"]["on"] == "waity2" and "waity2" in y["main"]["strip"], y
+    # CFG-1494: the widget's session tab carries the row's live marks (loop ↻▾, the context ring, the ?), from the same function
+    assert y["marks"]["widget"] == y["marks"]["main"] and "tloop" in y["marks"]["widget"], y["marks"]
     h = out["dupHome"]
     assert h and re.match(Q.format(t=coord, where="the main chat"), h["text"]) and h["text"].endswith("tab nr. 1."), h
     b = out["dupBack"]

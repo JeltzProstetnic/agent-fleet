@@ -50,6 +50,9 @@ const main = () => page.evaluate(() => ({ active: activeTab, strip: [...document
   card: !!document.querySelector("#chat-log .qcard"), cardNote: document.querySelector("#chat-log .qelse")?.textContent || null,
   console: !!document.querySelector("#chat-log .console"), rect: (() => { const r = document.querySelector("#desk .area[data-w='chat']").getBoundingClientRect(); return { x: Math.round(r.x), w: Math.round(r.width) }; })() }));
 const dialog = () => page.evaluate(() => { const d = document.querySelector("#askdup"); return d && !d.hidden ? { text: d.querySelector(".dupq")?.textContent || "", yes: !!d.querySelector(".dup-yes"), no: !!d.querySelector(".dup-no") } : null; });
+// the marks beside a session tab's name (↻▾, ☾, the ring, the ?) in the widget's row and the chat's, for one tab shown in both (CFG-1494)
+const marksOf = (t) => page.evaluate((t) => { const cls = (sel) => [...document.querySelectorAll(`${sel} .tst > *`)].map((n) => n.className);
+  return { widget: cls(`.area.chatw .chatw-tabs .tab[data-tab='${t}']`), main: cls(`.area.chat .tabs .tab[data-tab='${t}']`) }; }, t);
 async function plusSession(scope, name) {   // the "+" of the widget (scope W) or of the chat (".area.chat"), Project session…, the name, Enter
   await page.click(`${scope} .tab-add`);
   await page.waitForSelector("#tabmenu input[data-kind='session']", { timeout: 5000 });
@@ -103,7 +106,7 @@ out.dupNo.after = { widget: await widget(), dialog: await dialog() };
 await plusSession(W, "waity2");
 await page.click("#askdup .dup-yes");
 await wait(800);
-out.dupYes = { widget: await widget(), main: await main() };
+out.dupYes = { widget: await widget(), main: await main(), marks: await marksOf("waity2") };   // in both rows now: the same marks beside its name
 // 7. Home (the Coordinator) is tab 1 of the chat: the same question names it
 await plusSession(W, await page.evaluate(() => S.coordinator));
 out.dupHome = await dialog();

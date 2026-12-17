@@ -164,10 +164,14 @@ function chatwTab(key, t, on, shorts) {
       el("span", { text: PChat.tabName(who.name, t) }), x("close tab"));
   }
   const base = Machines.project(t), pr = S.items.projects.find((p) => p.name === base), lv = liveOf(t), ends = tabEndable(t);   // never Home's session
-  return el("div", { class: "tab" + (on ? " on" : ""), "data-tab": t, onclick: () => chatwShow(key, t, true),
-    title: (lv ? `${t} · ${lv.status} · ${lv.context} %` : `${t} · not running`) + ` — in ${chatwName(key)}` },
+  const chip = Machines.chip(t, FS), off = Machines.down(t, FS);   // the machine chip on every session, grey while its machine is silent (CFG-1321), as the chat's row
+  const mchip = chip ? el("span", { class: "mchip", "data-machine": chip.id, text: chip.label, title: `runs on ${chip.label}` }) : null;
+  if (mchip) mchip.style.setProperty("--mh", chip.hue);
+  return el("div", { class: "tab" + (on ? " on" : "") + (off ? " unreach" : ""), "data-tab": t, "data-machine": chip ? chip.id : null, onclick: () => chatwShow(key, t, true),
+    title: liveWhy(t, lv) + (lv ? `${t} · ${lv.status} · ${lv.context} %` : `${t} · not running`) + (chip ? ` · on ${chip.label}` : "") + ` — in ${chatwName(key)}` },
     el("span", { class: "dot " + paneDot(t) }), pr ? el("img", { src: art(pr.id), alt: "" }) : null,
-    el("span", { class: "tname", text: t === S.coordinator ? "Home" : shorts[aliased(base)] || base }),
+    el("span", { class: "tname", text: t === S.coordinator ? "Home" : shorts[aliased(base)] || base }), mchip,
+    tabMarks(t),   // the same live marks as the chat's row: ↻▾ loop, ☾ care, parked, the context ring, the ? (CFG-1494, night-ui.js)
     x(ends ? EndTab.xTitle(tabEnding(t), tabRestarting(t)) : xTitleJobs(t), ends && tabEnding(t)));   // restarting: gray, so titled (CFG-1477)
 }
 

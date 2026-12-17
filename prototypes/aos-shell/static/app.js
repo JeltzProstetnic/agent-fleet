@@ -221,7 +221,9 @@ function panesGone(was) {
   const now = new Set(Object.values(S.panes || {}).map((r) => r.tab));
   const back = Object.values(was).map((r) => r && r.tab).filter((t) => typeof t === "string" && !now.has(t));
   if (back.some(Dock.isDock)) DOCK.focus = "chat";
-  const add = back.filter((t) => !Dock.isDock(t) && t !== S.coordinator && !tabs.includes(t));
+  // CFG-1494: a pane the server adopted as a chat widget (a page loaded before that restart sees the pane go) keeps its tab in
+  // that widget — never back into the row beside it (the live desk showed the session twice until the page was fixed)
+  const add = back.filter((t) => !Dock.isDock(t) && t !== S.coordinator && !tabs.includes(t) && !chatwOf(t));
   if (add.length) { tabs.push(...add); saveTabs(); }
 }
 const signal = async (item, op, before) => { await api("/api/signal", { item, op, before }); await load(); };
@@ -1623,7 +1625,7 @@ const liveOf = (p) => S.items.projects.find((x) => x.name === p)?.live || (views
 // A persona's own chat tab: "persona:<key>" her first, "persona:<key>~<n>" another — any persona, any brain (UN-060, UN-098,
 // UN-102, UN-117; static/pchat.js)
 const isPersonaTab = PChat.isTab;
-function saveTabs() { api("/api/desktops/tabs", { tabs, active: activeTab, closed }); }
+function saveTabs() { api("/api/desktops/tabs", { tabs, active: activeTab, closed, page: 2 }); }   // page: 2 — a page that knows chat widgets (CFG-1494: the server drops held tabs from a list without it)
 function syncDesk() {   // the desktop changed (or this is the first load): its own tabs replace the ones on screen; the Coordinator's chat stays
   const d = S.desktops;
   if (!d || d.active === deskSeen) return false;
@@ -1816,7 +1818,7 @@ function tabBar() {   // the chat's tab row: the Coordinator first, then the han
       // (CFG-1407, the DEV 2026-12-09: "it should be titled HOME in that case", "not in capitals though"); its tooltip still
       // names the session
       pr ? el("img", { src: art(pr.id), alt: "" }) : null, el("span", { class: "tname", text: p === coord ? "Home" : shorts[aliased(base)] || base }), mchip,
-      el("span", { class: "tst", "data-tab": p }, tabState(p)),
+      tabMarks(p),   // the same marks on a chat widget's session tab (CFG-1494, chatw-ui.js chatwTab)
       // the × ends a live session after the question, red and blinking while it shuts down (CFG-1451, closeTab); a project without a session: the tab alone goes
       p === coord ? null : el("button", { class: "x" + (lv || fsLive ? (tabEnding(p) ? " ending" : "") : ""), text: "×",
         title: lv || fsLive ? EndTab.xTitle(tabEnding(p), tabRestarting(p)) : xTitleJobs(p), onclick: (e) => { e.stopPropagation(); closeTab(p); } }));

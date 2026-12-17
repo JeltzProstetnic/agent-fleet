@@ -2722,7 +2722,15 @@ class App:
             if op == "widget":
                 return self.copy_widget_to(did, body.get("widget"))
             if op == "tabs":   # the hand-opened tabs, and the 'closed until' memory of the automatic ones (CFG-1333)
-                return self._ok(d.set_tabs(desk or d.active(), body.get("tabs"), body.get("active"), body.get("closed")),
+                tabs, active = body.get("tabs"), body.get("active")
+                if isinstance(tabs, list) and body.get("page") is None:
+                    # CFG-1494: a list without the page marker comes from a page older than the chat widgets (live 2026-12-17: the
+                    # Steam Deck's) — it must not put a tab a chat widget holds back into the row; the current page sends the
+                    # marker, so its deliberate second window (CFG-1455) stays
+                    held = {t for r in chatwidgets.of(self.learned()).values() for t in (r.get("tabs") or [])}
+                    tabs = [t for t in tabs if t not in held]
+                    active = None if active in held else active
+                return self._ok(d.set_tabs(desk or d.active(), tabs, active, body.get("closed")),
                                 "not a tab list, or a desktop that is gone")
         return 404, {"ok": False, "error": "unknown desktop action"}
 
