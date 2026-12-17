@@ -754,6 +754,14 @@ class App:
             out = layout.unghost(layout.adopt_panes(learned, self.cfg.coordinator), AREA_BASE, did)
             if self.lab is not None and (self.desk_name() or "").casefold() == labwall.desk_name().casefold():
                 out = labwall.seed_wiring(labwall.seed(out, did, AREA_BASE), did, AREA_BASE)   # CFG-1313; CFG-1496: the wiring into the bottom-left empty widget, once
+            # CFG-1494: an adopted pane's tab leaves the desktop's tab list in the same read (the live desk showed it in the chat's row
+            # AND in the widget); once per desktop, every tab a chat widget holds does — the stored state from before the release
+            before = layout.held_tabs(learned)
+            taken = [t for t in layout.held_tabs(out) if t not in before]
+            if not out.get(layout.TABS_REPAIRED):
+                taken, out = sorted(layout.held_tabs(out)), dict(out, **{layout.TABS_REPAIRED: 1})
+            if taken:
+                self.tabs_taken(taken)
             if out != learned:
                 save_json(self._dp("learned.json"), out)
 
@@ -3037,6 +3045,18 @@ class App:
             return {"ok": False, "error": str(r.get("error") or "LibreOffice did not open it")[:200]}
         return {"ok": True, "key": r["key"], "place": self.office.place_of(r["key"]) or place}
 
+    def tabs_taken(self, tabs):
+        """CFG-1494: tabs a chat widget took — dragged out of the chat's row (layout.chat_out), dropped onto a widget (POST /api/chatw
+        `took`), an adopted pane's (settle_layout) — leave the active desktop's tab list on the server in the same step, so the chat's
+        row never shows one beside the widget after a reload; the chat shows Home when the active tab was one of them."""
+        held = {t for t in tabs if isinstance(t, str)}
+        if not held:
+            return
+        d = self.desks.view()
+        keep = [t for t in d["tabs"] if t not in held]
+        if len(keep) != len(d["tabs"]) or d["active_tab"] in held:
+            self.desks.set_tabs(self.desks.active(), keep, None if d["active_tab"] in held else d["active_tab"])
+
     def pane_returned(self, tab):
         """A pane left the desk (POST /api/panes remove — the page's ✕, or a session through the API; CFG-1440): a session's or a
         persona chat's tab is back in the desktop's tab list on the server too — the page took it out when it became a pane, and
@@ -3727,6 +3747,8 @@ class Handler(BaseHTTPRequestHandler):
                     ok, why = False, "unknown action"
                 if ok:
                     save_json(app._dp("learned.json"), learned)
+                if ok and op == "add" and chatwidgets.is_id(pid):   # a session's tab is the widget's now (CFG-1494): off the desktop's tab list
+                    app.tabs_taken([body.get("tab")])
                 if ok and op == "remove":
                     app.pane_returned(tab)
             if ok and op == "remove" and tab == dock.TAB:   # a browser widget: its websites close — or his drag gave them to the chat
@@ -3742,6 +3764,10 @@ class Handler(BaseHTTPRequestHandler):
                 learned = app.learned()
                 save_json(app._dp("learned.json"), chatwidgets.set_view(learned, cid, body["view"]) if op == "view"
                           else chatwidgets.set_tabs(learned, cid, body.get("tabs"), body.get("active")))
+                # CFG-1494: a tab dropped onto the widget (`took`, the page's chatwTake) leaves the desktop's tab list in the same request
+                took = body.get("took") if op == "tabs" else None
+                if isinstance(took, str) and took in chatwidgets.of(app.learned()).get(cid, {}).get("tabs", []):
+                    app.tabs_taken([took])
             return self._send(200, {"ok": True})
         elif path == "/api/empty":   # an empty widget: free real estate (UN-073)
             with app.lock:

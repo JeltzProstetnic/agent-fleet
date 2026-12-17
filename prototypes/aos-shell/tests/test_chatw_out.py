@@ -104,6 +104,70 @@ def test_a_tab_dragged_out_over_http_is_a_chat_widget_and_its_x_leaves_an_empty_
     assert r["ok"] and st["chatw"] == {} and st["layout"]["cols"] == ["left", "center", "c1", "right"] and st["areas"][r["id"]]["side"] == "c1"
 
 
+# ---- the desktop's tab list never names a tab a chat widget took (the owner's desk after the release: the adopted pane's tab
+# showed in the chat's row AND in the widget — desktops.json still listed it) ----
+def _tabs(live):  # noqa: F811
+    d = _get(live + "/api/state")["desktops"]
+    return d["tabs"], d["active_tab"]
+
+
+def test_an_adopted_panes_tab_leaves_the_desktops_tab_list_in_the_same_read(live):  # noqa: F811
+    app = _APP["app"]
+    assert _post(live + "/api/desktops/tabs", {"tabs": ["waity", "demo"], "active": "waity"}) == {"ok": True}
+    with open(app._dp("learned.json"), encoding="utf-8") as fh:
+        learned = json.load(fh)
+    learned.update({"__cols__": ["left", "center", "c1", "right"], "__panes__": {"pane-1": {"tab": "demo"}, "pane-2": {"tab": "web:dock"}},
+                    "__side__": {"pane-1": "c1", "pane-2": "right"}, "__order__": BASE_ORDER + ["pane-2", "pane-1"]})
+    with open(app._dp("learned.json"), "w", encoding="utf-8") as fh:
+        json.dump(learned, fh)
+    st = _get(live + "/api/state")
+    assert st["chatw"] == {"chatw-1": {"tabs": ["demo"], "active": "demo"}} and st["panes"] == {"pane-2": {"tab": "web:dock"}}
+    assert (st["desktops"]["tabs"], st["desktops"]["active_tab"]) == (["waity"], "waity"), "demo is the widget's now, not the row's"
+
+
+def test_the_owners_stored_state_is_repaired_once_and_a_deliberate_second_window_stays(live):  # noqa: F811
+    app = _APP["app"]
+    # exactly the stored state after the release: the widget holds the tab, the desktop's tab list still names it and points at another
+    assert _post(live + "/api/desktops/tabs", {"tabs": ["waity", "demo"], "active": "waity"}) == {"ok": True}
+    with open(app._dp("learned.json"), encoding="utf-8") as fh:
+        learned = json.load(fh)
+    learned.update({"__cols__": ["left", "center", "c1", "right"], "__panes__": {"pane-2": {"tab": "web:dock"}},
+                    "__chatw__": {"chatw-1": {"tabs": ["demo"], "active": "demo", "view": "console"}},
+                    "__side__": {"chatw-1": "c1", "pane-2": "right"}, "__order__": BASE_ORDER + ["pane-2", "chatw-1"]})
+    with open(app._dp("learned.json"), "w", encoding="utf-8") as fh:
+        json.dump(learned, fh)
+    st = _get(live + "/api/state")
+    assert st["chatw"] == {"chatw-1": {"tabs": ["demo"], "active": "demo", "view": "console"}}
+    assert (st["desktops"]["tabs"], st["desktops"]["active_tab"]) == (["waity"], "waity")
+    # the active tab pointed at the held tab: the chat shows Home (None) afterwards
+    assert _post(live + "/api/desktops/tabs", {"tabs": ["waity", "demo"], "active": "demo"}) == {"ok": True}
+    with open(app._dp("learned.json"), encoding="utf-8") as fh:
+        learned = json.load(fh)
+    learned.pop(layout.TABS_REPAIRED, None)
+    with open(app._dp("learned.json"), "w", encoding="utf-8") as fh:
+        json.dump(learned, fh)
+    assert _tabs(live) == (["waity"], None)
+    # once: the deliberate second window (CFG-1455, "are you sure you want to open it in a second window?" → Yes) stays in the row
+    assert _post(live + "/api/desktops/tabs", {"tabs": ["waity", "demo"], "active": "demo"}) == {"ok": True}
+    assert _tabs(live) == (["waity", "demo"], "demo")
+    assert _tabs(live) == (["waity", "demo"], "demo"), "and stays on the next read"
+
+
+def test_a_tab_dragged_out_or_dropped_onto_a_widget_leaves_the_desktops_tab_list_in_the_same_request(live):  # noqa: F811
+    assert _post(live + "/api/desktops/tabs", {"tabs": ["waity", "demo"], "active": "demo"}) == {"ok": True}
+    r = _post(live + "/api/panes", {"op": "add", "tab": "demo", "layout": {"cols": ["left", "center", "c1", "right"], "sides": {"pane:new": "c1"}, "order": ["pane:new"]}})
+    assert r == {"ok": True, "id": "chatw-1"}
+    assert _tabs(live) == (["waity"], None), "dragged out: not the row's any more, the chat on Home"
+    # dropped onto the widget (the page's chatwTake): the request names the tab it took
+    assert _post(live + "/api/chatw", {"op": "tabs", "id": "chatw-1", "tabs": ["demo", "waity"], "active": "waity", "took": "waity"}) == {"ok": True}
+    assert _tabs(live) == ([], None)
+    assert _get(live + "/api/state")["chatw"]["chatw-1"]["tabs"] == ["demo", "waity"]
+    # the browser's tab dragged out: a pane, the row untouched
+    assert _post(live + "/api/desktops/tabs", {"tabs": ["waity2"], "active": "waity2"}) == {"ok": True}
+    assert _post(live + "/api/panes", {"op": "add", "tab": "web:dock", "edge": "left"})["ok"] is True
+    assert _tabs(live) == (["waity2"], "waity2")
+
+
 def test_a_pane_stored_before_cfg_1494_is_read_as_a_chat_widget_in_its_place(live):  # noqa: F811
     app = _APP["app"]
     path = app._dp("learned.json")

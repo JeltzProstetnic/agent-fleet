@@ -521,6 +521,16 @@ def chat_out(learned, tab, coordinator=None):
     return chatwidgets.set_tabs(out, cid, [tab], tab), cid
 
 
+TABS_REPAIRED = "__chatw_tabs_repaired__"   # the one-time repair of the desktop's tab list (held_tabs) was done
+
+
+def held_tabs(learned):
+    """Every tab a chat widget of this desktop holds (CFG-1494): the desktop's own tab list must not name one of them — a tab is
+    either the chat's or a widget's — except the deliberate second window (CFG-1455's "open it in a second window?" → Yes),
+    which the page writes into the list on purpose and the server repairs only once (server.settle_layout, TABS_REPAIRED)."""
+    return {t for rec in chatwidgets.of(learned).values() for t in rec["tabs"]}
+
+
 def adopt_panes(learned, coordinator=None):
     """CFG-1494: every session or persona-chat pane a desktop still has from before (CFG-1373's `pane-<n>`) becomes a chat widget
     holding its tab, in the very same place — column, slot, height, order, mosaic cell, shape, hover panel, edge panel; the browser's

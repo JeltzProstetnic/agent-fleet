@@ -21,10 +21,11 @@ const chatwOf = (t) => chatwIds().find((k) => chatwRec(k).tabs.includes(t)) || n
 const chatwShowing = (t) => chatwIds().filter((k) => chatwRec(k).active === t);   // the widgets showing it now
 const chatwInput = (k) => `.area.chatw[data-w='${k}'] .pane-in`;
 
-function chatwSet(k, rec, redraw = true) {   // its tabs and the one it shows: here at once, and kept with the desktop on the server
+function chatwSet(k, rec, redraw = true, extra = {}) {   // its tabs and the one it shows: here at once, and kept with the desktop on the server
   const was = chatwRec(k).view, view = rec.view ?? was;   // its own chat | console switch stays (Q-1455-B1)
   S.chatw = { ...(S.chatw || {}), [k]: { tabs: [...(rec.tabs || [])], active: rec.active ?? null, ...(view ? { view } : {}) } };
-  const saved = [api("/api/chatw", { op: "tabs", id: k, tabs: S.chatw[k].tabs, active: S.chatw[k].active })];
+  // extra: `took` — a tab dropped onto this widget (chatwTake) leaves the desktop's tab list on the server in the same request (CFG-1494)
+  const saved = [api("/api/chatw", { op: "tabs", id: k, tabs: S.chatw[k].tabs, active: S.chatw[k].active, ...extra })];
   if (rec.view && rec.view !== was) saved.push(api("/api/chatw", { op: "view", id: k, view: rec.view }));
   if (redraw) render();
   return Promise.all(saved);   // a caller about to reload the state waits for it (CFG-1494: a tab moved out of this widget)
@@ -66,7 +67,7 @@ async function chatwTake(k, t, from) {   // a tab let go on chat widget k: its t
   if (t === S.coordinator && from === "chat") return;   // Home stays the chat's own
   await chatwLeave(from, t);
   touch(isPersonaTab(t) ? PChat.personaOf(t) : "project:" + Machines.project(t));
-  chatwSet(k, ChatW.open(chatwRec(k), t));
+  chatwSet(k, ChatW.open(chatwRec(k), t), true, { took: t });   // the server takes it off the desktop's tab list in the same request
   focusInput(chatwInput(k));
   toast(`${aliased(t === S.coordinator ? "Home" : t)} is a tab of ${chatwName(k)} now`);
 }
