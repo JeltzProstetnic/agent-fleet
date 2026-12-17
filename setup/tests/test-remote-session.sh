@@ -387,7 +387,7 @@ test_type_line_uses_matching_pane() {
     make_tmux_mock /dev/pts/40
     rs_gate_arm "$p"   # what the caller's rs_safety_check does before any key (CFG-1083 F1)
     rs_type_line "$p" "/exit"
-    assert_file_contains "$TEST_TMPDIR/tmux.log" "send-keys -t %7 -l /exit" "a validated pane is typed into via send-keys"
+    assert_file_contains "$TEST_TMPDIR/tmux.log" "send-keys -t %7 -l -- /exit" "a validated pane is typed into via send-keys"
     unset RS_TMUX TMPDIR_X
     a_teardown
 }

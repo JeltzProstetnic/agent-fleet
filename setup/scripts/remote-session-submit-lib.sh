@@ -56,7 +56,7 @@ RS_SUBMIT_FIRST_WAIT="${RS_SUBMIT_FIRST_WAIT:-300}"   # seconds a session with n
 RS_TEXT_LONG="${RS_TEXT_LONG:-64}"                    # bytes from which a text is typed in short writes (tty-inject.py TOKEN_BYTES)
 RS_TEXT_GUARD_WRITES="${RS_TEXT_GUARD_WRITES:-8}"     # writes of a long text between two dialog-guard reads
 RS_TYPE_STOPPED=""     # set by rs_type_long when a dialog stopped it: "<characters typed> <characters in all>"
-RS_SUBMIT_STATE=""     # set by rs_submit_line / rs_wait_submitted: submitted | queued | merged | none
+RS_SUBMIT_STATE=""     # set by rs_submit_line / rs_wait_submitted: submitted | queued | merged | altered (CFG-1564)| none
 RS_SUBMIT_TARGET=none  # set by rs_submit_refusal: rs_input_target of the pid being submitted to
 RS_SUBMIT_NOTRANSCRIPT=0   # set by rs_submit_first_wait: the line could be in, nothing more is pressed or cleared
 
@@ -160,7 +160,7 @@ rs_key_bytes() { local k s=""; for k; do if [[ "$k" == C-k ]]; then s+=$'\x0b'; 
 # confirmed). "none" otherwise, and without a transcript. Lines before <offset> never count.
 rs_prompt_state() {
     [[ -f "$1" ]] || { echo none; return 0; }
-    tail -c +"$(( $2 + 1 ))" "$1" 2>/dev/null | python3 -I -c 'import json,sys
+    tail -c +"$(( $2 + 1 ))" "$1" 2>/dev/null | python3 -I -c 'import json,sys,difflib
 want = sys.argv[1].strip()
 cmd = "<command-name>%s</command-name>" % want.split()[0] if want.startswith("/") else None
 def exact(t):
@@ -170,6 +170,10 @@ def a_line(t):
 def mixed(t):
     if not isinstance(t, str): return False
     return any(l.strip() != want and (l.strip().startswith(want) or l.strip().endswith(want)) for l in t.splitlines())
+def near(t):   # CFG-1564: the line went out with a character or two lost or changed on the way
+    if not isinstance(t, str) or len(want) < 20: return False
+    return any(l.strip() != want and abs(len(l.strip()) - len(want)) <= max(3, len(want) // 20)
+               and difflib.SequenceMatcher(None, want, l.strip()).ratio() >= 0.95 for l in [t] + t.splitlines())
 def texts(d):
     if d.get("type") != "user" or d.get("isMeta"): return []
     c = (d.get("message") or {}).get("content")
@@ -178,7 +182,7 @@ def texts(d):
     blocks = [b for b in c if isinstance(b, dict)]
     if any(b.get("type") == "tool_result" for b in blocks): return []
     return [b.get("text") for b in blocks if b.get("type") == "text"]
-queued = merged = False
+queued = merged = altered = False
 for line in sys.stdin:
     try: d = json.loads(line)
     except Exception: continue
@@ -187,12 +191,14 @@ for line in sys.stdin:
         op, c = d.get("operation"), d.get("content")
         if op == "enqueue" and exact(c): queued = True
         elif op == "enqueue" and (a_line(c) or mixed(c)): merged = True
+        elif op == "enqueue" and near(c): altered = True
         elif op == "popAll": queued = False
         continue
     ts = texts(d)
     if any(exact(t) or (queued and a_line(t)) for t in ts): print("submitted"); sys.exit(0)
     if any(a_line(t) or mixed(t) for t in ts): merged = True
-print("queued" if queued else "merged" if merged else "none")' "$3"
+    elif any(near(t) for t in ts): altered = True
+print("queued" if queued else "merged" if merged else "altered" if altered else "none")' "$3"
 }
 
 # rs_prompt_submitted <transcript> <offset> <text> — 0 when rs_prompt_state is submitted or queued
@@ -208,7 +214,7 @@ rs_wait_submitted() {
         if tr=$(rs_transcript_of "$1"); then
             off=0; [[ "$tr" == "$3" ]] && off="$4"
             RS_SUBMIT_STATE=$(rs_prompt_state "$tr" "$off" "$2")
-            case "$RS_SUBMIT_STATE" in submitted|queued) return 0 ;; merged) return 2 ;; esac
+            case "$RS_SUBMIT_STATE" in submitted|queued) return 0 ;; merged|altered) return 2 ;; esac
         fi
         (( SECONDS >= end )) && return 1
         sleep "$RS_POLL"
@@ -289,6 +295,19 @@ rs_submit_type() {
 # rs_text_long <text> — 0 when <text> is RS_TEXT_LONG UTF-8 bytes or more (Claude Code's one-token read: tty-inject.py)
 rs_text_long() { local LC_ALL=C; (( ${#1} >= RS_TEXT_LONG )); }
 
+# rs_tmux_literal <pane> <text> — <text> into a tmux pane byte for byte (CFG-1564). Measured on tmux 3.4:
+# `send-keys -l "-llm …"` fails ("unknown flag -m": a write starting with '-' is read as flags), and a write
+# ENDING in ';' loses it (tmux's command separator; a trailing '\;' becomes ';'). So the options end with --,
+# and a trailing run of ';' / '\' goes as hex (-H), which tmux never parses. rc of the failing send-keys.
+rs_tmux_literal() {
+    local body="$2" tail="" hex=() i c
+    while [[ -n "$body" && ( "${body: -1}" == ";" || "${body: -1}" == "\\" ) ]]; do tail="${body: -1}$tail"; body="${body:0:${#body}-1}"; done
+    if [[ -n "$body" ]]; then "$RS_TMUX" send-keys -t "$1" -l -- "$body" || return; fi   # RS_TMUX_LITERAL_IMPL
+    (( ${#tail} )) || return 0
+    for (( i = 0; i < ${#tail}; i++ )); do c="${tail:i:1}"; [[ "$c" == ";" ]] && hex+=(3b) || hex+=(5c); done
+    "$RS_TMUX" send-keys -t "$1" -H "${hex[@]}"
+}
+
 # rs_type_long <pid> <text> <kind> <a> [b] — a long <text> into the input box (rs_type_text's dispatch; kind tmux / konsole
 # / wsl) in the dialog path's short writes, ~0.1 s apart: tmux / Konsole RS_TEXT_CHUNK_CHARS characters each (default 15,
 # under 64 bytes for any UTF-8), each after a liveness check (a pre-resolved pane / tab outlives its claude); WSL one
@@ -312,7 +331,7 @@ rs_type_long() {
         for (( j = 0; j < ${#s}; j += n )); do
             (( j )) && sleep "$gap"
             rs_alive "$1" || return 3
-            if [[ "$3" == tmux ]]; then "$RS_TMUX" send-keys -t "$4" -l "${s:j:n}" || return
+            if [[ "$3" == tmux ]]; then rs_tmux_literal "$4" "${s:j:n}" || return
             else "$RS_QDBUS" "$4" "$5" org.kde.konsole.Session.sendText "${s:j:n}" >/dev/null || return; fi
         done
     done
@@ -361,6 +380,7 @@ rs_submit_first_wait() {
 }
 
 rs_merged_why() {
+    [[ "${RS_SUBMIT_STATE:-}" == altered ]] && { echo "ALTERED on the way, not submitted as sent: pid $1's transcript holds a prompt (or queue entry) nearly equal to the text — a character or two lost or changed in the typing; that prompt has run (or is queued)"; return; }
     echo "MERGED, not submitted as sent: pid $1's transcript holds a prompt with the text inside a longer line — what sat in its input box went out with it, and that prompt has run (or is queued)"
 }
 

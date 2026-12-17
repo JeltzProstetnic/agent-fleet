@@ -126,7 +126,7 @@ PY
 case "$1" in
   display)      cat "$ASK/pane-tty" ;;
   capture-pane) python3 "$ASK/sim.py" show ;;
-  send-keys)    if [[ "$4" == -l ]]; then echo "TEXT:$5" >> "$ASK/keys"; python3 "$ASK/sim.py" key "TEXT:$5"; exit 0; fi
+  send-keys)    [[ "$4" == -l && "$5" == -- ]] && set -- "${@:1:4}" "${@:6}"; if [[ "$4" == -l ]]; then echo "TEXT:$5" >> "$ASK/keys"; python3 "$ASK/sim.py" key "TEXT:$5"; exit 0; fi
                 echo "$4" >> "$ASK/keys"; python3 "$ASK/sim.py" key "$4" ;;
 esac
 EOF

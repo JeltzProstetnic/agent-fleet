@@ -353,7 +353,7 @@ rs_send_dialog_text() {
             for (( i = 0; i < ${#2}; i += n )); do
                 part="${2:i:n}"
                 (( i )) && sleep "${RS_TEXT_CHUNK_GAP:-0.1}"
-                if [[ "$3" == tmux ]]; then "$RS_TMUX" send-keys -t "$4" -l "$part" || return 1
+                if [[ "$3" == tmux ]]; then rs_tmux_literal "$4" "$part" || return 1
                 else "$RS_QDBUS" "$4" "$5" org.kde.konsole.Session.sendText "$part" >/dev/null || return 1; fi
             done ;;
         wsl)     $RS_INJECT "$RS_INJECTOR" --expect-pid "$1" --no-cr --chunk "${RS_TEXT_CHUNK_BYTES:-32}" "$4" "$2" >/dev/null ;;

@@ -315,7 +315,7 @@ rs_type_line_keys() {
     local pane tgt
     pane=$(rs_tmux_pane "$1")
     if [[ -n "$pane" ]]; then
-        "$RS_TMUX" send-keys -t "$pane" -l "$2" && sleep 1 && "$RS_TMUX" send-keys -t "$pane" Enter
+        rs_tmux_literal "$pane" "$2" && sleep 1 && "$RS_TMUX" send-keys -t "$pane" Enter
         return
     fi
     if tgt=$(rs_konsole_target "$1"); then
@@ -355,7 +355,7 @@ rs_type_text() {
     if [[ "$3" == wsl ]] || rs_alive "$1"; then   # a pre-resolved pane/tab outlives its claude
         if rs_text_long "$2"; then rs_type_long "$@" || rc=$?
         else case "$3" in
-            tmux)    "$RS_TMUX" send-keys -t "$4" -l "$2" || rc=$? ;;
+            tmux)    rs_tmux_literal "$4" "$2" || rc=$? ;;
             konsole) "$RS_QDBUS" "$4" "$5" org.kde.konsole.Session.sendText "$2" >/dev/null || rc=$? ;;
             wsl)     $RS_INJECT "$RS_INJECTOR" --expect-pid "$1" "$4" "$2" --no-cr || rc=$? ;;
             *)       rc=3 ;;

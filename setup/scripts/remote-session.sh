@@ -319,6 +319,7 @@ leftover_report() {
             submitted) msg="$1 WAS submitted (its transcript records it); $2 — nothing cleared: its input box is empty, and someone may be typing there" ;;
             queued)    msg="$1 is QUEUED in pid $PID (its transcript; the session is busy) and has not run; $2 — nothing cleared" ;;
             merged)    msg="$1 went out MERGED with other text in one prompt (its transcript); $2 — nothing cleared" ;;
+            altered)   msg="$1 went out ALTERED — its transcript holds a nearly equal prompt or queue entry (CFG-1564); $2 — nothing cleared" ;;
             *)         msg="$1 is NOT in its transcript, so it may sit unsent in the input box; $2; $(rs_giveup_clear "$PID")" ;;
         esac
     fi

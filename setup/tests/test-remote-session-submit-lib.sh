@@ -37,6 +37,30 @@ test_prompt_state_words() {
 }
 run_test "prompt state: submitted, queued, merged (the text inside a longer line) or none" test_prompt_state_words
 
+# CFG-1564 incident (2026-12-17 16:2x): a 520-character send arrived with ONE ';' missing ('already built; MG looks'
+# → 'already built MG looks') and sat in CC's queue, and the check reported "NOT submitted … our text was cleared".
+# A prompt or enqueue that nearly equals a long text (≥ 95 % alike, ≥ 20 characters) is "altered": it went out.
+test_prompt_state_altered() {
+    a_setup; local d="$TEST_TMPDIR" want got
+    want="The noelle mod is already built; MG looks at it in X4 tonight, then we tune the hips and the normals together."
+    got="The noelle mod is already built MG looks at it in X4 tonight, then we tune the hips and the normals together."
+    t_queued "$d/aq.jsonl" "$got"
+    assert_eq altered "$(rs_prompt_state "$d/aq.jsonl" 0 "$want")" "the incident: a queued line one ';' short → altered, not none"
+    t_user "$d/au.jsonl" "$got"
+    assert_eq altered "$(rs_prompt_state "$d/au.jsonl" 0 "$want")" "the same as a user prompt → altered"
+    t_user "$d/far.jsonl" "The noelle mod is not built yet; ask MG tomorrow what the hips should look like, nothing tonight."
+    assert_eq none "$(rs_prompt_state "$d/far.jsonl" 0 "$want")" "a different line of similar length → none"
+    t_user "$d/short.jsonl" "yes, go"
+    assert_eq none "$(rs_prompt_state "$d/short.jsonl" 0 "yes go")" "short texts never fuzzy-match (< 20 characters) → none"
+    t_user "$d/ex.jsonl" "$want"
+    assert_eq submitted "$(rs_prompt_state "$d/ex.jsonl" 0 "$want")" "the exact line still wins → submitted"
+    ( RS_POLL=0.1; T_ALT="$d/aq.jsonl"; rs_transcript_of() { echo "$T_ALT"; }; rs_wait_submitted 1 "$want" "$T_ALT" 0 1 ); local rc=$?
+    assert_eq 2 "$rc" "rs_wait_submitted stops on altered like on merged: rc 2, no retry (measured $rc)"
+    assert_contains "$(RS_SUBMIT_STATE=altered rs_merged_why 1)" "ALTERED" "the report says the line went out altered"
+    a_teardown
+}
+run_test "CFG-1564: a near-equal prompt or queue entry is 'altered' (it went out), never 'none'" test_prompt_state_altered
+
 # A multi-line draft (Shift+Enter) the clear did not fully remove puts other LINES around ours. Only
 # queued prompts are legitimately sent together, and each of those is confirmed by its own enqueue.
 test_prompt_state_draft_lines_are_merged() {
@@ -224,9 +248,16 @@ k_bin() {
     cat > "$FB/tmux" << 'EOF'
 #!/usr/bin/env bash
 [[ "$1" == display ]] && { cat "$FAKE_LOG/pane-tty"; exit 0; }
+# CFG-1564: a -H write is the hex tail (';' / '\') of the chunk just typed — decoded onto that line, no time of its own
+if [[ "$1" == send-keys && "$4" == -H ]]; then
+    t=""; for h in "${@:5}"; do t+=$(printf "\\x$h"); done
+    printf '%q ' "$@" >> "$FAKE_LOG/tmux.log"; echo >> "$FAKE_LOG/tmux.log"
+    if [[ -s "$FAKE_LOG/tmux.text" ]]; then truncate -s -1 "$FAKE_LOG/tmux.text"; printf '%s\n' "$t" >> "$FAKE_LOG/tmux.text"; else printf '%s\n' "$t" >> "$FAKE_LOG/tmux.text"; fi
+    exit 0
+fi
 date +%s.%N >> "$FAKE_LOG/tmux.times"
 printf '%q ' "$@" >> "$FAKE_LOG/tmux.log"; echo >> "$FAKE_LOG/tmux.log"
-if [[ "$4" == -l ]]; then printf '%s\n' "$5" >> "$FAKE_LOG/tmux.text"; fi   # a literal text write, raw (CFG-1387)
+[[ "$4" == -l && "$5" == -- ]] && set -- "${@:1:4}" "${@:6}"; if [[ "$4" == -l ]]; then printf '%s\n' "$5" >> "$FAKE_LOG/tmux.text"; fi   # a literal text write, raw (CFG-1387)
 EOF
     cat > "$FB/qdbus" << 'EOF'
 #!/usr/bin/env bash
@@ -252,7 +283,7 @@ test_tmux_branch_keys() {
     printf 'TMUX_PANE=%%7\0' > "$PROC/$p/environ"; echo /dev/pts/40 > "$FAKE_LOG/pane-tty"
     ( PATH="$FB:$PATH"; RS_TMUX=tmux RS_CLEAR_PRESSES=3
       rs_gate_arm "$p"; rs_type_text "$p" "hello there"; rs_press_enter "$p"; rs_clear_input "$p" )   # armed (CFG-1083 F1)
-    assert_eq "send-keys -t %7 -l hello\\ there |send-keys -t %7 Enter |send-keys -t %7 C-k C-k C-k C-u C-u C-u " \
+    assert_eq "send-keys -t %7 -l -- hello\\ there |send-keys -t %7 Enter |send-keys -t %7 C-k C-k C-k C-u C-u C-u " \
         "$(paste -sd'|' "$FAKE_LOG/tmux.log")" \
         "tmux: the text literally (-l) with no Enter, Enter alone, then 3× Ctrl+K + 3× Ctrl+U as key names"
     assert_file_not_exists "$FAKE_LOG/konsole.log" "nothing went to Konsole"
@@ -789,5 +820,38 @@ test_injector_refuses_logout_text() {
     assert_eq 4 "$rc" "/login parses; only the missing device refuses it (exit 4)"
 }
 run_test "CFG-1547: tty-inject.py refuses a /logout TEXT (exit 2, nothing injected); /login parses" test_injector_refuses_logout_text
+
+# ── F. CFG-1564: literal text into a REAL tmux pane ───────────────────────────
+# Measured 2026-12-17 on tmux 3.4: `send-keys -l "-llm …"` fails with "unknown flag -m" (a write that starts
+# with '-' is read as flags — the z8vision watcher's start died on the 15-character chunk "-llm" of "z8-llm"),
+# and a write that ENDS in ';' loses that ';' (tmux's command separator; a trailing '\;' turns into ';').
+# rs_tmux_literal types any text byte for byte; every send-keys -l of the remote-session libs goes through it.
+test_tmux_literal_real_pane() {
+    command -v tmux >/dev/null || { skip_test "tmux not installed"; return; }
+    local d="$TEST_TMPDIR/tl" sock out t i rc; mkdir -p "$d"; sock="cfg1564-$$-$RANDOM"
+    printf '#!/usr/bin/env bash\nexec tmux -L %s "$@"\n' "$sock" > "$d/tmux"; chmod +x "$d/tmux"
+    "$d/tmux" -f /dev/null new-session -d -s p -x 400 -y 50 "cat > '$d/out'" || { skip_test "no tmux server could start"; return; }
+    local texts=('-llm context' 'abc;' 'a;;' ';' 'x\;' 'y\\;' 'tail\' '-' 'a; b -c' 'umlaut ä ; ok')
+    for t in "${texts[@]}"; do
+        ( source "$LIB"; RS_TMUX="$d/tmux"; rs_tmux_literal p "$t" ); rc=$?
+        assert_eq 0 "$rc" "rs_tmux_literal [$t] → rc 0 (measured $rc)"
+        "$d/tmux" send-keys -t p Enter
+    done
+    for i in 1 2 3 4 5 6 7 8 9 10; do [[ $(grep -c '' "$d/out" 2>/dev/null) -ge ${#texts[@]} ]] && break; sleep 0.2; done
+    "$d/tmux" kill-server 2>/dev/null
+    i=1; for t in "${texts[@]}"; do
+        out=$(sed -n "${i}p" "$d/out")
+        assert_eq "$t" "$out" "real pane received [$t] byte for byte (measured [$out])"; i=$((i + 1))
+    done
+}
+run_test "CFG-1564: rs_tmux_literal types text starting with '-' or ending in ';' / '\\' into a real tmux pane byte for byte" test_tmux_literal_real_pane
+
+test_no_raw_send_keys_literal() {
+    local hits
+    hits=$(grep -nE 'send-keys[^|;&]*[[:space:]]-l[[:space:]]' "$REPO_ROOT"/setup/scripts/*.sh | grep -v 'rs_tmux_literal()' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#')
+    hits=$(grep -v 'RS_TMUX_LITERAL_IMPL' <<<"$hits")
+    assert_eq "" "$hits" "every send-keys -l in the remote-session libs goes through rs_tmux_literal (raw calls: ${hits:-none})"
+}
+run_test "CFG-1564: no setup script calls send-keys -l directly" test_no_raw_send_keys_literal
 
 suite_summary

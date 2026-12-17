@@ -96,7 +96,7 @@ PY
 case "$1" in
   display)      cat "$DLG/pane-tty" ;;
   capture-pane) python3 "$DLG/sim.py" show ;;
-  send-keys)    [[ "$4" == -l ]] && { echo "TEXT:$5" >> "$DLG/keys"; exit 0; }
+  send-keys)    [[ "$4" == -l && "$5" == -- ]] && set -- "${@:1:4}" "${@:6}"; [[ "$4" == -l ]] && { echo "TEXT:$5" >> "$DLG/keys"; exit 0; }
                 [[ -f "$DLG/keyfail" ]] && exit "$(cat "$DLG/keyfail")"   # keyfail: every key fails with that code
                 echo "$4" >> "$DLG/keys"; python3 "$DLG/sim.py" key "$4" ;;
 esac
