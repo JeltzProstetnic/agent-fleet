@@ -173,6 +173,18 @@
         ]
       }
     ],
+    "PermissionRequest": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.claude/hooks/safe-run.sh afd-permission.sh",
+            "timeout": 3720
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "",
