@@ -67,6 +67,21 @@
 - `afos-remote.sh answer` accepts `--last-resort <reason>` (non-empty) besides `--ordered`, so the fallback also works for
   sessions on another machine.
 
+### CFG-1302 S4 — public access: the TLS listener with a passkey (2026-12-18; built, not deployed)
+- A second loopback listener, `127.0.0.1:8441`, where TLS ends (Q-1302-1) and every connection starts with the relay's
+  PROXY v1 line; garbage instead of it closes the connection. **Off unless `--tls-cert`, `--tls-key` and `--public-origin`
+  (AOS_TLS_CERT / AOS_TLS_KEY / AOS_PUBLIC_ORIGIN) are all given** — any one alone refuses to start. `:8431` is unchanged.
+- On it every route but the login assets answers 401 without a passkey session; the hands doors, the caller API and the
+  Windows host actions answer 404 there (they exist only on `:8431`); a POST needs the public Origin.
+- Passkeys (WebAuthn) without CBOR: the page sends `getPublicKey()` and `getAuthenticatorData()`; ES256, EdDSA, RS256;
+  the signature check on `cryptography` where it imports, else `openssl pkeyutl -verify`; the counter counts only when
+  non-zero. Session: `__Host-afos`, Secure, HttpOnly, SameSite=Strict, 30 days; a desktop is re-checked after 12 h idle,
+  a phone locks when AFOS goes behind another app and asks the fingerprint on return (Q-1302-8).
+- Enrolment: `tools/afos-enrol.py link` prints a one-time link (10 min); a signed-in page adds a further device
+  (`/auth/enrol-link`) and revokes (`/auth/revoke`); `afos-enrol.py list|revoke|sessions|logout`. Credentials and sessions
+  live in `state/auth/`, mode 0600. The login page `/login` and `/enrol` works in the phone layout.
+- Not in this slice (infrastructure's): the VPS stream split, the tunnel, TURN, the certificate and the CAA record.
+
 ### CFG-1547 — no logout from AFOS (2026-12-16; the owner: "Logout prevention is top priority")
 - A chat line `/logout` (or a slash prefix of it) is refused before anything is typed (`why: logout`, shown in the tab or
   the coordinator chat); only the user's own console logs a session out.

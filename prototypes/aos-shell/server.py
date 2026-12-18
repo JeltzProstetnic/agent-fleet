@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-from aos import agents, art, attachments, autocls, baskets, board, brains, build, chatcolours, confidential, console, constatus, corrections, deps, desktops, dock, edges, ending, endpoint, extcheck, facets, firstrun, hands, handspolicy, here, infra, machines, office, insight, layout, learner, lmstudio, logo, messages, msgmail, nightcare, opens, origins, overlay, personachat, places, pstate, sends, sources, transcript, voices, websites, weights, wsock  # noqa: F401
+from aos import agents, art, attachments, auth, authroutes, autocls, baskets, board, brains, build, chatcolours, confidential, console, constatus, corrections, deps, desktops, dock, edges, ending, endpoint, extcheck, facets, firstrun, hands, handspolicy, here, infra, machines, office, insight, layout, learner, lmstudio, logo, messages, msgmail, nightcare, opens, origins, overlay, personachat, places, pstate, publicsrv, sends, sources, transcript, voices, websites, weights, wsock  # noqa: F401
 # Owner modules (CFG-1327 S1, Q-1327-13): imported only where present — the public template has none. The remote-windows
 # seam (AFOS on another machine driving the PC's helpers over a key, CFG-1302 S1); the owner's voice assistant arrives
 # through the overlay (voice_assistant below).
@@ -277,6 +277,14 @@ class Config:
     #                                 the live shell only (here_file_for); a test copy reads none unless given one; AOS_HERE_FILE / --here-file
     lab_url: str = ""               # a lab's display server (CFG-1313, aos/labwall.py): default the overlay's "lab" url; none = no
     #                                 lab widgets (the public AFOS). Tests point it at a fake one
+    # The public listener (CFG-1302 S4, aos/publicsrv.py, aos/authroutes.py): TLS ending here, a PROXY v1 line first, the
+    # passkey gate. OFF unless tls_cert, tls_key and public_origin are ALL set — any one alone refuses to start. The RP ID is
+    # the public host unless given (a registrable suffix of it). AOS_TLS_CERT / AOS_TLS_KEY / AOS_PUBLIC_ORIGIN / AOS_PUBLIC_PORT / AOS_RP_ID
+    tls_cert: str = ""
+    tls_key: str = ""
+    public_origin: str = ""         # e.g. https://afos.example.org — the exact origin the phone's browser shows
+    public_port: int = publicsrv.DEFAULT_PORT   # 8441, loopback; the VPS tunnel lands here
+    rp_id: str = ""
 
 
 class NoAssistant:
@@ -484,6 +492,11 @@ class App:
         # the hands (CFG-1328): the afos-hands extension's broker — its two 0600 tokens under state/hands/, the policy it
         # shares with the extension, the log of every take-over; a test copy pairs only with a test browser (its own token)
         self.hands = hands.Hands(os.path.join(cfg.state_dir, "hands"), handspolicy.default_path(HERE))
+        # the public listener's gate (CFG-1302 S4, aos/authroutes.py): the passkey store under state/auth/ (0600), the public
+        # origin and RP ID, the doors that do not exist there (the hands, the caller API, the host actions). None = no public
+        # listener, the default — make_server checked the configuration before building this
+        self.public = authroutes.Public(publicsrv.origin_of(cfg.public_origin), publicsrv.rp_id_of(publicsrv.origin_of(cfg.public_origin), cfg.rp_id),
+                                        auth.Auth(cfg.state_dir), HOST_ACTIONS, STATIC) if cfg.public_origin else None
         # docked websites (CFG-1328 Q-1328-9): a website tab in the chat is a Chrome window the hands extension places over
         # the chat; on the live Windows shell the owner helper makes the AFOS window its owner — a test copy never runs it;
         # on the Z8 (remote-windows, CFG-1302 S1) the same helpers run on the PC over the key
@@ -713,8 +726,10 @@ class App:
 
     def origins_for(self, port):
         """The page origins and Host headers this server answers on that port (aos/origins.py, CFG-1302 S1): the loopback
-        triple plus cfg.origins — the one table every origin check reads."""
-        return self._cached(("origins", port), 10 ** 9, lambda: origins.Origins(port, self.cfg.origins))
+        triple plus cfg.origins — the one table every origin check reads. On the public listener's port (S4) the table is
+        the public origin (its Host is the public name), never the plain listener's extra origins."""
+        extra = self.public.origin if self.public is not None and port == self.public.port else self.cfg.origins
+        return self._cached(("origins", port), 10 ** 9, lambda: origins.Origins(port, extra))
 
     def pc_note(self, d):
         """A PC action's answer with the PC's state while the PC is off (CFG-1302 S1): the page says "PC off" instead of
@@ -3399,6 +3414,16 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    def setup(self):
+        super().setup()
+        if getattr(self.server, "public", False):   # CFG-1302 S4: every read cut at the connection's deadline (publicsrv.DeadlineFile)
+            self.rfile.close()
+            self.rfile = self.server.reader(self.connection)
+
+    def version_string(self):
+        """The Server header: on the public listener the shell's name alone — no Python version for the world to read."""
+        return self.server_version if getattr(self.server, "public", False) else super().version_string()
+
     def _send(self, code, body, ctype="application/json", cache=False, extra=()):
         if isinstance(body, (dict, list)):
             body = json.dumps(body)
@@ -3415,6 +3440,8 @@ class Handler(BaseHTTPRequestHandler):
                                                     "frame-src 'self' http: https:; "
                                                     "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
         self.send_header("Cache-Control", "max-age=300" if cache else "no-store")
+        if getattr(self.server, "public", False):   # the TLS listener (CFG-1302 S4): the browser keeps to https for the name
+            self.send_header(*authroutes.HSTS)
         for k, v in extra:
             self.send_header(k, v)
         self.end_headers()
@@ -3445,10 +3472,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _guard(self):
+        # the request's path, percent-decoded ONCE, is the string the gate and every route judge (review 2026-12-18 #1: the gate
+        # read the raw path while do_GET routed on the decoded one, so /api/%68ands/ext passed a gate that hides /api/hands/ext)
+        self.route = unquote(urlparse(self.path).path)
         port = self.server.server_address[1]
         if not host_ok(self.headers.get("Host"), port, self.app.origins_for(port)):
             self._send(403, {"error": "host not allowed"})
             return False
+        if getattr(self.server, "public", False):   # the public listener (CFG-1302 S4): the passkey gate before any route
+            return self.app.public.gate(self)
         return True
 
     def _hands_key(self):
@@ -3489,7 +3521,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._guard():
             return
-        path = unquote(urlparse(self.path).path)
+        path = self.route
         # CFG-1395: a page is polling — the heartbeat the sessions' hooks read as "AFOS is running" (every poll of the page:
         # /api/persona every 3 s, the tab every 4 s, /api/fleet-state every 5 s, the state). The live shell only: a test copy
         # (the screenshot tour on :8432) must not make a hook hold a question for a card nobody looks at.
@@ -3502,6 +3534,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "live": bool(self.app.cfg.host_actions)})
         if path == "/api/here":   # CFG-1302 S2: which machine answers here + the fallback switch's state — the watcher's probe (no beat)
             return self._send(200, self.app.here_view())
+        if path == "/auth/me":   # CFG-1302 S4: on the plain listener there is no passkey session — the page's pubauth.js stays idle
+            return self._send(200, {"public": False})
         if path == "/api/hands":   # the hands extension's door (CFG-1328)
             return self._hands_ws()
         if path == "/api/hands/ext":   # CFG-1443: the version the paired browser runs (versions only) — serve.sh's restart line asks it
@@ -3631,16 +3665,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._guard():
             return
-        raw_path = urlparse(self.path).path
-        if raw_path.startswith("/api/photo/"):
-            return self._post_photo(unquote(raw_path[len("/api/photo/"):]))
-        if raw_path == "/api/voice":   # the query (trigger=1) is read inside
+        path = self.route   # decoded once in _guard, the same string the gate judged
+        if path.startswith("/api/photo/"):
+            return self._post_photo(path[len("/api/photo/"):])
+        if path == "/api/voice":   # the query (trigger=1) is read inside
             return self._post_voice()
-        if raw_path == "/api/attach":   # a file's bytes for a chat or a basket (CFG-1265): raw, not JSON
+        if path == "/api/attach":   # a file's bytes for a chat or a basket (CFG-1265): raw, not JSON
             return self._post_attach()
-        if raw_path == "/api/logo/upload":   # the user's own AFOS logo (CFG-1289, Q-1289-LOGO): raw, not JSON
+        if path == "/api/logo/upload":   # the user's own AFOS logo (CFG-1289, Q-1289-LOGO): raw, not JSON
             return self._post_logo()
-        if raw_path == "/api/afos-alive":   # CFG-1392 / CFG-1395: the page's pagehide beacon {"gone": true} — sendBeacon sends it as
+        if path == "/api/afos-alive":   # CFG-1392 / CFG-1395: the page's pagehide beacon {"gone": true} — sendBeacon sends it as
             # text/plain, so it is read before the JSON gate; the heartbeat goes at once (live shell only), and a hook holding a
             # question for the card releases it to the built-in box within one poll
             raw = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096))
@@ -3658,7 +3692,7 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 65536)) or b"{}")
         except (ValueError, RecursionError):   # deep nesting raises RecursionError, not ValueError
             return self._send(400, {"error": "bad json"})
-        app, path = self.app, urlparse(self.path).path
+        app = self.app
         desk = sourcelog.token(self.headers.get(sourcelog.DESK_HEADER))   # the desktop the page shows (CFG-1478)
         if sourcelog.recorded(path, body):   # every open, signal and desktop verb: from which page, on which desktop, what client
             app.srclog.write(sourcelog.entry(path, body, self.headers, self.client_address[0], app.desks.active()))
@@ -3697,13 +3731,13 @@ class Handler(BaseHTTPRequestHandler):
             kind, name = next(iter(body.items())) if isinstance(body, dict) and len(body) == 1 else (None, None)
             return self._send(200, app.assistant.set_device(kind, name))
         if loop and loop.group(2) == "autocls":   # the countdown clicked: postpone (Q-1242-CANCEL)
-            return self._send(*app.autocls_op(unquote(loop.group(1)), body))
+            return self._send(*app.autocls_op(loop.group(1), body))
         if loop and loop.group(2) == "end":   # the × on a session tab (CFG-1451): end it after his Yes, or interrupt its shutdown
-            return self._send(*app.end_op(unquote(loop.group(1)), body))
+            return self._send(*app.end_op(loop.group(1), body))
         if loop and loop.group(2) == "jobs":   # the × on a tab whose session is gone while its jobs run (CFG-1472): kill them
-            return self._send(*app.jobs_op(unquote(loop.group(1)), body))
+            return self._send(*app.jobs_op(loop.group(1), body))
         if loop:   # a session tab's ↻▾ (Q-AFOS-TABSTATE)
-            return self._send(*app.loop_op(unquote(loop.group(1)), body))
+            return self._send(*app.loop_op(loop.group(1), body))
         if path.startswith("/api/desktops/"):   # the desktop strip's verbs (UN-079)
             return self._send(*app.desktop_op(path[len("/api/desktops/"):], body, desk))
         if path == "/api/signal":
@@ -3728,7 +3762,7 @@ class Handler(BaseHTTPRequestHandler):
             tr[str(body.get("item"))] = body.get("traits") or {}
             save_json(app._p("traits.json"), tr)
         elif path.startswith("/api/session/") and path.endswith(("/send", "/start", "/answer", "/release")):   # the key may be project%40machine (CFG-1321)
-            return self._send(*app.session_verb(*unquote(path[len("/api/session/"):]).rsplit("/", 1), body))
+            return self._send(*app.session_verb(*path[len("/api/session/"):].rsplit("/", 1), body))
         elif path == "/api/open":
             ident = str(body.get("id", ""))
             ok = app.open_doc(ident)
@@ -4013,10 +4047,21 @@ Handler._post_logo = _post_logo
 
 def make_server(cfg):
     check_bind(cfg.host)
+    publicsrv.check_config(cfg)   # a half-configured public listener refuses to start at all (CFG-1302 S4)
     handler = type("BoundHandler", (Handler,), {"app": App(cfg)})
     httpd = ThreadingHTTPServer((cfg.host, cfg.port), handler)
     cfg.port = httpd.server_address[1]
     return httpd
+
+
+def make_public(cfg, httpd):
+    """The public listener beside the plain one (CFG-1302 S4, aos/publicsrv.py): TLS, PROXY v1, the passkey gate — the same
+    Handler and App. None unless the certificate, its key and the public origin are configured: off by default."""
+    if not publicsrv.check_config(cfg):
+        return None
+    srv = publicsrv.PublicServer(cfg.public_port, httpd.RequestHandlerClass, publicsrv.TlsFiles(cfg.tls_cert, cfg.tls_key))
+    httpd.RequestHandlerClass.app.public.port = cfg.public_port = srv.server_address[1]
+    return srv
 
 
 def config_from_args(argv=None):
@@ -4040,6 +4085,12 @@ def config_from_args(argv=None):
     ap.add_argument("--origins", default=os.environ.get("AOS_ORIGINS", ""))   # CFG-1302 S1: more page origins (aos/origins.py)
     ap.add_argument("--voice-host", default=os.environ.get("AOS_VOICE_HOST", "z8"))   # CFG-1302 S1: where the speech socket lives
     ap.add_argument("--here-file", default=os.environ.get("AOS_HERE_FILE", ""))   # CFG-1302 S2: the fallback switch's state (aos/here.py)
+    # CFG-1302 S4: the public listener — OFF unless all three of cert, key and origin are given (aos/publicsrv.py)
+    ap.add_argument("--tls-cert", default=os.environ.get("AOS_TLS_CERT", ""))
+    ap.add_argument("--tls-key", default=os.environ.get("AOS_TLS_KEY", ""))
+    ap.add_argument("--public-origin", default=os.environ.get("AOS_PUBLIC_ORIGIN", ""))   # https://<the public name>
+    ap.add_argument("--public-port", type=int, default=int(os.environ.get("AOS_PUBLIC_PORT", publicsrv.DEFAULT_PORT)))
+    ap.add_argument("--rp-id", default=os.environ.get("AOS_RP_ID", ""))   # default: the public host
     a = ap.parse_args(argv)
     ask_dir = os.path.join(os.environ["AFD_MSG_DIR"], ".ask") if os.environ.get("AFD_MSG_DIR") else ""   # the hooks' own override (CFG-1395)
     # the PC this host may call over the key (CFG-1302 S1): machines.json's "pc": true — read here so the platform can be
@@ -4050,7 +4101,8 @@ def config_from_args(argv=None):
                   platform=detect_platform(remote_pc=bool(pc)),
                   host_actions=a.port == DEFAULT_PORT, local_context=a.local_context, voice_cmd=a.voice_cmd,
                   z8_key_file=a.z8_key_file, pplx_key_file=a.pplx_key_file, assistant_state=a.assistant_state, machines_file=a.machines,
-                  ask_dir=ask_dir, origins=a.origins, pc=pc, voice_host=a.voice_host, here_file=a.here_file, owner=not a.public)
+                  ask_dir=ask_dir, origins=a.origins, pc=pc, voice_host=a.voice_host, here_file=a.here_file, owner=not a.public,
+                  tls_cert=a.tls_cert, tls_key=a.tls_key, public_origin=a.public_origin, public_port=a.public_port, rp_id=a.rp_id)
 
 
 def owner_startup(cfg, out=print):
@@ -4081,6 +4133,10 @@ def main():
         print(f"test copy: launch / open / media are refused (only :{DEFAULT_PORT} acts on the PC)", flush=True)
     where = f", the PC's parts over the key to {cfg.pc or '(no pc in machines.json)'}" if cfg.platform == "remote-windows" else ""
     print(f"aos-shell on http://127.0.0.1:{cfg.port}/  (loopback only; platform {cfg.platform}{where})", flush=True)
+    public = make_public(cfg, httpd)   # CFG-1302 S4: None unless configured
+    if public is not None:
+        threading.Thread(target=public.serve_forever, daemon=True, name="public-listener").start()
+        print(f"public listener on 127.0.0.1:{cfg.public_port}  (TLS + PROXY v1 + passkey; origin {httpd.RequestHandlerClass.app.public.origin})", flush=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))   # serve.sh stop: a normal exit, so the voices' worker is quit (its lease freed)
     httpd.serve_forever()
 

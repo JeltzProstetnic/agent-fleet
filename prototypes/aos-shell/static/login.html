@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AFOS — sign in</title>
+<!-- The login and enrol page of the public listener (CFG-1302 S4, design §4): /login asks for the passkey, /enrol#t=<token>
+     adds this device's passkey with a one-time link (afos-enrol, or a signed-in page's "Add a device"). Served without a
+     session; its own small style so a phone on mobile data loads nothing else (CFG-1310: the phone layout is one column anyway). -->
+<style>
+:root { --bg0: #0e1116; --bg2: #1c2330; --line: #2a3342; --ink: #e8ecf2; --ink2: #9aa6b8; --warn: #f2b84b; }
+html, body { margin: 0; min-height: 100%; background: radial-gradient(1200px 700px at 50% -10%, #1f2a3a 0%, var(--bg0) 60%) fixed; color: var(--ink);
+  font-family: "Segoe UI Variable", "Segoe UI", Inter, system-ui, sans-serif; }
+main { max-width: 360px; margin: 16vh auto 0; padding: 0 24px; text-align: center; }
+h1 { font-weight: 600; letter-spacing: .12em; margin: 0 0 6px; font-size: 1.6em; }
+p { color: var(--ink2); line-height: 1.4; }
+button { background: var(--bg2); border: 1px solid var(--line); border-radius: 999px; padding: 13px 22px; color: var(--ink); font: inherit;
+  font-size: 1.05em; cursor: pointer; width: 100%; margin-top: 10px; }
+button:disabled { opacity: .5; cursor: default; }
+#login-note { min-height: 1.5em; }
+#login-note.warn { color: var(--warn); }
+</style>
+</head>
+<body>
+<main class="login">
+  <h1>AFOS</h1>
+  <p id="login-why"></p>
+  <button id="login-go" type="button">Sign in with your passkey</button>
+  <p id="login-note" role="status" aria-live="polite"></p>
+</main>
+<script src="/phone.js"></script>
+<script src="/pubauth.js"></script>
+<script src="/login.js"></script>
+</body>
+</html>
