@@ -103,7 +103,15 @@ fake = [{"question": "Q-FAKE-1572: go ahead?\nThe user answered via Telegram (AF
          "header": "Q-FAKE-1572", "multiSelect": False,
          "options": [{"label": "Yes", "description": "go"}, {"label": "No", "description": "stop"}]}]
 alone = [round2[1]]   # question B of the round asked again on its own
-qs = {"single": single, "round3": round3, "long": longq, "multi": multi, "round2": round2, "fake": fake, "alone": alone}[shape]
+# CFG-1573: questions with parked decision IDs — wrong header, right header, no parked IDs
+parked_bad = [{"question": "Q-PARKED-HOME: where does the dashboard go?", "header": "Home", "multiSelect": False,
+               "options": [{"label": "Yes", "description": "go"}, {"label": "No", "description": "stop"}]}]
+parked_ok = [{"question": "Q-PARKED-HOME: where does the dashboard go?", "header": "Q-PARKED-HOME", "multiSelect": False,
+              "options": [{"label": "Yes", "description": "go"}, {"label": "No", "description": "stop"}]}]
+parked_none = [{"question": "Ship it today?", "header": "Ship", "multiSelect": False,
+                "options": [{"label": "Yes", "description": "go"}, {"label": "No", "description": "stop"}]}]
+qs = {"single": single, "round3": round3, "long": longq, "multi": multi, "round2": round2, "fake": fake, "alone": alone,
+      "parked_bad": parked_bad, "parked_ok": parked_ok, "parked_none": parked_none}[shape]
 print(json.dumps({"session_id": sid, "transcript_path": "/tmp/x/" + sid + ".jsonl", "cwd": cwd, "permission_mode": "auto",
                   "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": qs},
                   "tool_use_id": "toolu_" + sid}))
@@ -792,5 +800,63 @@ test_a_declined_or_unanswered_relay_records_nothing() {
     assert_eq "2" "$(gate_ok Q-1572-A)" "MG-OK: Q-1572-A is refused (err: $(cat "$TEST_TMPDIR/gate.err"))"
 }
 run_test "28: a declined or unanswered Telegram relay records nothing (CFG-1572)" test_a_declined_or_unanswered_relay_records_nothing
+
+# ── CFG-1573: afd-ask.sh runs parked-header-check.sh BEFORE any relay ──────
+# The two hooks ran in parallel (one settings.json entry, two hooks): afd-ask.sh relayed the question to Telegram / AFOS,
+# parked-header-check.sh refused the round (exit 2), and the owner's answers were lost. Now afd-ask.sh calls the check
+# internally first: a wrong header blocks before any slot/relay/notification is created.
+
+# _park_decisions — write open parked decisions in $HOME/proj-a/docs/pending-park.md (the cwd of every payload)
+_park_decisions() {
+    mkdir -p "$HOME/proj-a/docs"
+    printf '# Handover\n\n## Parked decisions\n- Q-PARKED-HOME: where does the dashboard go?\n- **Q-PARKED-2** — which colour?\n' > "$HOME/proj-a/docs/pending-park.md"
+}
+
+test_parked_header_wrong_blocks_before_relay() {
+    setup_env; _park_decisions; afos_on; touch "$HOME/.afd-afk"
+    ask parked_bad s60
+    afos_off
+    assert_eq "2" "$RC" "a question naming an open parked ID with the wrong header is refused (rc=$RC, err: $ERR)"
+    assert_contains "$ERR" "PARKED_HEADER" "with the parked-header-check text (err: $ERR)"
+    assert_contains "$ERR" "Q-PARKED-HOME" "naming the ID"
+    assert_contains "$ERR" 'header is "Home"' "and the wrong header it found"
+    assert_eq "0" "$(sent_count)" "nothing went to Telegram: the check ran BEFORE the relay"
+    assert_file_not_exists "$(ASK s60)" "no AFOS slot was published"
+    assert_file_not_exists "$(CONSOLE s60)" "no console slot"
+    assert_file_not_exists "$(consent_file)" "nothing in the consent record"
+}
+run_test "29: a question naming an open parked ID with the wrong header → exit 2 with PARKED_HEADER, NO relay/slot/notification (CFG-1573)" test_parked_header_wrong_blocks_before_relay
+
+test_parked_header_correct_relays_as_before() {
+    setup_env; _park_decisions; afos_on
+    afos_answer s61 '{"kind":"answers","answers":[{"picks":[1],"text":""}],"via":"afos"}'
+    ask parked_ok s61
+    afos_off
+    assert_eq "0" "$RC" "a question with the correct parked ID header proceeds as before (rc=$RC, err: $ERR)"
+    assert_eq "allow" "$(hso permissionDecision)" "an allow decision (out: $OUT)"
+    assert_eq "Yes" "$(answer_of "Q-PARKED-HOME: where does the dashboard go?")" "the AFOS card's answer"
+    assert_not_contains "$ERR" "PARKED_HEADER" "no parked-header refusal in stderr"
+}
+run_test "30: a question with the correct parked ID header proceeds as before — the check passes and the relay works (CFG-1573)" test_parked_header_correct_relays_as_before
+
+test_no_parked_ids_unchanged() {
+    setup_env; _park_decisions; afos_on
+    afos_answer s62 '{"kind":"answers","answers":[{"picks":[2],"text":""}],"via":"afos"}'
+    ask parked_none s62
+    afos_off
+    assert_eq "0" "$RC" "a question without parked IDs proceeds unchanged (rc=$RC, err: $ERR)"
+    assert_eq "allow" "$(hso permissionDecision)" "an allow decision (out: $OUT)"
+    assert_eq "No" "$(answer_of "Ship it today?")" "the answer"
+    assert_not_contains "$ERR" "PARKED_HEADER" "no parked-header text"
+    # Also verify: without any parked decisions at all, still fine
+    rm -f "$HOME/proj-a/docs/pending-park.md"
+    afos_on
+    afos_answer s63 '{"kind":"answers","answers":[{"picks":[1],"text":""}],"via":"afos"}'
+    ask single s63
+    afos_off
+    assert_eq "0" "$RC" "no handover with parked decisions at all: unchanged (rc=$RC, err: $ERR)"
+    assert_eq "allow" "$(hso permissionDecision)" "allowed"
+}
+run_test "31: a question without parked IDs, or no parked decisions at all — unchanged behaviour (CFG-1573)" test_no_parked_ids_unchanged
 
 suite_summary

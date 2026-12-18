@@ -55,6 +55,14 @@ DND_ASK="DND is on: do not ask now and take no default. Write this question into
 source "$HD/lib-dnd.sh" 2>/dev/null && declare -F dnd_park_text >/dev/null && { dnd_park_text; DND_ASK="$DND_PARK_TEXT"; }
 if [[ -f "$DND_MARKER" ]]; then echo "$DND_ASK" >&2; exit 2; fi
 
+# CFG-1573: run parked-header-check.sh BEFORE any relay/slot/notification. The two hooks ran in
+# parallel (one settings.json entry), so the relay showed the question while the check refused it
+# — the owner's answers were lost. Any exit-2 refusal blocks here; any other result continues.
+if [[ -f "$HD/parked-header-check.sh" ]]; then
+    _phc_rc=0; _phc_err=$(printf '%s' "$INPUT" | bash "$HD/parked-header-check.sh" 2>&1 >/dev/null) || _phc_rc=$?
+    if (( _phc_rc == 2 )); then echo "$_phc_err" >&2; exit 2; fi
+fi
+
 AFK_MARKER="$HOME/.afd-afk"
 TG=0; [[ -f "$AFK_MARKER" ]] && TG=1
 # The hold switch, DEFAULT OFF: ~/.config/afos/ask-hold (or AFD_ASK_HOLD=1 for tests). Off = exactly the behaviour before
