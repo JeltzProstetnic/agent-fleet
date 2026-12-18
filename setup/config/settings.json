@@ -367,6 +367,16 @@
             "command": "bash ~/.claude/hooks/safe-run.sh point-of-action-knowledge.sh"
           }
         ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.claude/hooks/safe-run.sh parked-header-check.sh",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -411,6 +421,21 @@
           {
             "type": "command",
             "command": "bash ~/.claude/hooks/safe-run.sh mail-send-approval-record.sh",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash ~/.claude/hooks/safe-run.sh parked-answer-record.sh",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.claude/hooks/safe-run.sh parked-format-check.sh",
             "timeout": 5
           }
         ]
