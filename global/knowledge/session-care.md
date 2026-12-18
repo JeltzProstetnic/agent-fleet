@@ -80,7 +80,7 @@ without a caretaker: a session that restarts itself (the owner: "self caretaking
 18. Never `swap global`, never kill a session by signal, and never move the caretaker itself off its account.
 19. A Telegram message from the user is answered at once with `afd notify all "[<project>] …" --channel telegram`.
 20. `CARE_5H_RESET [<project>…]`: the 5-hour window has reset — answer every Telegram message that queued during the stop first, then `SendMessage` "resume" to each builder (your own Agent-tool subagent) whose last hand-back was a limit stop, then brief each listed session once with `SendMessage`, or `remote-session.sh <project> send "<line>" --caretaker <pid>` for one missing from `ListAgents`, with "<caretaker project>: the 5-hour window has reset — carry on with your plan", then resume your own queue (the owner, Q-1335-RULE 2026-12-07, CFG-1335).
-21. `CARE_IDLE_<project>_<min>`: read that session's handover and backlog and decide which the user would want: wake it with its next work, or end it.
+21. `CARE_IDLE_<project>_<min>`: read that session's handover and backlog, wake it with the next item from its handover or backlog that needs no decision from the user, and end it only when it holds no such item.
    - Wake it with a one-line `SendMessage`, or `remote-session.sh <project> send "<line>" --caretaker <pid>` for one missing from `ListAgents`, or a `loop …` line typed the same way.
    - End it only while AFK is on — with AFK off only wake it — with `afx remote-session <project> end-exit --caretaker <pid>` as a `tmux-launch.sh` job, whose `end` pushes its handover; then confirm the push and report the end in one Telegram line.
    - Leave these alone:
@@ -91,6 +91,7 @@ without a caretaker: a session that restarts itself (the owner: "self caretaking
 22. `CARE_7D_RESET <account>`: that account's 7-day window has reset — answer every Telegram message that queued during the stop first, then `SendMessage` "resume" to each builder whose last hand-back was a limit stop, then brief each watched session that was waiting for this refill once ("<caretaker project>: the <account> 7-day window has reset — carry on with your plan"), then resume your own queue; when <account> is the account the user or you moved sessions to, say so in the Telegram line (the owner 2026-12-08 "you should absolutely not be still waiting"; 2026-12-10 Q-1376-RULE; CFG-1376).
 23. `CARE_LEDGER_DUE <id> <trigger>`: do that item's action now within items 6 and 18, then `afx care ledger done <id> "<what you did>"`.
 24. `CARE_LEDGER_OPEN <n> <ids>`: run `afx care ledger list` and treat every free-text item whose trigger has come as `CARE_LEDGER_DUE`.
+25. Keep the machines that are on working: while the GPUs or the Z8 sit idle during a shift, give the watched sessions' ready GPU work to them, and start a session that has such work (the owner 2026-12-18 Q-LRN-1218-F1; CFG-1574).
 
 ## Watch
 
