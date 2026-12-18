@@ -1275,6 +1275,12 @@ body.ctrl .hhandle { cursor: grab; outline: 1px dashed #1b1406; }
 .epanel .area > h2 .tools button[title='to the other column'] { display: none !important; }
 .epanel .area > h2 .epin { flex: none; display: inline-grid; place-items: center; padding: 2px 6px; }
 .epanel .area > h2 .epin.on { background: var(--acc); border-color: var(--acc); color: #1b1406; }
+/* CFG-1580: a side column folded onto its edge — its widgets stacked in the panel; dragged below its minimum it says it will fold;
+   its strip, dragged into the desk, widens with the pointer (the column on its way back) */
+.epanel.ecol > .area + .area { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
+.egroup.ecol .estrip { cursor: ew-resize; }
+.estrip.pulling { opacity: .9; }
+.col.folding { opacity: .45; outline: 2px dashed var(--acc); outline-offset: 2px; transition: opacity .12s; }
 /* the Ctrl map in mosaic mode: the mosaic in miniature, "+" and the hover panels below it, the Columns | Mosaic switch in the header */
 .snap-mcol { display: flex; flex-direction: column; gap: 4px; }
 .snap-mosaic { position: relative; height: 140px; }

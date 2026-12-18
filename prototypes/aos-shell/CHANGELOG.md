@@ -85,3 +85,12 @@
 ### CFG-1547 — no logout from AFOS (2026-12-16; the owner: "Logout prevention is top priority")
 - A chat line `/logout` (or a slash prefix of it) is refused before anything is typed (`why: logout`, shown in the tab or
   the coordinator chat); only the user's own console logs a session out.
+
+### CFG-1580 — a side column folds into a hover panel (2026-12-18; the owner: "when a side adjacent row is resized below its minimum size it should become a mouse-over hover panel")
+- Under Ctrl, the leftmost or rightmost column's separator dragged on more than 24 px past the column's minimum (220 px)
+  marks the column (dimmed, dashed outline); letting go folds it onto that window edge: its widgets, top to bottom, are
+  the edge's hover panel and the other columns take the desk. Inner columns, the chat's column and an edge that already
+  holds a panel keep the stop at the minimum.
+- The strip behaves like every edge strip (hover opens, a click pins, the pin unpins); dragged 24 px or more into the desk
+  (Q-1580-RESTORE: "Drag the strip inward") it brings the column back at 220 px, the other columns giving that width in
+  proportion. Kept per desktop in `learned.json` `__edgecols__`; "Reset layout" forgets it.

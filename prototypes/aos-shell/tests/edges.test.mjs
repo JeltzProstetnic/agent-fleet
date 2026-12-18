@@ -136,3 +136,63 @@ test("the edge menu: every edge, free or whom it holds; one panel per edge", () 
   assert.equal(E.edgeOf({ left: "people" }, "topics"), null);
   assert.equal(E.edgeOf(null, "topics"), null);
 });
+
+// ---- CFG-1580 (the owner 2026-12-18: "when a side adjacent row is resized below its minimum size it should become a mouse-over
+// hover panel"; Q-1580-RESTORE: "Drag the strip inward"): a side column dragged below its minimum folds onto its edge ----
+const VIS = ["left", "center", "right"], W0 = { left: 400, center: 800, right: 400 }, MIN = 220;
+const fold = (o) => E.sideFold({ vis: VIS, w0: W0, min: MIN, taken: {}, ...o });
+
+test("the leftmost column dragged past its minimum folds onto the left edge; the rightmost onto the right", () => {
+  assert.equal(E.FOLD_PX, 24);
+  // the left column's own separator moved left: 400 + dx below 220 - 24
+  assert.deepEqual(fold({ a: "left", b: "center", dx: -205 }), { col: "left", edge: "left" });
+  assert.equal(fold({ a: "left", b: "center", dx: -204 }), null, "at the minimum less 24 px it still stops at the minimum");
+  assert.equal(fold({ a: "left", b: "center", dx: -100 }), null, "above the minimum it only resizes");
+  assert.deepEqual(fold({ a: "center", b: "right", dx: 205 }), { col: "right", edge: "right" });
+  assert.equal(fold({ a: "center", b: "right", dx: 100 }), null);
+  // a spawned column at a side folds the same way
+  assert.deepEqual(E.sideFold({ vis: ["c1", "left", "center"], w0: { c1: 300, left: 300, center: 900 }, min: MIN, taken: {},
+    a: "c1", b: "left", dx: -110 }), { col: "c1", edge: "left" });
+});
+
+test("inner columns, the chat's column and a taken edge never fold", () => {
+  const four = { vis: ["left", "c1", "center", "right"], w0: { left: 300, c1: 300, center: 800, right: 300 }, min: MIN, taken: {} };
+  assert.equal(E.sideFold({ ...four, a: "left", b: "c1", dx: 200 }), null, "the inner column c1 shrinks only to its minimum");
+  assert.equal(E.sideFold({ ...four, a: "c1", b: "center", dx: -200 }), null);
+  assert.equal(E.sideFold({ vis: ["center", "right"], w0: { center: 900, right: 400 }, min: MIN, taken: {}, a: "center", b: "right", dx: -900 }),
+    null, "the chat's column never folds");
+  assert.equal(fold({ a: "left", b: "center", dx: -300, taken: { left: "people" } }), null, "an edge holding a panel keeps today's stop");
+  assert.equal(fold({ a: "center", b: "right", dx: 300, taken: { right: "c2" } }), null);
+  assert.deepEqual(fold({ a: "left", b: "center", dx: -300, taken: { right: "people" } }), { col: "left", edge: "left" });
+});
+
+test("the strip: a drag inward past 24 px restores, a press without moving is a click, anything else nothing", () => {
+  assert.equal(E.PULL_PX, 24);
+  assert.equal(E.stripGesture("left", 30, 2), "restore");
+  assert.equal(E.stripGesture("left", 24, 0), "restore");
+  assert.equal(E.stripGesture("left", 23, 0), "none");
+  assert.equal(E.stripGesture("left", 2, 3), "click");
+  assert.equal(E.stripGesture("left", -40, 0), "none", "outward is no restore");
+  assert.equal(E.stripGesture("left", 0, 80), "none", "along the strip is no restore");
+  assert.equal(E.stripGesture("right", -30, 0), "restore");
+  assert.equal(E.stripGesture("right", 30, 0), "none");
+  assert.equal(E.stripGesture("right", 0, 0), "click");
+});
+
+test("a restored column comes back at its minimum width; the others give that width in proportion", () => {
+  const f = E.restoreWidths({ center: 800, right: 400 }, "left", MIN);
+  assert.deepEqual(Object.keys(f).sort(), ["center", "left", "right"]);
+  assert.equal(f.left, +(220 / 1200).toFixed(4));
+  assert.ok(Math.abs(f.center + f.right + f.left - 1) < 1e-3);
+  assert.ok(Math.abs(f.center / f.right - 2) < 1e-3, "the others keep their ratio");
+  // one more column, one more gap between columns: the shares are of the desk less that gap, so it is drawn at 220 px
+  const g = E.restoreWidths({ center: 800, right: 400 }, "left", MIN, 16);
+  assert.equal(g.left, +(220 / 1184).toFixed(4));
+  assert.ok(Math.abs(g.center + g.right + g.left - 1) < 1e-3);
+});
+
+test("the edge menu: an edge holding a folded column is taken", () => {
+  const m = E.choices({}, "topics", (k) => k, { left: "left" });
+  assert.deepEqual(m.map((x) => x.ok), [false, true, true, true]);
+  assert.equal(m[0].label, "Left edge — a column is there");
+});

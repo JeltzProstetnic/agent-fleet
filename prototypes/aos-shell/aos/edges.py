@@ -49,6 +49,8 @@ def put(learned, widget, edge, known):
     other = cur.get(edge)
     if other not in (None, widget) and _shown(learned, other, known):
         return False, learned, f"the {edge} edge holds {other} already"
+    if edge in cols_of(learned):
+        return False, learned, f"the {edge} edge holds a folded column already"
     out = dict(learned, **{KEY: dict({e: w for e, w in cur.items() if w != widget and e != edge}, **{edge: widget})})
     m = out.get("__mosaic__")
     if isinstance(m, dict) and isinstance(m.get("hover"), dict) and widget in m["hover"]:
@@ -73,3 +75,53 @@ def back(learned, widget):
 def view(learned, known):
     """What the page draws: {edge: widget} for the widgets of this desktop that are shown."""
     return {e: w for e, w in edges_of(learned).items() if _shown(learned, w, known)}
+
+
+# ---- CFG-1580: a whole side column folded onto its edge (the owner 2026-12-18: "when a side adjacent row is resized below its
+# minimum size it should become a mouse-over hover panel"; Q-1580-RESTORE: "Drag the strip inward"). learned.json
+# __edgecols__ {edge: column}: the column stays in __cols__ with its widgets, sides, order and heights — the page draws it as the
+# edge's panel instead of on the desk; unfolding brings it back at the widths the page posts. The chat's column never folds. ----
+COLS_KEY = "__edgecols__"
+SIDES = ("left", "right")
+CHAT_COL = "center"
+
+
+def cols_of(learned):
+    """{edge: column}, every entry valid: a side edge, a column id, one edge per column, an edge no widget's panel holds."""
+    raw = learned.get(COLS_KEY) if isinstance(learned, dict) else None
+    taken, out, seen = edges_of(learned), {}, set()
+    if isinstance(raw, dict):
+        for e in SIDES:
+            c = raw.get(e)
+            if isinstance(c, str) and c and c != CHAT_COL and c not in seen and e not in taken:
+                out[e] = c
+                seen.add(c)
+    return out
+
+
+def fold(learned, col, edge, cols):
+    """(ok, learned, why not): the column folds onto that side edge. A taken edge, the chat's column, a column not on this desk
+    or one folded already refuse and change nothing."""
+    if edge not in SIDES:
+        return False, learned, "a column folds only onto the left or the right edge"
+    if not isinstance(col, str) or col == CHAT_COL or col not in cols:
+        return False, learned, "that column cannot fold onto an edge"
+    have = cols_of(learned)
+    if col in have.values():
+        return False, learned, "that column is folded already"
+    if edge in edges_of(learned) or edge in have:
+        return False, learned, f"the {edge} edge holds a panel already"
+    return True, dict(learned, **{COLS_KEY: dict(have, **{edge: col})}), None
+
+
+def unfold(learned, edge):
+    """(ok, learned): the column on that edge is on the desk again."""
+    have = cols_of(learned)
+    if edge not in have:
+        return False, learned
+    return True, dict(learned, **{COLS_KEY: {e: c for e, c in have.items() if e != edge}})
+
+
+def cols_view(learned, cols):
+    """What the page draws: {edge: column} for the folded columns this desk has."""
+    return {e: c for e, c in cols_of(learned).items() if c in cols}

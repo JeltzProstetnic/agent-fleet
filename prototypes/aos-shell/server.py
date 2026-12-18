@@ -233,6 +233,20 @@ def beside_parent(team):
     return out
 
 
+def fold_op(learned, op, body):
+    """CFG-1580: (ok, learned, why not) for POST /api/edges fold {col, edge} — a side column onto its edge — or unfold {edge,
+    widths?} — back onto the desk at the posted widths (the page's: its minimum width, the others in proportion)."""
+    if op == "fold":
+        return edges.fold(learned, body.get("col"), body.get("edge"), layout.cols_of(learned))
+    ok, out = edges.unfold(learned, body.get("edge"))
+    if not ok:
+        return False, learned, "no column is folded onto that edge"
+    if isinstance(body.get("widths"), dict):
+        sized, out2 = layout.apply(out, {"widths": body["widths"]}, AREA_BASE)
+        out = out2 if sized else out
+    return True, out, None
+
+
 @dataclass
 class Config:
     fleet_root: str
@@ -1135,6 +1149,7 @@ class App:
             "desk_presets": {k: {"name": v[0], "icon": v[1], "hint": v[2]} for k, v in desk_presets().items()},
             "layout": layout.view(learned, self.desks.active()),   # columns, order, the UN-073 grid; the mode and the mosaic (UN-084)
             "edges": edges.view(learned, layout.widgets(AREA_BASE, learned)),   # the auto-collapse panels, {edge: widget} (CFG-1346)
+            "edgecols": edges.cols_view(learned, layout.cols_of(learned)),   # side columns folded onto their edge, {edge: column} (CFG-1580)
             "panes": pane_of,   # the chat tabs on the desk as panes, {pane: {tab}} (CFG-1373)
             "chatw": chatw,   # the chat widgets beside the chat, {id: {tabs, active}} (CFG-1455)
             "web": self.web_state(learned),   # this desktop's website widgets, the start page, the search, the presets (CFG-1230)
@@ -3816,6 +3831,8 @@ class Handler(BaseHTTPRequestHandler):
                 elif op == "back":
                     ok, learned = edges.back(learned, key)
                     why = None if ok else "that widget is on no edge"
+                elif op in ("fold", "unfold"):   # a side column dragged below its minimum, or its strip dragged inward (CFG-1580)
+                    ok, learned, why = fold_op(learned, op, body)
                 if ok:
                     save_json(app._dp("learned.json"), learned)
             return self._send(200, {"ok": True}) if ok else self._send(400, {"ok": False, "error": why})

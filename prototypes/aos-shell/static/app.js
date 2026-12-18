@@ -352,11 +352,11 @@ function renderColumns() {
   // (UN-069), widths, heights and empty widgets (UN-073), columns spawned by a drop between columns (CFG-1373). A stage
   // above the chat holds a video or, later, an embedded app; the chat then sits below it.
   syncColEls(colKeys().filter((c) => !COLKEYS.includes(c)));
-  const L = S.layout, plan = columnPlan();
-  for (const c of colKeys()) for (const k of plan[c]) colEl(c).append(isEmptyW(k) ? emptyArea(k) : area(k));
+  const L = S.layout, plan = columnPlan(), folded = new Set(Object.values(S.edgecols || {}));   // a side column folded onto its edge is that edge's panel (CFG-1580, edges-ui.js)
+  for (const c of colKeys()) if (!folded.has(c)) for (const k of plan[c]) colEl(c).append(isEmptyW(k) ? emptyArea(k) : area(k));
   if (STAGE) colEl("center").append(stageEl());
   colEl("center").append(area("chat"));   // the team is a vertical strip inside it (UN-056)
-  colKeys().forEach((c) => { colEl(c).hidden = !colEl(c).children.length; });
+  colKeys().forEach((c) => { colEl(c).hidden = !colEl(c).children.length; colEl(c).classList.remove("folding"); });
   const W = L.widths, wsized = Object.keys(W).length > 0;
   $("#desk").classList.toggle("wsized", wsized);
   // the columns shown share the whole desk: flex-grow values that sum below 1 hand out only that part of it (the user 2026-12-10:
@@ -671,10 +671,20 @@ function dragCols(e, a, b) {   // the separator between columns a and b: one gai
   const total = vis.reduce((n, c) => n + w0[c], 0), x0 = e.clientX;
   const frac = (x) => { const d = Math.max(Math.min(0, MIN_W - w0[a]), Math.min(Math.max(0, w0[b] - MIN_W), x - x0));
     return Object.fromEntries(vis.map((c) => [c, +((w0[c] + (c === a ? d : c === b ? -d : 0)) / total).toFixed(4)])); };
-  const show = (f) => { for (const c in f) colEl(c).style.flex = `${f[c]} 1 0px`; seps(); };
-  dragging((ev) => show(frac(ev.clientX)), async (ev) => { await api("/api/layout", { widths: frac(ev.clientX) }); await load(); });
+  // CFG-1580 (the owner 2026-12-18): the leftmost or rightmost column dragged on below its minimum folds onto its edge as a hover
+  // panel — while the pointer is that far the column says so (.folding), letting go folds it; a taken edge keeps the stop
+  const taken = { ...(S.edges || {}), ...(S.edgecols || {}) };
+  const foldAt = (x) => Edges.sideFold({ vis, a, b, w0, dx: x - x0, min: MIN_W, taken });
+  const mark = (fo) => vis.forEach((c) => colEl(c).classList.toggle("folding", fo?.col === c));
+  const show = (f, x) => { for (const c in f) colEl(c).style.flex = `${f[c]} 1 0px`; mark(foldAt(x)); seps(); };
+  dragging((ev) => show(frac(ev.clientX), ev.clientX), async (ev) => {
+    const fo = foldAt(ev.clientX);
+    mark(null);
+    if (fo) await edgeFold(fo.col, fo.edge);
+    else { await api("/api/layout", { widths: frac(ev.clientX) }); await load(); }
+  }, () => mark(null));
   $("#desk").classList.add("wsized");
-  show(frac(x0));
+  show(frac(x0), x0);
 }
 function dragRows(e, c, p, s) {   // the separator between widgets p (above) and s (below): the column's heights become the user's
   if (e.button !== 0) return;

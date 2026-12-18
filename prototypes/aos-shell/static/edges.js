@@ -46,11 +46,42 @@ const Edges = (() => {
 
   // ---- the edge menu: every edge, free, the widget's own, or whom it holds (one panel per edge) ----
   const edgeOf = (edges, widget) => Object.keys(edges || {}).find((e) => edges[e] === widget) || null;
-  const choices = (edges, widget, titleOf) => EDGES.map((edge) => {
-    const by = (edges || {})[edge] || null, here = by === widget;
-    return { edge, by, here, ok: !by, label: NAMES[edge] + (here ? " — it is here" : by ? ` — ${titleOf(by)} is there` : "") };
+  // cols: {edge: column} folded onto an edge (CFG-1580) — such an edge is taken too
+  const choices = (edges, widget, titleOf, cols = {}) => EDGES.map((edge) => {
+    const by = (edges || {})[edge] || null, here = by === widget, col = !by && !!(cols || {})[edge];
+    return { edge, by, here, ok: !by && !col,
+      label: NAMES[edge] + (here ? " — it is here" : by ? ` — ${titleOf(by)} is there` : col ? " — a column is there" : "") };
   });
 
-  return { EDGES, NAMES, OPEN_MS, CLOSE_MS, idle, enter, leave, tick, pin, unpin, escape, wait, controller, edgeOf, choices };
+  // ---- CFG-1580 (the owner 2026-12-18: "when a side adjacent row is resized below its minimum size it should become a
+  // mouse-over hover panel"; Q-1580-RESTORE: "Drag the strip inward"): a side column folds onto its edge, its strip unfolds it ----
+  const FOLD_PX = 24, PULL_PX = 24, CLICK_PX = 4;
+  // the separator between columns a and b dragged by dx px (w0: the visible columns' widths at the start, vis: their order):
+  // { col, edge } when the leftmost or rightmost column would be more than FOLD_PX narrower than its minimum and its edge is
+  // free (taken: {edge: anything} holding a panel); else null — inner columns and the chat's column stop at the minimum
+  function sideFold({ vis, a, b, w0, dx, min, taken = {}, never = ["center"], past = FOLD_PX }) {
+    const t = taken || {};
+    if (a === vis[0] && !never.includes(a) && !t.left && w0[a] + dx < min - past) return { col: a, edge: "left" };
+    if (b === vis[vis.length - 1] && !never.includes(b) && !t.right && w0[b] - dx < min - past) return { col: b, edge: "right" };
+    return null;
+  }
+  // a press on an edge strip let go dx, dy px from where it went down: "restore" — dragged inward (towards the desk) by at least
+  // PULL_PX; "click" — hardly moved; "none" — anything else (outward, along the strip, not far enough)
+  function stripGesture(edge, dx, dy) {
+    const inward = { left: dx, right: -dx, top: dy, bottom: -dy }[edge] ?? 0;
+    if (inward >= PULL_PX) return "restore";
+    return Math.abs(dx) <= CLICK_PX && Math.abs(dy) <= CLICK_PX ? "click" : "none";
+  }
+  // the widths to post when column col comes back: it at min px, the visible ones (px: {column: width}) giving that in
+  // proportion → shares of the desk; gap: the px between two columns, which the one more column takes out of the desk too
+  function restoreWidths(px, col, min, gap = 0) {
+    const total = Object.values(px).reduce((n, w) => n + w, 0) || 1, free = Math.max(1, total - gap), k = Math.max(0, free - min) / total;
+    const out = Object.fromEntries(Object.entries(px).map(([c, w]) => [c, +((w * k) / free).toFixed(4)]));
+    out[col] = +(min / free).toFixed(4);
+    return out;
+  }
+
+  return { EDGES, NAMES, OPEN_MS, CLOSE_MS, idle, enter, leave, tick, pin, unpin, escape, wait, controller, edgeOf, choices,
+    FOLD_PX, PULL_PX, CLICK_PX, sideFold, stripGesture, restoreWidths };
 })();
 if (typeof module !== "undefined") module.exports = Edges;

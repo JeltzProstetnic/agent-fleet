@@ -107,6 +107,50 @@ def test_the_picker_brings_an_edge_widget_out_into_the_empty_widgets_place():
     assert ok and out["__edges__"] == {} and out["__side__"]["people"] == "right" and out["__order__"] == ["projects", "people", "next"]
 
 
+# ---- CFG-1580: a side column dragged below its minimum folds onto its edge, whole ----
+COLS = ["left", "center", "right"]
+
+
+def test_a_side_column_folds_onto_its_edge_and_keeps_its_widgets_and_place():
+    start = {"__side__": {"people": "left"}, "__widths__": {"left": 0.3, "center": 0.4, "right": 0.3}}
+    ok, out, why = edges.fold(start, "left", "left", COLS)
+    assert ok and why is None
+    assert out["__edgecols__"] == {"left": "left"} and edges.cols_of(out) == {"left": "left"}
+    assert out["__side__"] == start["__side__"] and out["__widths__"] == start["__widths__"]   # its widgets stay in it
+    assert "__edgecols__" not in start   # not mutated
+    assert edges.cols_view(out, COLS) == {"left": "left"}
+
+
+@pytest.mark.parametrize("start,col,edge", [
+    ({}, "center", "left"),                                   # the chat's column never folds
+    ({}, "c7", "left"),                                       # not a column of this desk
+    ({}, "left", "top"),                                      # a column folds only onto the left or the right edge
+    ({"__edges__": {"left": "people"}}, "left", "left"),      # the edge holds a widget's panel
+    ({"__edgecols__": {"left": "c1"}}, "left", "left"),       # … or another column
+    ({"__edgecols__": {"right": "left"}}, "left", "left"),    # the column is folded already
+])
+def test_fold_refuses_and_changes_nothing(start, col, edge):
+    ok, out, why = edges.fold(start, col, edge, COLS + ["c1"])
+    assert not ok and out == start and isinstance(why, str) and why
+
+
+def test_a_widget_cannot_take_an_edge_a_column_holds_and_unfold_frees_it():
+    _, l, _ = edges.fold({}, "right", "right", COLS)
+    ok, out, why = edges.put(l, "people", "right", KNOWN)
+    assert not ok and out == l and "column" in why
+    ok, out = edges.unfold(l, "right")
+    assert ok and edges.cols_of(out) == {}
+    assert edges.unfold(out, "right") == (False, out)
+
+
+def test_cols_of_keeps_only_valid_entries_and_view_only_this_desks_columns():
+    raw = {"left": "left", "right": "left", "top": "c1", "bottom": 3}
+    assert edges.cols_of({"__edgecols__": raw}) == {"left": "left"}
+    assert edges.cols_of({"__edgecols__": {"left": "center"}}) == {}
+    assert edges.cols_of({"__edgecols__": {"left": "left"}, "__edges__": {"left": "people"}}) == {}   # a widget's panel wins
+    assert edges.cols_view({"__edgecols__": {"left": "c9"}}, COLS) == {}
+
+
 # ---- through the server ----
 @pytest.fixture
 def live(tmp_path):
@@ -162,6 +206,32 @@ def test_edges_through_the_server_survive_a_reload_and_a_restart(live):
     assert _state(base)["edges"] == {"bottom": "topics"}
     assert _post(base + "/api/edges", {"op": "back", "key": "people"})["ok"] is False
     assert _post(base + "/api/edges", {"op": "explode"})["ok"] is False
+
+
+def test_a_folded_column_through_the_server_survives_a_restart_and_comes_back_at_the_posted_widths(live):
+    base, cfg = live
+    assert _state(base)["edgecols"] == {}
+    assert _post(base + "/api/edges", {"op": "fold", "col": "left", "edge": "left"}) == {"ok": True}
+    st = _state(base)
+    assert st["edgecols"] == {"left": "left"} and "left" in st["layout"]["cols"]   # the column stays, folded
+    assert _post(base + "/api/edges", {"op": "fold", "col": "center", "edge": "right"})["ok"] is False
+    r = _post(base + "/api/edges", {"op": "put", "key": "topics", "edge": "left"})
+    assert r["ok"] is False and "column" in r["error"], r
+    httpd2 = server.make_server(server.Config(fleet_root=cfg.fleet_root, home=cfg.home, state_dir=cfg.state_dir, port=0,
+                                              model_url="http://127.0.0.1:9", brain="openai"))
+    threading.Thread(target=httpd2.serve_forever, daemon=True).start()
+    try:
+        assert _state(f"http://127.0.0.1:{httpd2.server_address[1]}")["edgecols"] == {"left": "left"}
+    finally:
+        httpd2.shutdown()
+    widths = {"left": 0.1833, "center": 0.5444, "right": 0.2722}
+    assert _post(base + "/api/edges", {"op": "unfold", "edge": "left", "widths": widths}) == {"ok": True}
+    st = _state(base)
+    assert st["edgecols"] == {} and st["layout"]["widths"] == widths
+    assert _post(base + "/api/edges", {"op": "unfold", "edge": "left"})["ok"] is False
+    assert _post(base + "/api/edges", {"op": "fold", "col": "right", "edge": "right"}) == {"ok": True}
+    _post(base + "/api/reset-layout", {})
+    assert _state(base)["edgecols"] == {}
 
 
 def test_edges_live_per_desktop_and_reset_layout_forgets_them(live):

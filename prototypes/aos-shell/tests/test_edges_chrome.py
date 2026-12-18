@@ -72,3 +72,33 @@ def test_an_edge_strip_opens_its_panel_on_hover_closes_it_and_pins_it(desk, layo
     assert next(m for m in out["menu3"] if m["edge"] == "left")["disabled"] is True
     assert out["backOnDesk"] is True and out["leftGone"] is True
     assert os.path.getsize(shot) > 10000, shot
+
+
+def test_a_side_column_dragged_below_its_minimum_folds_onto_its_edge_and_its_strip_dragged_inward_restores_it(desk):  # noqa: F811
+    """CFG-1580 (the owner 2026-12-18; Q-1580-RESTORE "Drag the strip inward"), measured by tests/edgecol.check.mjs."""
+    r = subprocess.run(["node", os.path.join(HERE, "edgecol.check.mjs"), desk["base"]], capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr[-3000:]
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    print(json.dumps(out, indent=1)[:6000])
+    assert out["errors"] == [], out["errors"]
+    kids = out["before"]["kids"]
+    assert not out["before"]["hidden"] and kids, out["before"]
+    assert out["foldingCue"] == ["left"], "while dragged past its minimum the column says it will fold"
+    f = out["afterFold"]
+    assert f["edgecols"] == {"left": "left"} and f["left"]["hidden"] is True, f
+    assert f["edge"]["group"] and f["edge"]["col"] == "left" and f["edge"]["holds"] == kids and not f["edge"]["open"], f
+    assert 4 <= f["strip"]["w"] <= 6, f["strip"]
+    assert abs(f["fill"]) <= 2, f"the remaining columns leave {f['fill']} px of the desk unused"
+    assert out["hover"]["open"] and out["hover"]["holds"] == kids and out["left"] is False, (out["hover"], out["left"])
+    assert out["clicked"]["open"] and out["clicked"]["pinned"], out["clicked"]
+    assert not out["unpinned"]["open"] and not out["unpinned"]["pinned"], out["unpinned"]
+    ar = out["afterReload"]
+    assert ar["left"]["hidden"] and ar["edge"]["col"] == "left" and ar["edge"]["holds"] == kids, ar
+    assert out["pullWidth"] >= 100, f"the strip follows the pointer inward ({out['pullWidth']} px)"
+    a = out["afterRestore"]
+    assert a["edgecols"] == {} and not a["edge"]["group"], a
+    assert not a["left"]["hidden"] and a["left"]["kids"] == kids, a
+    assert abs(a["left"]["w"] - 220) <= 3, f"back at {a['left']['w']} px, its minimum is 220"
+    assert abs(a["fill"]) <= 2, a
+    t = out["takenEdge"]
+    assert t["edgecols"] == {} and not t["right"]["hidden"] and 215 <= t["right"]["w"] <= 230, t

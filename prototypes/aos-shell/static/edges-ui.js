@@ -32,23 +32,71 @@ function edgeShow(edge, s, sync = true) {   // the state onto the drawn strip an
   if (sync && typeof dockSync === "function") dockSync();   // a docked browser under it steps aside (CFG-1328)
 }
 
-function renderEdges(off) {   // every edge holding a widget: its strip and its panel; none on the phone
+function renderEdges(off) {   // every edge holding a widget or a folded column: its strip and its panel; none on the phone
   const host = $("#edges");
   if (!host) return;
-  const E = off ? {} : S.edges || {};
-  for (const e of Object.keys(EDGE_CTL)) if (E[e] !== EDGE_CTL[e].key) { EDGE_CTL[e].ctl.stop(); delete EDGE_CTL[e]; }
-  host.replaceChildren(...Edges.EDGES.filter((e) => E[e]).map((e) => edgeGroup(e, E[e])));
+  const E = off ? {} : S.edges || {}, C = off || mosaicMode() ? {} : S.edgecols || {};   // the mosaic draws no Columns column (CFG-1580)
+  const keyAt = (e) => E[e] || (C[e] ? "col:" + C[e] : null);
+  for (const e of Object.keys(EDGE_CTL)) if (keyAt(e) !== EDGE_CTL[e].key) { EDGE_CTL[e].ctl.stop(); delete EDGE_CTL[e]; }
+  host.replaceChildren(...Edges.EDGES.filter(keyAt).map((e) => (E[e] ? edgeGroup(e, E[e]) : edgeColGroup(e, C[e]))));
   // every panel's state before anything measures the page (render() syncs the docked browser afterwards): an open panel
   // redrawn stays where it is instead of sliding in again
   for (const e of Object.keys(EDGE_CTL)) edgeShow(e, EDGE_CTL[e].ctl.state(), false);
 }
+const pinBtn = (ctl) => el("button", { class: "mini epin", "aria-pressed": "false", title: "pin: it stays open",
+  onclick: (e) => { e.stopPropagation(); ctl.togglePin(); } }, glyph(PIN_SVG));   // app.js's glyph: a constant, never user text
 function edgeGroup(edge, key) {
   const ctl = edgeCtl(edge, key), a = area(key);
-  a.querySelector(":scope > h2")?.append(el("button", { class: "mini epin", "aria-pressed": "false", title: "pin: it stays open",
-    onclick: (e) => { e.stopPropagation(); ctl.togglePin(); } }, glyph(PIN_SVG)));   // app.js's glyph: a constant, never user text
+  a.querySelector(":scope > h2")?.append(pinBtn(ctl));
   return el("div", { class: "egroup", "data-edge": edge, "data-w": key, onmouseenter: () => ctl.enter(), onmouseleave: () => ctl.leave() },
     el("div", { class: "estrip " + edge, "aria-label": `${titleOf(key)}: point here to open, click to pin`, onclick: () => ctl.click() }),
     el("aside", { class: "drawer epanel " + edge, "data-w": key, "aria-hidden": "true" }, a));
+}
+
+// ---------- CFG-1580: a side column folded onto its edge ----------
+// the owner 2026-12-18: "when a side adjacent row is resized below its minimum size it should become a mouse-over hover panel";
+// Q-1580-RESTORE: "Drag the strip inward" — the strip dragged into the desk brings the column back at its minimum width. The
+// panel holds the column's widgets top to bottom and behaves like a widget's panel: hover opens, a click on the strip pins.
+const colNames = (col) => (columnPlan()[col] || []).map(titleOf).join(", ") || "This column";
+function edgeColGroup(edge, col) {
+  const ctl = edgeCtl(edge, "col:" + col), areas = (columnPlan()[col] || []).map((k) => (isEmptyW(k) ? emptyArea(k) : area(k)));
+  areas[0]?.querySelector(":scope > h2")?.append(pinBtn(ctl));
+  return el("div", { class: "egroup ecol", "data-edge": edge, "data-col": col, onmouseenter: () => ctl.enter(), onmouseleave: () => ctl.leave() },
+    el("div", { class: "estrip " + edge, "data-col": col, onmousedown: (e) => stripPress(e, edge, col, ctl),
+      "aria-label": `${colNames(col)}: point here to open, click to pin, drag into the desk to put the column back` }),
+    el("aside", { class: "drawer epanel ecol " + edge, "data-col": col, "aria-hidden": "true" }, ...areas));
+}
+function stripPress(e, edge, col, ctl) {   // a click pins (as on every strip); a drag inward past Edges.PULL_PX unfolds the column
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const strip = e.currentTarget, x0 = e.clientX, y0 = e.clientY, gest = (ev) => Edges.stripGesture(edge, ev.clientX - x0, ev.clientY - y0);
+  let moved = false;
+  const move = (ev) => {
+    const g = gest(ev), inward = edge === "left" ? ev.clientX - x0 : x0 - ev.clientX;
+    if (!moved && g !== "click") { moved = true; if (!ctl.state().pinned) ctl.escape(); }   // a drag is no preview
+    strip.style.width = moved ? `${Math.max(5, Math.min(MIN_W, inward))}px` : "";   // the strip follows: the column on its way back
+    strip.classList.toggle("pulling", g === "restore");
+  };
+  const up = (ev) => {
+    removeEventListener("mousemove", move); removeEventListener("mouseup", up);
+    strip.style.width = ""; strip.classList.remove("pulling");
+    const g = gest(ev);
+    if (g === "click") ctl.click(); else if (g === "restore") edgeUnfold(edge, col);
+  };
+  addEventListener("mousemove", move); addEventListener("mouseup", up);
+}
+async function edgeFold(col, edge) {   // app.js's dragCols: the side column went below its minimum
+  const names = colNames(col), r = await api("/api/edges", { op: "fold", col, edge });
+  await load();
+  toast(r.ok ? `${names} folded onto the ${edge} edge — point at the edge to open it, drag the edge into the desk to put it back`
+    : r.error || "That column could not fold", 4000);
+}
+async function edgeUnfold(edge, col) {   // back at its minimum width; the columns on the desk give that width in proportion
+  const vis = colKeys().filter((c) => colEl(c) && !colEl(c).hidden), px = Object.fromEntries(vis.map((c) => [c, colEl(c).getBoundingClientRect().width]));
+  const gap = parseFloat(getComputedStyle($("#desk")).columnGap) || 0;   // one more column: one more gap out of the same desk
+  const r = await api("/api/edges", { op: "unfold", edge, widths: Edges.restoreWidths(px, col, MIN_W, gap) });
+  await load();
+  toast(r.ok ? `${colNames(col)} back on the desk` : r.error || "That did not work");
 }
 
 // ---------- drop targets while a widget or a tab is dragged (CFG-1373, UN-138) ----------
@@ -60,11 +108,11 @@ function edgeTargets(on, key) {
   const host = $("#edges");
   host?.querySelectorAll(":scope > .edrop").forEach((n) => n.remove());
   if (!on || !host) return [];
-  const E = S.edges || {};
+  const E = S.edges || {}, C = S.edgecols || {};
   return Edges.EDGES.map((edge) => {
-    const by = E[edge] || null, here = by != null && by === key, ok = !by;
+    const by = E[edge] || null, here = by != null && by === key, ok = !by && !C[edge];   // a folded column holds its edge too (CFG-1580)
     const t = el("div", { class: "edrop " + edge + (ok ? "" : " taken"), "data-edge": edge },
-      el("span", { text: Edges.NAMES[edge] + (here ? " — it is here" : by ? ` — ${titleOf(by)} is there` : "") }));
+      el("span", { text: Edges.NAMES[edge] + (here ? " — it is here" : by ? ` — ${titleOf(by)} is there` : C[edge] ? " — a column is there" : "") }));
     host.append(t);
     const r = t.getBoundingClientRect();
     return { edge, ok, rect: { x: r.x, y: r.y, w: r.width, h: r.height } };
@@ -81,7 +129,7 @@ function edgeMenu(anchor, key) {
   if (!m.hidden && m._for === key) { m.hidden = true; return; }   // a second click on the ⇥ closes it
   m._for = key;
   const on = onEdge(key), name = titleOf(key);
-  const rows = Edges.choices(S.edges, key, titleOf).map((c) => el("button", { class: "dm", "data-edge": c.edge, disabled: !c.ok, text: c.label,
+  const rows = Edges.choices(S.edges, key, titleOf, S.edgecols).map((c) => el("button", { class: "dm", "data-edge": c.edge, disabled: !c.ok, text: c.label,
     title: c.here ? `${name} is on this edge` : c.by ? `one panel per edge: ${titleOf(c.by)} is on this one` : `${name} folds onto the ${c.edge} edge`,
     onclick: () => edgePut(key, c.edge) }));
   m.replaceChildren(el("div", { class: "dm-hd", text: on ? `${name} — on the ${on} edge` : `${name} onto an edge` }),
