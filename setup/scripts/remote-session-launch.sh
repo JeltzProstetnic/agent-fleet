@@ -12,9 +12,14 @@
 # Neither --headless nor --window (WINDOW=1): headless BY ITSELF while a game or VR runs on the Windows host (launch_mode,
 # CFG-1398: remote-session-game-lib.sh). RS_LAUNCH (tests) replaces the opener and receives "<dir> <af line>".
 # Elsewhere without --headless: return 1 — the caller prints the af line for a human instead of guessing which terminal to open.
+# A caller on the Z8 model (AFLEET_Z8_SESSION=1, exported by z8-session.sh — CFG-1530 follow-up 3, the owner: "sessions on
+# the Z8 model must start their children on the Z8 model too"): the child goes through that launcher (z8_launch_cmd),
+# always its own detached tmux session <project>-z8 (headless_name), never `af` on a Claude account; --window is set
+# aside, --account refused, a missing launcher refused — no silent fallback. A normal caller sees none of this.
 
+RS_LAUNCH_LIB_DIR="$(dirname "${BASH_SOURCE[0]}")"
 # shellcheck source=remote-session-game-lib.sh
-source "$(dirname "${BASH_SOURCE[0]}")/remote-session-game-lib.sh"
+source "$RS_LAUNCH_LIB_DIR/remote-session-game-lib.sh"
 
 # project_name <dir> — the registry's project name for <dir> (af resolves projects by that name, which
 # can differ from the directory's), else the directory's basename.
@@ -49,6 +54,10 @@ resolve_project() {
 # project's headless tmux session stays headless (M3, LAUNCH_KEPT=1); else game_check decides, and says what it decided.
 launch_mode() {
     LAUNCH_KEPT=0 GAME_REASON="" GAME_FAILED=""
+    if [[ -n "${AFLEET_Z8_SESSION:-}" ]]; then   # CFG-1530: a Z8 caller's child is the Z8 launcher's own tmux session — no window exists
+        (( ${WINDOW:-0} )) && echo "remote-session: this session runs on the Z8 model, so its child runs in tmux $(headless_name "$1") — --window set aside" >&2
+        HEADLESS=1 WINDOW=0; return 0
+    fi
     (( ${HEADLESS:-0} || ${WINDOW:-0} )) && return 0
     if [[ -n "${2:-}" ]] && rs_in_headless "$2" "$1"; then HEADLESS=1 LAUNCH_KEPT=1; return 0; fi
     game_check
@@ -71,20 +80,26 @@ headless_look() {
     printf 'it runs headless — look at it: tmux attach -t=%s%s' "$n" "${last:+ (its last lines: ${last% })}"
 }
 
-# headless_note — what the start/relaunch line says after "af --hotswap": "; <game reason>: started headless — attach
-# with: tmux attach -t=fleet-<project>" (CFG-1398, game_note_in reads it back), "; <failed check>: opened a window as
-# before", ", headless: tmux attach -t=fleet-<project>" for --headless or a kept headless session (CFG-1151), else nothing
+# headless_note — what the start/relaunch line says after "af --hotswap": "; on the Z8 model (z8-session): tmux attach
+# -t=<project>-z8" for a Z8 caller (CFG-1530), "; <game reason>: started headless — attach with: tmux attach
+# -t=fleet-<project>" (CFG-1398, game_note_in reads it back), "; <failed check>: opened a window as before",
+# ", headless: tmux attach -t=fleet-<project>" for --headless or a kept headless session (CFG-1151), else nothing
 headless_note() {
     local n; n=$(headless_name "$PROJ_NAME")
-    if [[ -n "${GAME_REASON:-}" ]]; then printf '; %s: started headless — attach with: tmux attach -t=%s' "$GAME_REASON" "$n"
+    if [[ -n "${AFLEET_Z8_SESSION:-}" ]]; then printf '; on the Z8 model (z8-session): tmux attach -t=%s' "$n"
+    elif [[ -n "${GAME_REASON:-}" ]]; then printf '; %s: started headless — attach with: tmux attach -t=%s' "$GAME_REASON" "$n"
     elif [[ -n "${GAME_FAILED:-}" ]]; then printf '; %s: opened a window as before' "$GAME_FAILED"
     elif (( HEADLESS )); then printf ', headless: tmux attach -t=%s' "$n"; fi
     return 0
 }
 
-# headless_name <project> — the tmux session name: fleet-<project>, tmux-safe ([A-Za-z0-9_-]; '.' and ':' are
-# forbidden in tmux session names and a session named with them never starts, knowledge/wsl-known-issues.md)
-headless_name() { local n="fleet-$1"; printf '%s\n' "${n//[^A-Za-z0-9_-]/-}"; }
+# headless_name <project> — the tmux session name: fleet-<project>, or <project>-z8 for a Z8 caller (the name z8-session.sh
+# gives its session, so the taken check, the look and the note all mean that one), tmux-safe ([A-Za-z0-9_-]; '.' and ':'
+# are forbidden in tmux session names and a session named with them never starts, knowledge/wsl-known-issues.md)
+headless_name() {
+    local n; if [[ -n "${AFLEET_Z8_SESSION:-}" ]]; then n="$1-z8"; else n="fleet-$1"; fi
+    printf '%s\n' "${n//[^A-Za-z0-9_-]/-}"
+}
 
 # headless_taken <project> — rc 0 when a tmux session of that name already exists (exact match: -t= never prefixes)
 headless_taken() { "$RS_TMUX" has-session -t="$(headless_name "$1")" 2>/dev/null; }
@@ -114,8 +129,22 @@ headless_pane_cmd() {
     printf '%q ' "${args[@]}"
 }
 
-# launch_cmd <dir> <project> — AFCMD = the af line; LAUNCH = the command that opens it in <dir>
+# z8_launch_cmd <dir> <project> — launch_cmd for a caller on the Z8 model (AFLEET_Z8_SESSION, CFG-1530 follow-up 3): the
+# child through the Z8 launcher (RS_Z8_LAUNCHER, default z8-session.sh beside this file; RS_LAUNCH replaces it in tests)
+# as its own tmux session <project>-z8 in <dir> — never `af` on a Claude account. Refused (1, RS_REASON) with --account,
+# which means nothing there, and when the launcher is missing: no silent fallback to a Claude-account child.
+z8_launch_cmd() {
+    local z="${RS_Z8_LAUNCHER:-$RS_LAUNCH_LIB_DIR/z8-session.sh}"
+    AFCMD="afx z8-session $(printf %q "$2") --dir $(printf %q "$1")"; LAUNCH=()
+    [[ -z "${ACCOUNT:-}" ]] || { RS_REASON="this session runs on the Z8 model, so its child does too — --account $ACCOUNT does not apply"; return 1; }
+    [[ -f "$z" ]] || { RS_REASON="this session runs on the Z8 model, but the Z8 launcher $z is missing — no child on a Claude account instead"; return 1; }
+    if [[ -n "${RS_LAUNCH:-}" ]]; then LAUNCH=($RS_LAUNCH "$1" "$AFCMD"); else LAUNCH=(bash "$z" "$2" --dir "$1"); fi
+}
+
+# launch_cmd <dir> <project> — AFCMD = the af line; LAUNCH = the command that opens it in <dir> (a Z8 caller: z8_launch_cmd)
 launch_cmd() {
+    RS_REASON=""
+    if [[ -n "${AFLEET_Z8_SESSION:-}" ]]; then z8_launch_cmd "$1" "$2"; return; fi
     AFCMD="af --hotswap${ACCOUNT:+ --account $(printf %q "$ACCOUNT")} $(printf %q "$2")"
     if [[ -n "${RS_LAUNCH:-}" ]]; then LAUNCH=($RS_LAUNCH "$1" "$AFCMD")
     elif (( ${HEADLESS:-0} )); then

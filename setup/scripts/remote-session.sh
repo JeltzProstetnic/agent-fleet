@@ -430,8 +430,8 @@ open_new_session() {
     local dir="$1" rc
     STEP=launch; note "opening a new terminal: $(printf '%q ' "${LAUNCH[@]}")"
     timeout "${RS_LAUNCH_TIMEOUT:-60}" "${LAUNCH[@]}" </dev/null >/dev/null; rc=$?
-    if (( rc == 126 || rc == 127 )); then   # not found / not executable: no window can come (CFG-1137)
-        die "cannot open a window: $(basename "$(launch_opener)") could not run (rc $rc)" 4
+    if (( rc == 126 || rc == 127 )) || { [[ -n "${AFLEET_Z8_SESSION:-}" ]] && (( rc != 0 )); }; then   # not found / not executable: no window can come (CFG-1137); the Z8 launcher refused, its reason stands above (CFG-1530)
+        die "$( [[ -n "${AFLEET_Z8_SESSION:-}" ]] && echo "cannot start the Z8 child: z8-session refused" || echo "cannot open a window: $(basename "$(launch_opener)") could not run" ) (rc $rc)" 4
     fi
     (( rc == 0 )) || note "launcher exited rc $rc — waiting for the new session anyway (its appearance is the evidence)"
     STEP=new-session; RS_NORECORD=""; note "waiting up to ${START_WAIT}s for a new Claude Code session in $dir"
@@ -509,7 +509,7 @@ do_start() {
         die "a tmux session $(headless_name "$PROJ_NAME") already exists — see it with: tmux attach -t=$(headless_name "$PROJ_NAME") — nothing done" 3
     fi
     if ! launch_cmd "$dir" "$PROJ_NAME" && (( ! DRY )); then
-        die "cannot open a terminal on this platform (not WSL) — nothing done. By hand: cd $(printf %q "$dir") && $AFCMD${START_LINE:+, then type: $START_LINE}" 4
+        die "${RS_REASON:-cannot open a terminal on this platform (not WSL)} — nothing done. By hand: cd $(printf %q "$dir") && $AFCMD${START_LINE:+, then type: $START_LINE}" 4
     fi
     if (( ! DRY )) && ! launch_reachable; then
         die "$RS_REASON — nothing done. By hand: cd $(printf %q "$dir") && $AFCMD${START_LINE:+, then type: $START_LINE}" 4
@@ -551,7 +551,7 @@ main() {
         launch_mode "$name" "$PID"   # a headless session stays headless (M3); else headless while a game runs (CFG-1398)
         (( HEADLESS && ! LAUNCH_KEPT )) && headless_taken "$name" && die "a tmux session $(headless_name "$name") already exists, so no headless session can open — see it with: tmux attach -t=$(headless_name "$name") — nothing done, pid $PID left running" 3
         if ! launch_cmd "$dir" "$name" && (( ! DRY )); then
-            die "cannot open a terminal on this platform (not WSL) — nothing done. By hand: remote-session.sh $PID end-exit (care shift or the user's explicit order only), then: cd $(printf %q "$dir") && $AFCMD" 4
+            die "${RS_REASON:-cannot open a terminal on this platform (not WSL)} — nothing done. By hand: remote-session.sh $PID end-exit (care shift or the user's explicit order only), then: cd $(printf %q "$dir") && $AFCMD" 4
         fi
         if (( ! DRY )) && ! launch_reachable; then   # the old session stays up when no new one could be opened
             die "$RS_REASON — nothing done, pid $PID left running" 4

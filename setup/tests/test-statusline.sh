@@ -850,6 +850,48 @@ test_cswap_segment_hotswap_store_default() {
 }
 run_test "cswap segment: a hot-swap store on the default lineage shows the default, unmarked" test_cswap_segment_hotswap_store_default
 
+# ── A session on the Z8's local LLM (CFG-1530 follow-up 2) ─────────────────────
+# MG: "Status line still shows the Claude account ('⇄ max 96%') in a Z8 session — misleading, show the Z8 model instead."
+# z8-session.sh exports AFLEET_Z8_SESSION=1 (and ANTHROPIC_MODEL); the marker decides, never the model name.
+z8_env() { env AFLEET_Z8_SESSION=1 ANTHROPIC_MODEL="${1-qwen4-35b-a3b-uncensored}" ANTHROPIC_BASE_URL=http://z8.example:8080 "${@:2}"; }
+
+test_z8_session_shows_the_z8_model_not_the_account() {
+    local h="$TEST_TMPDIR/z8-1"; mkdir -p "$h/.local/state/cswap-fleet"
+    echo '{"activeAccountNumber":2,"accounts":[{"number":2,"alias":"max","active":true,"usage":{"sevenDay":{"pct":96.0}}}]}' > "$h/.local/state/cswap-fleet/status.json"
+    echo '{"number": 1, "email": "m@example.com"}' > "$h/.local/state/cswap-fleet/pending.json"
+    local out; out=$(make_json "qwen4-35b-a3b-uncensored" 50 | z8_env qwen4-35b-a3b-uncensored env HOME="$h" XDG_STATE_HOME= bash "$SCRIPT_PATH")
+    assert_contains "$out" $'⇄ ' "the segment is there" || return 1
+    assert_contains "$out" "z8 qwen4" "it names the Z8 and the model's short name" || return 1
+    assert_not_contains "$out" "max" "never the Claude account the Z8 session does not use" || return 1
+    assert_not_contains "$out" "96%" "nor its weekly use" || return 1
+    assert_not_contains "$out" $'→' "no account-switch proposal in a Z8 session"
+}
+run_test "Z8 session: the account segment shows '⇄ z8 qwen4', not the Claude account" test_z8_session_shows_the_z8_model_not_the_account
+
+test_z8_session_weekly_and_sidecar_account() {
+    # CC passes no rate limits for a local endpoint, but even a stray seven_day must not surface, and the sidecar names no account
+    local h="$TEST_TMPDIR/z8-2"; mkdir -p "$h/.local/state/cswap-fleet"
+    echo '{"activeAccountNumber":1,"accounts":[{"number":1,"alias":"ultra","active":true,"usage":{"sevenDay":{"pct":97.0}}}]}' > "$h/.local/state/cswap-fleet/status.json"
+    local sc="$TEST_TMPDIR/budget-z8.json" out; rm -f "$sc"
+    out=$(make_json "TestModel" 50 | add_rl '{"seven_day":{"used_percentage":57.4,"resets_at":1793300399}}' \
+        | z8_env qwen4-35b-a3b-uncensored env HOME="$h" XDG_STATE_HOME= CONTEXT_BUDGET_PATH="$sc" bash "$SCRIPT_PATH")
+    assert_not_contains "$out" "7d 57%" "no weekly segment beside the Z8 segment" || return 1
+    assert_not_contains "$out" "ultra" "not the account" || return 1
+    assert_eq '"ABSENT"' "$(sidecar_get "$sc" account)" "the sidecar names no account: AFOS must not match a Claude account to a Z8 session" || return 1
+    out=$(make_json "TestModel" 50 | z8_env "" env -u ANTHROPIC_MODEL HOME="$h" XDG_STATE_HOME= bash "$SCRIPT_PATH")
+    assert_contains "$out" "z8 local" "without a model name the segment still says it is the Z8"
+}
+run_test "Z8 session: no weekly segment, no account in the sidecar, 'z8 local' without a model name" test_z8_session_weekly_and_sidecar_account
+
+test_z8_marker_decides_not_the_model_name() {
+    local h="$TEST_TMPDIR/z8-3"; mkdir -p "$h/.local/state/cswap-fleet"
+    echo '{"activeAccountNumber":1,"accounts":[{"number":1,"alias":"ultra","active":true,"usage":{"sevenDay":{"pct":97.0}}}]}' > "$h/.local/state/cswap-fleet/status.json"
+    local out; out=$(make_json "TestModel" 50 | env -u AFLEET_Z8_SESSION ANTHROPIC_MODEL=qwen4-35b-a3b-uncensored HOME="$h" XDG_STATE_HOME= bash "$SCRIPT_PATH")
+    assert_contains "$out" "ultra 97%" "a normal session (no marker) shows its account as before, whatever ANTHROPIC_MODEL says" || return 1
+    assert_not_contains "$out" "z8" "and never the Z8"
+}
+run_test "Z8 marker decides: a normal session with ANTHROPIC_MODEL set is unchanged" test_z8_marker_decides_not_the_model_name
+
 # CFG-1100 (2026-11-21): the renderer is a Python program inside a bash double-quoted string, so an
 # unescaped backtick, $( or $NAME in it runs in the shell first. A comment holding `gpi status` pasted
 # gpi's live output into the program and the deployed statusline died with an IndentationError —

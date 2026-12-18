@@ -154,4 +154,48 @@ t_taken_is_exact() {
 }
 run_test "headless_taken matches the exact name, never a prefix (fleet-demo vs fleet-demo2)" t_taken_is_exact
 
+# ── A caller on the Z8 model starts its children there too (CFG-1530 follow-up 3) ──
+# The owner: "sessions on the Z8 model must start their children on the Z8 model too". z8-session.sh exports
+# AFLEET_Z8_SESSION=1; launch_cmd then opens the child through that launcher (always its own tmux session <project>-z8),
+# never `af` on a Claude account. A normal caller is unchanged.
+z8_lib() { AFLEET_Z8_SESSION=1 in_lib "$@"; }
+
+t_z8_caller_child_through_z8_session() {
+    local out; out=$(z8_lib 1 'launch_cmd /home/u/demo demo; echo "rc=$?"; printf "%s|" "${LAUNCH[@]}"; echo; echo "AF=$AFCMD"')
+    assert_contains "$out" "rc=0" "a Z8 caller's start is possible" || return 1
+    assert_contains "$out" "bash|$REPO_ROOT/setup/scripts/z8-session.sh|demo|--dir|/home/u/demo|" "the child goes through z8-session.sh, project name + the registry dir" || return 1
+    assert_contains "$out" "AF=afx z8-session demo --dir /home/u/demo" "the 'by hand' line names the Z8 launcher" || return 1
+    assert_not_contains "$out" "wt.exe" "no window" || return 1
+    assert_not_contains "$out" "af --hotswap" "never af on a Claude account" || return 1
+    out=$(z8_lib 1 'HEADLESS=1; launch_cmd /home/u/demo demo; printf "%s|" "${LAUNCH[@]}"')
+    assert_contains "$out" "z8-session.sh|demo|" "--headless changes nothing: a Z8 child is always its own tmux session" || return 1
+    assert_not_contains "$out" "fleet-demo" "not the af headless session"
+}
+run_test "Z8 caller: launch_cmd starts the child through z8-session.sh, whatever --headless says" t_z8_caller_child_through_z8_session
+
+t_z8_caller_mode_name_note_opener() {
+    local out; out=$(z8_lib 1 'WINDOW=1; launch_mode demo 2>/dev/null; echo "H=$HEADLESS W=$WINDOW"; headless_name demo; PROJ_NAME=demo; launch_cmd /home/u/demo demo; headless_note; echo; launch_opener; launch_reachable && echo reach')
+    assert_contains "$out" "H=1 W=0" "launch_mode: a Z8 child runs headless in tmux, a --window is set aside" || return 1
+    assert_contains "$out" $'\ndemo-z8\n' "headless_name is the Z8 launcher's session name <project>-z8 (taken check, look, note)" || return 1
+    assert_contains "$out" "on the Z8 model (z8-session): tmux attach -t=demo-z8" "the start line says where the Z8 child runs" || return 1
+    assert_contains "$out" $'\nbash\nreach' "the opener is bash (the launcher is not executable), reachable"
+}
+run_test "Z8 caller: headless mode, session name <project>-z8, the note and a reachable opener" t_z8_caller_mode_name_note_opener
+
+t_z8_caller_refusals_and_normal_caller_unchanged() {
+    local out; out=$(z8_lib 1 'RS_Z8_LAUNCHER=/no/such/z8-session.sh; launch_cmd /home/u/demo demo; echo "rc=$? ${#LAUNCH[@]} $RS_REASON"')
+    assert_contains "$out" "rc=1 0 " "a missing launcher is refused, nothing to run" || return 1
+    assert_contains "$out" "z8-session.sh" "the reason names it" || return 1
+    assert_not_contains "$out" "af --hotswap" "and no fallback to a Claude-account child" || return 1
+    out=$(z8_lib 1 'ACCOUNT=ultra; launch_cmd /home/u/demo demo; echo "rc=$? $RS_REASON"')
+    assert_contains "$out" "rc=1" "--account has no meaning for a Z8 child: refused" || return 1
+    assert_contains "$out" "account" "the reason says so" || return 1
+    out=$(env -u AFLEET_Z8_SESSION bash -c 'true' && in_lib 1 'unset AFLEET_Z8_SESSION; launch_cmd /home/u/demo demo; printf "%s|" "${LAUNCH[@]}"; echo; headless_name demo; HEADLESS=1; launch_cmd /home/u/demo demo; printf "%s|" "${LAUNCH[@]}"')
+    assert_contains "$out" "wt.exe|-w|0|nt|--title|demo|" "a normal caller: the Windows Terminal tab as before" || return 1
+    assert_contains "$out" $'\nfleet-demo\n' "its headless name is still fleet-<project>" || return 1
+    assert_contains "$out" "fleet-demo|-c|/home/u/demo|" "and its headless start is still af in fleet-<project>" || return 1
+    assert_not_contains "$out" "z8-session" "no Z8 launcher anywhere in a normal caller's start"
+}
+run_test "Z8 caller: missing launcher and --account refused with a reason; a normal caller is unchanged" t_z8_caller_refusals_and_normal_caller_unchanged
+
 suite_summary

@@ -317,6 +317,13 @@ try:
                 pass
     except Exception:
         cswap_str = ''
+    # A session on the Z8's local LLM (CFG-1530: z8-session.sh exports AFLEET_Z8_SESSION=1) spends no Claude account,
+    # so the account segment would mislead ('⇄ max 96%' stood in one): it names the Z8 and the model's short name
+    # instead — '⇄ z8 qwen4' — and the sidecar records no account for AFOS to match. The marker decides, never the
+    # model name; nothing of the cswap state (default account, switch proposal) is shown there.
+    if os.environ.get('AFLEET_Z8_SESSION'):
+        cswap_str = ' ⇄ \033[96mz8 ' + (os.environ.get('ANTHROPIC_MODEL') or 'local').split('-', 1)[0] + r
+        account_alias = None
 
     # 7-day weekly usage from CC's own data. CC passes rate_limits.seven_day.{used_percentage,
     # resets_at} for plan sessions; shown as ' 7d NN%' only when no claude-swap segment is, so a

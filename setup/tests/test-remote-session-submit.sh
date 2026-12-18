@@ -477,6 +477,36 @@ test_start_happy_path() {
 }
 run_test "start: af --hotswap in a new terminal, --then line submitted into the NEW pid" test_start_happy_path
 
+test_start_from_a_z8_session_uses_the_z8_launcher() {
+    # CFG-1530 follow-up 3, the owner: "sessions on the Z8 model must start their children on the Z8 model too". The caller's
+    # AFLEET_Z8_SESSION (z8-session.sh exports it) routes the child through z8-session.sh, in the project's registry dir,
+    # as its own tmux session <project>-z8; the report says so. --account has no meaning there. A normal caller: unchanged.
+    st_setup
+    local out rc
+    out=$(AFLEET_Z8_SESSION=1 R_SPAWN=1 r_run start alpha --then startup --start-wait 10 2>&1); rc=$?
+    assert_eq 0 "$rc" "a Z8 caller's start completes: $out"
+    assert_eq "$ST_DIR|afx z8-session alpha --dir $ST_DIR" "$(cat "$R_LOG")" "the child goes through z8-session.sh, project + registry dir — never af on a Claude account"
+    assert_contains "$out" "tmux attach -t=alpha-z8" "the report names the Z8 child's tmux session"
+    assert_contains "$out" "new pid $(cat "$R_NEW")" "and the new pid, found through its own config dir"
+    r_teardown
+    st_setup   # the Z8 child of the first start is gone: the dry-run and the refusal below find no session in the dir
+    out=$(AFLEET_Z8_SESSION=1 r_run start alpha --dry-run 2>&1); rc=$?
+    assert_eq 0 "$rc" "dry-run exits 0: $out"
+    assert_contains "$out" "tmux session alpha-z8 (no window) in $ST_DIR running: afx z8-session alpha --dir $ST_DIR" "the plan shows the Z8 launcher"
+    out=$(AFLEET_Z8_SESSION=1 r_run start alpha --account ultra 2>&1); rc=$?
+    assert_eq 4 "$rc" "--account from a Z8 caller: refused, nothing launched ($out)"
+    assert_contains "$out" "account" "with the reason"
+    assert_file_not_exists "$R_LOG" "nothing launched"
+    r_teardown
+    st_setup
+    out=$(R_SPAWN=1 r_run start alpha --then startup --start-wait 10 2>&1); rc=$?
+    assert_eq 0 "$rc" "a normal caller's start completes: $out"
+    assert_eq "$ST_DIR|af --hotswap alpha" "$(cat "$R_LOG")" "a normal caller's child is af --hotswap, as before"
+    assert_not_contains "$out" "z8-session" "and nothing says Z8"
+    r_teardown
+}
+run_test "start from a Z8 session: the child through z8-session.sh (also in the dry-run plan), --account refused; a normal caller unchanged" test_start_from_a_z8_session_uses_the_z8_launcher
+
 test_start_default_line_is_startup() {   # CFG-1028: the default `startup` is the caretaker's, during an active shift
     st_setup; local ct out rc; sleep 300 >/dev/null 2>&1 & ct=$!; APIDS+=("$ct")
     ( source "$REPO_ROOT/global/hooks/lib-care.sh" && care_paths && care_write active "$(date +%s)" "$ct" cfg-agent-fleet sid-c 80 )
