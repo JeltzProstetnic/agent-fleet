@@ -342,6 +342,95 @@ test_session_commit_skipped_when_no_changes() {
 }
 run_test "Phase 2: no commit when session files are unchanged" test_session_commit_skipped_when_no_changes
 
+# ── Phase 2: the rotation commit is pushed (CFG-1446) ───────────────────────
+# Measured 7 times 2026-12-11..18: the commit stayed local, the project 1 ahead
+# of origin, because Phase 2 never pushed at all.
+
+# A config repo plus a project on main whose upstream is the first remote named.
+_p2_setup() {   # [remote...]
+    local config_repo="$TEST_TMPDIR/config-repo" project_dir="$TEST_TMPDIR/project" r first=1
+    mkdir -p "$TEST_TMPDIR/home"
+    create_mock_config_repo "$config_repo"
+    create_tracked_repo_main "$config_repo" "$TEST_TMPDIR/remote.git"
+    (cd "$config_repo" && git add -A && git commit -m "add stubs" >/dev/null 2>&1 && git push origin main >/dev/null 2>&1)
+    create_git_repo_main "$project_dir"
+    for r in "${@:-origin}"; do
+        git init -q --bare -b main "$TEST_TMPDIR/p-$r.git"
+        git -C "$project_dir" remote add "$r" "$TEST_TMPDIR/p-$r.git"
+        if [[ $first -eq 1 ]]; then git -C "$project_dir" push -q -u "$r" main 2>/dev/null; first=0
+        else git -C "$project_dir" push -q "$r" main 2>/dev/null; fi
+    done
+    echo "rotated" > "$project_dir/session-context.md"   # Phase 2 commits this
+}
+_p2_wait_push() {   # until the project's push log carries a final line (max 20 s)
+    local log="$TEST_TMPDIR/project/.git/rotation-push.log" i
+    for ((i = 0; i < 200; i++)); do
+        grep -qE ' (pushed|FAILED|skipped)' "$log" 2>/dev/null && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
+test_rotation_commit_pushed() {
+    _p2_setup origin
+    local patched
+    patched=$(create_patched_hook "$TEST_TMPDIR/config-repo" "$TEST_TMPDIR/project" "$TEST_TMPDIR/home")
+    run_hook "$patched" || true
+    _p2_wait_push || true
+    assert_contains "$(git -C "$TEST_TMPDIR/project" log -1 --format=%s)" "Auto-sync: session rotation" "rotation commit made"
+    assert_eq "$(git -C "$TEST_TMPDIR/project" rev-parse HEAD)" "$(git -C "$TEST_TMPDIR/p-origin.git" rev-parse main)" \
+        "the remote has the rotation commit after the hook returned"
+}
+run_test "Phase 2: the rotation commit is pushed (CFG-1446)" test_rotation_commit_pushed
+
+test_rotation_commit_dual_remote_private_only() {
+    _p2_setup template origin    # upstream = the public remote, the trap
+    printf 'private_remote=origin\npublic_remote=template\n' > "$TEST_TMPDIR/project/.push-filter.conf"
+    git -C "$TEST_TMPDIR/project" add .push-filter.conf
+    git -C "$TEST_TMPDIR/project" commit -qm conf
+    git -C "$TEST_TMPDIR/project" push -q origin main 2>/dev/null
+    local public_before; public_before="$(git -C "$TEST_TMPDIR/p-template.git" rev-parse main)"
+    local patched
+    patched=$(create_patched_hook "$TEST_TMPDIR/config-repo" "$TEST_TMPDIR/project" "$TEST_TMPDIR/home")
+    run_hook "$patched" || true
+    _p2_wait_push || true
+    assert_eq "$(git -C "$TEST_TMPDIR/project" rev-parse HEAD)" "$(git -C "$TEST_TMPDIR/p-origin.git" rev-parse main)" \
+        "the private remote has the rotation commit"
+    assert_eq "$public_before" "$(git -C "$TEST_TMPDIR/p-template.git" rev-parse main)" "the public remote is untouched"
+}
+run_test "Phase 2: dual-remote project pushes the private remote only (CFG-1446)" test_rotation_commit_dual_remote_private_only
+
+test_rotation_push_unreachable_does_not_hold_hook() {
+    _p2_setup origin
+    printf '#!/bin/sh\necho $$ > "%s/hang.pid"\nexec sleep 30\n' "$TEST_TMPDIR" > "$TEST_TMPDIR/p-origin.git/hooks/pre-receive"
+    chmod +x "$TEST_TMPDIR/p-origin.git/hooks/pre-receive"
+    local patched t0 took
+    patched=$(create_patched_hook "$TEST_TMPDIR/config-repo" "$TEST_TMPDIR/project" "$TEST_TMPDIR/home")
+    t0=$SECONDS
+    CFG_ROTATION_PUSH_TIMEOUT=3 run_hook "$patched" || true
+    took=$((SECONDS - t0))
+    [[ $took -le 15 ]] || assert_eq "<=15s" "${took}s" "the hook does not wait for a hung push (remote hangs 30 s)"
+    _p2_wait_push || true
+    kill "$(cat "$TEST_TMPDIR/hang.pid" 2>/dev/null)" 2>/dev/null || true
+    assert_file_contains "$TEST_TMPDIR/project/.git/rotation-push.log" "FAILED" "the cut-off push is logged"
+    assert_file_contains "$TEST_TMPDIR/config-repo/.sync-warnings.log" "ROTATION_PUSH_FAILED" "and surfaced in the drift log"
+}
+run_test "Phase 2: a hung remote neither holds the hook nor goes unlogged (CFG-1446)" test_rotation_push_unreachable_does_not_hold_hook
+
+test_no_rotation_commit_no_push() {
+    _p2_setup origin
+    git -C "$TEST_TMPDIR/project" add session-context.md
+    git -C "$TEST_TMPDIR/project" commit -qm "user work, deliberately unpushed"
+    local patched
+    patched=$(create_patched_hook "$TEST_TMPDIR/config-repo" "$TEST_TMPDIR/project" "$TEST_TMPDIR/home")
+    run_hook "$patched" || true
+    sleep 1
+    assert_file_not_exists "$TEST_TMPDIR/project/.git/rotation-push.log" "no rotation commit → no push attempt"
+    assert_neq "$(git -C "$TEST_TMPDIR/project" rev-parse HEAD)" "$(git -C "$TEST_TMPDIR/p-origin.git" rev-parse main)" \
+        "the user's unpushed commit stays unpushed"
+}
+run_test "Phase 2: no rotation commit → nothing pushed (CFG-1446)" test_no_rotation_commit_no_push
+
 # ── Summary ──────────────────────────────────────────────────────────────────
 
 suite_summary

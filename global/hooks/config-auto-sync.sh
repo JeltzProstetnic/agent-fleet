@@ -713,7 +713,10 @@ _rule_removal_hold() {  # <repo> — unstages held rule files in <repo>; never f
 }
 
 # --- Phase 2: Commit session files in current project (if separate from config repo) ---
-# Only commits session-related files. Does NOT push (avoids dual-remote/auth issues).
+# Only commits session-related files, then pushes that commit DETACHED (CFG-1446:
+# it used to never push, leaving every project 1 ahead) — private remote only on a
+# dual-remote project, bounded, logged; see lib-project-push.sh. No lib → no push.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-project-push.sh" 2>/dev/null || true
 # Skip if rotation failed — don't commit potentially corrupted session data.
 if [[ "$_ORIG_ROTATE_OK" -eq 1 && "$ORIGINAL_DIR" != "$CONFIG_REPO" && -d "$ORIGINAL_DIR/.git" ]]; then
     (
@@ -726,7 +729,8 @@ if [[ "$_ORIG_ROTATE_OK" -eq 1 && "$ORIGINAL_DIR" != "$CONFIG_REPO" && -d "$ORIG
         git add docs/session-log.md 2>/dev/null || true
         _rule_removal_hold "$ORIGINAL_DIR"   # CFG-897: session files are never rule files today; the check keeps it so
         if ! git diff --cached --quiet 2>/dev/null; then
-            git commit -m "Auto-sync: session rotation $(date -u +'%Y-%m-%d %H:%M:%S UTC')" 2>/dev/null || true
+            git commit -m "Auto-sync: session rotation $(date -u +'%Y-%m-%d %H:%M:%S UTC')" 2>/dev/null \
+                && { declare -F project_push_detached >/dev/null && project_push_detached "$ORIGINAL_DIR" "$CONFIG_REPO/.sync-warnings.log"; }
         fi
     )
 fi
