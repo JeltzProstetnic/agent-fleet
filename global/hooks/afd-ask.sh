@@ -31,9 +31,12 @@
 #   with the last) — any other line closes the question as "Chat about this" and reaches the session as his message
 #   (lib-afd-askslot.sh afd_askslot_console via lib-afd-console.sh). With the switch off, nothing of this. (CFG-1406's
 #   "print it first" send-back is gone since CFG-1503: the console can show nothing while held; the card is the display.)
-#   CFG-1500: every answer this hook maps — Telegram, the AFOS card, a console line — is appended to the consent record
-#   (lib-agent-gate.sh `record`, the line consent-record.sh writes from PostToolUse, which never fires for a hook-answered
-#   call), so `MG-OK: <Q-ID>` can cite an AFK answer. Not recorded: declines, chat, and a Telegram text that cannot be mapped.
+#   CFG-1500 / CFG-1572: every answer this hook delivers — Telegram, the AFOS card, a console line; mapped onto the round
+#   or handed over whole as the block reason — is appended to the consent record (lib-agent-gate.sh `record`, the line
+#   consent-record.sh writes from PostToolUse, which never fires for a hook-answered call) with its source and the AFD
+#   question id, so `MG-OK: <Q-ID>` can cite an AFK answer; a reply that did not split onto a round is marked unmapped and
+#   unlocks nothing until that question is asked again alone. Not recorded: declines, chat, a timeout. Only what the wait
+#   loop took from AFD or a slot this hook opened is recorded, never the tool input's text (_consent_record).
 # Protocol: exit 0 with empty stdout = allow (the built-in box); exit 0 with a JSON decision; exit 2 with stderr = block.
 
 # _python3 (lib-portable.sh, CFG-1087): on native Windows a bare python3 can be the Microsoft Store
@@ -95,23 +98,35 @@ HOLD="${AFD_AFOS_HOLD:-3600}"; [[ "$HOLD" =~ ^[0-9]+$ ]] || HOLD=3600
 GRACE="${AFD_AFOS_GRACE:-600}"; [[ "$GRACE" =~ ^[0-9]+$ ]] || GRACE=600   # CFG-1503: how long a hold outlives its last AFOS page
 T0=$(date +%s)   # CFG-1503 risk review: every AFOS hold ends by T0 + HOLD, so AFK wait + hold never reaches the 3720 s kill
 NOTIF_ID=""; MARKER=""
-# _consent_record <decision json> — CFG-1500: the answers of an allow decision into the consent record, in consent-record.sh's
-# line (lib-agent-gate.sh `record`, fed a PostToolUse-shaped payload: it never fires for a call this hook answered itself).
+# _consent_record <source> <decision json> [delivered text] — CFG-1500 / CFG-1572: the answers of an allow decision — or,
+# when afd_ask_map could not split the delivered text onto the round (the block-reason delivery at the end), that text
+# against every question of the round — into the consent record, in consent-record.sh's line (lib-agent-gate.sh `record`,
+# fed a PostToolUse-shaped payload: PostToolUse never fires for a call this hook answered itself) with the source (telegram,
+# console, afos) and the AFD id of the question (#NOTIF_ID, m<id> of a queued line). The delivery proof is what reaches
+# $2 / $3: the poll of #NOTIF_ID, a queued Telegram line, a slot file this hook opened — the tool input supplies the
+# questions and headers alone, so no text the model writes becomes a line.
 _consent_record() {
     declare -F agent_gate_py >/dev/null || source "$HD/lib-agent-gate.sh" 2>/dev/null || return 0
     declare -F agent_gate_py >/dev/null || return 0
-    printf '%s' "$INPUT" | DECISION="$1" _python3 -I -c '
+    local ref=""; [[ -n "$NOTIF_ID" ]] && ref="#$NOTIF_ID"; [[ -n "${ANSWER_ID:-}" ]] && ref="${ref:+$ref }m$ANSWER_ID"
+    printf '%s' "$INPUT" | SRC="$1" DECISION="$2" TEXT="${3:-}" REF="$ref" _python3 -I -c '
 import json, os, sys
 d = json.load(sys.stdin)
+t = d.get("tool_input") or {}
+qs = [q for q in t.get("questions") or [] if isinstance(q, dict) and q.get("question")]
 try:
     a = ((json.loads(os.environ["DECISION"]).get("hookSpecificOutput") or {}).get("updatedInput") or {}).get("answers")
-except ValueError:
+except (ValueError, AttributeError):
     a = None
-if not isinstance(a, dict) or not a:
+mapped = True
+if not isinstance(a, dict) or not a:   # unsplit: verbatim under every header, marked — it unlocks no MG-OK (lib-agent-gate.sh consent_ids)
+    text = os.environ["TEXT"].strip()
+    a, mapped = ({q["question"]: text for q in qs} if text else None), False
+if not a:
     sys.exit(1)
-t = d.get("tool_input") or {}
 print(json.dumps({"tool_name": "AskUserQuestion", "session_id": d.get("session_id", ""), "tool_input": t,
-                  "tool_response": {"questions": t.get("questions") or [], "answers": a}}))' 2>/dev/null | agent_gate_py record 2>/dev/null
+                  "tool_response": {"questions": qs, "answers": a}, "answer_mapped": mapped,
+                  "answer_source": os.environ["SRC"], "answer_ref": os.environ["REF"]}))' 2>/dev/null | agent_gate_py record 2>/dev/null
     return 0
 }
 # _asked_end <outcome> [told] [via] [answer] — the record (only a Telegram question has one); via + answer for an answered question
@@ -239,7 +254,7 @@ if [[ -n "$SLOT" ]]; then   # the AFOS card, the driver, or a console line (CFG-
     [[ "$VIA_SLOT" == console ]] && declare -F afd_console_context >/dev/null && CTX=$(afd_console_context)
     if [[ "$KIND" == decline ]]; then _asked_end declined "" "$VIA_SLOT" "declined"; else _asked_end answered "" "$VIA_SLOT" "$(afd_askslot_summary "$INPUT" "$SLOT")"; fi
     if DECISION=$(CTX="$CTX" afd_askslot_output "$INPUT" "$SLOT"); then
-        [[ "$KIND" == answers ]] && _consent_record "$DECISION"   # CFG-1500
+        [[ "$KIND" == answers ]] && _consent_record "$VIA_SLOT" "$DECISION"   # CFG-1500 / CFG-1572
         printf '%s\n' "$DECISION"; exit 0
     fi
     echo "The user answered in AFOS, but the answer could not be mapped onto the question; ask again." >&2
@@ -258,12 +273,14 @@ _asked_end answered "" "$ANSWER_HOW" "$ANSWER"
 # CFG-773: answer the tool itself — updatedInput.answers + allow — so CC shows the user's answer instead of
 # "PreToolUse hook error" (afd_ask_map). Unmappable → the block-reason delivery below, which works on every CC version.
 # CFG-1363: a console answer says so, and under AFK carries the afk-off proposal once per stint (afd_console_context).
-VIA="via Telegram"; CTX=""
-[[ "$ANSWER_HOW" == console ]] && { VIA="at the console"; declare -F afd_console_context >/dev/null && CTX=$(afd_console_context); }
+VIA="via Telegram"; CTX=""; SRC=telegram
+[[ "$ANSWER_HOW" == console ]] && { VIA="at the console"; SRC=console; declare -F afd_console_context >/dev/null && CTX=$(afd_console_context); }
 if declare -F afd_ask_map >/dev/null; then
-    MAPPED=$(afd_ask_map "$INPUT" "$ANSWER" "${ANSWER_NOTE:-}" "$VIA" "$CTX") && [[ -n "$MAPPED" ]] && { _consent_record "$MAPPED"; printf '%s\n' "$MAPPED"; exit 0; }   # CFG-1500
+    MAPPED=$(afd_ask_map "$INPUT" "$ANSWER" "${ANSWER_NOTE:-}" "$VIA" "$CTX") && [[ -n "$MAPPED" ]] && { _consent_record "$SRC" "$MAPPED"; printf '%s\n' "$MAPPED"; exit 0; }   # CFG-1500
 fi
-# Fallback: hand the answer to the model as the block reason (CFG-1039: with where it came from).
+# Fallback: hand the answer to the model as the block reason (CFG-1039: with where it came from). CFG-1572: the tool never
+# runs, so PostToolUse never records this answer — the delivered text goes into the consent record here, per question.
+_consent_record "$SRC" "" "$ANSWER"
 AFK_LABEL=""; (( TG )) && AFK_LABEL=" (AFK)"
 echo "The user answered $VIA$AFK_LABEL${ANSWER_NOTE:+, $ANSWER_NOTE}: \"$ANSWER\" — treat this as the user's answer to your question and continue; do not ask it again.${CTX:+ $CTX}" >&2
 exit 2
