@@ -1,0 +1,954 @@
+#!/usr/bin/env bash
+# Tests for setup/scripts/care-watch.sh (CFG-1021): the caretaker's Monitor watch. Standby prints
+# only CARE_START (the first AFK switch-on after `care`, any channel, exactly once, under the care
+# lock) and CARE_OFF; the active shift prints CARE_CTX_/CARE_GONE_/CARE_BACK_/CARE_ACCOUNT_AT_/
+# CARE_STATUS_UNREADABLE/CARE_5H_RESET/CARE_7D_RESET/CARE_IDLE_ from session discovery, each once, so a
+# re-armed watch repeats nothing. CARE_NOW fixes the clock the 5-hour, 7-day and idle checks read (CFG-1335,
+# CFG-1376, CFG-1410).
+# Every case runs in a temp HOME with a fixture /proc (CARE_PROC), fixture Claude Code config dirs,
+# sidecars and account status, and CARE_ONCE=1 (one loop) unless it tests the loop: no real
+# session, transcript, AFK flag, afd server or account state is read or written.
+source "$(dirname "$0")/test-helpers.sh"
+
+WATCH="$REPO_ROOT/setup/scripts/care-watch.sh"
+
+suite_header "care-watch.sh (the caretaker's Monitor watch, CFG-1021)"
+
+setup_env() {
+    export HOME="$TEST_TMPDIR/home"
+    unset CARE_FILE CARE_STATE_DIR CARE_AFK_FILE CARE_LOG CARE_LIB CARE_ONCE CARE_TEST_HOLD CARE_ACCOUNT \
+          CARE_ACCOUNT_PCT CARE_CTX_WINDOW CARE_LOCK_WAIT CARE_SCOPE AFD_PROJECT_ROOTS \
+          CARE_5H_PCT CARE_5H_GRACE CARE_NOW CARE_IDLE_MIN CARE_LEDGER_FILE CARE_LEDGER_REMIND CARE_REGISTRY
+    mkdir -p "$HOME/.claude/logs" "$HOME/.local/bin"
+    export CARE_PROC="$TEST_TMPDIR/proc" CARE_CLAUDE_PID=1001 CARE_POLL=1
+    export CARE_CC_DIR="$TEST_TMPDIR/cc" CARE_SIDECAR_DIR="$TEST_TMPDIR/sidecars"
+    export CARE_STATUS_FILE="$TEST_TMPDIR/accounts/status.json"
+    # CFG-1467: the ledger is read from the caretaker project's care pending file — a fixture dir here, never
+    # the registry's real row; the tmux job records likewise
+    export CARE_LEDGER_DIR="$TEST_TMPDIR/cfg-agent-fleet" CARE_JOBS_DIR="$TEST_TMPDIR/jobs"
+    mkdir -p "$CARE_PROC" "$CARE_CC_DIR/sessions" "$CARE_SIDECAR_DIR"
+    CARE_F="$HOME/.afd-care"; CARE_DIR="$HOME/.afd-care.d"; AFK="$HOME/.afd-afk"
+    AFKLOG="$HOME/.claude/logs/afk.log"
+    session 1001 sess-own "$TEST_TMPDIR/cfg-agent-fleet"   # the caretaker itself: never an event
+    sidecar sess-own 99
+}
+
+now() { date +%s; }
+# arm <state> [epoch] [threshold] [scope…] — the state file as lib-care.sh writes it, owner 1001
+arm() { local s="$1" e="${2:-$(now)}" t="${3:-75}"; shift; shift || true; shift || true
+        printf '%s %s 1001 cfg-agent-fleet sess-own %s%s\n' "$s" "$e" "$t" "${*:+ $*}" > "$CARE_F"; }
+# session <pid> <session id> <cwd> [config dir] [argv0] — a live claude process (argv0 claude, comm
+# claude.exe, /proc stat start time = pid*10) with its session record (procStart = the same)
+session() {
+    local pid="$1" sid="$2" cwd="$3" cfg="${4:-}" argv0="${5:-claude}" rec="${4:-$CARE_CC_DIR}"
+    mkdir -p "$CARE_PROC/$pid" "$rec/sessions"
+    printf 'claude.exe\n' > "$CARE_PROC/$pid/comm"
+    printf '%s\0--x\0' "$argv0" > "$CARE_PROC/$pid/cmdline"
+    printf '%s (claude.exe) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %s 0 0\n' "$pid" "$(( pid * 10 ))" > "$CARE_PROC/$pid/stat"
+    if [[ -n "$cfg" ]]; then printf 'PWD=%s\0CLAUDE_CONFIG_DIR=%s\0' "$cwd" "$cfg"; else printf 'PWD=%s\0' "$cwd"; fi > "$CARE_PROC/$pid/environ"
+    printf '{"pid":%s,"sessionId":"%s","cwd":"%s","procStart":"%s","status":"idle"}' "$pid" "$sid" "$cwd" "$(( pid * 10 ))" > "$rec/sessions/$pid.json"
+}
+sidecar() { printf '{"pct": %s, "remaining": 1, "size": 1000000, "used_k": 1}' "$2" > "$CARE_SIDECAR_DIR/.context-budget-$1.json"; }
+status_json() {   # <main pct> [spare pct] [main resetsAt] — the account status file (main is active)
+    mkdir -p "$(dirname "$CARE_STATUS_FILE")"
+    printf '{"schemaVersion":1,"activeAccountNumber":1,"accounts":[{"number":1,"alias":"main","active":true,"usageStatus":"ok","usage":{"sevenDay":{"pct":%s,"resetsAt":"%s"}}},{"number":2,"alias":"spare","active":false,"usageStatus":"ok","usage":{"sevenDay":{"pct":%s,"resetsAt":"2030-01-02T00:00:00+00:00"}}}]}' "$1" "${3:-2030-01-01T00:00:00+00:00}" "${2:-10.0}" > "$CARE_STATUS_FILE"
+}
+watch_once() { RC=0; OUT=$(CARE_ONCE=1 bash "$WATCH" 2>"$TEST_TMPDIR/err") || RC=$?; }
+field() { awk -v n="$1" '{ print $n }' "$CARE_F" 2>/dev/null; }
+count() { grep -c -- "$2" <<< "$1" || true; }
+
+# ── standby ──────────────────────────────────────────────────────────────────────
+test_standby_silent() {
+    setup_env
+    arm armed
+    session 2001 sess-a "$TEST_TMPDIR/alpha"; sidecar sess-a 95
+    status_json 99
+    watch_once
+    assert_eq "0" "$RC" "the watch runs (err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "" "$OUT" "standby without a fresh AFK switch-on prints nothing, no session or account event"
+    assert_eq "armed" "$(field 1)" "and stays armed"
+    local be=0 bp="" bw=""; read -r be bp bw < "$CARE_DIR/beat" 2>/dev/null || true
+    assert_eq "1 1" "$(( ${be:-0} >= $(now) - 5 )) $bp" "the heartbeat holds '<epoch> <poll> <pid>' (beat: $be $bp $bw)"
+    assert_eq "1" "$([[ "$bw" =~ ^[0-9]+$ ]] && echo 1 || echo 0)" "including the watch's own pid (beat pid: '$bw')"
+}
+run_test "12: standby is silent and beats" test_standby_silent
+
+test_flock_missing_is_broken() {
+    setup_env
+    arm armed; touch "$AFK"
+    RC=0; OUT=$(CARE_ONCE=1 CARE_FLOCK=/nonexistent/flock bash "$WATCH" 2>&1) || RC=$?
+    assert_eq "2" "$RC" "no flock: exit 2 (out: $OUT)"
+    assert_eq "CARE_WATCH_BROKEN: flock missing" "$OUT" "on stdout, as its one event"
+    assert_file_not_exists "$CARE_DIR/beat" "before it ever beats"
+    assert_eq "armed" "$(field 1)" "and nothing is started"
+}
+run_test "9: no flock → CARE_WATCH_BROKEN, exit 2, no beat" test_flock_missing_is_broken
+
+test_real_afk_on_starts_once() {
+    setup_env
+    arm armed
+    # The client wants some token before it dispatches; `afk on` never calls the API, and the URL is dead.
+    AFD_URL="http://127.0.0.1:9" AFD_TOKEN="sandbox-not-a-token" node "$REPO_ROOT/afd/client/afd" afk on >/dev/null 2>&1
+    assert_file_exists "$AFK" "the real afd client wrote the AFK flag in the sandbox HOME"
+    watch_once
+    assert_eq "CARE_START" "$OUT" "the first AFK switch-on after arming prints exactly one CARE_START"
+    assert_eq "active" "$(field 1)" "and the shift is active"
+    assert_file_contains "$AFKLOG" "care-active by=watch project=cfg-agent-fleet" "logged by the watch"
+    watch_once
+    assert_eq "0" "$(count "$OUT" CARE_START)" "a second loop prints no second CARE_START (out: $OUT)"
+}
+if command -v node >/dev/null 2>&1 && [[ -f "$REPO_ROOT/afd/client/afd" ]]; then
+    run_test "13: a real 'afd afk on' starts the shift exactly once" test_real_afk_on_starts_once
+else
+    skip_test "13: a real 'afd afk on' starts the shift exactly once" "node or afd/client/afd not here"
+fi
+
+test_afk_on_before_care_starts_at_once() {
+    # CFG-1078 (the owner 2026-11-18): "if care is ordered after afk is already on, care must not wait for afk to start."
+    setup_env
+    local e; e=$(now)
+    arm armed "$e"
+    touch -d "@$(( e - 100 ))" "$AFK"
+    watch_once
+    assert_eq "CARE_START" "$OUT" "AFK switched on BEFORE 'care' starts the shift at the first poll (out: $OUT)"
+    assert_eq "active" "$(field 1)" "the care file is active"
+    watch_once
+    assert_eq "" "$OUT" "and only once (out: $OUT)"
+}
+run_test "14: AFK that was on before 'care' starts the shift at once (CFG-1078)" test_afk_on_before_care_starts_at_once
+
+test_afk_off_at_arming_waits() {
+    setup_env
+    arm armed
+    rm -f "$AFK"
+    watch_once
+    assert_eq "" "$OUT" "AFK off: the shift waits (out: $OUT)"
+    assert_eq "armed" "$(field 1)" "it stays armed"
+    touch "$AFK"
+    watch_once
+    assert_eq "CARE_START" "$OUT" "the next AFK switch-on starts it (out: $OUT)"
+}
+run_test "14b: with AFK off the shift waits for the next AFK switch-on" test_afk_off_at_arming_waits
+
+test_toggles_never_repeat_start() {
+    setup_env
+    arm armed; touch "$AFK"
+    watch_once
+    assert_eq "CARE_START" "$OUT" "the shift starts"
+    local before; before=$(cat "$CARE_F")
+    rm -f "$AFK"; watch_once
+    assert_eq "" "$OUT" "afk off changes nothing (out: $OUT)"
+    touch "$AFK"; watch_once
+    assert_eq "" "$OUT" "afk on again prints no second CARE_START (out: $OUT)"
+    assert_eq "$before" "$(cat "$CARE_F")" "the care file is unchanged by AFK toggles"
+}
+run_test "15: later afk off / afk on never repeat CARE_START" test_toggles_never_repeat_start
+
+test_telegram_afk_starts_shift() {
+    setup_env
+    arm armed
+    cat > "$HOME/.local/bin/afd" << 'EOF'
+#!/usr/bin/env bash
+[[ "$1" == "messages" && -f "$HOME/pending.jsonl" ]] && { cat "$HOME/pending.jsonl"; rm -f "$HOME/pending.jsonl"; }
+exit 0
+EOF
+    chmod +x "$HOME/.local/bin/afd"
+    printf '%s\n' '{"id":9,"message":"@cfg afk","timestamp":"t","persona":"Bot"}' > "$HOME/pending.jsonl"
+    local tok; tok=$(AFD_MSG_DIR="$HOME/.afd-msgs" bash -c 'source "$1"; afd_route_messages cfg-agent-fleet' _ "$REPO_ROOT/global/hooks/lib-afd-msg.sh")
+    assert_eq "afk:on" "$tok" "the real routing switched AFK on from Telegram"
+    watch_once
+    assert_eq "CARE_START" "$OUT" "a Telegram-only afk starts the shift"
+}
+run_test "16: a Telegram-only 'afk' (real afd_route_messages) starts the shift" test_telegram_afk_starts_shift
+
+# ── CARE_OFF and the loop ────────────────────────────────────────────────────────
+test_care_gone_prints_off() {
+    setup_env
+    watch_once
+    assert_eq "CARE_OFF 0" "$OUT $RC" "with no care file the watch prints CARE_OFF and exits 0"
+    arm armed
+    CARE_POLL=1 bash "$WATCH" > "$TEST_TMPDIR/loop.out" 2>&1 &
+    local pid=$! i rc=0
+    sleep 1.5
+    kill -0 "$pid" 2>/dev/null && assert_eq "" "$(cat "$TEST_TMPDIR/loop.out")" "the loop runs silently while armed"
+    rm -f "$CARE_F"
+    for i in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+    if kill -0 "$pid" 2>/dev/null; then kill "$pid" 2>/dev/null; fi
+    wait "$pid" || rc=$?
+    assert_eq "0" "$rc" "the loop exits 0 once 'care off' removed the file"
+    assert_eq "CARE_OFF" "$(cat "$TEST_TMPDIR/loop.out")" "after printing CARE_OFF"
+    arm active 1700000000
+    CARE_POLL=1 bash "$WATCH" > "$TEST_TMPDIR/loop2.out" 2>&1 &
+    pid=$!; rc=0
+    sleep 1.5
+    arm armed "$(now)"     # a new arming replaced the one this watch started under
+    for i in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+    if kill -0 "$pid" 2>/dev/null; then kill "$pid" 2>/dev/null; fi
+    wait "$pid" || rc=$?
+    assert_eq "0 CARE_OFF" "$rc $(cat "$TEST_TMPDIR/loop2.out")" "a replaced arming ends this watch with CARE_OFF"
+}
+run_test "17: care file gone (or replaced) → CARE_OFF and exit 0" test_care_gone_prints_off
+
+test_rearmed_watch_repeats_nothing() {
+    setup_env
+    arm active 1700000000 75 alpha delta
+    session 2001 sess-a "$TEST_TMPDIR/alpha"; sidecar sess-a 80
+    status_json 96
+    watch_once
+    assert_eq "1 1 1" "$(count "$OUT" '^CARE_CTX_alpha_80$') $(count "$OUT" '^CARE_GONE_delta$') $(count "$OUT" '^CARE_ACCOUNT_AT_96$')" "first loop: CTX, GONE for a scoped project with no session, ACCOUNT (out: $OUT)"
+    watch_once
+    assert_eq "" "$OUT" "a re-armed watch (new process) repeats nothing"
+}
+run_test "18: a re-armed watch repeats nothing" test_rearmed_watch_repeats_nothing
+
+test_two_watches_race_one_start() {
+    setup_env
+    arm armed; touch "$AFK"
+    CARE_ONCE=1 CARE_TEST_HOLD=1 bash "$WATCH" > "$TEST_TMPDIR/a.out" 2>&1 &
+    local a=$!
+    CARE_ONCE=1 CARE_TEST_HOLD=1 bash "$WATCH" > "$TEST_TMPDIR/b.out" 2>&1 &
+    local b=$!
+    wait "$a" || true; wait "$b" || true
+    local all; all=$(cat "$TEST_TMPDIR/a.out" "$TEST_TMPDIR/b.out")
+    assert_eq "1" "$(count "$all" '^CARE_START$')" "two watches racing print one CARE_START between them (out: $all)"
+    assert_eq "active" "$(field 1)" "and the shift is active"
+}
+run_test "19: two watches racing → one CARE_START (flock)" test_two_watches_race_one_start
+
+# Case 20 (the captured Monitor-expiry turn) is a hook test: test-care.sh.
+
+# Finding 3: a `care off` that lands while the watch is between collect and emit must not let the
+# old shift print events or recreate its dedupe file. The session's /proc cmdline is a FIFO, so
+# collect blocks on it until the test has ended caretaking.
+test_no_events_after_care_off_mid_scan() {
+    setup_env
+    arm active 1700000000
+    session 2001 sess-a "$TEST_TMPDIR/alpha"; sidecar sess-a 90
+    rm -f "$CARE_PROC/2001/cmdline"; mkfifo "$CARE_PROC/2001/cmdline"
+    CARE_ONCE=1 timeout 20 bash "$WATCH" > "$TEST_TMPDIR/w.out" 2>&1 &
+    local wpid=$! i
+    for i in $(seq 1 50); do [[ -f "$CARE_DIR/beat" ]] && break; sleep 0.1; done
+    bash -c 'source "$1"; care_disarm hook' _ "$REPO_ROOT/global/hooks/lib-care.sh" > /dev/null
+    assert_file_not_exists "$CARE_F" "care is off while the watch is paused in collect"
+    timeout 5 bash -c 'printf "claude\0--x\0" > "$1"' _ "$CARE_PROC/2001/cmdline"   # unblocks the reader
+    wait "$wpid" || true
+    assert_eq "" "$(cat "$TEST_TMPDIR/w.out")" "the old shift prints no event after care off"
+    assert_file_not_exists "$CARE_DIR/seen" "and does not recreate its dedupe file"
+}
+run_test "3: no event and no dedupe file after a care off mid-scan" test_no_events_after_care_off_mid_scan
+
+# ── active: session events ───────────────────────────────────────────────────────
+test_ctx_once_per_session_id() {
+    setup_env
+    arm active 1700000000
+    session 2001 sess-a "$TEST_TMPDIR/alpha"; sidecar sess-a 80
+    session 2002 sess-b "$TEST_TMPDIR/bravo"; sidecar sess-b 40
+    watch_once
+    assert_eq "CARE_CTX_alpha_80" "$OUT" "only the session at or above 75 % is reported; the caretaker's own session never is"
+    watch_once
+    assert_eq "" "$OUT" "once per session id"
+    session 2001 sess-a2 "$TEST_TMPDIR/alpha"; sidecar sess-a2 81
+    watch_once
+    assert_eq "CARE_CTX_alpha_81" "$OUT" "the same pid with a new session id (after cls) is reported again"
+}
+run_test "CARE_CTX_<label>_<pct>: once per session id, at the threshold, never the caretaker" test_ctx_once_per_session_id
+
+test_ctx_threshold_from_state() {
+    setup_env
+    arm active 1700000000 85
+    session 2001 sess-a "$TEST_TMPDIR/alpha"; sidecar sess-a 80
+    watch_once
+    assert_eq "" "$OUT" "80 % is below a stored threshold of 85"
+    sidecar sess-a 85
+    watch_once
+    assert_eq "CARE_CTX_alpha_85" "$OUT" "85 % reaches it"
+}
+run_test "the CTX threshold is the stored one" test_ctx_threshold_from_state
+
+test_gone_and_back() {
+    setup_env
+    arm active 1700000000
+    session 2001 sess-a "$TEST_TMPDIR/alpha"; sidecar sess-a 10
+    session 2002 sess-b "$TEST_TMPDIR/bravo"; sidecar sess-b 10
+    watch_once
+    assert_eq "" "$OUT" "the first active loop records the live sessions silently"
+    rm -rf "${CARE_PROC:?}/2002"
+    watch_once
+    assert_eq "CARE_GONE_bravo" "$OUT" "a session whose process is gone is reported"
+    watch_once
+    assert_eq "" "$OUT" "once"
+    session 2003 sess-c "$TEST_TMPDIR/bravo"; sidecar sess-c 10
+    watch_once
+    assert_eq "CARE_BACK_bravo_2003" "$OUT" "and its return, with the new pid"
+}
+run_test "CARE_GONE_<label> once, CARE_BACK_<label>_<pid> on return" test_gone_and_back
+
+test_scope_restricts_sessions() {
+    setup_env
+    arm active 1700000000 75 alpha
+    session 2001 sess-a "$TEST_TMPDIR/alpha"; sidecar sess-a 80
+    session 2002 sess-b "$TEST_TMPDIR/bravo"; sidecar sess-b 95
+    watch_once
+    assert_eq "CARE_CTX_alpha_80" "$OUT" "a scope restricts the watch to its projects"
+    rm -rf "${CARE_PROC:?}/2002"
+    watch_once
+    assert_eq "" "$OUT" "an unscoped session leaving is not reported"
+}
+run_test "a stored scope restricts the watched sessions" test_scope_restricts_sessions
+
+# Finding 6: narrowing the scope mid-shift (a new `care <projects>`) forgets the projects that left
+# it — no GONE for them, no marks kept; widening it again starts them fresh.
+test_scope_narrowed_mid_shift() {
+    setup_env
+    arm active 1700000000 75 alpha bravo
+    session 2001 sess-a "$TEST_TMPDIR/alpha"; sidecar sess-a 10
+    session 2002 sess-b "$TEST_TMPDIR/bravo"; sidecar sess-b 10
+    watch_once
+    assert_eq "" "$OUT" "both scoped sessions are recorded silently"
+    arm active 1700000000 75 alpha
+    rm -rf "${CARE_PROC:?}/2002"
+    watch_once
+    assert_eq "" "$OUT" "a project that left the scope is not reported GONE when its session ends (out: $OUT)"
+    assert_eq "0" "$(grep -c bravo "$CARE_DIR/seen" || true)" "and its marks are dropped"
+    arm active 1700000000 75
+    session 2003 sess-c "$TEST_TMPDIR/bravo"; sidecar sess-c 10
+    watch_once
+    assert_eq "" "$OUT" "widened to every session, a new bravo session is recorded silently, not as BACK (out: $OUT)"
+}
+run_test "6: a narrowed scope drops the projects that left it, without GONE" test_scope_narrowed_mid_shift
+
+# Re-review N3: a scope change that lands while collect runs must not compare the old scope's
+# sessions with the new scope's marks (a spurious GONE now, BACK next loop): emit skips that loop.
+test_scope_change_mid_scan_is_skipped() {
+    setup_env
+    arm active 1700000000 75 alpha bravo
+    session 2001 sess-a "$TEST_TMPDIR/alpha"; sidecar sess-a 10
+    session 2002 sess-b "$TEST_TMPDIR/bravo"; sidecar sess-b 10
+    watch_once
+    assert_eq "" "$OUT" "both scoped sessions are recorded silently"
+    arm active 1700000000 75 alpha                       # collect runs under this scope…
+    rm -f "$CARE_PROC/2001/cmdline" "$CARE_DIR/beat"; mkfifo "$CARE_PROC/2001/cmdline"
+    CARE_ONCE=1 timeout 20 bash "$WATCH" > "$TEST_TMPDIR/w.out" 2>&1 &
+    local wpid=$! i
+    for i in $(seq 1 50); do [[ -f "$CARE_DIR/beat" ]] && break; sleep 0.1; done   # it beats after reading the scope
+    arm active 1700000000 75 alpha bravo                 # …and the scope is widened before emit
+    timeout 5 bash -c 'printf "claude\0--x\0" > "$1"' _ "$CARE_PROC/2001/cmdline"
+    wait "$wpid" || true
+    assert_eq "" "$(cat "$TEST_TMPDIR/w.out")" "no spurious GONE for a session the old scope left out"
+    rm -f "$CARE_PROC/2001/cmdline"; printf 'claude\0--x\0' > "$CARE_PROC/2001/cmdline"
+    watch_once
+    assert_eq "" "$OUT" "and no BACK on the next loop (out: $OUT)"
+}
+run_test "N3: a scope change during collect skips that loop's events" test_scope_change_mid_scan_is_skipped
+
+test_discovery() {
+    setup_env
+    arm active 1700000000
+    mkdir -p "$CARE_CC_DIR/sessions"
+    printf '{"pid":2009,"sessionId":"sess-dead","cwd":"/x/dead"}' > "$CARE_CC_DIR/sessions/2009.json"; sidecar sess-dead 99
+    session 2004 sess-n "$TEST_TMPDIR/notclaude" "" sleep; sidecar sess-n 99
+    session 2005 sess-g "$TEST_TMPDIR/gamma" "$TEST_TMPDIR/profiles/acct2"; sidecar sess-g 90
+    session 2006 sess-w "$TEST_TMPDIR/delta/.claude/worktrees/agent-x"; sidecar sess-w 91
+    session 2007 sess-bg "$TEST_TMPDIR/echo"; sidecar sess-bg 97
+    printf '{"pid":2007,"sessionId":"sess-bg","cwd":"%s","kind":"bg"}' "$TEST_TMPDIR/echo" > "$CARE_CC_DIR/sessions/2007.json"
+    session 2008 sess-i "$TEST_TMPDIR/foxtrot"; sidecar sess-i 92
+    printf '{"pid":2008,"sessionId":"sess-i","cwd":"%s","kind":"interactive"}' "$TEST_TMPDIR/foxtrot" > "$CARE_CC_DIR/sessions/2008.json"
+    # Finding 10: Claude Code's ugrep helpers run as comm claude.exe with argv0 ugrep, and a stale
+    # record can carry a pid reused since: argv0 decides, and the record's procStart must be the pid's.
+    session 2010 sess-u "$TEST_TMPDIR/golf" "" ugrep; sidecar sess-u 93
+    session 2011 sess-r "$TEST_TMPDIR/hotel"; sidecar sess-r 94
+    printf '{"pid":2011,"sessionId":"sess-r","cwd":"%s","procStart":"999"}' "$TEST_TMPDIR/hotel" > "$CARE_CC_DIR/sessions/2011.json"
+    # CFG-1131: a headless `claude -p` (a voice assistant's brain) writes kind interactive + entrypoint sdk-cli — no terminal
+    session 2012 sess-sdk "$TEST_TMPDIR/india"; sidecar sess-sdk 95
+    printf '{"pid":2012,"sessionId":"sess-sdk","cwd":"%s","kind":"interactive","entrypoint":"sdk-cli","procStart":"20120"}' "$TEST_TMPDIR/india" > "$CARE_CC_DIR/sessions/2012.json"
+    watch_once
+    assert_eq "$(printf 'CARE_CTX_delta_91\nCARE_CTX_foxtrot_92\nCARE_CTX_gamma_90')" "$(sort <<< "$OUT")" "a session in another config dir (af --account) is found, a worktree session is labelled by its project; a stale record, a non-claude pid, a non-interactive (bg) session, a ugrep helper, a headless sdk-* process (CFG-1131) and a record whose procStart is another process's are not"
+}
+run_test "sessions by discovery: own config dirs, worktree labels; stale, helper and non-interactive records ignored" test_discovery
+
+test_transcript_fallback() {
+    setup_env
+    arm active 1700000000
+    session 2001 sess-t "$TEST_TMPDIR/alpha"
+    mkdir -p "$CARE_CC_DIR/projects/-x-alpha"
+    printf '%s\n' '{"type":"assistant","message":{"usage":{"input_tokens":1000,"cache_read_input_tokens":500000,"cache_creation_input_tokens":0}}}' \
+        'not json' \
+        '{"type":"assistant","message":{"usage":{"input_tokens":2000,"cache_read_input_tokens":800000,"cache_creation_input_tokens":18000}}}' \
+        > "$CARE_CC_DIR/projects/-x-alpha/sess-t.jsonl"
+    watch_once
+    assert_eq "CARE_CTX_alpha_82" "$OUT" "without a sidecar the last usage in the transcript gives the context % (window 1M)"
+}
+run_test "context % falls back to the transcript" test_transcript_fallback
+
+test_account_events() {
+    setup_env
+    arm active 1700000000
+    status_json 50
+    watch_once
+    assert_eq "" "$OUT" "below 95 % nothing"
+    status_json 96.4
+    watch_once
+    assert_eq "CARE_ACCOUNT_AT_96" "$OUT" "the active account at 95 % or more is reported"
+    watch_once
+    assert_eq "" "$OUT" "once per account"
+    status_json 10 97
+    CARE_ACCOUNT=spare watch_once
+    assert_eq "CARE_ACCOUNT_AT_97" "$OUT" "CARE_ACCOUNT names the account to watch"
+    printf 'garbage' > "$CARE_STATUS_FILE"
+    watch_once
+    assert_eq "CARE_STATUS_UNREADABLE" "$OUT" "an unreadable status file is reported"
+    watch_once
+    assert_eq "" "$OUT" "once per spell"
+    status_json 10; watch_once
+    printf '{}' > "$CARE_STATUS_FILE"; watch_once
+    assert_eq "CARE_STATUS_UNREADABLE" "$OUT" "a new spell is reported again"
+    rm -rf "$(dirname "$CARE_STATUS_FILE")"
+    watch_once
+    assert_eq "" "$OUT" "no account state at all (no cswap layer) is silent"
+}
+run_test "CARE_ACCOUNT_AT_<pct> and CARE_STATUS_UNREADABLE" test_account_events
+
+# Finding 1: cswap re-fetches usage every few minutes and resetsAt jitters around the reset second
+# (measured 20:59:59.737581 / 21:00:00.322989 / 21:00:00.268301), so the mark is per account only,
+# cleared when the account drops below the line again.
+test_ultra_dedupe_survives_reset_jitter() {
+    setup_env
+    arm active 1700000000
+    local r n=0
+    for r in 2030-01-01T20:59:59.737581+00:00 2030-01-01T21:00:00.322989+00:00 2030-01-01T21:00:00.268301+00:00 2030-01-01T20:59:59.999999+00:00; do
+        status_json 96 10 "$r"; watch_once
+        n=$(( n + $(count "$OUT" '^CARE_ACCOUNT_AT_96$') ))
+    done
+    assert_eq "1" "$n" "four re-fetches with a jittering resetsAt report the account once"
+    status_json 40 10 2030-01-08T21:00:00.111111+00:00; watch_once
+    assert_eq "" "$OUT" "below the line nothing, and the mark is cleared"
+    status_json 95 10 2030-01-08T20:59:59.222222+00:00; watch_once
+    assert_eq "CARE_ACCOUNT_AT_95" "$OUT" "crossing the line again is reported again"
+}
+run_test "1: CARE_ACCOUNT_AT once per account despite resetsAt jitter, again after dropping below" test_ultra_dedupe_survives_reset_jitter
+
+# ── active: the 5-hour window (CFG-1335) ─────────────────────────────────────────
+# The owner 2026-12-07: "make sure to not get stuck idle when the 5h window recovers". A full 5-hour window
+# stops every session with a 429; the watch wakes the caretaker once at the first poll after it reset.
+R5=1796581800   # a 5-hour reset on a :30 boundary, as Claude Code's windows reset
+iso() { printf '%s.%s+00:00' "$(date -u -d "@$1" '+%Y-%m-%dT%H:%M:%S')" "${2:-123456}"; }   # <epoch> [µs]
+# status_5h <5h pct|none> [5h reset epoch|none] [µs] — main active (7-day 10 %) with cswap's fiveHour block
+status_5h() {
+    local fh=""
+    mkdir -p "$(dirname "$CARE_STATUS_FILE")"
+    if [[ "$1" != none && "${2:-none}" == none ]]; then fh="\"fiveHour\":{\"pct\":$1},"
+    elif [[ "$1" != none ]]; then fh="\"fiveHour\":{\"pct\":$1,\"resetsAt\":\"$(iso "$2" "${3:-}")\",\"countdown\":\"x\"},"; fi
+    printf '{"schemaVersion":1,"activeAccountNumber":1,"accounts":[{"number":1,"alias":"main","active":true,"usageStatus":"ok","usage":{%s"sevenDay":{"pct":10.0,"resetsAt":"2030-01-01T00:00:00+00:00"}}}]}' "$fh" > "$CARE_STATUS_FILE"
+}
+# transcript <session id> <limit|plain|resumed|servererr|padded> [config dir] — a transcript with the SHAPE
+# Claude Code 2.1.280 writes (measured 2026-12-06, no real text): a usage-limit stop is a synthetic assistant
+# line with isApiErrorMessage true, error "rate_limit", apiErrorStatus 429 and quotaLimits.rateLimitType
+# "five_hour", followed by bookkeeping lines (system, queue-operation, last-prompt, cost-state).
+transcript() {
+    local d="${3:-$CARE_CC_DIR}/projects/-x-$1" i
+    local user='{"type":"user","message":{"role":"user","content":"fixture prompt"}}'
+    local asst='{"type":"assistant","message":{"model":"m","role":"assistant","content":[{"type":"text","text":"fixture"}],"usage":{"input_tokens":10,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}'
+    local stop='{"type":"assistant","isSidechain":false,"message":{"model":"<synthetic>","role":"assistant","stop_reason":"stop_sequence","content":[{"type":"text","text":"fixture limit"}],"usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}},"quotaLimits":{"status":"rejected","resetsAt":1796581800,"rateLimitType":"five_hour"},"error":"rate_limit","isApiErrorMessage":true,"apiErrorStatus":429}'
+    local serr='{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"fixture error"}]},"error":"server_error","isApiErrorMessage":true}'
+    local book=('{"type":"system","subtype":"informational","level":"notice"}' '{"type":"system","subtype":"turn_duration"}' '{"type":"queue-operation","operation":"enqueue"}' '{"type":"last-prompt"}' '{"type":"cost-state"}')
+    mkdir -p "$d"
+    case "$2" in
+        limit)     printf '%s\n' "$user" "$asst" "$user" "$stop" "${book[@]}" ;;
+        plain)     printf '%s\n' "$user" "$stop" "${book[@]}" "$user" "$asst" "${book[@]}" ;;
+        resumed)   printf '%s\n' "$user" "$stop" "${book[@]}" '{"type":"user","isMeta":true,"message":{"role":"user","content":"fixture resume"}}' ;;
+        servererr) printf '%s\n' "$user" "$serr" "${book[@]}" ;;
+        padded)    for i in $(seq 1 400); do printf '%s\n' "$asst"; done; printf '%s\n' "$user" "$stop" "${book[@]}" ;;
+    esac > "$d/$1.jsonl"
+}
+seen_count() { count "$(cat "$CARE_DIR/seen" 2>/dev/null)" "$1"; }
+
+test_5h_reset_once() {
+    setup_env
+    arm active 1700000000
+    status_5h 97 $(( R5 - 1 )) 737581
+    CARE_NOW=$(( R5 - 600 )) watch_once
+    assert_eq "" "$OUT" "a full 5-hour window before its reset prints nothing (out: $OUT)"
+    status_5h 98 "$R5" 322989            # cswap re-fetched: the same window, resetsAt jittered across the second
+    CARE_NOW=$(( R5 + 30 )) watch_once
+    assert_eq "" "$OUT" "within CARE_5H_GRACE (60 s) of the reset nothing yet (out: $OUT)"
+    CARE_NOW=$(( R5 + 61 )) watch_once
+    assert_eq "CARE_5H_RESET" "$OUT" "the first poll after reset + grace prints one CARE_5H_RESET, no session stopped (rc $RC, err: $(cat "$TEST_TMPDIR/err"))"
+    CARE_NOW=$(( R5 + 200 )) watch_once
+    assert_eq "" "$OUT" "a re-armed watch (new process) never repeats it for that window (out: $OUT)"
+    assert_eq "0" "$(seen_count "^5h full")" "the window's mark is flipped to done, not left full (seen: $(cat "$CARE_DIR/seen"))"
+}
+run_test "CARE_5H_RESET: a full 5-hour window → one event after its reset, never repeated (jitter-proof)" test_5h_reset_once
+
+test_5h_below_line_and_knobs() {
+    setup_env
+    arm active 1700000000
+    status_5h 94 "$R5"
+    CARE_NOW=$(( R5 - 60 )) watch_once; CARE_NOW=$(( R5 + 120 )) watch_once
+    assert_eq "" "$OUT" "a window below CARE_5H_PCT (95) prints nothing at its reset (out: $OUT)"
+    status_5h 85 $(( R5 + 18000 ))
+    CARE_NOW=$(( R5 + 17000 )) CARE_5H_PCT=80 watch_once
+    CARE_NOW=$(( R5 + 18061 )) CARE_5H_PCT=80 CARE_5H_GRACE=300 watch_once
+    assert_eq "" "$OUT" "CARE_5H_GRACE=300 waits longer (out: $OUT)"
+    CARE_NOW=$(( R5 + 18301 )) CARE_5H_PCT=80 CARE_5H_GRACE=300 watch_once
+    assert_eq "CARE_5H_RESET" "$OUT" "CARE_5H_PCT=80 makes 85 % a full window (out: $OUT)"
+}
+run_test "CARE_5H_RESET: nothing below the line; CARE_5H_PCT and CARE_5H_GRACE" test_5h_below_line_and_knobs
+
+test_5h_absent_is_silent() {
+    setup_env
+    arm active 1700000000
+    status_json 10
+    CARE_NOW=$(( R5 - 60 )) watch_once; CARE_NOW=$(( R5 + 120 )) watch_once
+    assert_eq "0||" "$RC|$OUT|$(cat "$TEST_TMPDIR/err")" "an account without fiveHour: no event, no error"
+    status_5h 0
+    CARE_NOW=$(( R5 + 200 )) watch_once
+    assert_eq "0||" "$RC|$OUT|$(cat "$TEST_TMPDIR/err")" "a fiveHour without resetsAt (the idle-window shape cswap writes): no event, no error"
+    status_5h 99
+    CARE_NOW=$(( R5 + 300 )) watch_once
+    assert_eq "0|" "$RC|$OUT" "a full fiveHour without resetsAt cannot be timed: no event"
+    status_json 96
+    CARE_NOW=$(( R5 + 400 )) watch_once
+    assert_eq "CARE_ACCOUNT_AT_96" "$OUT" "the 7-day event is unchanged"
+}
+run_test "CARE_5H_RESET: an account without a timed fiveHour is silent; the 7-day event is unchanged" test_5h_absent_is_silent
+
+test_5h_stale_after_reset() {
+    setup_env
+    arm active 1700000000
+    status_5h 99 "$R5"                    # cswap has not re-fetched since the reset
+    CARE_NOW=$(( R5 + 300 )) watch_once
+    assert_eq "CARE_5H_RESET" "$OUT" "a stale file still showing the full window after its reset: the clock decides (out: $OUT)"
+    CARE_NOW=$(( R5 + 420 )) watch_once
+    assert_eq "" "$OUT" "once (out: $OUT)"
+}
+run_test "CARE_5H_RESET: a status file still stale after the reset" test_5h_stale_after_reset
+
+test_5h_refreshed_after_mark() {
+    setup_env
+    arm active 1700000000
+    status_5h 97 "$R5"
+    CARE_NOW=$(( R5 - 60 )) watch_once
+    status_5h 2 $(( R5 + 18000 ))         # re-fetched into the new window before the watch polled again
+    CARE_NOW=$(( R5 + 90 )) watch_once
+    assert_eq "CARE_5H_RESET" "$OUT" "the mark recorded before the reset fires though the file shows the new window (out: $OUT)"
+    status_5h 97 $(( R5 + 18000 ))        # the next window fills too…
+    CARE_NOW=$(( R5 + 17900 )) watch_once
+    printf 'garbage' > "$CARE_STATUS_FILE"   # …and the file is unreadable when it resets
+    CARE_NOW=$(( R5 + 18090 )) watch_once
+    assert_eq "$(printf 'CARE_5H_RESET\nCARE_STATUS_UNREADABLE')" "$(sort <<< "$OUT")" "an unreadable file at the reset still lets the mark fire (out: $OUT)"
+}
+run_test "CARE_5H_RESET: a file already refreshed (or unreadable) after the mark was recorded" test_5h_refreshed_after_mark
+
+test_5h_lists_limit_stopped_sessions() {
+    setup_env
+    arm active 1700000000 75 alpha bravo charlie delta echo foxtrot gamma
+    session 2001 sess-a "$TEST_TMPDIR/alpha"; sidecar sess-a 10; transcript sess-a limit
+    session 2002 sess-b "$TEST_TMPDIR/bravo"; sidecar sess-b 10; transcript sess-b plain
+    session 2003 sess-c "$TEST_TMPDIR/charlie"; sidecar sess-c 10; transcript sess-c resumed
+    session 2004 sess-d "$TEST_TMPDIR/delta"; sidecar sess-d 10                 # no transcript at all
+    session 2005 sess-e "$TEST_TMPDIR/echo"; sidecar sess-e 10; transcript sess-e servererr
+    session 2006 sess-f "$TEST_TMPDIR/foxtrot/.claude/worktrees/agent-y"; sidecar sess-f 10; transcript sess-f padded
+    session 2007 sess-g "$TEST_TMPDIR/gamma" "$TEST_TMPDIR/profiles/acct2"; sidecar sess-g 10
+    transcript sess-g limit "$TEST_TMPDIR/profiles/acct2"                        # an af --account profile
+    session 2008 sess-h "$TEST_TMPDIR/hotel"; sidecar sess-h 10; transcript sess-h limit   # outside the scope
+    transcript sess-own limit                                                    # the caretaker itself
+    status_5h 99 "$R5"
+    CARE_NOW=$(( R5 - 60 )) watch_once
+    assert_eq "" "$OUT" "before the reset nothing (out: $OUT)"
+    CARE_NOW=$(( R5 + 61 )) watch_once
+    assert_eq "CARE_5H_RESET alpha foxtrot gamma" "$OUT" "the event lists the watched sessions whose transcript tail ends on a usage-limit stop: not one that ran on after it, was resumed, has no transcript or a non-limit API error, nor one outside the scope or the caretaker"
+}
+run_test "CARE_5H_RESET <labels>: the watched sessions whose transcript ends on a usage-limit stop" test_5h_lists_limit_stopped_sessions
+
+test_5h_standby_silent() {
+    setup_env
+    arm armed
+    session 2001 sess-a "$TEST_TMPDIR/alpha"; sidecar sess-a 10; transcript sess-a limit
+    status_5h 99 "$R5"
+    CARE_NOW=$(( R5 - 60 )) watch_once
+    CARE_NOW=$(( R5 + 120 )) watch_once
+    assert_eq "|armed" "$OUT|$(field 1)" "standby (armed, AFK off) prints no 5-hour event"
+    assert_eq "0" "$(seen_count '^5h')" "and records no 5-hour mark"
+}
+run_test "CARE_5H_RESET: nothing in standby" test_5h_standby_silent
+
+test_5h_marks_pruned() {
+    setup_env
+    arm active 1700000000
+    status_5h 97 "$R5"
+    CARE_NOW=$(( R5 - 60 )) watch_once
+    assert_eq "1" "$(seen_count "^5h .*main $R5\$")" "a full window leaves one mark for account + reset (seen: $(cat "$CARE_DIR/seen"))"
+    CARE_NOW=$(( R5 + 61 )) watch_once
+    assert_eq "CARE_5H_RESET" "$OUT" "it fires"
+    CARE_NOW=$(( R5 + 6 * 3600 - 60 )) watch_once
+    assert_eq "|1" "$OUT|$(seen_count '^5h ')" "within 6 h the done mark stays and the stale file prints nothing"
+    CARE_NOW=$(( R5 + 6 * 3600 + 60 )) watch_once
+    assert_eq "|0" "$OUT|$(seen_count '^5h ')" "a done mark more than 6 h past its reset is pruned, and the still-stale file is not marked again"
+    CARE_NOW=$(( R5 + 7 * 3600 )) watch_once
+    assert_eq "" "$OUT" "so the stale file never repeats the event (out: $OUT)"
+}
+run_test "CARE_5H_RESET: done marks older than 6 h are pruned without a repeat" test_5h_marks_pruned
+
+# ── active: the 7-day window (CFG-1376) ──────────────────────────────────────────
+# The owner 2026-12-08 23:1x: "hm you should absolutely not be still waiting..." — the active account's 7-day window refilled
+# at 22:00 and nothing woke the caretaker for 74 min. The watch marks every account that is active (or
+# named by CARE_ACCOUNT) or at CARE_7D_PCT, and prints CARE_7D_RESET <account> once at the first poll
+# CARE_7D_GRACE s after that account's sevenDay.resetsAt, by the clock alone.
+R7=1797368400   # a 7-day reset on the hour (2026-12-15T21:00:00Z, the shape of a real account's reset)
+sd() {   # <pct> <reset epoch|none> [µs] — one sevenDay block
+    if [[ "${2:-none}" == none ]]; then printf '{"pct":%s}' "$1"
+    else printf '{"pct":%s,"resetsAt":"%s","countdown":"x"}' "$1" "$(iso "$2" "${3:-}")"; fi
+}
+# status_7d <main pct> <main reset|none> <spare pct> <spare reset|none> [active: main|spare|none] [µs]
+status_7d() {
+    local am=true as=false
+    case "${5:-main}" in spare) am=false; as=true ;; none) am=false ;; esac
+    mkdir -p "$(dirname "$CARE_STATUS_FILE")"
+    printf '{"schemaVersion":1,"activeAccountNumber":1,"accounts":[{"number":1,"alias":"main","active":%s,"usageStatus":"ok","usage":{"sevenDay":%s}},{"number":2,"alias":"spare","active":%s,"usageStatus":"ok","usage":{"sevenDay":%s}}]}' \
+        "$am" "$(sd "$1" "$2" "${6:-}")" "$as" "$(sd "$3" "$4" "${6:-}")" > "$CARE_STATUS_FILE"
+}
+
+test_7d_reset_once_marked_or_active() {
+    setup_env
+    arm active 1700000000
+    status_7d 3 $(( R7 + 86400 )) 97.5 $(( R7 - 1 )) main 870528    # main active and nearly empty; spare full, inactive
+    CARE_NOW=$(( R7 - 3600 )) watch_once
+    assert_eq "" "$OUT" "before the reset nothing (out: $OUT)"
+    assert_eq "1 1" "$(seen_count "^7d full spare $R7\$") $(seen_count "^7d full main $(( R7 + 86400 ))\$")" "both the full inactive account and the active one are marked for their reset, rounded to the minute (seen: $(cat "$CARE_DIR/seen"))"
+    status_7d 3 $(( R7 + 86400 )) 98 "$R7" main 322989                # re-fetched: the same window, resetsAt jittered across the second
+    CARE_NOW=$(( R7 + 30 )) watch_once
+    assert_eq "" "$OUT" "within CARE_7D_GRACE (60 s) of the reset nothing yet (out: $OUT)"
+    CARE_NOW=$(( R7 + 61 )) watch_once
+    assert_eq "CARE_7D_RESET spare" "$OUT" "the first poll after reset + grace prints one CARE_7D_RESET naming the account (rc $RC, err: $(cat "$TEST_TMPDIR/err"))"
+    CARE_NOW=$(( R7 + 300 )) watch_once
+    assert_eq "" "$OUT" "a re-armed watch (new process) never repeats it for that window (out: $OUT)"
+    assert_eq "0 1" "$(seen_count "^7d full spare") $(seen_count "^7d done spare $R7\$")" "the mark is flipped to done (seen: $(cat "$CARE_DIR/seen"))"
+    CARE_NOW=$(( R7 + 86400 + 61 )) watch_once
+    assert_eq "CARE_7D_RESET main" "$OUT" "the active account fires at its own reset though it never reached the line (out: $OUT)"
+    CARE_NOW=$(( R7 + 86400 + 200 )) watch_once
+    assert_eq "" "$OUT" "once (out: $OUT)"
+}
+run_test "CARE_7D_RESET <account>: a full or active account → one event after its reset, never repeated (jitter-proof)" test_7d_reset_once_marked_or_active
+
+test_7d_unmarked_inactive_is_silent() {
+    setup_env
+    arm active 1700000000
+    status_7d 3 $(( R7 + 86400 )) 50 "$R7"                          # spare: inactive and well below the line
+    CARE_NOW=$(( R7 - 60 )) watch_once; CARE_NOW=$(( R7 + 120 )) watch_once
+    assert_eq "|0" "$OUT|$(seen_count '^7d .*spare')" "an inactive account below CARE_7D_PCT (95) is neither marked nor reported at its reset (out: $OUT)"
+    status_7d 3 $(( R7 + 86400 )) 90 $(( R7 + 7200 ))
+    CARE_NOW=$(( R7 + 7000 )) CARE_7D_PCT=90 watch_once
+    CARE_NOW=$(( R7 + 7261 )) CARE_7D_PCT=90 watch_once
+    assert_eq "CARE_7D_RESET spare" "$OUT" "CARE_7D_PCT=90 makes 90 % a tracked account (out: $OUT)"
+    status_7d 3 $(( R7 + 86400 )) 10 $(( R7 + 14400 ))
+    CARE_NOW=$(( R7 + 14000 )) CARE_ACCOUNT=spare watch_once
+    CARE_NOW=$(( R7 + 14461 )) CARE_7D_GRACE=300 watch_once
+    assert_eq "" "$OUT" "CARE_7D_GRACE=300 waits longer (out: $OUT)"
+    CARE_NOW=$(( R7 + 14701 )) CARE_7D_GRACE=300 watch_once
+    assert_eq "CARE_7D_RESET spare" "$OUT" "an idle account CARE_ACCOUNT names is tracked like the active one (out: $OUT)"
+}
+run_test "CARE_7D_RESET: nothing for an unmarked inactive account; CARE_7D_PCT, CARE_7D_GRACE, CARE_ACCOUNT" test_7d_unmarked_inactive_is_silent
+
+test_7d_stale_refreshed_unreadable() {
+    setup_env
+    arm active 1700000000
+    status_7d 0 $(( R7 + 86400 )) 99 "$R7"                           # cswap has not re-fetched since spare's reset
+    CARE_NOW=$(( R7 + 900 )) watch_once
+    assert_eq "CARE_7D_RESET spare" "$OUT" "a stale file still showing the full window after its reset: the clock decides (out: $OUT)"
+    CARE_NOW=$(( R7 + 1000 )) watch_once
+    assert_eq "" "$OUT" "once (out: $OUT)"
+    status_7d 0 $(( R7 + 86400 )) 96 $(( R7 + 604800 ))               # the next week fills too…
+    CARE_NOW=$(( R7 + 604000 )) watch_once
+    status_7d 0 $(( R7 + 86400 )) 0 $(( R7 + 1209600 ))               # …and the file is refreshed into the new window before the watch polls
+    CARE_NOW=$(( R7 + 604890 )) watch_once
+    assert_eq "CARE_7D_RESET spare" "$OUT" "the mark recorded before the reset fires though the file shows the new window (out: $OUT)"
+    status_7d 0 $(( R7 + 86400 )) 97 $(( R7 + 1209600 ))
+    CARE_NOW=$(( R7 + 1209000 )) watch_once
+    printf 'garbage' > "$CARE_STATUS_FILE"                            # unreadable when it resets
+    CARE_NOW=$(( R7 + 1209690 )) watch_once
+    assert_eq "$(printf 'CARE_7D_RESET spare\nCARE_STATUS_UNREADABLE')" "$(sort <<< "$OUT")" "an unreadable file at the reset still lets the mark fire (out: $OUT)"
+}
+run_test "CARE_7D_RESET: a stale, already-refreshed or unreadable status file after the mark was recorded" test_7d_stale_refreshed_unreadable
+
+test_7d_absent_standby_pruned() {
+    setup_env
+    arm active 1700000000
+    status_7d 50 none 99 none                                         # no resetsAt at all (main below the ULTRA line)
+    CARE_NOW=$(( R7 + 120 )) watch_once
+    assert_eq "0||" "$RC|$OUT|$(cat "$TEST_TMPDIR/err")" "a sevenDay without resetsAt cannot be timed: no event, no error"
+    rm -rf "$(dirname "$CARE_STATUS_FILE")"
+    CARE_NOW=$(( R7 + 180 )) watch_once
+    assert_eq "0||" "$RC|$OUT|$(cat "$TEST_TMPDIR/err")" "no account state at all (no cswap layer) is silent"
+    arm armed; rm -rf "$CARE_DIR"
+    status_7d 99 "$R7" 99 "$R7"
+    CARE_NOW=$(( R7 - 60 )) watch_once; CARE_NOW=$(( R7 + 120 )) watch_once
+    assert_eq "|armed|0" "$OUT|$(field 1)|$(seen_count '^7d')" "standby (armed, AFK off) prints no 7-day event and records no mark"
+    arm active 1700000000
+    status_7d 50 "$R7" 10 none                                        # the active account, below every line
+    CARE_NOW=$(( R7 - 60 )) watch_once
+    CARE_NOW=$(( R7 + 61 )) watch_once
+    assert_eq "CARE_7D_RESET main" "$OUT" "it fires"
+    CARE_NOW=$(( R7 + 6 * 3600 - 60 )) watch_once
+    assert_eq "|1" "$OUT|$(seen_count '^7d ')" "within 6 h the done mark stays and the stale file prints nothing"
+    CARE_NOW=$(( R7 + 6 * 3600 + 60 )) watch_once
+    assert_eq "|0" "$OUT|$(seen_count '^7d ')" "a done mark more than 6 h past its reset is pruned, and the still-stale file is not marked again"
+    CARE_NOW=$(( R7 + 7 * 3600 )) watch_once
+    assert_eq "" "$OUT" "so the stale file never repeats the event (out: $OUT)"
+}
+run_test "CARE_7D_RESET: untimed sevenDay and standby are silent; done marks older than 6 h are pruned without a repeat" test_7d_absent_standby_pruned
+
+test_7d_and_5h_same_poll() {
+    setup_env
+    arm active 1700000000 75 alpha
+    session 2001 sess-a "$TEST_TMPDIR/alpha"; sidecar sess-a 10; transcript sess-a limit
+    mkdir -p "$(dirname "$CARE_STATUS_FILE")"
+    printf '{"schemaVersion":1,"activeAccountNumber":1,"accounts":[{"number":1,"alias":"main","active":true,"usageStatus":"ok","usage":{"fiveHour":{"pct":99,"resetsAt":"%s"},"sevenDay":{"pct":40.0,"resetsAt":"%s"}}}]}' \
+        "$(iso "$R7")" "$(iso "$R7")" > "$CARE_STATUS_FILE"
+    CARE_NOW=$(( R7 - 60 )) watch_once
+    assert_eq "" "$OUT" "before the shared reset nothing (out: $OUT)"
+    CARE_NOW=$(( R7 + 61 )) watch_once
+    assert_eq "$(printf 'CARE_5H_RESET alpha\nCARE_7D_RESET main')" "$(sort <<< "$OUT")" "a 5-hour and a 7-day window resetting together print one line each, each a whole line for the Monitor (out: $OUT)"
+    CARE_NOW=$(( R7 + 200 )) watch_once
+    assert_eq "" "$OUT" "neither repeats (out: $OUT)"
+}
+run_test "CARE_7D_RESET beside CARE_5H_RESET: both windows resetting together print one line each" test_7d_and_5h_same_poll
+
+# ── active: long-idle sessions (CFG-1410) ────────────────────────────────────────
+# The owner 2026-12-09: "check for long idling sessions once in a while and then decide if it is better aligned with the
+# user to end them or to wake them up". Q-1410-IDLE: 30 min. The session's own record decides, as Claude Code's
+# own fleet view does: status "idle" (not busy, not "shell" = idle with a background Bash or Monitor running,
+# not "waiting" at a dialog), idle since statusUpdatedAt (ms), else updatedAt for a record without it.
+TI=1797000000
+# rec <pid> <sid> <cwd> <status> <statusUpdatedAt s|none> [updatedAt s] [config dir] — a live session whose record
+# carries the presence fields Claude Code 2.1.280 writes (measured 2026-12-09; ms epochs, waitingFor while waiting)
+rec() {
+    local pid="$1" sid="$2" cwd="$3" st="$4" su="${5:-none}" up="${6:-}" cfg="${7:-}" f=""
+    session "$pid" "$sid" "$cwd" "$cfg"
+    [[ "$su" != none ]] && f="$f,\"statusUpdatedAt\":${su}000"
+    [[ -n "$up" ]] && f="$f,\"updatedAt\":${up}000"
+    [[ "$st" == waiting ]] && f="$f,\"waitingFor\":\"dialog open\""
+    printf '{"pid":%s,"sessionId":"%s","cwd":"%s","procStart":"%s","kind":"interactive","entrypoint":"cli","status":"%s"%s}' \
+        "$pid" "$sid" "$cwd" "$(( pid * 10 ))" "$st" "$f" > "${cfg:-$CARE_CC_DIR}/sessions/$pid.json"
+}
+
+test_idle_once_per_stretch() {
+    setup_env
+    arm active 1700000000
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" idle "$TI" "$TI"
+    CARE_NOW=$(( TI + 29 * 60 + 59 )) watch_once
+    assert_eq "" "$OUT" "idle 29 min 59 s is below CARE_IDLE_MIN (30): nothing (out: $OUT)"
+    CARE_NOW=$(( TI + 31 * 60 + 5 )) watch_once
+    assert_eq "CARE_IDLE_alpha_31" "$OUT" "idle 31 min: one line with its whole minutes (rc $RC, err: $(cat "$TEST_TMPDIR/err"))"
+    CARE_NOW=$(( TI + 90 * 60 )) watch_once
+    assert_eq "" "$OUT" "once per stretch: a re-armed watch (new process) never repeats it (out: $OUT)"
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" busy $(( TI + 95 * 60 )) $(( TI + 95 * 60 ))
+    CARE_NOW=$(( TI + 200 * 60 )) watch_once
+    assert_eq "|0" "$OUT|$(seen_count '^idle ')" "a busy session (here a 105-minute turn) prints nothing, and the ended stretch's mark is pruned (seen: $(cat "$CARE_DIR/seen"))"
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" idle $(( TI + 201 * 60 )) $(( TI + 201 * 60 ))
+    CARE_NOW=$(( TI + 231 * 60 )) watch_once
+    assert_eq "CARE_IDLE_alpha_30" "$OUT" "idle again after work: a new stretch, reported at exactly 30 min (out: $OUT)"
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" idle $(( TI + 240 * 60 )) $(( TI + 240 * 60 ))   # busy between two polls
+    CARE_NOW=$(( TI + 275 * 60 )) watch_once
+    assert_eq "CARE_IDLE_alpha_35" "$OUT" "a turn the watch never saw still ends the stretch: its record's idle-since moved (out: $OUT)"
+    rec 2001 sess-a2 "$TEST_TMPDIR/alpha" idle $(( TI + 240 * 60 )) $(( TI + 240 * 60 ))  # cls: same pid, new session id
+    CARE_NOW=$(( TI + 276 * 60 )) watch_once
+    assert_eq "CARE_IDLE_alpha_36" "$OUT" "a new session id is a new stretch (out: $OUT)"
+    rm -rf "${CARE_PROC:?}/2001"
+    CARE_NOW=$(( TI + 280 * 60 )) watch_once
+    assert_eq "CARE_GONE_alpha|0" "$OUT|$(seen_count '^idle ')" "a gone session leaves no idle mark behind (seen: $(cat "$CARE_DIR/seen"))"
+}
+run_test "CARE_IDLE_<label>_<min>: once per idle stretch at CARE_IDLE_MIN; busy again or a new session id starts a new one" test_idle_once_per_stretch
+
+test_idle_which_sessions() {
+    setup_env
+    arm active 1700000000
+    rec 1001 sess-own "$TEST_TMPDIR/cfg-agent-fleet" idle $(( TI - 7200 )) $(( TI - 7200 ))   # the caretaker itself
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" waiting $(( TI - 7200 )) $(( TI - 7200 ))            # at a dialog for 2 h
+    rec 2002 sess-b "$TEST_TMPDIR/bravo" shell $(( TI - 7200 )) $(( TI - 7200 ))              # a background Bash/Monitor runs
+    rec 2003 sess-c "$TEST_TMPDIR/charlie" busy $(( TI - 7200 )) $(( TI - 7200 ))             # a 2-hour turn
+    rec 2004 sess-d "$TEST_TMPDIR/delta" idle none                                            # untimed
+    rec 2005 sess-e "$TEST_TMPDIR/echo" idle $(( TI + 600 )) $(( TI + 600 ))                  # ahead of the clock
+    rec 2006 sess-f "$TEST_TMPDIR/foxtrot" idle none $(( TI - 3600 ))                         # an older CC: updatedAt only
+    rec 2007 sess-g "$TEST_TMPDIR/gamma" idle $(( TI - 2400 )) $(( TI - 60 )) "$TEST_TMPDIR/profiles/acct2"
+    rec 2008 sess-w "$TEST_TMPDIR/hotel/.claude/worktrees/agent-z" idle $(( TI - 1800 )) $(( TI - 1800 ))
+    CARE_NOW=$TI watch_once
+    assert_eq "$(printf 'CARE_IDLE_foxtrot_60\nCARE_IDLE_gamma_40\nCARE_IDLE_hotel_30')" "$(sort <<< "$OUT")" "only idle records count: an af --account profile measured from statusUpdatedAt though updatedAt is newer, an older record by its updatedAt, a worktree by its project; never the caretaker, a session at a dialog, one with a background shell, a busy, an untimed or a future one (rc $RC, err: $(cat "$TEST_TMPDIR/err"))"
+}
+run_test "CARE_IDLE: only the record's own idle; never the caretaker, a dialog, a background shell or an untimed record" test_idle_which_sessions
+
+test_idle_standby_scope_knob() {
+    setup_env
+    arm armed
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" idle $(( TI - 7200 )) $(( TI - 7200 ))
+    CARE_NOW=$TI watch_once
+    assert_eq "|armed|0" "$OUT|$(field 1)|$(seen_count '^idle ')" "standby (armed, AFK off) prints no idle event and records no mark"
+    arm active 1700000000 75 alpha
+    rec 2002 sess-b "$TEST_TMPDIR/bravo" idle $(( TI - 7200 )) $(( TI - 7200 ))               # outside the scope
+    CARE_IDLE_MIN=45 CARE_NOW=$(( TI - 7200 + 44 * 60 )) watch_once
+    assert_eq "" "$OUT" "CARE_IDLE_MIN=45: 44 min is not yet long idle (out: $OUT)"
+    CARE_IDLE_MIN=45 CARE_NOW=$(( TI - 7200 + 46 * 60 )) watch_once
+    assert_eq "CARE_IDLE_alpha_46" "$OUT" "46 min is, and only for the scoped project (out: $OUT)"
+}
+run_test "CARE_IDLE: silent in standby; the scope and CARE_IDLE_MIN apply" test_idle_standby_scope_knob
+
+test_foreign_watch_refuses() {
+    setup_env
+    arm armed; touch "$AFK"
+    RC=0; OUT=$(CARE_ONCE=1 CARE_CLAUDE_PID=2002 bash "$WATCH" 2>&1) || RC=$?
+    assert_eq "3" "$RC" "a watch in a session that is not the caretaker refuses (out: $OUT)"
+    assert_contains "$OUT" "CARE_WATCH_FOREIGN" "and says why"
+    assert_eq "armed" "$(field 1)" "without starting the shift"
+}
+run_test "a watch outside the caretaker's session refuses" test_foreign_watch_refuses
+
+test_missing_lib_is_reported() {
+    setup_env
+    arm armed
+    RC=0; OUT=$(CARE_ONCE=1 CARE_LIB="$TEST_TMPDIR/nope.sh" bash "$WATCH" 2>&1) || RC=$?
+    assert_eq "2" "$RC" "no lib-care.sh: exit 2 (out: $OUT)"
+    assert_contains "$OUT" "CARE_WATCH_BROKEN" "on stdout, so the Monitor shows it"
+    # CFG-1467: lib-care-ledger.sh is deployed beside lib-care.sh; a partial deploy without it is BROKEN too
+    mkdir -p "$TEST_TMPDIR/libs"
+    cp "$REPO_ROOT/global/hooks/lib-care.sh" "$REPO_ROOT/global/hooks/lib-care-match.sh" "$TEST_TMPDIR/libs/"
+    RC=0; OUT=$(CARE_ONCE=1 CARE_LIB="$TEST_TMPDIR/libs/lib-care.sh" bash "$WATCH" 2>&1) || RC=$?
+    assert_eq "2" "$RC" "lib-care.sh without lib-care-ledger.sh beside it: exit 2 (out: $OUT)"
+    assert_contains "$OUT" "CARE_WATCH_BROKEN: lib-care-ledger.sh" "naming the missing lib"
+}
+run_test "a missing lib-care.sh (or lib-care-ledger.sh) is an event, not silence" test_missing_lib_is_reported
+
+# ── active: the ledger (CFG-1467) ────────────────────────────────────────────────
+# The owner 2026-12-12: "keep a caretaking ledger that tracks caretaking jobs, like a scratchpad that you check with
+# a timer … combined with timers that check on other sessions and token limits like the 5h limit". The watch
+# reads the `## Ledger` section of the care pending file every poll: CARE_LEDGER_DUE <id> <trigger> once when
+# a machine-checkable trigger holds, CARE_LEDGER_OPEN <n> <ids> every CARE_LEDGER_REMIND s (30 min) while any
+# item is open.
+LEDGER_CMD="$REPO_ROOT/setup/scripts/care-ledger.sh"
+epoch() { date -d "$1" +%s; }
+ledger() {   # [item lines…] — the caretaker project's care pending file with those ledger items
+    mkdir -p "$CARE_LEDGER_DIR/docs"
+    { printf '<!-- Action: present -->\n<!-- Work: stage=care; status=open; next=watch; approved=2026-12-12 owner -->\n\n# Care fixture\n\n## Ledger — conditional orders\n'
+      (( $# )) && printf '%s\n' "$@"; printf '\n## Log\n- [x] armed\n'; } > "$CARE_LEDGER_DIR/docs/pending-care-2026-12-12.md"
+}
+no_open() { grep -v '^CARE_LEDGER_OPEN' <<< "$OUT" || true; }
+
+test_ledger_due_at_once() {
+    setup_env
+    arm active 1700000000
+    local tl; tl=$(epoch "2026-12-12 19:00")
+    ledger '- L-1 · trigger: at 19:00 2026-12-12 · action: tell alpha the GPU is its · order: owner: in about one hour'
+    CARE_NOW=$(( tl - 120 )) watch_once
+    assert_eq "CARE_LEDGER_OPEN 1 L-1" "$OUT" "the first poll with an open item reminds the caretaker at once (rc $RC, err: $(cat "$TEST_TMPDIR/err"))"
+    CARE_NOW=$tl watch_once
+    assert_eq "CARE_LEDGER_DUE L-1 at 19:00 2026-12-12" "$OUT" "at the minute: one DUE line with id and trigger, no second OPEN within 30 min (out: $OUT)"
+    CARE_NOW=$(( tl + 120 )) watch_once
+    assert_eq "" "$OUT" "once: a re-armed watch (new process) never repeats a DUE (out: $OUT)"
+    assert_eq "1" "$(seen_count '^ledger due L-1$')" "the item is remembered as fired (seen: $(cat "$CARE_DIR/seen"))"
+    RC=0; CARE_LIB="$REPO_ROOT/global/hooks/lib-care.sh" CARE_NOW=$(( tl + 1830 )) bash "$LEDGER_CMD" done L-1 "told" >/dev/null 2>"$TEST_TMPDIR/err" || RC=$?
+    assert_eq "0" "$RC" "afx care ledger done struck the item (err: $(cat "$TEST_TMPDIR/err"))"
+    CARE_NOW=$(( tl + 1860 )) watch_once
+    assert_eq "" "$OUT" "a struck item is neither due nor open: no OPEN at the 30-minute mark either (out: $OUT)"
+    assert_eq "0" "$(seen_count '^ledger ')" "and its marks are pruned (seen: $(cat "$CARE_DIR/seen"))"
+}
+run_test "CARE_LEDGER_DUE <id> <trigger>: an 'at' item fires once by the clock; a struck item leaves no mark" test_ledger_due_at_once
+
+test_ledger_open_reminder() {
+    setup_env
+    arm active 1700000000
+    local t0=1797000000
+    ledger "- L-4 (REACHED 19:00) · trigger: 19:00 or the owner's word · action: check with the owner before long PC jobs" \
+           '- L-5 · trigger: primary weekly 97 % (owner 18:26: "pause at 97") · action: PAUSE all work' \
+           '- ~~L-2~~ done 18:13 (released) · trigger: at 15:49 2026-12-12 · action: integrate · order: owner: go'
+    CARE_NOW=$t0 watch_once
+    assert_eq "CARE_LEDGER_OPEN 2 L-4 L-5" "$OUT" "open items with free-text triggers are listed, the struck one is not, and nothing is DUE (out: $OUT)"
+    CARE_NOW=$(( t0 + 600 )) watch_once
+    assert_eq "" "$OUT" "10 min later nothing (out: $OUT)"
+    CARE_NOW=$(( t0 + 1799 )) watch_once
+    assert_eq "" "$OUT" "29:59 later nothing (out: $OUT)"
+    CARE_NOW=$(( t0 + 1800 )) watch_once
+    assert_eq "CARE_LEDGER_OPEN 2 L-4 L-5" "$OUT" "30 min later the reminder again (out: $OUT)"
+    CARE_NOW=$(( t0 + 2400 )) CARE_LEDGER_REMIND=600 watch_once
+    assert_eq "CARE_LEDGER_OPEN 2 L-4 L-5" "$OUT" "CARE_LEDGER_REMIND sets the interval (out: $OUT)"
+    CARE_NOW=$(( t0 + 2500 )) watch_once
+    assert_eq "" "$OUT" "free text never fires a DUE, whatever the clock (out: $OUT)"
+}
+run_test "CARE_LEDGER_OPEN <n> <ids>: every 30 min while items are open; free-text items are listed, never fired" test_ledger_open_reminder
+
+test_ledger_account_triggers() {
+    setup_env
+    arm active 1700000000
+    ledger '- L-1 · trigger: spare 7d >= 97 % · action: move sessions · order: owner: at 97' \
+           '- L-2 · trigger: 7d >= 90 % · action: pause · order: owner: pause at 90' \
+           '- L-3 · trigger: 5h >= 90 % · action: expect a stop · order: owner: watch the 5h'
+    mkdir -p "$(dirname "$CARE_STATUS_FILE")"
+    acct() {   # <main 7d> <main 5h> <spare 7d>
+        printf '{"schemaVersion":1,"activeAccountNumber":1,"accounts":[{"number":1,"alias":"main","active":true,"usageStatus":"ok","usage":{"fiveHour":{"pct":%s,"resetsAt":"2030-01-01T00:00:00+00:00"},"sevenDay":{"pct":%s,"resetsAt":"2030-01-01T00:00:00+00:00"}}},{"number":2,"alias":"spare","active":false,"usageStatus":"ok","usage":{"sevenDay":{"pct":%s,"resetsAt":"2030-01-02T00:00:00+00:00"}}}]}' "$2" "$1" "$3" > "$CARE_STATUS_FILE"
+    }
+    acct 64 50 96.9
+    CARE_NOW=1797000000 watch_once
+    assert_eq "CARE_LEDGER_OPEN 3 L-1 L-2 L-3" "$OUT" "below every line: only the reminder (out: $OUT)"
+    acct 64 92.4 97.2
+    CARE_NOW=1797000120 watch_once
+    assert_eq "$(printf 'CARE_LEDGER_DUE L-1 spare 7d >= 97 %%\nCARE_LEDGER_DUE L-3 5h >= 90 %%')" "$(sort <<< "$OUT")" "an inactive account at its line and the watched account's 5-hour figure fire, the watched 7-day figure (64) does not (out: $OUT)"
+    acct 91 92 97
+    CARE_NOW=1797000240 watch_once
+    assert_eq "CARE_LEDGER_DUE L-2 7d >= 90 %" "$OUT" "the watched account crossing its line fires that item alone; the others fired already (out: $OUT)"
+    acct 91 92 97
+    CARE_NOW=1797000360 watch_once
+    assert_eq "" "$OUT" "nothing repeats (out: $OUT)"
+}
+run_test "CARE_LEDGER_DUE from the account figures: [acct] 7d >= N % per account, 5h >= N % on the watched account, each once" test_ledger_account_triggers
+
+test_ledger_job_and_resets() {
+    setup_env
+    arm active 1700000000 75 alpha
+    session 2001 sess-a "$TEST_TMPDIR/alpha"; sidecar sess-a 10; transcript sess-a limit
+    ledger '- L-1 · trigger: job gate1467 done · action: read its log, then ask the release go · order: owner: ship once green' \
+           '- L-2 · trigger: 5h reset · action: resume the builders · order: owner: do not get stuck idle' \
+           '- L-3 · trigger: 7d reset spare · action: move sessions back · order: owner: when spare refills'
+    mkdir -p "$CARE_JOBS_DIR" "$TEST_TMPDIR/logs"
+    local log="$TEST_TMPDIR/logs/gate1467.log"
+    printf '%s\n%s.exit\npane 4242 123\n' "$log" "$log" > "$CARE_JOBS_DIR/gate1467.log-path"
+    printf '=== Log ===\nrunning, EXIT_CODE: 0 quoted in prose\n' > "$log"
+    status_5h 99 "$R5"
+    CARE_NOW=$(( R5 - 600 )) watch_once
+    assert_eq "" "$(no_open)" "a running job and a full 5-hour window before its reset: nothing due (out: $OUT)"
+    printf 'EXIT_CODE: 0\n' >> "$log"
+    CARE_NOW=$(( R5 - 480 )) watch_once
+    assert_eq "CARE_LEDGER_DUE L-1 job gate1467 done" "$(no_open)" "the log's own EXIT_CODE line: the job item fires (out: $OUT)"
+    CARE_NOW=$(( R5 + 61 )) watch_once
+    assert_eq "$(printf 'CARE_5H_RESET alpha\nCARE_LEDGER_DUE L-2 5h reset')" "$(no_open | sort)" "the 5-hour reset fires the reset item on the same poll as CARE_5H_RESET (out: $OUT)"
+    CARE_NOW=$(( R5 + 180 )) watch_once
+    assert_eq "" "$(no_open)" "neither repeats (out: $OUT)"
+    status_7d 10 $(( R7 + 86400 )) 99 "$R7"
+    CARE_NOW=$(( R7 - 600 )) watch_once
+    assert_eq "" "$(no_open)" "the full spare account before its 7-day reset: nothing (out: $OUT)"
+    CARE_NOW=$(( R7 + 61 )) watch_once
+    assert_eq "$(printf 'CARE_7D_RESET spare\nCARE_LEDGER_DUE L-3 7d reset spare')" "$(no_open | sort)" "the 7-day reset of that account fires its item with CARE_7D_RESET (out: $OUT)"
+    CARE_NOW=$(( R7 + 86400 + 61 )) watch_once
+    assert_eq "CARE_7D_RESET main" "$(no_open)" "the main account's own reset does not fire an item that names spare, and L-3 fired already (out: $OUT)"
+}
+run_test "CARE_LEDGER_DUE from events: job <name> done by the tmux-launch record; 5h reset / 7d reset <acct> on the poll the reset fires" test_ledger_job_and_resets
+
+test_ledger_standby_and_absent() {
+    setup_env
+    arm armed
+    ledger '- L-1 · trigger: at 19:00 2026-12-12 · action: x · order: owner: y'
+    CARE_NOW=$(epoch "2026-12-13 03:00") watch_once
+    assert_eq "|armed|0" "$OUT|$(field 1)|$(seen_count '^ledger')" "standby (armed, AFK off) prints no ledger line and records no mark"
+    arm active 1700000000
+    rm -rf "$CARE_LEDGER_DIR/docs"
+    CARE_NOW=$(epoch "2026-12-13 03:00") watch_once
+    assert_eq "0||" "$RC|$OUT|$(cat "$TEST_TMPDIR/err")" "no care pending file at all: silent, no error"
+    ledger '- L-1 · trigger: at 19:00 2026-12-12 · action: x · order: owner: y'
+    sed -i 's/Action: present/Action: reference/' "$CARE_LEDGER_DIR/docs/pending-care-2026-12-12.md"
+    CARE_NOW=$(epoch "2026-12-13 03:00") watch_once
+    assert_eq "" "$OUT" "a demoted (reference) care file is a finished shift: its ledger is not read (out: $OUT)"
+    mkdir -p "$TEST_TMPDIR/elsewhere/docs"
+    cp "$CARE_LEDGER_DIR/docs/pending-care-2026-12-12.md" "$TEST_TMPDIR/elsewhere/docs/pending-care-2026-12-12.md"
+    sed -i 's/Action: reference/Action: present/' "$TEST_TMPDIR/elsewhere/docs/pending-care-2026-12-12.md"
+    CARE_LEDGER_FILE="$TEST_TMPDIR/elsewhere/docs/pending-care-2026-12-12.md" CARE_NOW=$(epoch "2026-12-13 03:00") watch_once
+    assert_eq "$(printf 'CARE_LEDGER_DUE L-1 at 19:00 2026-12-12\nCARE_LEDGER_OPEN 1 L-1')" "$(sort <<< "$OUT")" "CARE_LEDGER_FILE names the ledger file outright (out: $OUT)"
+}
+run_test "the ledger: silent in standby, without a care pending file, or with a demoted one; CARE_LEDGER_FILE overrides" test_ledger_standby_and_absent
+
+suite_summary

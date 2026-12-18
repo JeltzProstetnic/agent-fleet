@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+# lib-care.sh — session caretaking state behind `care` / `care off` (CFG-1021).
+#
+# State: $CARE_FILE (default ~/.afd-care, beside the AFK flag), one line; no file = off:
+#   <state> <armed_epoch> <owner_pid> <project> <session_id> <threshold> [scope…]
+# armed = prepared, waiting for AFK to be on (switched on after arming, or already on — CFG-1078); active = the shift runs.
+# owner_pid = the caretaker's Claude Code pid (it survives cls → /clear, the session id does not),
+# "-" when unknown (then the session id decides). threshold = restart % (50–90 since CFG-1458, default 75).
+# scope = the session labels (project dir basenames, as remote-session.sh resolves) the latest
+# `care` named; none = every live session.
+#
+# Every change happens under the care lock ($CARE_STATE_DIR/lock, flock); without the lock in time
+# (or without flock) nothing changes and a FAILED line says so. Each transition is logged to the AFK
+# log as `care-armed|care-active|care-off by=<hook|watch|telegram>`:
+#   off → armed          a typed `care` that is the WHOLE message (care_on_prompt)
+#   armed|active, owner  `care` again: epoch and state kept, scope = the projects it names (none = all)
+#   any, live owner      `care` from another session: CARE_HELD, the file left byte-identical
+#   any, dead owner      `care` takes over as a fresh arming
+#   armed → active       ONLY setup/scripts/care-watch.sh, once the AFK flag exists (on before arming counts, CFG-1078)
+#   any → off            a typed `care off` in ANY session, or a Telegram-only one (lib-afd-msg.sh);
+#                        never touches the AFK flag. Ended from another session or from Telegram, it
+#                        leaves the former caretaker a one-shot tombstone ($CARE_FILE.off.<its pid>) that
+#                        its next turn reports as CARE_OFF; only that caretaker's own turn or arming drops it.
+# `afk off` / `afk on` never change care state; harness-delivered turns never arm or disarm.
+#
+# Sourced by afk-deactivate.sh (§1b), lib-afd-msg.sh (Telegram `care off`) and care-watch.sh; needs
+# bash 4.2+ (callers check) and lib-care-match.sh beside it. Fast path (no state file, no tombstone,
+# no care command): pure bash, no subprocess — it runs on every Enter. Paths come from the
+# environment on every public call. Knobs: CARE_FILE, CARE_STATE_DIR, CARE_AFK_FILE, CARE_LOG,
+# CARE_PROC (a /proc root), CARE_CLAUDE_PID (tests), CARE_LOCK_WAIT, CARE_FLOCK, plus the match lib's.
+
+source "$(dirname "${BASH_SOURCE[0]}")/lib-care-match.sh" 2>/dev/null || return 1
+
+# The bare-`care` threshold: the number set in AFOS Settings (~/.afd-care-default — CARE_DEFAULT_FILE; CFG-1242, the
+# owner 2026-12-03 "that number goes under settings in afos") when its first line is an integer 50–90, else the machine's
+# CARE_DEFAULT_THRESHOLD (its settings overlay env, setup/config/machines/<machine>/settings.json — CFG-1050; 50–90 since
+# CFG-1458, the owner Q-CTX-THRESH 2026-12-11 "At 50 %") when that is one, else 75. Pure bash, one file read: this file
+# runs on every Enter.
+_care_dflt=""; { read -r _care_dflt < "${CARE_DEFAULT_FILE:-$HOME/.afd-care-default}"; } 2>/dev/null || true
+case "${_care_dflt:-}" in
+    5[0-9]|6[0-9]|7[0-9]|8[0-9]|90) CARE_DEFAULT_THRESHOLD="$_care_dflt" ;;
+esac
+unset _care_dflt
+case "${CARE_DEFAULT_THRESHOLD:-}" in
+    5[0-9]|6[0-9]|7[0-9]|8[0-9]|90) ;;
+    *) CARE_DEFAULT_THRESHOLD=75 ;;
+esac
+CARE_DOC="~/.claude/knowledge/session-care.md"
+CARE_LOCK_BUSY=75
+
+care_paths() {
+    CARE_F="${CARE_FILE:-$HOME/.afd-care}"
+    CARE_D="${CARE_STATE_DIR:-$HOME/.afd-care.d}"
+    CARE_AFK="${CARE_AFK_FILE:-$HOME/.afd-afk}"
+    CARE_L="${CARE_LOG:-$HOME/.claude/logs/afk.log}"
+    CARE_P="${CARE_PROC:-/proc}"
+}
+
+# care_read — load the state file into CARE_STATE CARE_EPOCH CARE_OWNER CARE_PROJECT CARE_SID
+# CARE_THRESHOLD CARE_SCOPE. 1 when there is none or it is malformed (both mean off).
+care_read() {
+    local line="" s e o p i t rest
+    CARE_STATE="" CARE_EPOCH="" CARE_OWNER="" CARE_PROJECT="" CARE_SID="" CARE_THRESHOLD="" CARE_SCOPE=""
+    [[ -f "$CARE_F" ]] || return 1
+    { IFS= read -r line || [[ -n "$line" ]]; } 2>/dev/null < "$CARE_F" || return 1
+    read -r s e o p i t rest <<< "$line" || true
+    [[ "$s" == armed || "$s" == active ]] || return 1
+    [[ "$e" =~ ^[0-9]+$ && "$t" =~ ^[0-9]+$ && -n "$i" && ( "$o" =~ ^[0-9]+$ || "$o" == - ) ]] || return 1
+    CARE_STATE=$s CARE_EPOCH=$e CARE_OWNER=$o CARE_PROJECT=$p CARE_SID=$i CARE_THRESHOLD=$t CARE_SCOPE=$rest
+}
+
+# care_write <state> <epoch> <owner> <project> <sid> <threshold> <scope or ""> — atomic (temp + rename).
+care_write() {
+    local line="$1 $2 $3 $4 $5 $6" tmp="$CARE_F.tmp.$$"
+    [[ -z "${7-}" ]] || line="$line $7"
+    if printf '%s\n' "$line" > "$tmp" 2>/dev/null && mv -f "$tmp" "$CARE_F" 2>/dev/null; then return 0; fi
+    rm -f "$tmp" 2>/dev/null; return 1
+}
+
+# care_locked <fn> [args…] — run <fn> in this shell holding the care lock ($CARE_D/lock, at most
+# CARE_LOCK_WAIT s, default 2: the prompt hook must stay fast). Returns 75 without running <fn> when
+# the lock is not had in time or flock (CARE_FLOCK) is missing: care state never changes unlocked.
+care_locked() {
+    local fd rc=0 fl="${CARE_FLOCK:-flock}"
+    command -v "$fl" >/dev/null 2>&1 || return "$CARE_LOCK_BUSY"
+    mkdir -p "$CARE_D" 2>/dev/null || true
+    { exec {fd}>>"$CARE_D/lock"; } 2>/dev/null || return "$CARE_LOCK_BUSY"
+    if ! "$fl" -w "${CARE_LOCK_WAIT:-2}" "$fd" 2>/dev/null; then exec {fd}>&-; return "$CARE_LOCK_BUSY"; fi
+    "$@" || rc=$?
+    exec {fd}>&-
+    return "$rc"
+}
+
+# care_alive <pid> — the pid runs a Claude Code session process: argv0 claude or claude.exe (its
+# ugrep helpers share comm claude.exe, never argv0); comm claude* only when no cmdline is readable.
+care_alive() {
+    local a="" c=""
+    [[ "${1-}" =~ ^[0-9]+$ && "$1" != 0 && -d "$CARE_P/$1" ]] || return 1
+    { IFS= read -r -d '' a < "$CARE_P/$1/cmdline"; } 2>/dev/null
+    if [[ -n "$a" ]]; then a="${a##*/}"; [[ "$a" == claude || "$a" == claude.exe ]]; return; fi
+    { read -r c < "$CARE_P/$1/comm"; } 2>/dev/null || return 0
+    [[ "$c" == claude* ]]
+}
+
+# care_my_pid — CARE_MY_PID = the nearest ancestor whose comm starts with "claude" (CARE_CLAUDE_PID wins).
+care_my_pid() {
+    local p=$PPID c="" s=""
+    CARE_MY_PID="${CARE_CLAUDE_PID:-}"
+    [[ -z "$CARE_MY_PID" ]] || return 0
+    while [[ "$p" =~ ^[0-9]+$ && "$p" -gt 1 ]]; do
+        read -r c < "/proc/$p/comm" 2>/dev/null || break
+        [[ "$c" == claude* ]] && { CARE_MY_PID=$p; return 0; }
+        read -r s < "/proc/$p/stat" 2>/dev/null || break
+        s="${s##*) }"; s="${s#* }"; p="${s%% *}"
+    done
+    return 0
+}
+
+# care_is_owner <my session id> — after care_read and care_my_pid: is this session the caretaker?
+# The claude pid decides (it survives cls); the session id only when a pid is unknown.
+care_is_owner() {
+    [[ -n "$CARE_MY_PID" && "$CARE_OWNER" != - ]] && { [[ "$CARE_OWNER" == "$CARE_MY_PID" ]]; return; }
+    [[ -n "${1-}" && "$CARE_SID" == "$1" ]]
+}
+
+care_log() {
+    mkdir -p "$(dirname "$CARE_L")" 2>/dev/null || true
+    echo "$(date +%Y-%m-%dT%H:%M:%S%z) $*" >> "$CARE_L" 2>/dev/null || true
+}
+
+# care_clear_dir — forget the watch's state (dedupe marks, heartbeat); the lock file stays.
+care_clear_dir() {
+    local f
+    [[ -d "$CARE_D" ]] || return 0
+    for f in "$CARE_D"/* "$CARE_D"/.[!.]*; do
+        [[ -e "$f" && "${f##*/}" != lock ]] || continue
+        rm -rf "$f" 2>/dev/null || true
+    done
+    return 0
+}
+
+_care_scope_text() { echo "scope: ${1:-every live session}; restart threshold $2 %"; }
+
+# _care_tomb <owner pid> <sid> — CARE_TOMB = that caretaker's own tombstone (by pid, else session id)
+_care_tomb() {
+    if [[ "${1-}" =~ ^[0-9]+$ ]]; then CARE_TOMB="$CARE_F.off.$1"; else CARE_TOMB="$CARE_F.off.s-${2//[^A-Za-z0-9_-]/_}"; fi
+}
+
+# _care_my_tombs <sid> — CARE_MY_TOMBS = the tombstone paths that would name this session (after care_my_pid)
+_care_my_tombs() {
+    CARE_MY_TOMBS=()
+    [[ -z "$CARE_MY_PID" ]] || CARE_MY_TOMBS+=("$CARE_F.off.$CARE_MY_PID")
+    [[ -z "${1-}" ]] || CARE_MY_TOMBS+=("$CARE_F.off.s-${1//[^A-Za-z0-9_-]/_}")
+}
+
+# _care_arm_locked <me> <sid> — the typed `care`, under the lock (CARE_NEW_* already resolved).
+_care_arm_locked() {
+    local me="$1" sid="$2" now owner prev="" t s note="" ct
+    printf -v now '%(%s)T' -1
+    care_my_pid
+    if care_read; then
+        if care_is_owner "$sid"; then _care_rearm "$sid"; return 0; fi
+        if care_alive "$CARE_OWNER"; then
+            echo "CARE_HELD: $CARE_PROJECT (pid $CARE_OWNER) is the caretaker ($CARE_STATE); nothing changed. Type care off first (in any session) to move caretaking here."
+            return 0
+        fi
+        prev="took over from $CARE_PROJECT (pid $CARE_OWNER, no longer running); "
+    fi
+    owner="${CARE_MY_PID:--}" t="${CARE_NEW_THRESHOLD:-$CARE_DEFAULT_THRESHOLD}" s="$CARE_NEW_SCOPE"
+    care_write armed "$now" "$owner" "$me" "${sid:--}" "$t" "$s" || { echo "CARE_ARMED: FAILED — $CARE_F could not be written; caretaking is NOT armed."; return 0; }
+    care_clear_dir
+    _care_my_tombs "$sid"; rm -f ${CARE_MY_TOMBS[@]+"${CARE_MY_TOMBS[@]}"} 2>/dev/null   # this session's own, never another's
+    ct="${s:-all}"
+    care_log "care-armed by=hook project=$me pid=$owner threshold=$t scope=${ct// /,}${prev:+ takeover-from=$CARE_PROJECT}"
+    [[ -f "$CARE_AFK" ]] && note=" AFK is already on: the shift starts at once — CARE_START comes from the watch's first poll (§Prepare step 6)."
+    ct=" $(care_caretakers) "
+    [[ "${ct,,}" == *" ${me,,} "* ]] || note="$note WARNING: $me is not the ideal context for caretaking (intended:${ct%% }); tell the user once."
+    echo "CARE_ARMED: ${prev}this session ($me, pid $owner) is the caretaker; $(_care_scope_text "$s" "$t"). Once the work in flight is done, load $CARE_DOC and run §Prepare; the shift starts while AFK is on — at the next AFK switch-on (afk, from any console or Telegram), or at once when it already is; type care off to stop.$note"
+}
+
+# _care_rearm <sid> — the owner typed `care` again: state and epoch kept, the threshold only when it
+# names one, the scope always (the projects it names; none = every session), the line re-emitted.
+_care_rearm() {
+    local t="${CARE_NEW_THRESHOLD:-$CARE_THRESHOLD}" s="$CARE_NEW_SCOPE" since text
+    if ! care_write "$CARE_STATE" "$CARE_EPOCH" "$CARE_OWNER" "$CARE_PROJECT" "${1:-$CARE_SID}" "$t" "$s"; then
+        echo "CARE_ARMED: FAILED — $CARE_F could not be written; caretaking is unchanged ($CARE_STATE). Type care again."
+        return 0
+    fi
+    printf -v since '%(%H:%M)T' "$CARE_EPOCH"
+    text=$(_care_scope_text "$s" "$t")
+    [[ -n "$CARE_SCOPE" && -z "$s" ]] && text="scope widened to every live session; restart threshold $t %"
+    if [[ "$CARE_STATE" == armed ]]; then
+        echo "CARE_ARMED: you are already the caretaker (armed $since; $text). Re-run §Prepare of $CARE_DOC once the work in flight is done; the shift starts at the next AFK switch-on, or at once when AFK is already on; type care off to stop."
+    else
+        echo "CARE_ACTIVE: the shift is running (armed $since; $text). Re-run the inventory of $CARE_DOC §Prepare and brief only the sessions that are new since CARE_START."
+    fi
+}
+
+# care_disarm <by> [me] [sid] — `care off` from any session and any state (hook or telegram). Prints
+# the CARE_OFF line; CARE_OFF_RESULT = owner (this session was the caretaker), other, none (it was not
+# on) or failed (the lock was busy: nothing changed). The AFK flag is never touched.
+care_disarm() {
+    local rc=0
+    care_paths
+    CARE_OFF_RESULT=none
+    if [[ ! -e "$CARE_F" ]]; then echo "CARE_OFF: caretaking was not on; nothing changed."; return 0; fi
+    care_locked _care_disarm_locked "$@" || rc=$?
+    if (( rc == CARE_LOCK_BUSY )); then
+        CARE_OFF_RESULT=failed
+        echo "CARE_OFF: FAILED — the care lock is busy (or flock is missing), caretaking is unchanged; type care off again."
+    fi
+    return 0
+}
+
+_care_disarm_locked() {
+    local by="$1" me="${2:-}" sid="${3:-}" tail
+    if ! care_read; then
+        rm -f "$CARE_F" 2>/dev/null; care_clear_dir
+        echo "CARE_OFF: caretaking was not on; nothing changed."
+        return 0
+    fi
+    rm -f "$CARE_F" 2>/dev/null
+    if [[ -e "$CARE_F" ]]; then
+        CARE_OFF_RESULT=failed; echo "CARE_OFF: FAILED — $CARE_F could not be removed, caretaking is unchanged; type care off again."; return 0
+    fi
+    care_clear_dir
+    care_log "care-off by=$by project=$CARE_PROJECT was=$CARE_STATE${me:+ from=$me}"
+    care_my_pid
+    _care_tomb "$CARE_OWNER" "$CARE_SID"
+    CARE_OFF_RESULT=other
+    tail="The caretaker ($CARE_PROJECT) is told by its watch or on its next turn, and runs §Stop of $CARE_DOC."
+    if care_is_owner "$sid"; then
+        CARE_OFF_RESULT=owner
+        tail="You are the caretaker: run §Stop of $CARE_DOC now (TaskStop the watch first)."
+    fi
+    # A tombstone unless the caretaker typed it; always from Telegram (its own background hooks discard output).
+    if [[ "$CARE_OFF_RESULT" == other || "$by" == telegram ]]; then
+        printf '%s %s %s %s %s\n' "$CARE_OWNER" "$CARE_SID" "$by" "$CARE_STATE" "$CARE_PROJECT" > "$CARE_TOMB" 2>/dev/null || true
+    else
+        rm -f "$CARE_TOMB" 2>/dev/null
+    fi
+    echo "CARE_OFF: caretaking ended (was $CARE_STATE, caretaker $CARE_PROJECT pid $CARE_OWNER); AFK is unchanged. $tail"
+}
+
+# care_tombstone_check <sid> — the former caretaker's next turn after a `care off` from elsewhere or Telegram:
+# one CARE_OFF line, then its tombstone ("<owner pid> <sid> <by> <was> <project>") is gone. Pure bash.
+care_tombstone_check() {
+    local f o="" i="" by="" was="" p=""
+    care_my_pid
+    _care_my_tombs "${1-}"
+    for f in ${CARE_MY_TOMBS[@]+"${CARE_MY_TOMBS[@]}"}; do
+        { read -r o i by was p < "$f"; } 2>/dev/null || continue
+        rm -f "$f" 2>/dev/null
+        echo "CARE_OFF: caretaking was ended by $by (it was $was) while you were the caretaker ($p); AFK is unchanged. Run §Stop of $CARE_DOC now (TaskStop the watch first); a second CARE_OFF for the same shift needs no second §Stop."
+        return 0
+    done
+    return 0
+}
+
+# _care_watch_alive <pid> — the watch that wrote the beat still runs (its cmdline names care-watch,
+# whenever a cmdline is readable: a reused pid is not the watch).
+_care_watch_alive() {
+    local w
+    [[ -d "$CARE_P/$1" ]] || return 1
+    [[ -r "$CARE_P/$1/cmdline" ]] || return 0
+    while IFS= read -r -d '' w; do [[ "$w" == *care-watch* ]] && return 0; done 2>/dev/null < "$CARE_P/$1/cmdline"
+    return 1
+}
+
+# care_stale_check <sid> — the caretaker's safety net, on any turn (synthetic ones too): while this
+# session owns an armed or active care, say so when the watch's heartbeat ($CARE_D/beat,
+# "<epoch> <poll> <watch pid>") is missing, names a watch that has stopped, or is older than 3 polls.
+care_stale_check() {
+    local now be="" bp="" bw="" age stop=" (or type care off to stop)."
+    care_read || return 0
+    care_my_pid
+    care_is_owner "${1-}" || return 0
+    printf -v now '%(%s)T' -1
+    { read -r be bp bw < "$CARE_D/beat"; } 2>/dev/null
+    if ! [[ "$be" =~ ^[0-9]+$ && "$bp" =~ ^[0-9]+$ ]]; then
+        echo "CARE_WATCH_STALE: you are the caretaker ($CARE_STATE) but no care watch is beating: arm it ($CARE_DOC §Watch)$stop"
+    elif [[ "$bw" =~ ^[0-9]+$ ]] && ! _care_watch_alive "$bw"; then
+        echo "CARE_WATCH_STALE: you are the caretaker ($CARE_STATE) but the care watch (pid $bw) has stopped: re-arm it ($CARE_DOC §Watch)$stop"
+    elif age=$(( now - be )); (( age > 3 * bp )); then
+        echo "CARE_WATCH_STALE: you are the caretaker ($CARE_STATE) but the care watch last beat ${age} s ago (limit $(( 3 * bp )) s): re-arm it ($CARE_DOC §Watch)$stop"
+    fi
+    return 0
+}
+
+# care_on_prompt <prompt> <me> <sid> <synthetic-test-fn> — afk-deactivate.sh §1b. A care command
+# from a harness-delivered turn (the fn returns 0) arms or ends nothing; the tombstone and the stale
+# reminder run on every turn except the one that armed or disarmed.
+care_on_prompt() {
+    local prompt="${1-}" me="${2-}" sid="${3-}" synth="${4-}" rc=0
+    care_paths
+    care_match "$prompt"
+    if [[ "$CARE_MATCH" == arm ]]; then
+        care_resolve_words ${CARE_WORDS[@]+"${CARE_WORDS[@]}"} || CARE_MATCH=""
+    fi
+    if [[ -n "$CARE_MATCH" && -n "$synth" ]] && declare -F "$synth" >/dev/null && "$synth"; then
+        CARE_MATCH=""
+    fi
+    case "$CARE_MATCH" in
+        off) care_disarm hook "$me" "$sid" ;;
+        arm) care_locked _care_arm_locked "$me" "$sid" || rc=$?
+             (( rc != CARE_LOCK_BUSY )) || echo "CARE_ARMED: FAILED — the care lock is busy (or flock is missing); nothing changed. Type care again." ;;
+        *)   compgen -G "$CARE_F.off.*" >/dev/null && care_tombstone_check "$sid"
+             [[ -f "$CARE_F" ]] && care_stale_check "$sid" ;;
+    esac
+    return 0
+}

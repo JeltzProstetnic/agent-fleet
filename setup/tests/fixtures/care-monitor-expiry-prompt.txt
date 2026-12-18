@@ -1,0 +1,12 @@
+<task-notification>
+<task-id>bb0a0z2a7</task-id>
+<tool-use-id>toolu_01XkK8ks9wfbaXCs7xkqZUCP</tool-use-id>
+<output-file>/tmp/claude-1000/PROJECT/SESSION/tasks/bb0a0z2a7.output</output-file>
+<status>completed</status>
+<summary>Monitor "alpha-start-spare job outcome" stream ended</summary>
+<event>remote-session: opening a new terminal: env -C /mnt/c wt.exe -w 0 nt wsl.exe --cd /home/user/alpha -- bash -l -c af\ --hotswap\ --account\ spare\ alpha
+remote-session: waiting up to 180s for a new Claude Code session in /home/user/alpha
+remote-session: start step 'new-session': no new Claude Code session in /home/user/alpha within 180s — start it by hand: cd /home/user/alpha &amp;&amp; af --hotswap --account spare alpha
+EXIT=4</event>
+If this event is something the user would act on now, send a PushNotification. Routine or benign output doesn't need one.
+</task-notification>

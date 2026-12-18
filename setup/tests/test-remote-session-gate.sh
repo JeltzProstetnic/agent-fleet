@@ -13,7 +13,7 @@
 source "$(dirname "$0")/test-helpers.sh"
 source "$(dirname "$0")/lib-remote-session-fixture.sh"
 
-CARE_LIB="$REPO_ROOT/global/hooks/lib-care.sh"   # the care machinery; absent downstream
+CARE_LIB="$REPO_ROOT/global/hooks/lib-care.sh"   # the care machinery; an install may lack it
 SWAP="$REPO_ROOT/setup/scripts/swap.sh"
 HINT="(care shift or the user's explicit order only)"
 ORDERED_HINT="--ordered \"<the user's words>\""
@@ -98,7 +98,7 @@ test_gate_after_care_off_refused() {   # conflict 9: §Stop's "caretaking ended"
 }
 n_run_if "gate: after care off (tombstone present) typing is refused — the §Stop line goes by SendMessage" test_gate_after_care_off_refused "$CARE_LIB"
 
-# Without the care machinery (the public template: no lib-care.sh in the repo, none deployed) the gate reads the
+# Without the care machinery (an install with no lib-care.sh in its repo and none deployed — the public template before CFG-1571) the gate reads the
 # care line by itself — first word the state, third the caretaker pid — and judges it exactly as with the lib.
 test_gate_without_care_lib_reads_the_line_itself() {
     a_setup; n_stage_layer; local ct other rc f
@@ -130,7 +130,7 @@ test_gate_without_care_lib_reads_the_line_itself() {
     assert_eq 0 "$rc" "and the user's words pass as everywhere (${RS_REASON:-ok})"
     a_teardown
 }
-run_test "gate without lib-care.sh (the public template): the care line is read by the gate itself, same verdicts" test_gate_without_care_lib_reads_the_line_itself
+run_test "gate without lib-care.sh (an install without the care machinery): the care line is read by the gate itself, same verdicts" test_gate_without_care_lib_reads_the_line_itself
 
 test_safety_check_self_exempt() {   # Q-TYPE-SELF: shutdown-follow.sh and --self call rs_safety_check with caller == pid
     a_setup; local p q rc

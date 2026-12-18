@@ -456,7 +456,7 @@ test_watcher_startup_confirmed_by_late_transcript() {
 }
 run_test "watcher: a transcript that appears late (SessionStart still running) confirms startup without a second Enter" test_watcher_startup_confirmed_by_late_transcript
 
-# Without the care machinery (the public template ships no lib-care.sh, and none is deployed) the watcher reads
+# Without the care machinery (an install with no lib-care.sh in its repo and none deployed — the public template before CFG-1571) the watcher reads
 # the care line's first word itself: `active` → startup after /clear; anything else, or no line → nothing.
 test_watcher_care_fallback_without_lib() {
     f_setup; n_stage_layer; export F_WATCHER="$N_WATCHER"
@@ -482,7 +482,7 @@ test_watcher_care_fallback_without_lib() {
     assert_file_contains "$SHUTDOWN_FOLLOW_LOG" "caretaking not active" "logged as such"
     unset F_WATCHER; f_teardown
 }
-run_test "watcher without lib-care.sh (the public template): the care line's first word decides startup" test_watcher_care_fallback_without_lib
+run_test "watcher without lib-care.sh (an install without the care machinery): the care line's first word decides startup" test_watcher_care_fallback_without_lib
 
 test_watcher_exit() {
     f_setup; f_arm end; f_shutdown /exit
