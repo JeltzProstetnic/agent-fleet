@@ -466,6 +466,15 @@ class Dock:
             win = body.get("win")
             if "win" in body and not _wid(win):
                 return 400, {"ok": False, "error": "a docked window, please"}
+            if "why" in body and body.get("why") != "hidden":
+                return 400, {"ok": False, "error": "why: hidden, or no reason"}
+            # CFG-1409 reopened: the page hidden (why: hidden) may only be covered — on Windows his maximize of the docked window
+            # itself covers AFOS. The extension knows whether AFOS is gone (its tab not in front, its window minimized); covered,
+            # nothing is hidden. An extension that cannot say (before 0.14): hidden as before
+            if body.get("why") == "hidden" and self.hands.connected():
+                r = self._relay({"cmd": "dock.away"})
+                if r.get("ok") is True and r.get("away") is False:
+                    return 200, {"ok": True, "kept": True}
             for w in ([win] if "win" in body else sorted(self.shown) or ([self.current] if self.current is not None else [])):
                 self._hide(w)
             return 200, {"ok": True}

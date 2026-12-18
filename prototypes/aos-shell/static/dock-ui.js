@@ -154,7 +154,9 @@ function dockSync() {
   }
   const plan = Dock.planAll({ places, shown: [...DOCK.shown.keys()] });
   const before = [...DOCK.shown].map(([w, s]) => `${w}@${s.place}`).sort().join();
-  for (const w of plan.hide) { DOCK.shown.delete(w); dockPost({ op: "hide", win: w }); }
+  // CFG-1409 reopened: hidden only because this page is (why: hidden) — the extension asks whether AFOS is gone or only covered
+  // (his maximize of the docked window covers AFOS on Windows); covered, nothing is hidden
+  for (const w of plan.hide) { DOCK.shown.delete(w); dockPost({ op: "hide", win: w, ...(vis ? {} : { why: "hidden" }) }); }
   const retry = DOCK.error && Date.now() - DOCK.failAt < DOCK_RETRY_MS;
   for (const s of plan.show) {   // each on its own slot; posted again only when its slot moved, or on his click
     const p = places.find((x) => x.key === s.place), geo = dockGeo(p.slot), sig = JSON.stringify(geo), had = DOCK.shown.get(s.win);

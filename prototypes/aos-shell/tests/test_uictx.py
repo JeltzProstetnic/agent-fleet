@@ -11,24 +11,37 @@ from test_dialog_round import _calls, _post, shell, write_round  # noqa: F401 �
 
 
 def test_the_view_line_names_the_desktop_where_he_typed_the_chats_tab_the_panes_and_the_last_widget():
-    ui = {"typed": "pane Home (alpha)", "chat": "waity", "panes": ["Home (alpha)", "browser"], "widget": "What's next"}
+    ui = {"typed": "pane Home (alpha)", "chat": "waity", "panes": ["Home (alpha)", "waity2"], "widget": "What's next"}
     assert uictx.line(ui, "Work") == ("[AFOS view: desktop Work · typed in pane Home (alpha) · chat tab waity · "
-                                      "panes Home (alpha), browser · last widget What's next]")
+                                      "panes Home (alpha), waity2 · last widget What's next]")
     # what is not there is left out, in the same order every time
     assert uictx.line({"typed": "the chat", "chat": "waity"}, "Mixed") == "[AFOS view: desktop Mixed · typed in the chat · chat tab waity]"
     assert uictx.line({"chat": "waity"}, None) == "[AFOS view: chat tab waity]"
     assert uictx.line({"typed": "the chat", "panes": []}, "") == "[AFOS view: typed in the chat]"
 
 
+def test_cfg1584_a_browser_pane_is_named_only_when_he_typed_in_it():
+    """CFG-1584 (the user 2026-12-18: "the browser tab context should not go into sessions, ONLY if the typing happens IN the
+    browser tab. this spams sessions with random out of context info at every single message"): a browser pane or a browser as
+    the last widget is left out of the line, unless the line was typed in that very browser pane."""
+    yt = "browser www.youtube.com: Update from Ukraine"
+    ui = {"typed": "the chat", "chat": "Home (alpha)", "panes": [yt, "beta"], "widget": yt}
+    assert uictx.line(ui, "Mixed") == "[AFOS view: desktop Mixed · typed in the chat · chat tab Home (alpha) · panes beta]"
+    assert uictx.line({"typed": "the chat", "panes": ["browser"], "widget": "browser"}, None) == "[AFOS view: typed in the chat]"
+    # typed in the browser pane: that browser is named; another browser pane still is not
+    ui = {"typed": f"pane {yt}", "panes": [yt, "browser news.example: x", "beta"]}
+    assert uictx.line(ui, None) == f"[AFOS view: typed in pane {yt} · panes {yt}, beta]"
+
+
 def test_cfg1441_b3_a_named_site_document_and_sender_reach_the_session_whole():
     """CFG-1441 B3 (the user: "Name them"): the page names the browser by the page it shows (host, then title), a document by its
     name, a message by its sender — values long enough to say which, and a host first, so a cut keeps what tells it apart."""
     ui = {"typed": "pane browser mail.google.com: Inbox (12) – research@example.org", "chat": "document Q3 board paper v4.docx",
-          "panes": ["browser www.youtube.com: Lecture 7 – queueing", "message from Thomas Hirt"], "widget": "the chat"}
+          "panes": ["browser mail.google.com: Inbox (12) – research@example.org", "message from Thomas Hirt"], "widget": "the chat"}
     s = uictx.line(ui, "Work")
     print(s)
     assert "typed in pane browser mail.google.com: Inbox (12) – research@example.org ·" in s, s
-    assert "chat tab document Q3 board paper v4.docx" in s and "panes browser www.youtube.com: Lecture 7 – queueing, message from Thomas Hirt" in s, s
+    assert "chat tab document Q3 board paper v4.docx" in s and "panes browser mail.google.com: Inbox (12) – research@example.org, message from Thomas Hirt" in s, s
     assert uictx.VALUE_MAX >= 72 and len(s) <= uictx.LINE_MAX, (uictx.VALUE_MAX, len(s))
 
 

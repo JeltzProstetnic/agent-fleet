@@ -631,4 +631,34 @@ test_plain_text_reply_reaches_the_session_with_the_notice_and_the_command() {
 }
 run_test "21: the user's plain-text Reply reaches the session that sent the notice, with the notice text and the command; afx parked ask-now asks them under AFK" test_plain_text_reply_reaches_the_session_with_the_notice_and_the_command
 
+# ── lrn 2026-12-18 (the user: "i still see 4 parked decisions after i have asked you two times already to go over them"): with AFK
+# and DND off, EVERY turn of a session whose project holds open parked decisions says so, by ID — not only at DND's end or
+# the user's return — so a session never reports "nothing to do" with decisions open, and never asks them under another header
+test_parked_open_on_every_turn_while_present() {
+    setup_env
+    park $'- **Q-PO-1** — ship it? yes (recommended), no\n- Q-PO-2: and this?\n'
+    prompt "hello"
+    assert_contains "$OUT" "PARKED_OPEN: 2" "an ordinary turn names the open count (out: $OUT)"
+    assert_contains "$OUT" "Q-PO-1, Q-PO-2" "and the IDs"
+    assert_contains "$OUT" "header" "and how to ask them (the ID as the header)"
+    prompt "next"
+    assert_contains "$OUT" "PARKED_OPEN: 2" "again on the next turn — every turn, not once"
+    mkdir -p "$LOOP_STATE_DIR/parked-answered"
+    printf '%s proj-a\nyes\n' "$(date +%s)" > "$LOOP_STATE_DIR/parked-answered/Q-PO-1"
+    prompt "after one answer"
+    assert_contains "$OUT" "PARKED_OPEN: 1 open parked decision (Q-PO-2)" "an answered one leaves the line (out: $OUT)"
+    date -Iseconds > "$HOME/.afd-afk"
+    prompt "while away"
+    assert_not_contains "$OUT" "PARKED_OPEN" "nothing while AFK is on (out: $OUT)"
+    rm -f "$HOME/.afd-afk"
+    # (under DND the user's own message ENDS DND — test 3 — so no typed turn sees DND on; the lib's DND check is for that)
+    local hint; hint=$(date -Iseconds > "$HOME/.afd-dnd"; source "$REPO_ROOT/global/hooks/lib-parked.sh"; parked_open_hint "$HOME/proj-a"; echo "$PARKED_HINT_LINE")
+    assert_eq "" "$hint" "the lib gives nothing while DND is on"
+    rm -f "$HOME/.afd-dnd"
+    printf '%s proj-a\nno\n' "$(date +%s)" > "$LOOP_STATE_DIR/parked-answered/Q-PO-2"
+    prompt "all answered"
+    assert_not_contains "$OUT" "PARKED_OPEN" "nothing once all are answered (out: $OUT)"
+}
+run_test "22: PARKED_OPEN on every turn while parked decisions are open (AFK and DND off), by ID; none under AFK/DND or when all are answered" test_parked_open_on_every_turn_while_present
+
 suite_summary

@@ -181,6 +181,21 @@ parked_ask_check() {
     return 0
 }
 
+# parked_open_hint <cwd> — PARKED_HINT_LINE on EVERY turn while <cwd>'s project holds open parked decisions and AFK and DND are
+# both off (lrn 2026-12-18: a session asked them under other headers, then said "nothing to do" with four still open); empty
+# otherwise. The answer recorder settles only a question whose header is the ID, so the line says so.
+parked_open_hint() {
+    local n open
+    PARKED_HINT_LINE=""
+    parked_paths
+    [[ -n "${1-}" && ! -f "$PARKED_DND_F" && ! -f "$PARKED_AFK_F" ]] || return 0
+    parked_scan "$1" || return 0
+    open="${PARKED_OPEN// /, }"; n=0; [[ -n "$PARKED_OPEN" ]] && n=$(wc -w <<<"$PARKED_OPEN")
+    (( PARKED_NOID )) && { open="${open:+$open and }$PARKED_NOID without an ID"; n=$(( n + PARKED_NOID )); }
+    PARKED_HINT_LINE="PARKED_OPEN: $n open parked decision$( (( n == 1 )) || echo s) ($open) in $PARKED_FILES — ask each with AskUserQuestion, its whole ID as the question's header (no other header settles it), before you report there is nothing to do."
+    return 0
+}
+
 # parked_fleet_open — PARKED_FLEET = "<project> <n>, …" for every git repo directly under AFD_PROJECT_ROOTS (space-separated
 # dirs, default $HOME: lib-afd-msg.sh's project set, the one a Telegram @tag reaches) holding open parked decisions,
 # by name; PARKED_FLEET_N their sum. 0 when any is open.

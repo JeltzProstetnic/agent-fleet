@@ -65,7 +65,8 @@ source "$PC_LIB_DIR/session-lock.sh"
 # ── Registry ─────────────────────────────────────────────────────────────────
 
 # pc_registry_rows [registry] → "name|path|type" per pathed row of the "## Projects" table (~ expanded).
-# Other tables are ignored; a row without a backticked ~/ or / path is not a project on any machine.
+# Other tables are ignored; a row without a backticked ~/ or / path is not a project on any machine;
+# a row whose Status cell starts with "deleted" or "archived" is retired and skipped.
 pc_registry_rows() {
     local reg="${1:-$PC_REGISTRY_DEFAULT}"
     [ -f "$reg" ] || return 1
@@ -73,9 +74,10 @@ pc_registry_rows() {
         /^## / { in_projects = ($0 ~ /^## Projects/); next }
         !in_projects || !/^\| / { next }
         {
-            name = $2; p = $5; t = $8
-            gsub(/^[ \t]+|[ \t]+$/, "", name); gsub(/^[ \t]+|[ \t]+$/, "", t)
+            name = $2; p = $5; t = $8; st = $9
+            gsub(/^[ \t]+|[ \t]+$/, "", name); gsub(/^[ \t]+|[ \t]+$/, "", t); gsub(/^[ \t]+/, "", st)
             if (name == "Project" || name ~ /^-+$/) next
+            if (st ~ /^(deleted|archived)/) next   # retired row: kept in the registry for history, never checked
             if (match(p, /`[^`]+`/)) p = substr(p, RSTART + 1, RLENGTH - 2); else next
             gsub(/^[ \t]+|[ \t]+$/, "", p)
             sub(/^~/, home, p)

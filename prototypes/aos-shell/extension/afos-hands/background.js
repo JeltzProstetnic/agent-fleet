@@ -255,6 +255,7 @@ async function handle(m) {
     case "release": return withTab(m.tab, releaseTab);
     case "resume": return afosResume(m.tab);   // his click on the stopped tab's Resume in AFOS (POST /api/hands/resume)
     case "dock.show": case "dock.go": case "dock.hide": case "dock.close": case "dock.mark": case "dock.unmark": return dockOp(m);
+    case "dock.away": return { ok: true, away: await afosAway() };   // CFG-1409 reopened: read only, so not in the dock queue
     default: return { ok: false, error: "unknown command" };
   }
 }
@@ -399,6 +400,18 @@ async function afosSpot(m) {   // the AFOS tab the page spoke from, its zoom and
   return { target, area, geom: { slot: m.slot, zoom, afos: DockGeom.box(c.win), inner: m.inner, target, ...(m.insets ? { insets: m.insets } : {}),
     ...(mc ? { content: mc } : {}), ...(stale ? { stale: true } : {}) } };
 }
+// CFG-1409 reopened (the DEV 2026-12-18: "maximizing still doesnt work"): AFOS's page hidden is either AFOS gone — another tab
+// in front of its window, its window minimized: its docked windows go — or AFOS only covered by a window: on Windows his
+// maximize of a docked window covers the AFOS window, Chrome reports the page hidden, and the docked window must stay (it is
+// AFOS's owned window: it goes behind any other window together with AFOS). Gone: no AFOS tab in front of a window not minimized
+async function afosAway() {
+  for (const t of await chrome.tabs.query({ active: true })) {
+    if (docks.has(t.windowId) || !isAfosUrl(t.url)) continue;
+    const w = await chrome.windows.get(t.windowId).catch(() => null);
+    if (w && w.state !== "minimized") return false;
+  }
+  return true;
+}
 async function dockCreate(open, marker, at, more = []) {   // a new docked window, over the slot; on its marker page first where the server says so
   const url = marker ? chrome.runtime.getURL("dock.html#" + encodeURIComponent(marker)) : open || undefined;
   const w = await chrome.windows.create({ type: "normal", ...(url ? { url } : {}), focused: true, ...at });
@@ -437,6 +450,15 @@ async function dockShow(m) {
   } else {
     w = await theWin(m.win !== undefined ? m.win : dockWin);
     if (!w) return { ok: false, gone: true, error: "the docked window is closed" };
+    // CFG-1409 reopened: AFOS never maximizes a docked window — one maximized while shown is his maximize, its look not taken
+    // yet (AFOS's page, covered by it for a moment, came back first): taken now, so it goes between the bars, not into the slot
+    const dw = docks.get(w.id);
+    if (w.state === "maximized" && dw && dw.want === "shown") {
+      clearTimeout(snapT.get(w.id)); snapT.delete(w.id);
+      dw.snapOff = false; dw.snapAt = [];   // AFOS places it again: its watch starts afresh (as below), this look first
+      await dockSnap({ win: w.id });
+      w = (await theWin(w.id)) || w;
+    }
     if (Number.isInteger(m.tab) && (await inDock(m.tab, w.id))) await chrome.tabs.update(m.tab, { active: true });
     if (w.state !== "normal") w = await chrome.windows.update(w.id, { state: "normal" });
   }

@@ -26,8 +26,10 @@ t_registry_rows_real() {
     assert_eq "0" "$(printf '%s\n' "$rows" | grep -vc '^[^|]*|/')" "every emitted row has an absolute path (rows without one are not projects on any machine)" || return 1
     # Exactly the Projects-table rows whose FIRST backticked token is a ~/ or / path (a row whose
     # cell only mentions a path in prose is not a project here) — the Machines table contributes none.
-    expected=$(awk -F'|' '/^## /{p=($0 ~ /^## Projects/)} p && /^\| / && match($5, /`[^`]+`/) { t=substr($5, RSTART+1, RLENGTH-2); if (t ~ /^(~\/|\/)/) n++ } END{print n+0}' "$REPO_ROOT/registry.md")
-    assert_eq "$expected" "$(printf '%s\n' "$rows" | grep -c .)" "one row per pathed project, nothing from other tables"
+    # A row whose Status cell starts with "deleted" or "archived" is retired: not a project to check (2026-12-18).
+    expected=$(awk -F'|' '/^## /{p=($0 ~ /^## Projects/)} p && /^\| / && match($5, /`[^`]+`/) { t=substr($5, RSTART+1, RLENGTH-2); s=$9; gsub(/^[ \t]+/, "", s); if (t ~ /^(~\/|\/)/ && s !~ /^(deleted|archived)/) n++ } END{print n+0}' "$REPO_ROOT/registry.md")
+    assert_eq "$expected" "$(printf '%s\n' "$rows" | grep -c .)" "one row per pathed, non-retired project, nothing from other tables" || return 1
+    assert_eq "0" "$(printf '%s\n' "$rows" | grep -c '^jasmin|')" "a deleted project (jasmin) is not emitted"
 }
 # The config repo's registry (its own row, nested and compound-type rows, the `## Projects` table) exists only there
 # (CFG-1147: this file ships verbatim to the public template, whose local registry.md is a short other table).

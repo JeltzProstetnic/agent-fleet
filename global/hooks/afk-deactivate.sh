@@ -130,6 +130,13 @@ elif [[ "$PROMPT" =~ ^[[:space:]]*[Dd][Nn][Dd]([[:space:]]|[!.]*$) ]]; then
   echo "DND: FAILED — lib-dnd.sh is missing beside afk-deactivate.sh (partial deploy), so DND is unchanged; run bash ~/cfg-agent-fleet/sync.sh deploy."
 fi
 
+# --- 1c'. lrn 2026-12-18: open parked decisions are named on EVERY turn while AFK and DND are off (lib-parked.sh), not
+# only at DND's end or the user's return; a harness-delivered turn gets nothing.
+if declare -F parked_open_hint >/dev/null && ! _afk_turn_synthetic; then
+  parked_open_hint "$CWD"
+  [[ -n "$PARKED_HINT_LINE" ]] && echo "$PARKED_HINT_LINE"
+fi
+
 # --- 1d. CFG-1257: a typed `loop [limits]` / `loop off` (the whole message) arms or ends a self-restarting
 # session (lib-loop.sh; state keyed by the claude pid, so it survives cls → /clear: a new session id is the
 # next round, LOOP_ACTIVE). Every turn of a looping session checks its time and items (LOOP_END). A partial

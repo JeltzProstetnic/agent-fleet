@@ -41,10 +41,14 @@ class FakeHands:
     def connected(self):
         return self._connected
 
+    away = {"ok": False, "error": "unknown command"}   # dock.away (CFG-1409 reopened): as an extension before 0.14 answers it
+
     def relay(self, body):
         self.sent.append(body)
         if body.get("cmd") in ("dock.hide", "dock.close"):
             return {"ok": True}
+        if body.get("cmd") == "dock.away":
+            return self.away
         return self.answers.pop(0) if self.answers else {"ok": True}
 
     def log(self, rec):
@@ -132,6 +136,35 @@ def test_cfg1389_on_windows_the_docked_window_is_hidden_and_shown_by_windows_nev
     e.windows.answers["docked"] = {"ok": True, "windows": ["0x55"]}
     e.op({"op": "show", **GEO})
     assert e.windows.verbs() == ["docked"]   # looked up once per window
+
+
+def test_cfg1409_reopened_a_covered_afos_page_hides_nothing_a_page_gone_hides_as_before(tmp_path):
+    """CFG-1409 reopened (the DEV 2026-12-18: "maximizing still doesnt work"): on Windows Chrome's own maximize of a docked window
+    covers the AFOS window, and Chrome reports AFOS's page hidden. The page's hide for that (why: hidden) is a question first: the
+    extension says whether AFOS is gone (its tab no longer in front, its window minimized) or only covered; covered, nothing is
+    hidden — Windows keeps it, the extension keeps watching it. An extension before 0.14 cannot say: hidden as before."""
+    win = FakeWindows({"docked": {"ok": True, "windows": ["0x77"]}})
+    d, h = _dock(tmp_path, windows=win)
+    _mirror(h, TABS, window=3)
+    d.op({"op": "show", **GEO})
+    n, k = len(h.sent), len(win.calls)
+    h.away = {"ok": True, "away": False}
+    assert d.op({"op": "hide", "win": 3, "why": "hidden"}) == (200, {"ok": True, "kept": True})
+    assert h.sent[n:] == [{"cmd": "dock.away"}] and win.calls[k:] == [] and 3 in d.shown, (h.sent[n:], win.calls[k:])
+    h.away = {"ok": True, "away": True}   # AFOS gone: hidden by Windows as before
+    assert d.op({"op": "hide", "win": 3, "why": "hidden"}) == (200, {"ok": True})
+    assert h.sent[n + 1:] == [{"cmd": "dock.away"}, {"cmd": "dock.hide", "win": 3, "minimize": False}] and 3 not in d.shown, h.sent[n:]
+    d.op({"op": "show", **GEO})
+    h.away = FakeHands.away   # an older extension: hidden as before
+    m = len(h.sent)
+    d.op({"op": "hide", "win": 3, "why": "hidden"})
+    assert h.sent[m:] == [{"cmd": "dock.away"}, {"cmd": "dock.hide", "win": 3, "minimize": False}], h.sent[m:]
+    d.op({"op": "show", **GEO})
+    m = len(h.sent)
+    h.away = {"ok": True, "away": False}
+    d.op({"op": "hide", "win": 3})   # his slot covered by AFOS's menu, another chat tab: no question, hidden
+    assert h.sent[m:] == [{"cmd": "dock.hide", "win": 3, "minimize": False}], h.sent[m:]
+    assert d.op({"op": "hide", "win": 3, "why": "bogus"})[0] == 400   # only "hidden" is a reason
 
 
 def test_cfg1389_after_an_afos_restart_the_docked_window_is_the_one_browser_window_afos_owns(tmp_path):

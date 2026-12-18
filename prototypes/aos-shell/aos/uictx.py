@@ -37,10 +37,17 @@ def line(ui, desktop=None):
     """The view line for the page's view `ui` ({typed, chat, panes, widget}) on `desktop`, or None without a view."""
     if not isinstance(ui, dict):
         return None
+    typed = clean(ui.get("typed"))
+    # CFG-1584 (the user 2026-12-18: "the browser tab context should not go into sessions, ONLY if the typing happens IN the browser
+    # tab"): a browser pane or last widget is named only when the line was typed in that very browser pane
+    def shown(name, comma=False):
+        n = clean(name, comma=comma)
+        is_browser = n == "browser" or n.startswith("browser ")
+        return n if n and (not is_browser or typed == f"pane {clean(name)}") else ""
     panes = ui.get("panes") if isinstance(ui.get("panes"), list) else []
-    panes = [p for p in (clean(x, comma=True) for x in panes) if p][:PANES_MAX]
-    parts = [(label, clean(ui.get(key))) for label, key in (("typed in", "typed"), ("chat tab", "chat"))]
-    parts += [("panes", ", ".join(panes)), ("last widget", clean(ui.get("widget")))]
+    panes = [p for p in (shown(x, comma=True) for x in panes) if p][:PANES_MAX]
+    parts = [("typed in", typed), ("chat tab", clean(ui.get("chat")))]
+    parts += [("panes", ", ".join(panes)), ("last widget", shown(ui.get("widget")))]
     parts = [f"{label} {v}" for label, v in parts if v]
     if not parts:
         return None

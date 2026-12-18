@@ -295,7 +295,10 @@ def test_every_website_is_a_docked_window_of_its_own_at_the_slots_bounds(afos):
     assert out["menu_state"] == "minimized" and out["menu_closed_state"] == "normal", (out["menu_state"], out["menu_closed_state"])
     # at 80 % (Chrome's zoom of the AFOS tab) the page reflows and the window follows it to the slot's new screen spot
     assert out["zoomed"]["got"] == out["zoomed"]["want"] and out["zoomed"]["got"] != out["window"], out["zoomed"]
-    assert out["hidden_state"] == "minimized" and out["visible_again"] == "normal", out
+    # a covered AFOS page (hidden, its tab still in front, its window not minimized) keeps its window (CFG-1409 reopened); another
+    # tab in front of AFOS's window minimizes it, AFOS's tab in front again brings it back
+    assert out["covered_state"] == "normal", out["covered_state"]
+    assert out["hidden_away"] is True and out["hidden_state"] == "minimized" and out["visible_again"] == "normal", out
     # measured, the reason hiding minimizes: Chromium refuses bounds that leave a window mostly off the screen
     print("measured — off-screen bounds:", out["offscreen"])
     assert out["offscreen"]["accepted"] is False and "50%" in out["offscreen"]["error"], out["offscreen"]
@@ -309,6 +312,11 @@ def test_every_website_is_a_docked_window_of_its_own_at_the_slots_bounds(afos):
     assert out["max_got"] == "area" and out["max_mirror"] is True and out["max_min"] == "area", (out["max_got"], out["max_mirror"], out["max_min"])
     print("measured — window events headless Chromium fired for a minimize after a maximize and restore:", out["max_min_events"])
     assert out["max_restored"] == "back" and out["max_mirror_after"] == "off", (out["max_restored"], out["max_mirror_after"])
+    # CFG-1409 reopened (the DEV 2026-12-18: "maximizing still doesnt work"): his maximize covers AFOS's page for a moment — it
+    # still ends exactly on the area between the bars and stays, AFOS learns it; the next maximize (covering again) puts it
+    # back into the chat widget and it stays
+    assert (out["cov_got"], out["cov_stays"], out["cov_max"], out["cov_mirror"]) == ("area", "area", True, True), out
+    assert (out["cov_restored"], out["cov_restored_stays"], out["cov_mirror_after"]) == ("back", "back", "off"), out
     # CFG-1389: Windows' helper hid it (minimize: false) — nothing is minimized, and while hidden a move of it is left alone
     assert out["hide_nomin"] == {"ok": True} and out["hide_nomin_state"] == "normal", out
     assert (out["hidden_left"]["left"], out["hidden_left"]["top"]) == (60, 40) and out["reshown"] == "back", out
@@ -340,9 +348,10 @@ def test_every_website_is_a_docked_window_of_its_own_at_the_slots_bounds(afos):
     snaps = [json.loads(x) for x in open(os.path.join(hands_dir, "log.jsonl"), encoding="utf-8") if '"dock-snap"' in x]
     print(len(snaps), "dock-snap lines:", snaps)
     assert [(s["state"], s.get("max")) for s in snaps] == [("normal", None), ("minimized", None), ("maximized", True), ("minimized", None),
-                                                           ("maximized", False), ("normal", None)], snaps
+                                                           ("maximized", False), ("maximized", True), ("maximized", False), ("normal", None)], snaps
     assert all(s["to"] == out["snap_want"] for s in snaps[:2]) and (snaps[0]["from"]["left"], snaps[0]["from"]["top"]) == (40, 30), snaps
     assert snaps[2]["to"] == out["max_area"] and snaps[4]["to"] == out["snap_want"], snaps
+    assert snaps[5]["to"] == out["max_area"] and snaps[6]["to"] == out["snap_want"], snaps   # the two while AFOS's page was covered
 
 
 def test_cfg1440_website_tabs_in_the_chat_and_in_the_pane_never_a_dead_tab(afos_favs):

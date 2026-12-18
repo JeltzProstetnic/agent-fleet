@@ -192,11 +192,26 @@ await step("Chrome's own zoom: at 80 % the window still lands on the slot", asyn
   await sw.evaluate((t) => chrome.tabs.setZoom(t, 1), e.tab);
   await sleep(800);
 });
-await step("a hidden AFOS page minimizes it", async () => {
-  await page.evaluate(() => { Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
-    document.dispatchEvent(new Event("visibilitychange")); });
+// the page hidden while its tab is still the one in front of a window not minimized — on Windows: a window over it (his
+// maximize of the docked window itself, CFG-1409 reopened) — is a covered page, not a page gone: the window stays
+const cover = (on) => page.evaluate((on) => {
+  if (on) Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" }); else delete document.visibilityState;
+  document.dispatchEvent(new Event("visibilitychange")); }, on);
+await step("a covered AFOS page keeps it; another tab in AFOS's window minimizes it", async () => {
+  await cover(true);
+  await sleep(800);
+  out.covered_state = (await dock())?.state;
+  await cover(false);
+  await sleep(300);
+  // another tab really in front of AFOS's window; its page's hidden state is faked (Playwright reports every page visible)
+  const t = await sw.evaluate(async (origin) => { const a = (await chrome.tabs.query({ active: true })).find((x) => x.url.startsWith(origin) && !docks.has(x.windowId));
+    return (await chrome.tabs.create({ windowId: a.windowId, url: "about:blank", active: true })).id; }, base);
+  out.hidden_away = await sw.evaluate(() => afosAway());
+  await cover(true);
   out.hidden_state = await state("minimized");
-  await page.evaluate(() => { delete document.visibilityState; document.dispatchEvent(new Event("visibilitychange")); });
+  await sw.evaluate((id) => chrome.tabs.remove(id), t);
+  await page.bringToFront();
+  await cover(false);
   out.visible_again = await state("normal");
 });
 // CFG-1399 (the DEV: "tabbed chrome windows should not be moveable by the user, nor maximizable or minimizable. but if we cannot
@@ -235,6 +250,34 @@ await step("CFG-1409: his maximize fills AFOS between its bars; maximizing again
   await sw.evaluate(() => chrome.windows.update(dockWin, { state: "maximized" }));
   out.max_restored = await backTo(want);
   out.max_mirror_after = await until(async () => (await page.evaluate(() => Dock.maxed(dockWins(), dockCurrent())) ? null : "off"), 5000);
+});
+// CFG-1409 reopened (the DEV 2026-12-18: "maximizing still doesnt work"): on Windows Chrome's own maximize covers the AFOS window,
+// so Chrome reports AFOS's page hidden for a moment — before the extension's look at the window. That moment must neither hide
+// the window nor lose his maximize: it still ends between the bars, and the next one (which covers AFOS again) puts it back
+await step("CFG-1409 reopened: his maximize while it covers AFOS's page — between the bars; maximizing again, back in the chat widget", async () => {
+  // his click on its button: AFOS places it again, so its watch starts afresh (the steps above put it back five times within
+  // SNAP_WINDOW_MS — one more and the watch would give up, SNAP_MAX)
+  await page.click(".area.chat .tabs .site-tab[data-site='localhost']");
+  await sleep(500);
+  const want = box(await dock());
+  const maxCovering = async () => {
+    await sw.evaluate(() => chrome.windows.update(dockWin, { state: "maximized" }));
+    await sleep(10);
+    await cover(true);
+    await sleep(100);
+    await cover(false);
+  };
+  await maxCovering();
+  out.cov_got = await until(async () => (sameBox(await dock(), out.max_area) ? "area" : null), 5000) || await dock();
+  await sleep(800);   // and it stays there
+  out.cov_stays = sameBox(await dock(), out.max_area) ? "area" : await dock();
+  out.cov_max = await sw.evaluate(() => docks.get(dockWin).max === true);
+  out.cov_mirror = await until(async () => (await page.evaluate(() => Dock.maxed(dockWins(), dockCurrent())) ? true : null), 5000);
+  await maxCovering();
+  out.cov_restored = await backTo(want);
+  await sleep(800);
+  out.cov_restored_stays = sameBox(await dock(), want) ? "back" : await dock();
+  out.cov_mirror_after = await until(async () => (await page.evaluate(() => Dock.maxed(dockWins(), dockCurrent())) ? null : "off"), 5000);
 });
 await step("CFG-1389: Windows' helper hid it (minimize: false) — nothing minimized; hidden, a move of it is left alone", async () => {
   const want = box(await dock());
