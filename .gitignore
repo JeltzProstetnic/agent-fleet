@@ -85,3 +85,4 @@ setup/config/settings.override.json
 .template-orgs
 docs/terminal-logs/
 .directory
+.claude/.session-role.*

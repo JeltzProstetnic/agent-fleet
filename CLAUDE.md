@@ -45,7 +45,7 @@ Claude Code configuration management across all machines and projects.
 |------|---------|
 | `cross-project/infrastructure-strategy.md` | Shared infra strategy. VPS, multi-machine sync, server migration. |
 | `cross-project/visibility-strategy.md` | Shared visibility strategy. Researchers, conferences, media. |
-| `cross-project/inbox.md` | One-off cross-project tasks (transient, picked up and deleted) |
+| `cross-project/inbox/<project>.md`, filed with `bash setup/scripts/inbox-file.sh --project <p> --type <t> --body "…"` | One-off cross-project tasks (transient, picked up and deleted) |
 
 ## Statusline (Context Bar)
 
