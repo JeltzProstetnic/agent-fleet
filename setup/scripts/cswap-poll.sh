@@ -2,6 +2,7 @@
 # cswap-poll.sh — the cswap-auto.timer job (claude-swap; `afx cswap-timer install` sets the timer up, CFG-1174).
 # NEVER switches accounts. Each run:
 #   1. writes `cswap list --json` to $STATE/status.json for the statusline segment;
+#   1c. (CFG-1522) calls stuck-session-poll.sh: detects sessions stuck at a dialog or usage-limit stop;
 #   1b. (Q-1335-NOTICE) if the active account's 5-hour usage window is at or above CSWAP_5H_NOTICE_PCT
 #       (default 90) and below 100, sends ONE Telegram line per window naming when work stops and
 #       when it resumes.  The window is identified by its resetsAt; state is in $STATE/5h-notice.json.
@@ -32,6 +33,9 @@ if "${CSWAP[@]}" list --json > "$STATE/status.json.tmp" 2>/dev/null; then
 else
     rm -f "$STATE/status.json.tmp"
 fi
+
+# Step 1c (CFG-1522): detect sessions stuck at a dialog or limit stop — always, even --status-only.
+bash "$(dirname "$0")/stuck-session-poll.sh" 2>/dev/null || true
 
 # Step 1b (Q-1335-NOTICE): 5-hour window notice — one Telegram line per window when pct >= threshold and < 100.
 if [ "$STATUS_ONLY" = 0 ] && [ -f "$STATE/status.json" ]; then
