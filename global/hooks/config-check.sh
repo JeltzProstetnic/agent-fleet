@@ -129,6 +129,13 @@ if [ -d "$_CHECKS_DIR" ]; then
     done
 fi
 
+# ── Lean profile (CFG-1534): a local-model session gets only its own project's fields ──
+# AFLEET_LOCAL_PROFILE=lean drops fleet warnings and other projects' lines from WARNINGS and
+# INBOX_MSG (allow list in lib-lean-profile.sh). Without the profile nothing is touched.
+if [ "${AFLEET_LOCAL_PROFILE:-}" = lean ]; then
+    source "$_HOOK_DIR/lib-lean-profile.sh" 2>/dev/null && lean_profile_apply
+fi
+
 # ── Output JSON ──
 # Assembly order is LOAD-BEARING (2026-09-17 spill incident): Claude Code saves a
 # SessionStart additionalContext over ~10K chars to a file and injects only a 2 KB
