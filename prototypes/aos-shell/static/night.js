@@ -146,7 +146,16 @@ const Night = (() => {
     return `${list.length} parked decision${list.length > 1 ? "s" : ""} — asked one by one when DND ends or the user is back: ` +
       list.map((d) => (d.id || d.text ? [d.id, d.text].filter(Boolean).join(" ") : "(confidential)")).join("; ");
   }
+  // CFG-1531 (the user 2026-12-14: "afos should indicate if a session is i a worktree somehow"): a session that runs in a
+  // worktree of its project — {name, branch} from fleet-session.sh list — carries "worktree: <name>" on its tab and its pane;
+  // a confidential one's names stay in its console (name null): "worktree" alone. Nothing for a session in its main checkout.
+  function worktree(wt) {
+    if (!wt || (wt.name !== null && !wt.name)) return null;
+    const what = wt.name ? `the git worktree ${wt.name}${wt.branch ? ` on branch ${wt.branch}` : ""}` : "a git worktree";
+    return { text: wt.name ? `worktree: ${wt.name}` : "worktree",
+      title: `this session runs in ${what} — its files are not the project's main checkout` };
+  }
   return { band, weekBand, ring, ringTitle, status, weekTitle, fiveTitle, LOOP_MODES, loopTitle, parseItems, loopLine, careLine, symbol, moon,
-    subLive, taskText, jobs, parkedTitle };
+    subLive, taskText, jobs, parkedTitle, worktree };
 })();
 if (typeof module !== "undefined") module.exports = Night;

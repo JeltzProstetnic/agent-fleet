@@ -30,7 +30,7 @@ except ImportError:
 from aos.agif import Agif
 from aos.personachat import Chats
 from aos.dialog import TEXT_MAX, DialogClient, ask_open, ask_pending, option_pick
-from aos.fleet import FleetClient, is_busy, parse_list
+from aos.fleet import FleetClient, is_busy, parse_list, worktree_shown
 from aos.model import ModelClient
 from aos import askslot   # a question HELD for AFOS by the session's hook: the card's source and where its answer goes (CFG-1395)
 from aos import permslot  # a tool PERMISSION request held the same way by afd-permission.sh (CFG-1542 S4)
@@ -1722,6 +1722,8 @@ class App:
         live = self.with_state(project, self.live_now(live, path))
         if live:
             self.pump_held(project)   # CFG-1471: its question answered — the lines held for it go in
+            if live.get("worktree"):   # CFG-1531: the pane's badge; a confidential session's names stay in its console
+                live = {**live, "worktree": worktree_shown(live["worktree"], project in fl["screen_hidden"])}
         view = {"project": project, "live": live, "confidential": project in fl["screen_hidden"], "messages": [],
                 "view": "console" if console else "chat", "dialog": None,
                 "statusline": self.statusline(project, live) if live else None,
@@ -1836,7 +1838,7 @@ class App:
                 "statusline": (s or {}).get("statusline"), "readonly": None}
         if not s:
             return view
-        view["live"] = self.with_state(key, {"status": s["status"], "pid": s["pid"], "context": s.get("context")})
+        view["live"] = self.with_state(key, {"status": s["status"], "pid": s["pid"], "context": s.get("context"), "worktree": s.get("worktree")})
         view["readonly"] = "unreachable" if not up else None if s.get("drivable") else "outside-tmux"
         if s["status"] == "waiting":
             view["dialog"] = self.remote_question(key, s)
@@ -2016,8 +2018,9 @@ class App:
         for name in sorted(set(live) | set(parked)):
             lv, s = live.get(name), {"live": False, "loop": None, "care": False, "ctx": None, "parked": parked.get(name, []),
                                      "autocls": None, "idle_s": None, "question": False, "persona": None, "state": "off", "asked_at": None,
-                                     "sid": None, "ending": None}
+                                     "sid": None, "ending": None, "worktree": None}
             if lv:
+                s["worktree"] = worktree_shown(lv.get("worktree"), name in conf)   # CFG-1531: it runs in a worktree of its project — the tab's badge
                 rec = recs[name] = self.session_record(lv["pid"]) or {}
                 path = self.transcript_for(lv["pid"])
                 # which session this is (CFG-1333): its pid and Claude Code session id — a tab closed for this one comes back

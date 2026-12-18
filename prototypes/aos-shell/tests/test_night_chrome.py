@@ -26,7 +26,8 @@ def desk(tmp_path, monkeypatch):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("STUB", str(tmp_path))
     fs, afd = _exe(tmp_path / "fs.sh", FS_STUB), _exe(tmp_path / "afd", AFD_STUB)
-    (tmp_path / "list.txt").write_text("cfg-agent-fleet: idle, pid 11, context 40 %\nalpha: busy, pid 21, context 55 %\n")
+    # alpha runs in a worktree of its project (CFG-1531): its tab carries the badge, the Coordinator's does not
+    (tmp_path / "list.txt").write_text("cfg-agent-fleet: idle, pid 11, context 40 %\nalpha: busy, pid 21, context 55 %, worktree slice-1 on wt/slice-1\n")
     fleet = tmp_path / "fleet"
     for d in ("cross-project", "setup/config", "global/foundation"):
         (fleet / d).mkdir(parents=True)
@@ -88,7 +89,8 @@ def test_the_moon_the_account_chip_and_the_session_tabs_in_chrome(desk):
     assert t["label"] == "alp" and t["loopOn"] and "round 2 · 4 restart(s) left of 5" in t["loopTitle"] and t["more"] == "▾", t
     assert t["care"] == "☾" and "care" in t["careTitle"] and t["badge"] == "2" and "Q-ALPHA-1" in t["badgeTitle"], t
     assert t["band"] == "orange" and t["arc"] == "rgb(240, 136, 62)" and "63 %" in t["ringTitle"] and "630k" in t["ringTitle"], t
-    assert out["coordTab"] == {"ring": "green", "care": False, "loop": True}, out["coordTab"]
+    assert t["wt"] == "worktree: slice-1" and "on branch wt/slice-1" in t["wtTitle"], t   # CFG-1531
+    assert out["coordTab"] == {"ring": "green", "care": False, "loop": True, "wt": False}, out["coordTab"]
     # the moon's ▾: the parts as switches, care's scope and limit, the parked decisions with their count
     m = out["menu"]
     assert m["sw"] == ["dnd:on", "afk:on", "care:on"] and m["scope"] == ["alpha:true"] and m["every"] is False, m   # the caretaker never in its own scope

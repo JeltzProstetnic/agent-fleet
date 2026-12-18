@@ -11,6 +11,23 @@ import threading
 
 
 _LIST = re.compile(r"^([^:\s]+): (\w+), pid (\d+), context (\d+) %")
+# CFG-1531 (the user 2026-12-14: "afos should indicate if a session is i a worktree somehow"): fleet-session.sh list notes a
+# session that runs in a worktree — `, worktree <name>[ on <branch>]` (session-worktree-lib.sh sw_list_note) — and labels it by
+# its project all the same
+_WORKTREE = re.compile(r", worktree (\S+)(?: on (\S+))?\s*$")
+
+
+def worktree_note(line):
+    """{name, branch|None} of the worktree a list line notes, else None."""
+    m = _WORKTREE.search((line or "").strip())
+    return {"name": m.group(1), "branch": m.group(2)} if m else None
+
+
+def worktree_shown(wt, confidential):
+    """What the page gets of a session's worktree: a confidential session's says THAT it runs in one, never its names."""
+    return {"name": None, "branch": None} if wt and confidential else wt
+
+
 # How fleet-session.sh says why a line was not typed (it passes remote-session's last message and exit code through,
 # fleet-session.sh pass_through). A dialog: remote-session-submit-lib.sh "refused: pid N shows a dialog (…)" /
 # "showed a dialog (…) once its input line was cleared" (exit 3) and "a dialog came up after the text was typed"
@@ -52,7 +69,8 @@ def parse_list(text):
     for line in (text or "").splitlines():
         m = _LIST.match(line.strip())
         if m:
-            out[m.group(1)] = {"status": m.group(2), "pid": int(m.group(3)), "context": int(m.group(4))}
+            wt = worktree_note(line)
+            out[m.group(1)] = {"status": m.group(2), "pid": int(m.group(3)), "context": int(m.group(4)), **({"worktree": wt} if wt else {})}
     return out
 
 

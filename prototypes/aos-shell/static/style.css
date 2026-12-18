@@ -173,6 +173,9 @@ img[src^="/api/art/person"] { object-fit: cover; object-position: 50% 30%; }
 .tab .tpark { min-width: 15px; height: 15px; padding: 0 4px; border-radius: 999px; background: var(--warn); color: #1b0e0b; font-size: 10px; font-weight: 700;
   display: inline-grid; place-items: center; line-height: 1; }
 .tab .tring { display: inline-grid; place-items: center; }
+/* CFG-1531: the session runs in a worktree of its project — on its tab and its pane's head */
+.twt { padding: 0 5px; border: 1px dashed var(--acc); border-radius: 999px; color: var(--acc); font-size: 10px; line-height: 14px; white-space: nowrap; }
+.pane-hd .pwt:empty { display: none; }
 .tab .tring svg { display: block; width: 12px; height: 12px; }
 .tab .tring .trk { fill: none; stroke: #ffffff1f; stroke-width: 2; }
 .tab .tring .arc { fill: none; stroke-width: 2; stroke-linecap: round; stroke: #3fb950; }

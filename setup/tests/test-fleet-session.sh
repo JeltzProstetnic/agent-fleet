@@ -133,8 +133,8 @@ test_list() {
     echo "  measured: $(tr '\n' ';' <<<"$OUT")"
     assert_eq 0 "$RC" "list → exit 0"
     assert_contains "$OUT" "alpha: idle, pid $a, context 42 %" "project, status, pid and context % from the sidecar"
-    assert_contains "$OUT" "beta: busy, pid $b" "a worktree session is labelled by its project"
-    assert_not_contains "$OUT" "agent-abc" "not by the worktree dir"
+    assert_contains "$OUT" "beta: busy, pid $b, worktree agent-abc" "a worktree session is labelled by its project, its worktree noted (CFG-1531)"
+    assert_not_contains "$OUT" "agent-abc:" "never labelled by the worktree dir"
     assert_contains "$OUT" "corp-app: waiting, pid $c" "a nested registry project by its registry name; waiting = a dialog"
     assert_not_contains "$OUT" "$s" "a headless SDK record (entrypoint sdk-cli) is not a session (CFG-1131)"
     assert_not_contains "$OUT" "voice" "and is not listed by name either"
@@ -143,6 +143,25 @@ test_list() {
     f_teardown
 }
 run_test "list: project, pid, status, context %; worktree + nested labels; SDK records excluded" test_list
+
+# CFG-1531: a linked git worktree outside the project (af's ~/.afleet-worktrees, `git worktree add`) is its main checkout's
+# session too — labelled by that project, noted with its name and branch, and `read <project>` finds it
+test_list_git_worktree() {
+    f_setup; local w="$HOME/wts/alpha-1" p t
+    mkdir -p "$HOME/alpha/.git/worktrees/alpha-1" "$w"
+    printf 'gitdir: %s/alpha/.git/worktrees/alpha-1\n' "$HOME" > "$w/.git"
+    printf 'ref: refs/heads/feature/x\n' > "$HOME/alpha/.git/worktrees/alpha-1/HEAD"
+    p=$(f_session "$w" idle)
+    f_run list
+    echo "  measured: $OUT"
+    assert_eq "alpha: idle, pid $p, worktree alpha-1 on feature/x" "$OUT" "the main checkout's project, the worktree and its branch"
+    t=$(f_transcript "$p"); f_record "$p" "sessionId=sid-$p"; t_user "$t" "hi"; t_text "$t" "Hello from the worktree."; t_end "$t"
+    f_run read alpha
+    assert_eq 0 "$RC" "read <project> finds the worktree session"
+    assert_contains "$OUT" "Hello from the worktree." "its reply"
+    f_teardown
+}
+run_test "list/read (CFG-1531): a linked git worktree elsewhere is its main checkout's session, noted with name and branch" test_list_git_worktree
 
 test_list_none() {
     f_setup

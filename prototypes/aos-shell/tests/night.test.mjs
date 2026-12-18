@@ -202,3 +202,18 @@ test("parked decisions: the badge's count and its words; a confidential one is a
   assert.equal(N.parkedTitle(list), "2 parked decisions — asked one by one when DND ends or the user is back: Q-ALPHA-1 which voice for the gap?; (confidential)");
   assert.equal(N.parkedTitle([]), "");
 });
+
+test("CFG-1531: a session in a worktree carries 'worktree: <name>' (its branch when known) on its tab and pane; none otherwise", () => {
+  const a = N.worktree({ name: "slice-1", branch: "wt/slice-1" }), b = N.worktree({ name: "gone", branch: null });
+  console.log("worktree badge:", JSON.stringify(a), JSON.stringify(b));
+  assert.equal(a.text, "worktree: slice-1");
+  assert.match(a.title, /git worktree slice-1 on branch wt\/slice-1/);
+  assert.match(a.title, /not the project's main checkout/);
+  assert.equal(b.text, "worktree: gone");
+  assert.doesNotMatch(b.title, /branch/);
+  assert.equal(N.worktree(null), null);
+  assert.equal(N.worktree(undefined), null);
+  const c = N.worktree({ name: null, branch: null });   // a confidential session: that it runs in one, never the names
+  assert.equal(c.text, "worktree");
+  assert.doesNotMatch(c.title, /null|branch/);
+});

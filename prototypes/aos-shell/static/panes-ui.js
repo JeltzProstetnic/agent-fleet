@@ -41,6 +41,8 @@ function paneArea(key) {
     onmousedown: (e) => paneGrab(e, key) },
     dock ? null : el("span", { class: "dot " + (persona ? (views[tab]?.pending ? "busy" : "idle") : paneDot(tab)) }), face,
     el("span", { class: "pname", text: aliased(paneTitle(key)) }),
+    // CFG-1531: "worktree: <name>" while its session runs in a worktree of its project (night-ui.js wtBadge, decorateTabs)
+    dock || persona ? null : el("span", { class: "pwt", "data-tab": tab }, [wtBadge(FS?.sessions?.[tab])].filter(Boolean)),
     // a browser widget: its own websites' buttons and its "+" (CFG-1440: the chat's stay in the chat's tab row; CFG-1449: each
     // widget its own; dock-ui.js redraws these whenever the docked windows change)
     dock ? el("span", { class: "psites" }, dockPaneButtons(key)) : null,

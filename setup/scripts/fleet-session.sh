@@ -18,7 +18,7 @@
 #     reads ~/.afd-care.
 #
 # Usage:
-#   fleet-session.sh list                                      live sessions: project, status, pid, context %
+#   fleet-session.sh list                                      live sessions: project, status, pid, context %, worktree (CFG-1531)
 #   fleet-session.sh start <project> [--headless|--window] --ordered "<words>"   remote-session.sh start <project> … --then startup
 #                                    (--headless, CFG-1151: no window — a detached tmux session fleet-<project>; neither: headless by
 #                                    itself while a game runs, its note in the line, CFG-1398; --window: a tab anyway; care on alike)
@@ -145,16 +145,16 @@ if not str(d.get("entrypoint", "")).startswith("sdk"):
 }
 
 # fs_registry_row <dir> — "<name>|<parent>" of the registry project whose path is <dir> (a worktree counts as its
-# project); nothing when none
+# project: Claude Code's .claude/worktrees/<name> or a linked git worktree anywhere, CFG-1531); nothing when none
 fs_registry_row() {
-    local d="${1%%/.claude/worktrees/*}"
+    local d; sw_info "$1"; d="$SW_ROOT"
     [[ -f "$FS_REG" ]] || return 0
     awk -F'|' -v d="$d" -v h="$HOME" '/^\|/ && match($5, /`[^`]+`/) {
         p = substr($5, RSTART + 1, RLENGTH - 2); sub(/^~/, h, p); sub(/\/$/, "", p)
         if (p == d) { n = $2; q = $4; gsub(/^ +| +$/, "", n); gsub(/^ +| +$/, "", q); print n "|" q; exit } }' "$FS_REG"
 }
 # fs_label <cwd> — how a session is named: its registry project, else its (worktree-stripped) dir basename
-fs_label() { local r d="${1%%/.claude/worktrees/*}"; r=$(fs_registry_row "$1"); echo "${r%%|*}"; [[ -n "$r" ]] || echo "${d##*/}"; }
+fs_label() { local r d; d=$(sw_root "$1"); r=$(fs_registry_row "$1"); echo "${r%%|*}"; [[ -n "$r" ]] || echo "${d##*/}"; }
 # fs_conf — FS_CONFIDENTIAL_ROOT / FS_CONFIDENTIAL_PARENT from the conf (`key=value` lines, # comments, ~ allowed); the env wins (D6)
 fs_conf() {
     local k v
@@ -169,7 +169,7 @@ fs_conf() {
 # fs_confidential <cwd> — 0 when the session belongs to the confidential family (D6): under confidential_root, or its registry project
 # is confidential_parent or has it as Parent. Nothing configured → never.
 fs_confidential() {
-    local d="${1%%/.claude/worktrees/*}" r
+    local d r; d=$(sw_root "$1")
     [[ -n "$FS_CONFIDENTIAL_ROOT" ]] && [[ "$d" == "$FS_CONFIDENTIAL_ROOT" || "$d" == "$FS_CONFIDENTIAL_ROOT"/* ]] && return 0
     [[ -n "$FS_CONFIDENTIAL_PARENT" ]] || return 1
     r=$(fs_registry_row "$1"); [[ "${r%%|*}" == "$FS_CONFIDENTIAL_PARENT" || "${r#*|}" == "$FS_CONFIDENTIAL_PARENT" ]]
@@ -228,7 +228,7 @@ do_list() {
     local pid cwd status sid ctx lines=()
     while IFS='|' read -r pid cwd status sid; do
         ctx=$(fs_ctx "$sid")
-        lines+=("$(fs_label "$cwd"): ${status:-unknown}, pid $pid${ctx:+, context $ctx %}")
+        lines+=("$(fs_label "$cwd"): ${status:-unknown}, pid $pid${ctx:+, context $ctx %}$(sw_list_note "$cwd")")   # in a worktree: noted (CFG-1531)
     done < <(fs_sessions)
     (( ${#lines[@]} )) || { echo "no live sessions"; return 0; }
     printf '%s\n' "${lines[@]}" | sort

@@ -284,6 +284,8 @@ function tabState(p) {
   if (s.care) kids.push(el("span", { class: "tcare", text: "☾", title: `under care: the Coordinator watches ${p} and restarts it at ${FS.care?.threshold} % context` }));
   if (s.parked?.length) kids.push(el("span", { class: "tpark", text: String(s.parked.length), title: Night.parkedTitle(s.parked) }));
   if (s.ctx) kids.push(ringEl(s.ctx));
+  const wt = wtBadge(s);   // CFG-1531: it runs in a worktree of its project
+  if (wt) kids.push(wt);
   const cls = acMark(p);   // the automatic cls's mark from 50 % (CFG-1242 S2, autocls-ui.js): warn, idle, countdown, postponed, running
   if (cls) kids.push(cls);
   return kids;
@@ -293,6 +295,9 @@ function tabState(p) {
 // the parked-decisions badge, the CRI context ring, the ? of a question, the automatic cls's mark; decorateTabs refreshes them
 // in every row on each fleet-state change
 const tabMarks = (p) => el("span", { class: "tst", "data-tab": p }, tabState(p));
+// CFG-1531: "worktree: <name>" while the session runs in a worktree of its project (Night.worktree) — on its tab (tabState) and
+// in its pane's head (panes-ui.js paneArea, refreshed with the marks below); nothing otherwise
+const wtBadge = (s) => { const w = s?.live ? Night.worktree(s.worktree) : null; return w ? el("span", { class: "twt", text: w.text, title: w.title }) : null; };
 function decorateTabs() {   // each tab's marks, replaced only where they changed (CFG-1392)
   if (typeof endPaint === "function") endPaint();   // the × red and blinking while its session shuts down — the chat's row and the widgets' (CFG-1451, app.js)
   for (const t of fsTabs()) {
@@ -300,6 +305,7 @@ function decorateTabs() {   // each tab's marks, replaced only where they change
     const tab = t.closest(".tab");   // CFG-1321 Q-1321-3: grey while its machine has not answered, back when it does
     if (tab && typeof Machines !== "undefined") { const off = Machines.down(t.dataset.tab, FS); tab.classList.toggle("unreach", !!off); if (off) Quiet.attr(tab, "title", tab.title.replace(/ — \S+ has not answered.*$/, "") + ` — ${Machines.sinceText(off)}`); }
   }
+  for (const w of document.querySelectorAll(".pane-hd .pwt[data-tab]")) Quiet.kids(w, [wtBadge(FS?.sessions?.[w.dataset.tab])].filter(Boolean));   // CFG-1531
 }
 // ---------- a session that asks (Q-1283-SIGNAL, UN-052) ----------
 // the DEV 2026-12-04: a "?" badge on the session's tab and on its project tile until the question is answered. The flag is the

@@ -36,6 +36,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 from aos import askslot, autocls, constatus, nightcare, permslot, pstate, sources, transcript  # noqa: E402
 from aos.dialog import _question as question_of, ask_open, ask_pending  # noqa: E402
+from aos.fleet import worktree_note, worktree_shown  # noqa: E402
 
 _LIST = re.compile(r"^([^:\s]+): (\w+), pid (\d+)(?:, context (\d+) %)?")   # fleet-session.sh list; context only with a sidecar
 _NAME_K, _NAME_V = re.compile(r"^[a-z0-9][a-z0-9 _.-]{0,39}$"), re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
@@ -48,7 +49,9 @@ def parse_list(text):
     for line in (text or "").splitlines():
         m = _LIST.match(line.strip())
         if m:
-            out[m.group(1)] = {"status": m.group(2), "pid": int(m.group(3)), "context": int(m.group(4)) if m.group(4) else None}
+            wt = worktree_note(line)   # CFG-1531: the session runs in a worktree of its project
+            out[m.group(1)] = {"status": m.group(2), "pid": int(m.group(3)), "context": int(m.group(4)) if m.group(4) else None,
+                               **({"worktree": wt} if wt else {})}
     return out
 
 
@@ -155,7 +158,8 @@ def session_entry(a, project, lv, conf, names, paths, now):
             "confidential": confidential, "drivable": drivable(a.lib, a.proc, pid), "dialog": dialog,
             "statusline": constatus.line(project, live, constatus.read_sidecar(paths["sidecars"], sid), nightcare.read_json(paths["cswap"])),
             "ctx": nightcare.ring(lv["context"], nightcare.read_sidecar(paths["sidecars"], sid)),
-            "size": os.path.getsize(path) if path and os.path.exists(path) else None}
+            "size": os.path.getsize(path) if path and os.path.exists(path) else None,
+            "worktree": worktree_shown(lv.get("worktree"), confidential)}   # CFG-1531: a confidential one's names never leave
 
 
 def snapshot(a, names):

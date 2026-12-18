@@ -317,7 +317,8 @@ class Machines:
                 "persona": f"persona:{s['persona']}" if s.get("persona") else default_persona, "state": "off", "asked_at": s.get("asked_at"),
                 "sid": s.get("sid"), "_status": s.get("status"), "machine": mid, "reachable": up, "drivable": bool(s.get("drivable")),
                 "project": s.get("project"), "pid": s.get("pid"), "status": s.get("status"), "context": s.get("context"),
-                "confidential": bool(s.get("confidential")), "dialog": s.get("dialog"), "statusline": s.get("statusline")}
+                "confidential": bool(s.get("confidential")), "dialog": s.get("dialog"), "statusline": s.get("statusline"),
+                "worktree": s.get("worktree")}   # CFG-1531: runs in a worktree of its project there
 
     @staticmethod
     def remote_live(entries):

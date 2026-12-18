@@ -184,8 +184,8 @@ rs_resolve() {
     if [[ "$want" =~ ^[0-9]+$ ]]; then RS_RESOLVED="$want"; echo "$want"; return 0; fi
     for p in $(rs_live_claudes); do
         cwd=$(rs_session_field "$p" cwd)
-        [[ -z "$cwd" ]] && cwd=$(rs_cwd "$p")
-        if [[ "$(basename "$cwd")" == "$want" || "$cwd" == "$HOME/$want" ]]; then
+        [[ -z "$cwd" ]] && cwd=$(rs_cwd "$p"); sw_info "$cwd"   # in a worktree: SW_ROOT is its project's dir (CFG-1531)
+        if [[ "$(basename "$cwd")" == "$want" || "$cwd" == "$HOME/$want" || "${SW_ROOT##*/}" == "$want" ]]; then
             hits+=("$p"); names+=("$p@$cwd")
         fi
     done
@@ -592,3 +592,4 @@ source "$RS_LIB_DIR/remote-session-follow-lib.sh"
 # rs_submit_line, rs_clear_input, rs_dialog_up, rs_prompt_state, rs_wait_submitted:
 # shellcheck source=remote-session-submit-lib.sh
 source "$RS_LIB_DIR/remote-session-submit-lib.sh"
+source "$RS_LIB_DIR/session-worktree-lib.sh"   # sw_info: a session in a worktree is its project's (CFG-1531)

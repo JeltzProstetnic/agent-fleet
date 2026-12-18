@@ -53,6 +53,30 @@ test_resolve_project_ambiguous() {
 }
 run_test "resolve: project with >1 live claudes -> refuse" test_resolve_project_ambiguous
 
+# CFG-1531 (live 2026-12-14): a session ran EnterWorktree, its cwd became <project>/.claude/worktrees/<name>, and a line sent
+# to the project was refused "no live claude session has project …" while it ran. A worktree session is its project's.
+test_resolve_worktree_session() {
+    a_setup
+    local p q w="$TEST_TMPDIR/wts/beta-x" out rc
+    p=$(a_spawn claude /dev/pts/40 /home/user/alpha/.claude/worktrees/slice-1 claude)
+    out=$(rs_resolve alpha); rc=$?
+    echo "  measured: alpha → rc $rc, $out"
+    assert_eq 0 "$rc" "a session in <project>/.claude/worktrees/<name> resolves by the project's name"
+    assert_eq "$p" "$out" "to that session"
+    mkdir -p "$TEST_TMPDIR/beta/.git/worktrees/beta-x" "$w"
+    printf 'gitdir: %s/beta/.git/worktrees/beta-x\n' "$TEST_TMPDIR" > "$w/.git"
+    q=$(a_spawn claude /dev/pts/41 "$w" claude)
+    out=$(rs_resolve beta); rc=$?
+    echo "  measured: beta → rc $rc, $out"
+    assert_eq 0 "$rc" "a session in a linked git worktree elsewhere resolves by its main checkout's name"
+    assert_eq "$q" "$out" "to that session"
+    a_spawn claude /dev/pts/42 /home/user/alpha claude >/dev/null
+    rs_resolve alpha >/dev/null; rc=$?
+    assert_eq 2 "$rc" "one in the worktree and one in the main checkout: two sessions of alpha, refused by name"
+    a_teardown
+}
+run_test "resolve (CFG-1531): a session in a worktree of the project -> resolved to that project" test_resolve_worktree_session
+
 # ── resolution across config dirs (CFG-1032) ──────────────────────────────────
 # 2026-11-14/15 (WSL): the caretaker (mclaude mirror) could not reach beta by name — beta runs `af --account max
 # --hotswap`, so it records itself in its claude-swap profile — nor beta the caretaker, and both refusals printed an

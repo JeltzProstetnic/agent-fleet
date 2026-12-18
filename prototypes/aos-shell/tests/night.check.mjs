@@ -43,10 +43,10 @@ out.moonColor = await color("#bar [data-tr='moon']");
 out.tab = await page.evaluate(() => { const t = document.querySelector(".area.chat .tab[data-tab='alpha']"), q = (s) => t.querySelector(s);
   const ring = q(".tring"), arc = ring?.querySelector(".arc");
   return { loopOn: q(".tloop")?.classList.contains("on"), loopTitle: q(".tloop")?.title, more: q(".tloop-more")?.textContent, care: q(".tcare")?.textContent, careTitle: q(".tcare")?.title,
-    badge: q(".tpark")?.textContent, badgeTitle: q(".tpark")?.title, band: ring?.dataset.band, arc: arc && getComputedStyle(arc).stroke, ringTitle: ring?.getAttribute("title") || ring?.querySelector("title")?.textContent,
+    badge: q(".tpark")?.textContent, badgeTitle: q(".tpark")?.title, wt: q(".twt")?.textContent, wtTitle: q(".twt")?.title, band: ring?.dataset.band, arc: arc && getComputedStyle(arc).stroke, ringTitle: ring?.getAttribute("title") || ring?.querySelector("title")?.textContent,
     label: [...t.children].find((c) => c.tagName === "SPAN" && !c.classList.contains("dot") && !c.classList.contains("tst"))?.textContent }; });
 out.coordTab = await page.evaluate(() => { const t = document.querySelector(".area.chat .tab[data-tab='cfg-agent-fleet']");
-  return t ? { ring: t.querySelector(".tring")?.dataset.band, care: !!t.querySelector(".tcare"), loop: !!t.querySelector(".tloop") } : null; });
+  return t ? { ring: t.querySelector(".tring")?.dataset.band, care: !!t.querySelector(".tcare"), loop: !!t.querySelector(".tloop"), wt: !!t.querySelector(".twt") } : null; });
 // the moon's ▾: the three switches, care's scope and limit, the parked decisions with their count
 await page.click("#bar [data-tr='moon-more']");
 await page.waitForSelector("#nightmenu:not([hidden]) .nm-sw", { timeout: 5000 });
