@@ -114,7 +114,8 @@ run_test "hook source carries no owner literals (CFG-869)" test_hook_carries_no_
 
 test_shape_home_path_blocks() {
     local d; d=$(make_repo)
-    local rc; rc=$(commit_and_run "$d" "key at /home/alice/.ssh/id_ed25519")
+    # (not alice: /home/alice is an allowed placeholder since f3e507b, the AFOS fixtures' scrubbed user)
+    local rc; rc=$(commit_and_run "$d" "key at /home/robert/.ssh/id_ed25519")
     assert_eq "1" "$rc" "a committed /home/<name> path must block (rc=$rc)"
 }
 run_test "shape: a home directory path blocks" test_shape_home_path_blocks
@@ -164,6 +165,17 @@ test_placeholders_do_not_block() {
     assert_eq "0" "$rc" "placeholder tokens must not block (rc=$rc) — a false block trains the bypass"
 }
 run_test "shape: documentation placeholders do not block" test_placeholders_do_not_block
+
+test_container_user_home_does_not_block() {
+    # The n.eko screenless-browser container runs as its image's own user `neko` (AFOS browser config);
+    # /home/neko is that image's home, not a person's.
+    local d; d=$(make_repo)
+    local rc; rc=$(commit_and_run "$d" "--user-data-dir=/home/neko/.config/chromium")
+    assert_eq "0" "$rc" "the n.eko container home must not block (rc=$rc)"
+    rc=$(commit_and_run "$d" "key at /home/nekoman/.ssh/id_ed25519")
+    assert_eq "1" "$rc" "a name that only starts with neko still blocks (rc=$rc)"
+}
+run_test "shape: the n.eko container home does not block" test_container_user_home_does_not_block
 
 test_local_pattern_file_is_honoured() {
     local d; d=$(make_repo)
