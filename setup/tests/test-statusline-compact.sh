@@ -387,4 +387,14 @@ test_deploy_copies_script_and_module() {
 run_test "deploy: deploy_statusline copies script + module; the deployed copy renders compact" \
     test_deploy_copies_script_and_module
 
+# ── CC 2.1.336 compaction marker ────────────────────────────────────────────
+test_compact_layout_shows_compaction_marker() {
+    # 160k tokens on 1M, CC pct 40 → compaction near 400k.
+    local j; j=$(printf '{"model":{"display_name":"Opus 5.5"},"workspace":{"project_dir":"%s"},"context_window":{"used_percentage":40,"context_window_size":1000000,"current_usage":{"input_tokens":160000}}}' "$AF")
+    STATUSLINE_LAYOUT=compact _render 200 "$j"
+    assert_contains "$PLAIN" "160k/1000k (16%)" "compact layout: fill from tokens (plain: $PLAIN)" || return 1
+    assert_contains "$PLAIN" "⇣400k" "compact layout: compaction point shown (plain: $PLAIN)"
+}
+run_test "2.1.336: compact layout shows fill from tokens and the ⇣ marker" test_compact_layout_shows_compaction_marker
+
 suite_summary

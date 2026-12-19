@@ -116,19 +116,26 @@ try:
     win_size = win_override or cw.get('context_window_size') or 1000000
     cu = cw.get('current_usage') or {}
     input_tokens = (cu.get('input_tokens') or 0) + (cu.get('cache_creation_input_tokens') or 0) + (cu.get('cache_read_input_tokens') or 0)
-    # When overriding CC's window size, CC's used_percentage is computed against
-    # its (wrong) reported window — scaling it by our win_size inflates by
-    # win_size/cc_reported_size. Always recompute from raw tokens on override.
-    if win_override is not None and input_tokens > 0:
+    # CC's used_percentage is not a full-window figure: with a window override it is computed
+    # against CC's (wrong) reported window, and since CC 2.1.336 it counts against the AUTO-COMPACT
+    # window (about 400K on 1M models when that is active). So whenever token counts exist, the fill
+    # is tokens / win_size on every runtime; CC's pct is only the fallback without token counts.
+    cc_pct = pct
+    if input_tokens > 0:
         used_k = input_tokens // 1000
         pct = (input_tokens / win_size) * 100
     elif pct > 0:
         used_k = int(win_size * pct / 100000)
-    elif input_tokens > 0:
-        used_k = input_tokens // 1000
-        pct = (input_tokens / win_size) * 100
     else:
         used_k = 0
+    # Implied compaction point = tokens / CC's pct. Shown as a ⇣ marker only when it is
+    # clearly below the full window, and only from 5% CC pct up: below that the integer pct makes
+    # the estimate too coarse (2% ± 0.5 spans 320k-533k at 8k tokens).
+    compact_k = None
+    if input_tokens > 0 and cc_pct >= 5:
+        _implied = input_tokens * 100 / cc_pct
+        if _implied < 0.9 * win_size:
+            compact_k = int(round(_implied / 10000.0)) * 10 or None
     # Round half-up and fill from the rounded value, as for the 5h bar: floor division
     # left the bar empty below 10%.
     pct_int = int(pct + 0.5)
@@ -492,6 +499,8 @@ try:
                     except Exception:
                         pass
             budget = {'pct': pct_int, 'remaining': 100 - pct_int, 'size': win_size, 'used_k': used_k}
+            if compact_k is not None:
+                budget['compact_pct'] = int(cc_pct + 0.5)
             if five_pct is not None:
                 budget['five_hour_pct'] = five_pct
             budget['cols'] = cols
@@ -500,7 +509,8 @@ try:
         except Exception:
             pass
 
-    core = f'{project_str} [{model}] {c}{bar} {used_k}k/{total_k}k ({pct_int}%){r}'
+    compact_str = f' {dim}⇣{compact_k}k{r}' if compact_k is not None else ''
+    core = f'{project_str} [{model}] {c}{bar} {used_k}k/{total_k}k ({pct_int}%){r}{compact_str}'
     tail = f'{cost_str}{persona_str}{afk_str}{cswap_str}{week_str}{gpi_str}'
     left = core + tail
     line = left
@@ -560,6 +570,7 @@ try:
             _spec.loader.exec_module(_mod)
             line = _mod.render({
                 'project': project, 'model': model, 'pct': pct_int, 'used_k': used_k, 'total_k': total_k,
+                'compact_k': compact_k,
                 'ctx_colour': c, 'persona': persona_name, 'persona_colour': persona_col, 'afk': afk_str,
                 'extras': cost_str + cswap_str + gpi_str,
                 'five_pct': five_pct, 'five_colour': band_colour(five_pct) if five_pct is not None else '',

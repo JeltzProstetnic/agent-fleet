@@ -94,7 +94,7 @@ run_sl_test "sidecar at zero usage" test_sidecar_zero_usage
 
 test_sidecar_high_usage() {
     rm -f "$SIDECAR"
-    CONTEXT_BUDGET_PATH="$SIDECAR" echo "$(make_json "Test" 92 200000 92000 0 0)" | \
+    CONTEXT_BUDGET_PATH="$SIDECAR" echo "$(make_json "Test" 92 200000 184000 0 0)" | \
         CONTEXT_BUDGET_PATH="$SIDECAR" bash "$STATUSLINE_PATH" >/dev/null
     local pct
     pct=$(python3 -c "import json; print(json.load(open('$SIDECAR'))['pct'])")

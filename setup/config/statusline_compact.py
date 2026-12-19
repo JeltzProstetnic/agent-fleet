@@ -157,6 +157,8 @@ def _left(s, step):
     if step < 1:
         ctx += _bar(s['pct'], c) + ' '
     ctx += f'{c}{s["used_k"]}k/{s["total_k"]}k ({s["pct"]}%){R}' if step < 3 else f'{c}{s["pct"]}%{R}'
+    if s.get('compact_k') is not None and step < 3:
+        ctx += f' \033[2m⇣{s["compact_k"]}k{R}'   # implied auto-compaction point
     out = f'{badge} {model} {ctx}'
     if s.get('persona'):
         out += f' {s["persona_colour"]}{s["persona"] if step < 5 else s["persona"][0]}{R}'

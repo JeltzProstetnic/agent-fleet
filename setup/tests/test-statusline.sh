@@ -14,9 +14,15 @@ make_json() {
     local model="${1:-Opus 4.6}"
     local pct="${2:-54}"
     local win="${3:-200000}"
-    local input_tok="${4:-50000}"
-    local cache_create="${5:-30000}"
-    local cache_read="${6:-28000}"
+    local input_tok cache_create cache_read
+    if [ $# -ge 4 ]; then
+        input_tok="$4"; cache_create="${5:-30000}"; cache_read="${6:-28000}"
+    else
+        # No tokens given: derive them from pct so the fixture is what a real runtime sends
+        # (pre-2.1.336 CC pct = tokens / window). The statusline sizes the fill from tokens.
+        input_tok=$(awk -v p="$pct" -v w="$win" 'BEGIN { printf "%d", p * w / 100 + 0.5 }')
+        cache_create=0; cache_read=0
+    fi
     printf '{"model":{"display_name":"%s"},"context_window":{"used_percentage":%s,"context_window_size":%s,"current_usage":{"input_tokens":%s,"cache_creation_input_tokens":%s,"cache_read_input_tokens":%s}}}' \
         "$model" "$pct" "$win" "$input_tok" "$cache_create" "$cache_read"
 }
@@ -48,7 +54,7 @@ run_test "percentage calculation: 54% bar width" test_percentage_bar_54pct
 
 test_percentage_bar_25pct() {
     local output
-    output=$(echo "$(make_json "Test" 25 200000 25000 0 0)" | bash "$SCRIPT_PATH")
+    output=$(echo "$(make_json "Test" 25 200000 50000 0 0)" | bash "$SCRIPT_PATH")
     # 25% of 10 = 2.5 segments → rounds half-up to 3 (Max, 2026-10-26: same rounding as the 5h bar)
     local expected_bar
     expected_bar=$(printf '%s' "${FILLED}${FILLED}${FILLED}${EMPTY}${EMPTY}${EMPTY}${EMPTY}${EMPTY}${EMPTY}${EMPTY}")
@@ -88,7 +94,7 @@ run_test "green color for low usage (<50%)" test_green_color_low_usage
 
 test_yellow_color_medium_usage() {
     local raw_output
-    raw_output=$(echo "$(make_json "Test" 75 200000 75000 0 0)" | bash "$SCRIPT_PATH")
+    raw_output=$(echo "$(make_json "Test" 75 200000 150000 0 0)" | bash "$SCRIPT_PATH")
     # Bright yellow: \033[93m — used for 70-79% usage
     local yellow_esc=$'\033[93m'
     assert_contains "$raw_output" "$yellow_esc" "70-79% usage should use bright yellow ANSI color"
@@ -97,7 +103,7 @@ run_test "yellow color for medium usage (70-79%)" test_yellow_color_medium_usage
 
 test_yellow_at_boundary_70() {
     local raw_output
-    raw_output=$(echo "$(make_json "Test" 70 200000 70000 0 0)" | bash "$SCRIPT_PATH")
+    raw_output=$(echo "$(make_json "Test" 70 200000 140000 0 0)" | bash "$SCRIPT_PATH")
     local yellow_esc=$'\033[93m'
     assert_contains "$raw_output" "$yellow_esc" "exactly 70% should use bright yellow"
 }
@@ -105,7 +111,7 @@ run_test "yellow color at boundary (exactly 70%)" test_yellow_at_boundary_70
 
 test_red_color_high_usage() {
     local raw_output
-    raw_output=$(echo "$(make_json "Test" 95 200000 95000 0 0)" | bash "$SCRIPT_PATH")
+    raw_output=$(echo "$(make_json "Test" 95 200000 190000 0 0)" | bash "$SCRIPT_PATH")
     local red_esc=$'\033[31m'
     assert_contains "$raw_output" "$red_esc" "90%+ usage should use red ANSI color"
 }
@@ -113,7 +119,7 @@ run_test "red color for high usage (90%+)" test_red_color_high_usage
 
 test_red_at_boundary_90() {
     local raw_output
-    raw_output=$(echo "$(make_json "Test" 90 200000 90000 0 0)" | bash "$SCRIPT_PATH")
+    raw_output=$(echo "$(make_json "Test" 90 200000 180000 0 0)" | bash "$SCRIPT_PATH")
     local red_esc=$'\033[31m'
     assert_contains "$raw_output" "$red_esc" "exactly 90% should use red"
 }
@@ -121,7 +127,7 @@ run_test "red color at boundary (exactly 90%)" test_red_at_boundary_90
 
 test_orange_at_boundary_69() {
     local raw_output
-    raw_output=$(echo "$(make_json "Test" 69 200000 69000 0 0)" | bash "$SCRIPT_PATH")
+    raw_output=$(echo "$(make_json "Test" 69 200000 138000 0 0)" | bash "$SCRIPT_PATH")
     # Orange 256-color: \033[38;5;208m — used for 60-69%
     local orange_esc=$'\033[38;5;208m'
     assert_contains "$raw_output" "$orange_esc" "69% should use orange (60-69% range)"
@@ -767,7 +773,7 @@ test_five_hour_survives_long_left() {
     # 5h segment (rendered last). The left side must give way, the 5h segment must stay, the line must fit.
     local h="$TEST_TMPDIR/longtail"; mkdir -p "$h/.claude"
     echo "AVeryLongPersonaNameStandingInForAGpiLabelThatFillsTheWholeLine" > "$h/.claude/.active-persona"
-    local json='{"model":{"display_name":"TestModel"},"workspace":{"project_dir":"/x/proj"},"context_window":{"used_percentage":40,"context_window_size":200000,"current_usage":{"input_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}},"rate_limits":{"five_hour":{"used_percentage":48,"resets_at":"2026-11-08T02:30:00Z"}}}'
+    local json='{"model":{"display_name":"TestModel"},"workspace":{"project_dir":"/x/proj"},"context_window":{"used_percentage":40,"context_window_size":200000,"current_usage":{"input_tokens":80000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}},"rate_limits":{"five_hour":{"used_percentage":48,"resets_at":"2026-11-08T02:30:00Z"}}}'
     local out; out=$(echo "$json" | HOME="$h" COLUMNS=90 STATUSLINE_RIGHT_MARGIN=4 bash "$SCRIPT_PATH")
     assert_contains "$out" " 48%" "the 5h percentage must be visible"
     assert_contains "$out" "(40%)" "the core (context %) is never cut"
@@ -862,5 +868,69 @@ test_7d_segment_malformed_is_ignored() {
     assert_not_contains "$out" "[?]" "and the line still renders (out: $out)"
 }
 run_test "7d segment: malformed seven_day leaves the line intact" test_7d_segment_malformed_is_ignored
+
+# ── CC 2.1.336: used_percentage counts against the AUTO-COMPACT window ──
+# The context fill must come from tokens / context_window_size, so a 400K compaction window on a
+# 1M model does not show 160k of tokens as 400k/1000k (40%). The compaction point itself is shown
+# as a ⇣ marker when CC's percentage implies a window clearly below the full one.
+
+test_ctx_fill_from_tokens_when_cc_pct_is_compact_relative() {
+    # 160k tokens on a 1M window; CC reports 40% (against a 400K auto-compact window).
+    local out; out=$(make_json "TestModel" 40 1000000 100000 30000 30000 | bash "$SCRIPT_PATH")
+    assert_contains "$out" "160k/1000k" "used_k comes from tokens, not pct*window (out: $out)" || return 1
+    assert_contains "$out" "(16%)" "pct is tokens/context_window_size (out: $out)" || return 1
+    assert_not_contains "$out" "400k/1000k" "no inflation from the compact-relative pct (out: $out)"
+}
+run_test "2.1.336: context fill from tokens, not the compact-relative pct" test_ctx_fill_from_tokens_when_cc_pct_is_compact_relative
+
+test_ctx_old_runtime_unchanged_and_no_marker() {
+    # Pre-2.1.336 (or compaction window = full window): pct agrees with tokens/window.
+    local out; out=$(make_json "TestModel" 16 1000000 100000 30000 30000 | bash "$SCRIPT_PATH")
+    assert_contains "$out" "160k/1000k (16%)" "old-runtime input renders as before (out: $out)" || return 1
+    assert_not_contains "$out" "⇣" "no compaction marker when CC's window is the full window (out: $out)"
+}
+run_test "2.1.336: agreeing pct renders unchanged, no marker" test_ctx_old_runtime_unchanged_and_no_marker
+
+test_ctx_falls_back_to_cc_pct_without_tokens() {
+    local out; out=$(printf '{"model":{"display_name":"TestModel"},"context_window":{"used_percentage":30,"context_window_size":200000}}' | bash "$SCRIPT_PATH")
+    assert_contains "$out" "60k/200k (30%)" "no current_usage → CC's pct is the only figure (out: $out)"
+}
+run_test "2.1.336: no token counts → falls back to CC's pct" test_ctx_falls_back_to_cc_pct_without_tokens
+
+test_ctx_compact_marker_shows_compaction_point() {
+    local out; out=$(make_json "TestModel" 40 1000000 100000 30000 30000 | bash "$SCRIPT_PATH")
+    assert_contains "$out" "⇣400k" "implied compaction window 160k/40% = 400k is shown (out: $out)"
+}
+run_test "2.1.336: ⇣ marker shows the implied compaction point" test_ctx_compact_marker_shows_compaction_point
+
+test_ctx_compact_marker_suppressed_at_low_pct() {
+    # 8k tokens at CC's 2%: the implied window is too coarse to trust (2% ± 0.5 → 320k–533k).
+    local out; out=$(make_json "TestModel" 2 1000000 8000 0 0 | bash "$SCRIPT_PATH")
+    assert_not_contains "$out" "⇣" "no marker below 5% CC pct (out: $out)"
+}
+run_test "2.1.336: no marker while CC's pct is below 5%" test_ctx_compact_marker_suppressed_at_low_pct
+
+test_ctx_sidecar_carries_compact_pct() {
+    local sc="$TEST_TMPDIR/sidecar-compact.json"
+    make_json "TestModel" 40 1000000 100000 30000 30000 | CONTEXT_BUDGET_PATH="$sc" bash "$SCRIPT_PATH" >/dev/null
+    local got; got=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("pct"), d.get("compact_pct"))' "$sc" 2>&1)
+    assert_eq "16 40" "$got" "sidecar: pct against the full window, compact_pct = CC's pct (got: $got)"
+}
+run_test "2.1.336: sidecar records pct and compact_pct" test_ctx_sidecar_carries_compact_pct
+
+test_ctx_sidecar_no_compact_pct_without_marker() {
+    local sc="$TEST_TMPDIR/sidecar-nocompact.json"
+    make_json "TestModel" 16 1000000 100000 30000 30000 | CONTEXT_BUDGET_PATH="$sc" bash "$SCRIPT_PATH" >/dev/null
+    local got; got=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("compact_pct" in d)' "$sc" 2>&1)
+    assert_eq "False" "$got" "no compact_pct key when the windows agree (got: $got)"
+}
+run_test "2.1.336: sidecar omits compact_pct when the windows agree" test_ctx_sidecar_no_compact_pct_without_marker
+
+test_ctx_compact_marker_never_zero() {
+    # A handful of tokens against a large CC pct implies a ~0k window: no "⇣0k" marker.
+    local out; out=$(make_json "TestModel" 40 200000 1 0 0 | bash "$SCRIPT_PATH")
+    assert_not_contains "$out" "⇣0k" "no zero compaction marker (out: $out)"
+}
+run_test "2.1.336: marker never shows ⇣0k" test_ctx_compact_marker_never_zero
 
 suite_summary
