@@ -63,7 +63,7 @@ import threading
 import time
 import urllib.parse
 
-from . import websites
+from . import websites, winshare
 from .version import TITLE
 
 RETIRED = "dock.json"   # the first build's per-site record: its closed sites must never come back (the DEV)
@@ -235,9 +235,15 @@ class _Helper:
 
     def _call(self, args):
         try:
-            argv = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
-                    self.winpath(self.script), *args]
+            path = winshare.prefer(self.winpath(self.script))
+            argv = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path, *args]
             rc, out, err = self.runner(argv, cwd="/mnt/c", timeout=HELPER_TIMEOUT)
+            other = winshare.alt(path)
+            if other and winshare.missing(f"{out}\n{err}"):   # PowerShell exits 0 when the -File script is not there
+                # 2026-12-19: Windows could not see \\wsl.localhost (\\wsl$ worked) — retry there, and keep using it
+                rc, out, err = self.runner([*argv[:6], other, *args], cwd="/mnt/c", timeout=HELPER_TIMEOUT)
+                if not winshare.missing(f"{out}\n{err}"):
+                    winshare.use_dollar(f"{os.path.basename(self.script)}: {winshare.LOCALHOST} said 'does not exist'")
         except (OSError, subprocess.SubprocessError) as e:
             return {"ok": False, "error": f"the helper did not run: {type(e).__name__}"}
         line = next((x for x in reversed((out or "").replace("\r", "").split("\n")) if x.strip().startswith("{")), "")

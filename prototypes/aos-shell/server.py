@@ -38,6 +38,7 @@ from aos.dialog import _question as question_of   # one question of a round, nor
 from aos.dialog import norm as dialog_norm
 from aos import panes   # chat tabs as panes on the desk (CFG-1373)
 from aos import chatwidgets   # chat widgets beside the chat, each with its own tabs (CFG-1455)
+from aos import winshare   # which share name Windows uses for this distro: \\wsl.localhost or \\wsl$ (2026-12-19)
 from aos import uictx   # the view line: what he is looking at, carried with his line (CFG-1441)
 from aos import jobs   # a project's background jobs stopped properly from its chat tab's × (CFG-1472)
 from aos import sourcelog   # where every open and signal came from: which page, its desktop, what kind of client (CFG-1478)
@@ -452,6 +453,10 @@ def window_helpers(win, pc=None):
     if pc is not None:
         return {"owner": winremote.RemoteOwner(pc), "measurer": winremote.RemoteMeasurer(pc), "driver": winremote.RemoteDriver(pc)}
     tools = os.path.join(HERE, "tools")
+    # 2026-12-19: after an elevated WSL restart Windows could not see \\wsl.localhost (\\wsl$ worked) and every helper failed
+    # silently — find out once, in the background, which share name the helpers must use (aos/winshare.py)
+    probe_path = os.path.join(tools, "afos-content.ps1")
+    threading.Thread(target=lambda: winshare.probe(dock._winpath(probe_path), dock._run), daemon=True).start()
     return {"owner": dock.Owner(os.path.join(tools, "dock-owner.ps1")), "measurer": dock.Measurer(os.path.join(tools, "afos-content.ps1")),
             "driver": office.Driver(os.path.join(tools, "office-dock.ps1"))}
 

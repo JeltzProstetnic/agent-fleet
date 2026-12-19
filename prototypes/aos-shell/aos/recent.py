@@ -8,6 +8,7 @@ import json
 import ntpath
 import os
 import subprocess
+from aos import winshare
 
 KINDS = {
     "document": (".odt", ".docx", ".doc", ".rtf"), "sheet": (".ods", ".xlsx", ".xls", ".csv"),
@@ -85,8 +86,8 @@ def parse(text):
 
 def _powershell_list(limit=60):
     from aos.apps import decode   # UTF-8, a stray Windows-1252 line falls back (the apps list fell over on one, 2026-12-03)
-    script = decode(subprocess.run(["wslpath", "-w", os.path.join(HERE, "tools", "recent.ps1")],
-                                   capture_output=True).stdout).strip()
+    script = winshare.prefer(decode(subprocess.run(["wslpath", "-w", os.path.join(HERE, "tools", "recent.ps1")],
+                                   capture_output=True).stdout).strip())
     r = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Limit", str(limit)],
                        capture_output=True, timeout=40, cwd="/mnt/c")
     return parse(decode(r.stdout).replace("\r", ""))

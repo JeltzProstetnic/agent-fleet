@@ -27,6 +27,7 @@ import subprocess
 import threading
 import time
 
+from . import winshare
 from .version import TITLE
 
 OFFICE_EXT = (".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".odg", ".doc", ".xls", ".ppt", ".rtf", ".csv")   # .odg: Draw (CFG-1469's "+" › Office document has it)
@@ -117,7 +118,7 @@ def _popen(argv, cwd):
 
 
 def _winpath(path):
-    return subprocess.run(["wslpath", "-w", path], capture_output=True, text=True, timeout=10).stdout.strip()
+    return winshare.winpath(path)   # \\wsl$ once \\wsl.localhost is known unreachable (2026-12-19)
 
 
 class Driver:

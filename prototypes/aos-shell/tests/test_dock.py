@@ -835,6 +835,37 @@ def test_the_owner_helper_runs_powershell_from_a_windows_cwd_and_reads_its_json(
     assert dock.Owner("/x.ps1", runner=broken, winpath=lambda p: "C:\\x.ps1").adopt("AFOS dock 0123456789ab", TITLE)["ok"] is False
 
 
+def test_a_helper_falls_back_to_the_wsl_dollar_share_when_wsl_localhost_is_unreachable():
+    # 2026-12-19 21:4x live: Windows could not see \\wsl.localhost\Ubuntu\... (\\wsl$\Ubuntu\... worked) after WSL had
+    # been restarted from an elevated script; every helper failed, so no window was measured or owned (25 px off, hidden).
+    from aos import winshare
+    winshare.reset()   # the share name is process-wide state
+    seen = []
+    missing = ("The argument '\\\\wsl.localhost\\Ubuntu\\x\\tools\\dock-owner.ps1' to the -File parameter does not exist. "
+               "Provide the path to an existing '.ps1' file as an argument to the -File parameter.")
+
+    def runner(argv, cwd, timeout):
+        path = argv[argv.index("-File") + 1]
+        seen.append(path)
+        if path.startswith("\\\\wsl.localhost\\"):
+            return 0, missing, ""   # measured live: PowerShell exits 0 when the -File script is not there
+        return 0, '{"ok":true,"owner":"0x1a2b","popup":"0x3c4d"}\r\n', ""
+    win = lambda p: "\\\\wsl.localhost\\Ubuntu\\x\\tools\\dock-owner.ps1"   # noqa: E731
+    o = dock.Owner("/x/tools/dock-owner.ps1", runner=runner, winpath=win)
+    r = o.adopt("AFOS dock 0123456789ab", TITLE)
+    assert r.get("ok") is True, (r, seen)
+    assert seen == ["\\\\wsl.localhost\\Ubuntu\\x\\tools\\dock-owner.ps1", "\\\\wsl$\\Ubuntu\\x\\tools\\dock-owner.ps1"], seen
+    seen.clear()   # learned: the next call (any helper) goes to \\wsl$ first, no failing round trip each time
+    m = dock.Measurer("/x/tools/afos-content.ps1", runner=runner, winpath=lambda p: "\\\\wsl.localhost\\Ubuntu\\x\\tools\\afos-content.ps1")
+    m._call(["-Owner", TITLE])
+    assert seen == ["\\\\wsl$\\Ubuntu\\x\\tools\\afos-content.ps1"], seen
+    seen.clear()   # another failure (not the missing-file one) is not retried
+    bad = dock.Owner("/y.ps1", runner=lambda a, cwd, timeout: (seen.append(a[a.index("-File") + 1]) or (1, "", "boom")),
+                     winpath=lambda p: "C:\\y.ps1")
+    assert bad.adopt("AFOS dock 0123456789ab", TITLE)["ok"] is False and seen == ["C:\\y.ps1"], seen
+    winshare.reset()
+
+
 def test_the_helper_script_finds_windows_by_title_and_sets_the_owner():
     src = open(os.path.join(os.path.dirname(dock.__file__), "..", "tools", "dock-owner.ps1"), encoding="utf-8").read()
     for needle in ("EnumWindows", "GetWindowText", "SetWindowLongPtr", "-8", "DwmGetWindowAttribute", "GetDpiForWindow",

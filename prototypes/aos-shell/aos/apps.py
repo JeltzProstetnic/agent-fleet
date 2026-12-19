@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+from aos import winshare
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WIN_ICON_DIR = "C:\\temp\\aos\\icons"
@@ -183,8 +184,8 @@ def decode(raw):
 
 
 def _powershell_list():
-    script = decode(subprocess.run(["wslpath", "-w", os.path.join(HERE, "tools", "apps.ps1")],
-                                   capture_output=True).stdout).strip()
+    script = winshare.prefer(decode(subprocess.run(["wslpath", "-w", os.path.join(HERE, "tools", "apps.ps1")],
+                                   capture_output=True).stdout).strip())
     r = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
                         "-IconDir", WIN_ICON_DIR], capture_output=True, timeout=90, cwd="/mnt/c")
     return parse(decode(r.stdout).replace("\r", ""))
@@ -268,8 +269,8 @@ class Apps:
             hit = next((i for i in sum(tray_split(self._items), []) if i["id"] == ident), None)
             if not hit:   # its program no longer runs
                 return False
-            script = self.tray_script or subprocess.run(["wslpath", "-w", os.path.join(HERE, "tools", "tray-click.ps1")],
-                                                         capture_output=True, text=True).stdout.strip()
+            script = self.tray_script or winshare.prefer(subprocess.run(["wslpath", "-w", os.path.join(HERE, "tools", "tray-click.ps1")],
+                                                         capture_output=True, text=True).stdout.strip())
             return self.runner(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
                                 "-Tip", hit["name"], "-Exe", hit["exe"]])
         if hit["group"] == "running":
