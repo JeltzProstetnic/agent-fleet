@@ -310,7 +310,8 @@ _afd_late_number() {
 # the number of, a question already answered at the session's console or from AFOS's card (CFG-1395); sets
 # _AFD_CL_NOTICE, the one line sent back ("[<project>] already answered at the console: <his answer>" / "… in AFOS: …").
 # Fast path: no python unless a record exists and the line is a Reply or its text starts with a number (after an
-# optional @tag).
+# optional @tag). Only a question really answered (or declined) there counts: one a console chat line merely closed is
+# recorded as outcome chat, and a Telegram answer to it is delivered as a late answer (CFG-1608, lib-afd-asked.sh).
 _afd_console_late() {
     local re='^(@[A-Za-z0-9_.-]+[[:space:]:,]*)?[#@]?[0-9]+[:,.)]?[[:space:]]+[^[:space:]]' t out p via ans where
     t="${2#"${2%%[![:space:]]*}"}"

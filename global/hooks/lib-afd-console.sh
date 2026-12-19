@@ -18,7 +18,7 @@
 #   $AFD_MSG_DIR/.console/.proposed      the afk-off proposal was made in this AFK stint (newer than ~/.afd-afk)
 # AFOS types through remote-session.sh, whose dialog gate refuses while the transcript holds an unanswered
 # AskUserQuestion — unless the slot says the AFK relay holds it (rs_afk_relay_holds, remote-session-submit-lib.sh).
-# A whole-message quick command (afk off, dnd, care …, loop …, re-ask, cls, end, lsd, lrn) is never the answer;
+# A whole-message quick command (afk off, dnd, care …, loop …, re-ask, cls, end, lsd, lrn, show care) is never the answer;
 # a harness-delivered turn is excluded by the caller (hook_prompt_is_synthetic). The first line typed while the
 # relay waits wins; the relay maps it exactly like a Telegram reply (afd_ask_map), records it as "answered via
 # console" with the text as typed (lib-afd-asked.sh) — which a late Telegram reply to the question consults
@@ -82,7 +82,7 @@ afd_console_live() {
 # afd_console_is_command <text> — a whole-message quick command: the prompt hook's own verbs and the session's.
 afd_console_is_command() {
     local t; t=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]!.]+$//')
-    [[ "$t" =~ ^(afk([[:space:]]+(on|off))?|dnd([[:space:]]+(on|off))?|care([[:space:]].*)?|loop([[:space:]].*)?|re-ask|cls|end|lsd|lrn)$ ]]
+    [[ "$t" =~ ^(afk([[:space:]]+(on|off))?|dnd([[:space:]]+(on|off))?|care([[:space:]].*)?|loop([[:space:]].*)?|re-ask|cls|end|lsd|lrn|show[[:space:]]+care)$ ]]   # show care: CFG-1589
 }
 
 # afd_console_offer <sid> <prompt> — afk-deactivate.sh §1e: hand a typed line to this session's waiting relay.

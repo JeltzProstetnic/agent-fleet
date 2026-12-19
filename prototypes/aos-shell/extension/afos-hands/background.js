@@ -469,11 +469,14 @@ async function findDock(rec) {   // rec: one kept window {win, tabs}; never one 
     .filter((x) => !docks.has(x.id) && (x.tabs || []).length === pairs.length && x.tabs.map(urlOf).join("\n") === want);
   return hits.length === 1 ? { w: hits[0], moved: true } : null;
 }
+// CFG-1607: found again after a browser restart (moved), the window is where Chrome put it — the kept placement is the old
+// browser's, so it is not where AFOS left it: no placement (placed: null) until AFOS places it again, and its watch (CFG-1399 /
+// CFG-1409) never reads Chrome's restored state (maximized) as his maximize. An extension reload (same window) keeps it.
 function takeDock(w, moved, rec) {
   dockPend = dockPend.filter((p) => p.w !== rec);
   docks.set(w.id, dockEntry({ seen: (w.tabs || []).map((t) => [t.id, urlOf(t)]), max: rec.max === true, relinked: moved,
     ...(moved ? { was: rec.win } : {}), want: rec.want === "shown" ? "shown" : "hidden", target: boxOf(rec.target), area: boxOf(rec.area),
-    placed: boxOf(rec.placed), ...(typeof rec.owner === "string" ? { owner: rec.owner } : {}) }));
+    placed: moved ? null : boxOf(rec.placed), ...(typeof rec.owner === "string" ? { owner: rec.owner } : {}) }));
   if (rec.cur === true) { const L = linkOf(rec.owner); if (L) L.dockWin = w.id; }
   for (const t of w.tabs || []) own(t.id, typeof rec.owner === "string" ? rec.owner : undefined);
   save(); writeDock(); pushTabs();

@@ -158,6 +158,20 @@ if declare -F afd_console_live >/dev/null && afd_console_live "$SID" >/dev/null 
   afd_console_offer "$SID" "$PROMPT"
 fi
 
+# --- 1f. CFG-1589: a typed `show care` (the whole message) makes the background fleet-care session visible ---
+# fleet-care.sh show: on WSL a Windows Terminal tab attached to its tmux pane, elsewhere the attach command. Pure bash test
+# first (it runs on every Enter); a harness-delivered turn never runs it. FLEET_CARE_SCRIPT overrides the script (tests).
+if [[ "$PROMPT" =~ ^[[:space:]]*[Ss][Hh][Oo][Ww][[:space:]]+[Cc][Aa][Rr][Ee][[:space:].!]*$ ]] && ! _afk_turn_synthetic; then
+  source "$(dirname "${BASH_SOURCE[0]}")/lib-detect-repo.sh" 2>/dev/null || true
+  _fc_sh="${FLEET_CARE_SCRIPT:-$(_detect_config_repo 2>/dev/null)/setup/scripts/fleet-care.sh}"
+  if [[ -f "$_fc_sh" ]]; then
+    _fc_out=$(timeout -k 1 20 bash "$_fc_sh" show </dev/null 2>&1 | tr '\n' ' ')
+  else
+    _fc_out="fleet-care.sh is not deployed here ($_fc_sh missing)"
+  fi
+  echo "SHOW_CARE: the prompt hook ran fleet-care.sh show (CFG-1589): ${_fc_out% } — tell the user this in one line; run nothing else for it."
+fi
+
 # --- 2. Inject this project's Telegram messages (others are queued for theirs) ---
 MESSAGES=""
 if [[ -x "$AFD_CLI" ]]; then

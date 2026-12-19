@@ -295,7 +295,7 @@ done
 startup_offers_step() {
     local f="$CONFIG_DIR_PATH/.claude.json"
     if [[ -n "$STARTUP_OFFERS" ]] && _python3 "$STARTUP_OFFERS" ensure "$f" 2>&1 | sed 's/^/  /'; then return 0; fi   # pipefail: the seeder's rc
-    printf "  WARNING: the startup offers could not be answered%s — a headless session may stop at one. Fix: python3 %s ensure %s\n" \
+    printf "  WARNING: the startup offers could not be answered%s — a headless session may stop at one. Fix: run %s ensure %s with Python 3 (py -3 on Windows)\n" \
         "$([[ -n "$STARTUP_OFFERS" ]] || echo " (cc-startup-offers.py not found)")" "${STARTUP_OFFERS:-~/cfg-agent-fleet/setup/scripts/cc-startup-offers.py}" "$f"
 }
 

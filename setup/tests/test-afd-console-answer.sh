@@ -139,7 +139,7 @@ test_prompt_hook_hands_over_only_a_real_typed_line() {
     assert_file_not_exists "$HOME/.afd-afk" "'afk off' ends AFK as before"
     assert_file_not_exists "$(SLOT s9).answer" "and is not the answer (the relay sees AFK off and asks again)"
     touch "$HOME/.afd-afk"
-    local c; for c in cls end lrn lsd "re-ask" "loop off" "care off"; do
+    local c; for c in cls end lrn lsd "re-ask" "loop off" "care off" "show care"; do
         type_line s9 "$c"
         assert_file_not_exists "$(SLOT s9).answer" "a whole-message quick command ('$c') is never the answer"
     done

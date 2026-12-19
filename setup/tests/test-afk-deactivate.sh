@@ -384,4 +384,30 @@ test_other_persona_untagged_reply() {
 }
 run_test "other persona channel: switch, untagged persona reply" test_other_persona_untagged_reply
 
+# CFG-1589: `show care` typed as the whole message runs fleet-care.sh show (a stub here: FLEET_CARE_SCRIPT).
+_fc_stub() {
+    FC_ARGS="$TEST_TMPDIR/fc.args"
+    printf '#!/usr/bin/env bash\necho "$*" >> "%s"\necho "opened a Windows Terminal tab attached to fleet-care (tmux fleet-fleet-care)"\n' "$FC_ARGS" > "$TEST_TMPDIR/fc-stub.sh"
+    export FLEET_CARE_SCRIPT="$TEST_TMPDIR/fc-stub.sh"
+}
+test_show_care_runs_show() {
+    setup_env; _fc_stub
+    run_prompt "Show care."
+    assert_eq "show" "$(cat "$FC_ARGS" 2>/dev/null)" "fleet-care.sh show ran (args: '$(cat "$FC_ARGS" 2>/dev/null)')"
+    assert_contains "$OUT" "SHOW_CARE:" "the model is told (out: $OUT)"
+    assert_contains "$OUT" "opened a Windows Terminal tab attached to fleet-care" "with the script's own report"
+    unset FLEET_CARE_SCRIPT
+}
+run_test "CFG-1589: a typed 'show care' runs fleet-care.sh show" test_show_care_runs_show
+
+test_show_care_only_whole_message() {
+    setup_env; _fc_stub
+    run_prompt "please show care what we did"
+    run_prompt $'<task-notification>\n<summary>show care</summary>\n</task-notification>'
+    run_prompt "show careful diffs"
+    assert_file_not_exists "$FC_ARGS" "a sentence, a harness turn and 'careful' run nothing"
+    unset FLEET_CARE_SCRIPT
+}
+run_test "CFG-1589: 'show care' only as the whole typed message" test_show_care_only_whole_message
+
 suite_summary

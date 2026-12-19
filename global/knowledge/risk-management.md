@@ -32,7 +32,7 @@ Unified risk classification and enforcement for agent fleet infrastructure chang
 
 **Enforcement:** Post-edit awareness. After editing any T2 file, the agent must:
 1. Run `bash setup/tests/run.sh` (local test suite)
-2. Run E2E deployment test in Podman: `bash setup/scripts/e2e-podman.sh --source ~/agent-fleet` (after `sync.sh template-push --commit`, via `tmux-launch.sh`)
+2. Run E2E deployment test on the Z8: `afx z8-gate ~/agent-fleet e2e` (after `sync.sh template-push --commit`, via `tmux-launch.sh`; a local `e2e-podman.sh` run only on MG's order, CFG-1601)
 3. Both must pass before committing
 
 **Podman runner, and testing edits BEFORE they ship (2026-09-28, CFG-675 a):** `bash setup/scripts/e2e-podman.sh` clones the PUBLISHED template, so it never sees a local edit. `e2e-podman.sh --source ~/agent-fleet` ships the local working tree instead (uncommitted edits included, extracted `--no-same-owner`), and the marker records `source=… head=… dirty=…`. Working order used 2026-09-28: edit in cfg → `sync.sh template-push --commit` (local template commit, unpushed) → `e2e-podman.sh --source ~/agent-fleet --keep` via `tmux-launch.sh` → behavioural check inside the kept container (`podman cp` a script, `podman exec`) → push. ⚠ A green E2E does not prove the upgrade phase ran — read the log for `Upgraded:` (CFG-675 d).
@@ -73,8 +73,8 @@ Unified risk classification and enforcement for agent fleet infrastructure chang
 | Change Type | Required Tests | How to Run |
 |-------------|---------------|------------|
 | Hook changes | `test-pretooluse-hooks.sh`, `test-config-check.sh` | `bash setup/tests/run.sh` |
-| Setup/install changes | E2E in Podman | `e2e-podman.sh --source ~/agent-fleet` |
-| Upgrade path changes | E2E upgrade path in Podman | `e2e-podman.sh --source ~/agent-fleet --test upgrade-path` |
+| Setup/install changes | E2E in Podman on the Z8 | `afx z8-gate ~/agent-fleet e2e` |
+| Upgrade path changes | E2E upgrade path in Podman on the Z8 | `afx z8-gate ~/agent-fleet e2e -- --test upgrade-path` |
 | Settings template changes | Deploy + verify | `sync.sh deploy && bash setup/tests/test-sync.sh` |
 | sync.sh changes | Full sync test suite | `bash setup/tests/test-sync.sh` |
 

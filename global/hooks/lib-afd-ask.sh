@@ -4,7 +4,8 @@
 # A tagged line for this project, or one the user redirected here, sits in the project's own
 # queue and is the answer. An untagged line sits in the pool (lib-afd-pool.sh) and is CLAIMED first:
 #   tier 0  a Telegram reply to the question itself (reply_to == Q): taken, no ask-back
-#   tier 1  the text has one token per question (for a single question: any text): claim
+#   tier 1  the text maps as afd_ask_map maps it: for a single question any text; for several, one valid
+#           pick (option number, label, multiSelect "1,3") per question after an optional own "#Q" (CFG-1608): claim
 #   tier 2  any newer line, once it has sat in the pool for AFD_ASK_GRACE s (default 20): claim
 # A line with no text after its @tag is never a candidate. A claimed line is taken at once when
 # no other relay waits; otherwise the relay asks "[proj] was #M for me? y / n / @project alone"
@@ -39,36 +40,46 @@ _LIB_AFD_ASK_LOADED="true"
 # afd_ask_map <hook input json> <answer> [note] [via] [context] — CFG-773: the allow decision with
 # updatedInput.answers, so CC shows the user's answer instead of "PreToolUse hook error". A digit picks
 # that option, a reply matching a label (any case) is that label, anything else is free text; with several
-# questions the reply must be one token per question. Prints nothing and fails when unmappable.
+# questions the reply must be one VALID pick per question — an option number, a label (any case), or for a
+# multiSelect question numbers joined by commas ("1,3") — after an optional leading "<Q>" / "#<Q>" naming this
+# question (NOTIF_ID; CFG-1608: "I already answered" was mapped as three answers). Prints nothing and fails when
+# unmappable.
 # [note] (CFG-1039: who forwarded the answer, or why it was routed here) goes into the decision
 # reason and, as additionalContext, to the model. [via] names where the answer came from in the reason
 # ("via Telegram", the default, or "at the console", CFG-1363); [context], when given, is the
 # additionalContext instead of the note's sentence. ASK_AFK=0 in the environment (afd-ask.sh holding a
 # question for AFOS with AFK off, CFG-1395) drops the "(AFK)" label from the reason.
 afd_ask_map() {
-    printf '%s' "$1" | ANSWER="$2" NOTE="${3:-}" VIA="${4:-}" CTX="${5:-}" _python3 -I -c '
+    printf '%s' "$1" | ANSWER="$2" NOTE="${3:-}" VIA="${4:-}" CTX="${5:-}" QID="${NOTIF_ID:-}" _python3 -I -c '
 import json, os, sys
 t = json.load(sys.stdin).get("tool_input", {})
 qs, a = t.get("questions") or [], os.environ["ANSWER"].strip()
 via, ctx = os.environ.get("VIA") or "via Telegram", os.environ.get("CTX", "")
 afk = " (AFK)" if os.environ.get("ASK_AFK", "1") != "0" else ""
-def pick(q, tok):
+def pick(q, tok, strict=False):
     opts = [o.get("label", "") for o in q.get("options") or []]
     if tok.isdigit() and 1 <= int(tok) <= len(opts):
         return opts[int(tok) - 1]
     for o in opts:
         if o.lower() == tok.lower():
             return o
-    return tok
+    ns = [p for p in tok.split(",") if p]   # a multiSelect question: "1,3" ticks options 1 and 3
+    if q.get("multiSelect") and ns and all(p.isdigit() and 1 <= int(p) <= len(opts) for p in ns):
+        return ", ".join(opts[n - 1] for n in sorted({int(p) for p in ns}))
+    return None if strict else tok
 if not qs or not a:
     sys.exit(1)
 if len(qs) == 1:
     answers = {qs[0]["question"]: pick(qs[0], a)}
 else:
-    toks = a.split()
+    toks, qid = a.split(), os.environ.get("QID", "")
+    if qid and len(toks) == len(qs) + 1 and toks[0].lstrip("#").rstrip(":,.)") == qid:
+        toks = toks[1:]   # CFG-1608: "3071 1 3 1" / "#3071 1 3 1" names this question first
     if len(toks) != len(qs):
         sys.exit(1)
-    answers = {q["question"]: pick(q, tok) for q, tok in zip(qs, toks)}
+    answers = {q["question"]: pick(q, tok, True) for q, tok in zip(qs, toks)}
+    if None in answers.values():
+        sys.exit(1)       # CFG-1608: "I already answered" is three words, not three picks
 out, note = dict(t, answers=answers), os.environ.get("NOTE", "")
 hso = {"hookEventName": "PreToolUse", "permissionDecision": "allow",
        "permissionDecisionReason": "Answered %s%s" % (via, afk) + (", " + note if note else ""),
@@ -120,6 +131,8 @@ _afd_ask_mark() {
 # afd_ask_begin — once the question is sent: count its questions, no claim pending yet.
 afd_ask_begin() {
     ASK_QN=$(printf '%s' "$INPUT" | _python3 -I -c 'import json,sys; print(len(json.load(sys.stdin).get("tool_input",{}).get("questions") or []) or 1)' 2>/dev/null || echo 1)
+    # CFG-1608: each question's option labels and multiSelect flag, for the scan's tier-1 fit (lib-afd-scan.sh)
+    ASK_OPTS=$(printf '%s' "$INPUT" | _python3 -I -c 'import json,sys; print(json.dumps([[[o.get("label","") for o in q.get("options") or []], bool(q.get("multiSelect"))] for q in json.load(sys.stdin).get("tool_input",{}).get("questions") or []]))' 2>/dev/null || echo "[]")
     ASK_M=""; ASK_C=""; ANSWER=""; ANSWER_ID=""; ANSWER_HOW=""; ANSWER_NOTE=""; ANSWER_FROM=""
 }
 

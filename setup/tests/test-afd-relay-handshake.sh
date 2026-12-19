@@ -237,6 +237,28 @@ test_tier1_fit_is_immediate() {
 }
 run_test "tier 1: a reply that fits the question is claimed at once" test_tier1_fit_is_immediate
 
+test_tier1_needs_valid_picks() {
+    setup_env
+    pending "$(msg 105 'already answered')"   # CFG-1608: two words for two questions, neither an option
+    HOOK_AFK_TIMEOUT=12 ASK_GRACE=3 run_relay "$(ask2_json alpha)"
+    assert_eq "2" "$RC" "unmappable: handed to the model as the block reason (rc=$RC, out: $OUT)"
+    assert_contains "$ERR" "already answered" "with the reply text (err: $ERR)"
+    [[ $TOOK -ge 3 ]] && r=0 || r=1
+    assert_eq "0" "$r" "one word per question that is no pick is no tier-1 fit: claimed only after the grace (took ${TOOK}s)"
+}
+run_test "tier 1: several questions fit only when every token is an option number or label (CFG-1608)" test_tier1_needs_valid_picks
+
+test_tier1_takes_labels_and_the_own_number() {
+    setup_env
+    pending "$(msg 105 '#101 a2 3')"   # the question is #101 (the mock numbers from SEQ0 100)
+    HOOK_AFK_TIMEOUT=12 ASK_GRACE=8 run_relay "$(ask2_json alpha)"
+    assert_eq "A2" "$(answer_of 'Q one?')" "a label (any case) after the question's own number maps (out: $OUT, err: $ERR)"
+    assert_eq "B3" "$(answer_of 'Q two?')" "and the digit"
+    [[ $TOOK -lt 8 ]] && r=0 || r=1
+    assert_eq "0" "$r" "claimed before the grace (took ${TOOK}s)"
+}
+run_test "tier 1: a label and the question's own #number fit at once (CFG-1608)" test_tier1_takes_labels_and_the_own_number
+
 # ── Claims: another relay's live claim and its pending verdict are untouchable ─
 
 test_other_relays_claim_and_verdict_untouched() {

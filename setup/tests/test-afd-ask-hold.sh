@@ -859,4 +859,81 @@ test_no_parked_ids_unchanged() {
 }
 run_test "31: a question without parked IDs, or no parked decisions at all — unchanged behaviour (CFG-1573)" test_no_parked_ids_unchanged
 
+# ── CFG-1608: a reply to several questions maps only when every token is a pick ──
+# Measured 2026-12-19 ~01:20: "@cfg I already answered" to a three-question round became the answers "I", "already",
+# "answered", and "@cfg 3071 1 3 1" (the question's own number first) had four tokens for three questions.
+
+# map_line <shape> <reply> [question id] — afd_ask_map on that round; RC, OUT
+map_line() {
+    local j; j=$(payload "$1" m1); RC=0
+    OUT=$(source "$REPO_ROOT/global/hooks/lib-afd-ask.sh"; NOTIF_ID="${3:-}" afd_ask_map "$j" "$2") || RC=$?
+}
+
+test_several_questions_map_only_valid_picks() {
+    setup_env
+    map_line round3 "I already answered" 3071
+    assert_eq "1" "$RC" "three words that are no options are unmappable (out: $OUT)"
+    assert_eq "" "$OUT" "and print nothing"
+    map_line round3 "3071 1 3 1" 3071
+    assert_eq "0" "$RC" "the question's own number first, then one pick per question, maps (out: $OUT)"
+    assert_eq "One card (Recommended)" "$(answer_of "Q-R1: which layout?")" "pick 1 of question 1"
+    assert_eq "Nothing extra" "$(answer_of "Q-R2: which details?")" "pick 3 of question 2"
+    assert_eq "A ? badge" "$(answer_of "Q-R3: how does the session say it waits?")" "pick 1 of question 3"
+    map_line round3 "#3071 1 3 1" 3071
+    assert_eq "Nothing extra" "$(answer_of "Q-R2: which details?")" "'#3071' leads too (out: $OUT)"
+    map_line round3 "3072 1 3 1" 3071
+    assert_eq "1" "$RC" "another question's number does not lead: four tokens for three questions (out: $OUT)"
+    map_line round3 "2 previews 2" 3071
+    assert_eq "One card per question" "$(answer_of "Q-R1: which layout?")" "a digit and a label (any case) mix (out: $OUT)"
+    assert_eq "Previews" "$(answer_of "Q-R2: which details?")" "the label as written in the option"
+    assert_eq "A toast" "$(answer_of "Q-R3: how does the session say it waits?")" "and the last digit"
+    map_line round3 "1 1,3 2"
+    assert_eq "Descriptions, Nothing extra" "$(answer_of "Q-R2: which details?")" "a multiSelect question takes '1,3' (out: $OUT)"
+    map_line round3 "1 3 7"
+    assert_eq "1" "$RC" "a number past a question's options is unmappable (out: $OUT)"
+    map_line single "I already answered" 3071
+    assert_eq "I already answered" "$(answer_of "Q-ASK-CHANNEL: hand questions to AFOS?")" "one question: any text is still the free-text answer (out: $OUT)"
+}
+run_test "32: several questions map only when every token is an option number or label, after an optional own #id; one question takes any text (CFG-1608)" test_several_questions_map_only_valid_picks
+
+# ── CFG-1608: a console chat line closes the question, it does not answer it ──
+
+test_late_telegram_reply_after_a_chat_close_is_delivered() {
+    setup_env; mkdir -p "$AFD_MSG_DIR"
+    printf '%s\n' '{"ev":"asked","q":3071,"project":"proj-a","sid":"s1","pid":"1","question":"Q-R1: which layout?","wait":20,"at":1}' \
+                  '{"ev":"outcome","q":3071,"outcome":"chat","told":"","via":"console","answer":"chat: afos self ersizing bug is back","at":2}' >> "$(REC)"
+    printf '{"id":3073,"message":"@proj-a 3071 1 3 1","timestamp":"t","persona":"Bot"}\n' > "$HOME/pending.jsonl"
+    ( source "$MSG_LIB"; afd_route_messages proj-a ) >/dev/null 2>&1
+    assert_contains "$(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null)" '3071 1 3 1' "the Telegram answer after a chat close reaches the session (queue: $(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null))"
+    assert_contains "$(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null)" '"late_answer_to": 3071' "labelled as the late answer to #3071"
+    assert_eq "0" "$(sent_count)" "no 'already answered' notice (sent: $(cat "$HOME/notify.jsonl" 2>/dev/null))"
+    printf '{"id":3075,"message":"1","timestamp":"t","persona":"Bot","reply_to":3071,"reply_to_project":"proj-a"}\n' > "$HOME/pending.jsonl"
+    ( source "$MSG_LIB"; afd_route_messages proj-a ) >/dev/null 2>&1
+    assert_contains "$(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null)" '3075' "a Telegram Reply to it is delivered too"
+    assert_eq "0" "$(sent_count)" "still no notice"
+}
+run_test "33: a Telegram answer after a console chat line closed the question is delivered as a late answer, never dropped (CFG-1608)" test_late_telegram_reply_after_a_chat_close_is_delivered
+
+test_late_telegram_reply_after_a_console_pick_is_still_dropped() {
+    setup_env; mkdir -p "$AFD_MSG_DIR"
+    printf '%s\n' '{"ev":"asked","q":3071,"project":"proj-a","sid":"s1","pid":"1","question":"Q-R1: which layout?","wait":20,"at":1}' \
+                  '{"ev":"outcome","q":3071,"outcome":"answered","told":"","via":"console","answer":"Q-R1 → One card","at":2}' >> "$(REC)"
+    printf '{"id":3073,"message":"@proj-a 3071 1 3 1","timestamp":"t","persona":"Bot"}\n' > "$HOME/pending.jsonl"
+    ( source "$MSG_LIB"; afd_route_messages proj-a ) >/dev/null 2>&1
+    assert_not_contains "$(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null)" '3073' "a late answer to a question picked at the console is dropped"
+    assert_eq "[proj-a] already answered at the console: Q-R1 → One card" "$(sent 1)" "with the one notice (sent: $(cat "$HOME/notify.jsonl" 2>/dev/null))"
+}
+run_test "34: a Telegram answer after an option was picked at the console is still dropped with one notice (CFG-1363 kept)" test_late_telegram_reply_after_a_console_pick_is_still_dropped
+
+test_a_console_chat_close_is_recorded_as_chat() {
+    setup_env; afos_on; touch "$HOME/.afd-afk"
+    afos_answer s70 '{"kind":"chat","line":"afos self ersizing bug is back","via":"console"}'
+    AFK_WAIT=20 ask round3 s70
+    afos_off
+    assert_eq "deny" "$(hso permissionDecision)" "the chat line closes the round (out: $OUT, err: $ERR)"
+    assert_eq "chat" "$(events outcome outcome)" "recorded as a chat close, not as answered (record: $(cat "$(REC)" 2>/dev/null))"
+    assert_eq "console" "$(events outcome via)" "from the console"
+}
+run_test "35: a round closed by a chat line is recorded with outcome chat, so a later Telegram answer is not refused (CFG-1608)" test_a_console_chat_close_is_recorded_as_chat
+
 suite_summary

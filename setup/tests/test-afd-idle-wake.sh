@@ -355,4 +355,65 @@ for g in s['hooks'].get('Stop', []):
 }
 run_test "settings: Stop hook registered with asyncRewake via safe-run" test_settings_registers_async_rewake_stop_hook
 
+# CFG-1589: "the last fleet session ended" reaches the idle fleet-care session through its own waiter — no keystroke.
+test_fleet_care_end_wakes_fleet_care_once() {
+    setup_env
+    export FLEET_CARE_DIR="$HOME/fleet-care" FLEET_CARE_STATE="$HOME/fc-state"
+    mkdir -p "$FLEET_CARE_DIR" "$FLEET_CARE_STATE"; git -C "$FLEET_CARE_DIR" init -q
+    run_waiter s1 "$HOME/proj-a"   # the flag is for fleet-care, not for this session
+    assert_eq "0" "$RC" "no flag: no wake"
+    printf 'state=due\npid=%s\nat=1\n' "$$" > "$FLEET_CARE_STATE/end-due"
+    sleep 30 & local other=$!   # another session's claude: the flag names fleet-care's pid, not this one
+    AFD_IDLE_PARENT_PID=$other run_waiter s1 "$HOME/proj-a"
+    kill "$other" 2>/dev/null; wait "$other" 2>/dev/null
+    assert_eq "0" "$RC" "another session's waiter is not woken by fleet-care's end"
+    run_waiter fc1 "$FLEET_CARE_DIR"
+    assert_eq "2" "$RC" "fleet-care's own waiter wakes it (took ${TOOK}s)"
+    assert_contains "$ERR" "FLEET_CARE_END:" "with the end line (stderr: $ERR)"
+    assert_contains "$ERR" "run your own full end" "telling it to run its own end"
+    assert_eq "state=woken" "$(head -1 "$FLEET_CARE_STATE/end-due")" "marked woken"
+    run_waiter fc1 "$FLEET_CARE_DIR"
+    assert_eq "0" "$RC" "woken once: the waiter after its end turn does not wake it again"
+    unset FLEET_CARE_DIR FLEET_CARE_STATE
+}
+run_test "CFG-1589: fleet-care's due end wakes the idle fleet-care session once" test_fleet_care_end_wakes_fleet_care_once
+
+# review R1/R5: fleet-care's waiter is known by its pid (the marker fleet-care.sh writes for the claude in its tmux pane),
+# not by its cwd, and it outlives AFD_IDLE_MAX; before the hook's own timeout it renews itself with one wake
+_fc_marker() {   # mark the test shell (AFD_IDLE_PARENT_PID) as fleet-care's claude
+    export FLEET_CARE_STATE="$HOME/fc-state"; mkdir -p "$FLEET_CARE_STATE"
+    local s; s=$(cat /proc/$$/stat); s="${s##*) }"; read -r -a f <<< "$s"
+    printf '%s' "${f[19]}" > "$FLEET_CARE_STATE/started.$$"
+}
+test_fleet_care_waiter_outlives_idle_max() {
+    setup_env; _fc_marker
+    export AFD_IDLE_MAX=2 AFD_IDLE_CARE_MAX=10
+    ( sleep 4; printf 'state=due\npid=%s\nat=1\n' "$$" > "$FLEET_CARE_STATE/end-due" ) &
+    run_waiter fc1 "$HOME/proj-a"   # fleet-care working in another dir
+    wait
+    assert_eq "2" "$RC" "fleet-care's waiter is still there at 4 s with AFD_IDLE_MAX=2, and wakes (took ${TOOK}s, stderr: $ERR)"
+    assert_contains "$ERR" "FLEET_CARE_END:" "with the end line, though its cwd is not ~/fleet-care"
+    unset FLEET_CARE_STATE AFD_IDLE_CARE_MAX
+}
+run_test "R1/R5: fleet-care's waiter outlives AFD_IDLE_MAX and is matched by pid, not cwd" test_fleet_care_waiter_outlives_idle_max
+
+test_fleet_care_waiter_renews() {
+    setup_env; _fc_marker
+    export AFD_IDLE_MAX=2 AFD_IDLE_CARE_MAX=3
+    run_waiter fc1 "$HOME/proj-a"
+    assert_eq "2" "$RC" "at its own deadline fleet-care's waiter wakes it instead of leaving it without one (took ${TOOK}s)"
+    assert_contains "$ERR" "FLEET_CARE_RENEW:" "a renewal wake (stderr: $ERR)"
+    unset FLEET_CARE_STATE AFD_IDLE_CARE_MAX
+}
+run_test "R1: before the hook timeout, fleet-care's waiter renews itself with one wake" test_fleet_care_waiter_renews
+
+test_other_waiter_keeps_idle_max() {
+    setup_env
+    export AFD_IDLE_MAX=2 FLEET_CARE_STATE="$HOME/fc-state"
+    run_waiter s1 "$HOME/proj-a"
+    assert_eq "0" "$RC" "an ordinary session's waiter still ends at AFD_IDLE_MAX without a wake (took ${TOOK}s)"
+    unset FLEET_CARE_STATE
+}
+run_test "R1: an ordinary session's waiter is unchanged (AFD_IDLE_MAX, no renewal)" test_other_waiter_keeps_idle_max
+
 suite_summary

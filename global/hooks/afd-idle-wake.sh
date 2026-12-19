@@ -51,6 +51,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib-dnd.sh" 2>/dev/null || true
 # takes no advance consent). A postponed flag turns due at the end of the turn that followed the click — judged by this
 # waiter's own start against the turn's stamp, so an older waiter alive through the turn never wakes mid-turn.
 source "$(dirname "${BASH_SOURCE[0]}")/lib-autocls.sh" 2>/dev/null || true
+# CFG-1589: the last fleet session ended — fleet-care.sh down records it as a flag (lib-fleet-care.sh), and only the
+# fleet-care session's own waiter wakes it, once, with FLEET_CARE_END; it runs its own end. Nobody types into it.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-fleet-care.sh" 2>/dev/null || true
 WAITER_START=$(date +%s)
 mode_note() {
     declare -F afd_mode_check >/dev/null || return 0
@@ -75,6 +78,13 @@ echo $$ > "$PIDFILE"
 
 POLL="${AFD_IDLE_POLL:-10}"
 DEADLINE=$(( $(date +%s) + ${AFD_IDLE_MAX:-43200} ))
+# CFG-1589: fleet-care's waiter (known by its claude pid, lib-fleet-care.sh fc_is_care_pid) must stay while it is idle,
+# however long: it runs to AFD_IDLE_CARE_MAX (43200 s, under settings.json's 43260 s hook timeout) and then wakes the
+# session once with FLEET_CARE_RENEW, whose turn starts the next waiter, instead of leaving it without one.
+CARE_WAITER=0
+if declare -F fc_is_care_pid >/dev/null && fc_is_care_pid "$PARENT"; then
+    CARE_WAITER=1; DEADLINE=$(( $(date +%s) + ${AFD_IDLE_CARE_MAX:-43200} ))
+fi
 
 # CFG-797: a cross-project inbox item filed after this turn ended also wakes the session,
 # but only while its context use is under AFD_IDLE_INBOX_PCT % of its window (owner
@@ -164,6 +174,12 @@ while (( $(date +%s) < DEADLINE )); do
         echo "$AUTOCLS_LINE" >&2
         exit 2
     fi
+    # CFG-1589: this is fleet-care and its end is due → wake it once to run its own end.
+    if ! session_ending && declare -F fc_end_wake_check >/dev/null && fc_end_wake_check "$PARENT"; then
+        release_pidfile; mode_note
+        echo "$FC_END_LINE" >&2
+        exit 2
+    fi
     # A waiting AskUserQuestion relay owns this project's queue (2026-10-20, #406/#408).
     if afd_question_waiting "$ME"; then nap; continue; fi
     session_ending && stop_quietly
@@ -199,4 +215,6 @@ print(max(ids) if ids else "")' 2>/dev/null)
     nap
 done
 release_pidfile
+# CFG-1589: fleet-care is never left idle without a waiter — renew through one wake (see CARE_WAITER above)
+if (( CARE_WAITER )) && ! session_ending && kill -0 "$PARENT" 2>/dev/null; then echo "$FC_RENEW_LINE" >&2; exit 2; fi
 exit 0

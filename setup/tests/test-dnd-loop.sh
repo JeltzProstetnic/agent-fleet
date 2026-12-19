@@ -91,7 +91,7 @@ test_first_other_message_ends_dnd() {
     setup_env
     prompt "dnd"
     local q
-    for q in "loop 06:00" "care" "afk" "startup" "cls" "LRN" "dnd on" "re-ask" "sub check the build"; do
+    for q in "loop 06:00" "care" "afk" "startup" "cls" "LRN" "dnd on" "re-ask" "sub check the build" "show care" "Show care."; do
         prompt "$q"
         assert_file_exists "$HOME/.afd-dnd" "a quick command ('$q') does not end DND (out: $OUT)"
     done
@@ -105,6 +105,14 @@ test_first_other_message_ends_dnd() {
     assert_file_contains "$AFKLOG" "dnd-end by=message" "logged"
 }
 run_test "2: quick commands keep DND; the first other console message ends it" test_first_other_message_ends_dnd
+
+test_show_sentence_ends_dnd() {   # CFG-1589: only the whole message `show care` is a quick command, not every "show …"
+    setup_env
+    prompt "dnd"
+    prompt "show me the build logs"
+    assert_file_not_exists "$HOME/.afd-dnd" "a sentence starting with 'show' is a message and ends DND (out: $OUT)"
+}
+run_test "2b: 'show care' is a quick command, a 'show …' sentence is not" test_show_sentence_ends_dnd
 
 test_driver_typed_line_and_synthetic_do_not_end_dnd() {
     setup_env

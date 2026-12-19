@@ -1417,6 +1417,30 @@ STUB
 }
 run_test "Phase 1.5: skips append-post-rotation when project dir is config repo" test_phase15_skips_when_project_is_config_repo
 
+# ── Phase -4b: fleet-care auto-down (CFG-1589) ───────────────────────────────
+# Every ending session — a follower too, which stops at Phase -1 — asks fleet-care.sh session-end with its dir and the
+# hook's pid; fleet-care.sh decides (detached) whether this was the last session. A stub records the call.
+test_phase_m4b_fleet_care_session_end() {
+    local config_repo="$TEST_TMPDIR/config-repo" project_dir="$TEST_TMPDIR/project" mock_home="$TEST_TMPDIR/home"
+    mkdir -p "$project_dir/.claude" "$mock_home"
+    create_mock_config_repo "$config_repo"
+    create_tracked_repo_main "$config_repo" "$TEST_TMPDIR/remote.git"
+    cp "$REPO_ROOT/setup/scripts/session-lock.sh" "$config_repo/setup/scripts/session-lock.sh"
+    printf '#!/usr/bin/env bash\necho "$*" >> "%s"\n' "$TEST_TMPDIR/fc.args" > "$config_repo/setup/scripts/fleet-care.sh"
+    # a follower: a live leader holds the lock, so the hook exits at Phase -1
+    cat > "$project_dir/.claude/.session-lock" << EOF
+{"machine":"$(hostname)","pid":$$,"sessionId":"leader-live-sid","timestamp":"2026-01-01T00:00:00Z","user":"$(whoami)"}
+EOF
+    export AFLEET_SESSION_ID=""
+    local patched; patched=$(create_patched_hook "$config_repo" "$project_dir" "$mock_home")
+    run_hook "$patched" || true
+    unset AFLEET_SESSION_ID
+    local args; args=$(cat "$TEST_TMPDIR/fc.args" 2>/dev/null)
+    assert_contains "$args" "session-end --cwd $project_dir --from " "fleet-care asked with the dir and the hook pid (args: '$args')"
+    assert_eq 1 "$(grep -c . "$TEST_TMPDIR/fc.args" 2>/dev/null || echo 0)" "asked once"
+}
+run_test "Phase -4b: every ending session, a follower too, asks fleet-care.sh session-end" test_phase_m4b_fleet_care_session_end
+
 # ── Summary ──────────────────────────────────────────────────────────────────
 
 suite_summary

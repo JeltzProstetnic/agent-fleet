@@ -134,6 +134,14 @@ _silence_idle_waiter() {
 }
 _silence_idle_waiter
 
+# --- Phase -4b: fleet-care auto-down (CFG-1589) — before Phase -1, so a follower's end counts too ---
+# The owner, 2026-12-18: the background fleet-care session "ended with the last session ending". fleet-care.sh session-end
+# returns at once: when fleet-care runs, it waits DETACHED for this session's claude to exit and, only if no other
+# session is left, records fleet-care's due end — fleet-care's own idle waiter wakes it and it runs its own end (nobody
+# types into it); fleet-care's own end clears that flag; a /clear and FLEET_CARE_AUTO=0 do nothing.
+_FC_SCRIPT="$CONFIG_REPO/setup/scripts/fleet-care.sh"
+[ -f "$_FC_SCRIPT" ] && { timeout -k 1 5 bash "$_FC_SCRIPT" session-end --cwd "$ORIGINAL_DIR" --from "$$" </dev/null >/dev/null 2>&1 || true; }
+
 # --- Phase -3: expire artifact-publish consent (SCI-34) ---
 # cloud-publish-guard.sh unblocks publishing while <project>/.claude/.artifact-consent
 # exists. That consent is per-SESSION by design: a marker surviving into tomorrow means

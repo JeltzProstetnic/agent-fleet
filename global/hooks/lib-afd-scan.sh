@@ -4,7 +4,8 @@
 # the line the relay may claim now; `_afd_ask_scan verdict` prints
 # "<yes|no|redirect|nudge> <target|-> <id>" for the verdict on the relay's ask-back (ASK_C /
 # ASK_M) — `nudge` names a bare verdict that is nobody's because another ask-back is open.
-# Reads the relay globals ME, NOTIF_ID (Q), ASK_M, ASK_C, ASK_QN and env AFD_ASK_GRACE, ONLY0.
+# Reads the relay globals ME, NOTIF_ID (Q), ASK_M, ASK_C, ASK_QN, ASK_OPTS and env AFD_ASK_GRACE, ONLY0.
+# Tier 1 for several questions (CFG-1608) is a line afd_ask_map can map: one valid pick per question.
 # Split out of lib-afd-ask.sh on 2026-10-25 to keep that hook under the 300-line limit.
 #
 # Verdict rules (decided 2026-10-25): a line that EXPLICITLY answers this ask-back — a Telegram
@@ -32,6 +33,8 @@ pool, msgdir, me, mypid = E["POOL"], E["MSGDIR"], E["ME"], E["MYPID"]
 Q, C, M = int(E["Q"] or 0), int(E["C"] or 0), int(E["M"] or 0)
 grace, qn, only0 = float(E["GRACE"] or 0), int(E["QN"] or 1), E.get("ONLY0") == "1"
 known = [k for k in E["KNOWN"].split("\n") if k]
+try: opts = json.loads(E.get("OPTS") or "[]")
+except ValueError: opts = []
 YES, NO = {"y", "yes", "ja", "j", "yep", "yup"}, {"n", "no", "nein", "nope"}   # a bare line
 YES_X = YES | {"ok", "okay", "sure", "yeah", "yea", "correct", "right", "mine", "jo", "passt"}
 NO_X = NO | {"nah", "nicht", "not"}                                          # an explicit reply
@@ -121,6 +124,22 @@ def lone_open_number(body, oth):
     m = re.fullmatch(r"#?(\d+)[:,.)]?", body, re.ASCII)
     return bool(m) and int(m.group(1)) in {Q} | {o[0] for o in oth}
 
+def fits(body):
+    """CFG-1608: the tier-1 test for several questions, as afd_ask_map (lib-afd-ask.sh) maps a reply: one valid
+    pick per question (option number, label in any case, a multiSelect question numbers joined by commas) after
+    an optional leading Q or #Q. Without the options (OPTS unset) only the token count, as before."""
+    toks = body.split()
+    if len(toks) == qn + 1 and toks[0].lstrip("#").rstrip(":,.)") == str(Q): toks = toks[1:]
+    if len(toks) != qn: return False
+    if len(opts) != qn: return True
+    def ok(o, tok):
+        labels, multi = o[0], o[1]
+        if tok.isdigit() and 1 <= int(tok) <= len(labels): return True
+        if tok.lower() in [l.lower() for l in labels]: return True
+        ns = [p for p in tok.split(",") if p]
+        return bool(multi and ns and all(p.isdigit() and 1 <= int(p) <= len(labels) for p in ns))
+    return all(ok(o, t) for o, t in zip(opts, toks))
+
 def candidate():
     now, oth, best = time.time(), others(), None
     pend = [o for o in oth if o[2]]
@@ -136,7 +155,7 @@ def candidate():
         # with a leading @tag never reaches the pool: routing files it into that queue.
         if rt is not None: continue
         if only0 or rt in foreign or reserved(d, i, text, pend): continue
-        if qn <= 1 or len(body.split()) == qn: tier = 1
+        if qn <= 1 or fits(body): tier = 1
         elif now - float(d.get("pooled") or 0) >= grace: tier = 2
         else: continue
         if best is None or tier < best[0]: best = (tier, i, len(pend))
@@ -165,6 +184,6 @@ elif r: print(r[0][0], r[0][1] or "-", r[1])
 # _afd_ask_scan <candidate|verdict> — run the scan with the relay's state in the environment.
 _afd_ask_scan() {
     POOL="$(_afd_pool_file)" MSGDIR="$(_afd_msg_dir)" ME="$ME" MYPID="$$" Q="$NOTIF_ID" \
-    C="${ASK_C:-0}" M="${ASK_M:-0}" GRACE="${AFD_ASK_GRACE:-20}" QN="${ASK_QN:-1}" \
+    C="${ASK_C:-0}" M="${ASK_M:-0}" GRACE="${AFD_ASK_GRACE:-20}" QN="${ASK_QN:-1}" OPTS="${ASK_OPTS:-[]}" \
     KNOWN="$(_afd_known_projects)" _python3 -I -c "$_AFD_ASK_SCAN_PY" "$1" 2>/dev/null
 }

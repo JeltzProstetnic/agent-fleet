@@ -260,7 +260,11 @@ export ASK_AFK=$TG
 if [[ -n "$SLOT" ]]; then   # the AFOS card, the driver, or a console line (CFG-1406): allow + answers, or a deny in Claude Code's words
     KIND=$(afd_askslot_kind "$SLOT"); VIA_SLOT=$(afd_askslot_via "$SLOT"); CTX=""
     [[ "$VIA_SLOT" == console ]] && declare -F afd_console_context >/dev/null && CTX=$(afd_console_context)
-    if [[ "$KIND" == decline ]]; then _asked_end declined "" "$VIA_SLOT" "declined"; else _asked_end answered "" "$VIA_SLOT" "$(afd_askslot_summary "$INPUT" "$SLOT")"; fi
+    case "$KIND" in   # CFG-1608: a chat line closed the question, it did not answer it — a later Telegram answer still counts
+        decline) _asked_end declined "" "$VIA_SLOT" "declined" ;;
+        chat)    _asked_end chat "" "$VIA_SLOT" "$(afd_askslot_summary "$INPUT" "$SLOT")" ;;
+        *)       _asked_end answered "" "$VIA_SLOT" "$(afd_askslot_summary "$INPUT" "$SLOT")" ;;
+    esac
     if DECISION=$(CTX="$CTX" afd_askslot_output "$INPUT" "$SLOT"); then
         [[ "$KIND" == answers ]] && _consent_record "$VIA_SLOT" "$DECISION"   # CFG-1500 / CFG-1572
         printf '%s\n' "$DECISION"; exit 0

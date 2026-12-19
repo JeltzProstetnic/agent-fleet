@@ -628,6 +628,42 @@ test("CFG-1449: after a browser restart the mirror names the old id of each wind
   assert.ok(after.windows.every((x) => x.was === undefined && x.relinked === undefined), "said once");
 });
 
+// CFG-1607 (the DEV 2026-12-19 01:17: "afos self ersizing bug is back" / "when i started chrome just now it immediately resized
+// itself"): a window found again after a browser restart is where CHROME put it, not where AFOS's last placement (in the old
+// browser) left it — its maximized state is no maximize of his. It is not put back, nor pseudo-maximized, nor toggled by each
+// later maximize, until AFOS places it again; from then on the watch of CFG-1399 / CFG-1409 is as before.
+test("CFG-1607: a window found again after a browser restart, restored maximized, is not snapped or toggled until AFOS places it", async () => {
+  const w = worker();
+  const a = await w.handle({ id: 1, cmd: "dock.show", open: "https://a.example/", ...GEOA });
+  await sleep(200);
+  assert.equal(w.disk.dock.wins[0].want, "shown");
+  const MAXWIN = { state: "maximized", left: -8, top: -8, width: 5136, height: 1408 };
+  const v = worker({ local: w.disk, more: { wins: [{ id: 300, type: "normal", ...MAXWIN }],
+    tabs: [{ id: 900, windowId: 300, url: "https://a.example/", title: "A", active: true }] } });
+  await sleep(30);
+  v.link();
+  assert.deepEqual(v.docked(), [300]);
+  for (let i = 0; i < 3; i++) {   // Chrome's start, then each maximize: focus and bounds events
+    v.fire("focus", 300); v.fire("bounds", { ...v.wins.get(300), state: "normal" });
+    await sleep(300);
+    Object.assign(v.wins.get(300), MAXWIN);
+  }
+  const snaps = v.sent.filter((m) => m.event === "dock.snap");
+  console.log("snaps after the restart:", JSON.stringify(snaps));
+  assert.deepEqual(snaps, [], "no dock.snap: nothing of his was put back");
+  assert.deepEqual(moves(v).filter((c) => c[1] === 300), [], "Chrome's window is left where Chrome put it");
+  assert.equal(plain(vm.runInContext("docks.get(300).max", v.ctx)), false, "never pseudo-maximized by Chrome's restore");
+  await v.handle({ id: 2, cmd: "dock.show", ...GEOA, win: 300 });   // AFOS places it again: in its slot, normal
+  assert.equal(v.wins.get(300).state, "normal");
+  assert.deepEqual(v.box(300), WANT);
+  assert.deepEqual(v.sent.filter((m) => m.event === "dock.snap"), [], "AFOS's own placement is no toggle");
+  Object.assign(v.wins.get(300), MAXWIN); v.fire("bounds", { ...v.wins.get(300), state: "normal" });   // now his maximize: CFG-1409
+  await sleep(300);
+  assert.deepEqual(v.box(300), MAXED);
+  assert.deepEqual(v.sent.filter((m) => m.event === "dock.snap").map((s) => [s.state, s.max]), [["maximized", true]]);
+  assert.ok(a.window !== 300);
+});
+
 test("CFG-1449: a website reopened where it was gets its other tabs too — behind the one he looked at", async () => {
   const w = worker();
   const r = await w.handle({ id: 1, cmd: "dock.show", open: "https://a.example/two", tabs: ["https://a.example/", "javascript:x", "https://a.example/three"], ...GEO, keep: true });

@@ -8,7 +8,9 @@
 # the session's last message or transcript. Every relayed question is recorded, one event per line,
 # in $AFD_MSG_DIR/.asked.jsonl:
 #   asked q project sid pid pstart question wait   afd-relay.sh, once the question is on Telegram
-#   outcome q outcome told [via answer]            answered | declined | timeout | afk-off | gone | dnd; an answered
+#   outcome q outcome told [via answer]            answered | declined | chat | timeout | afk-off | gone | dnd (chat: a
+#                                                  console/AFOS line closed it unanswered, CFG-1608 — a later Telegram
+#                                                  answer is a late answer, as after a timeout); an answered
 #                                                  question carries how (via: console = typed at the session's console or
 #                                                  sent by AFOS, CFG-1363; else lib-afd-ask.sh's ANSWER_HOW) and the text
 #   default q text [missing]                       the AFK_DEFAULT line (missing: not stated in 3 turns)
@@ -289,11 +291,15 @@ def cmd_capture(marker):
         else:
             os.remove(marker)
 
+# Outcomes a later Telegram answer is a late answer to: no answer in time, or a console/AFOS chat line that closed the
+# question like the "Chat about this" of Claude Code without answering it (CFG-1608). Re-ask still re-sends timeouts only.
+LATE_OK = ("timeout", "chat")
+
 def cmd_annotate():
     line = os.environ["AFD_ASKED_LINE"]
     d = json.loads(line); fq = str(d.get("for_question") or ""); rt = "" if fq else str(d.get("reply_to") or "")
     for q, r in fold(load()).items():
-        if r.get("outcome") == "timeout" and not r["late"] and (fq == q or (rt and (rt == q or rt in r["reasked"]))):
+        if r.get("outcome") in LATE_OK and not r["late"] and (fq == q or (rt and (rt == q or rt in r["reasked"]))):
             d["late_answer_to"] = int(q)
             d["late_question"] = str(r.get("question", "")).split("\n")[0][:120]
             append({"ev": "late", "q": int(q), "via": d.get("id")})
@@ -308,7 +314,7 @@ def cmd_lead(target=""):
     m = LEAD.match(str(d.get("message", "")).strip())
     if not m: return
     q = str(int(m.group(1))); r = fold(load()).get(q)
-    if not r or r.get("outcome") != "timeout": return
+    if not r or r.get("outcome") not in LATE_OK: return
     p = str(r.get("project", ""))
     if not p or (target and p != target): return
     d["late_answer_to"] = int(q)

@@ -43,6 +43,7 @@ dnd_match() {
 dnd_quick_command() {
     local t="${1-}" w
     t="${t,,}"; t="${t//[[:space:]]/ }"; t="${t#"${t%%[! ]*}"}"
+    [[ "$t" =~ ^show\ +care[.!\ ]*$ ]] && return 0   # CFG-1589: the whole message only — "show me …" is a message
     w="${t%% *}"; while [[ "$w" == *[.!] ]]; do w="${w%?}"; done
     [[ "$w" =~ $_DND_QUICK_RE ]]
 }

@@ -284,7 +284,7 @@ def route():
     if len(hits) != 1: return                      # none, or two relays: routing as today
     w, q = hits[0]
     r = rec.get(L, {})                             # it starts with a question of that project
-    if r.get("project") != w or r.get("outcome") not in (None, "timeout"): return
+    if r.get("project") != w or r.get("outcome") not in (None, "timeout", "chat"): return   # chat: closed unanswered (CFG-1608)
     if not content.strip(): return                 # only a number is no answer (Q-1039-F6), nor a notice (N-2)
     d["lead_question"] = int(L)
     if ptr: d["rerouted_from"] = ptr
@@ -349,7 +349,7 @@ def line():
         return refused("it starts with #%s, %s's question: forward it to %s, not to %s" % (L, r["project"], r["project"], target))
     if r and not rest.strip(): return refused("it is only the question number #%s: no answer to forward" % L)
     if r and L != q:                               # a question of the target it no longer waits on
-        if r.get("outcome") == "timeout" and not r.get("late"): kind, fq = "late", L
+        if r.get("outcome") in ("timeout", "chat") and not r.get("late"): kind, fq = "late", L
         else: kind, fq = "closed", L
     elif q and int(i) > int(q): kind, fq = "open", q
     elif q: kind = "older"
