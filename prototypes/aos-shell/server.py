@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-from aos import agents, art, attachments, auth, authroutes, autocls, baskets, board, brains, build, chatcolours, confidential, console, constatus, corrections, deps, desktops, dock, edges, ending, endpoint, extcheck, facets, firstrun, hands, handspolicy, here, infra, machines, office, insight, layout, learner, lmstudio, logo, messages, msgmail, nightcare, opens, origins, overlay, personachat, places, pstate, publicsrv, sends, sources, transcript, voices, websites, weights, wsock  # noqa: F401
+from aos import agents, art, attachments, auth, authroutes, autocls, baskets, board, brains, browserproxy, build, chatcolours, confidential, console, constatus, corrections, deps, desktops, dock, edges, ending, endpoint, extcheck, facets, firstrun, hands, handspolicy, here, infra, machines, office, insight, layout, learner, lmstudio, logo, messages, msgmail, nightcare, opens, origins, overlay, personachat, places, pstate, publicsrv, sends, sources, transcript, viewer, voices, websites, weights, wsock  # noqa: F401
 # Owner modules (CFG-1327 S1, Q-1327-13): imported only where present — the public template has none. The remote-windows
 # seam (AFOS on another machine driving the PC's helpers over a key, CFG-1302 S1); the owner's voice assistant arrives
 # through the overlay (voice_assistant below).
@@ -291,6 +291,10 @@ class Config:
     #                                 the live shell only (here_file_for); a test copy reads none unless given one; AOS_HERE_FILE / --here-file
     lab_url: str = ""               # a lab's display server (CFG-1313, aos/labwall.py): default the overlay's "lab" url; none = no
     #                                 lab widgets (the public AFOS). Tests point it at a fake one
+    neko_url: str = ""              # the Z8 browser's stream (CFG-1302 S3, aos/browserproxy.py): neko's loopback address on the Z8,
+    #                                 e.g. http://127.0.0.1:8090; "" = no stream (/browser/ answers 503); AOS_NEKO_URL / --neko-url
+    neko_creds: str = ""            # neko's member credential, a 0600 JSON {"username", "password"} read at request time: default
+    #                                 <home>/.config/afos/neko.json while a stream is configured; AOS_NEKO_CREDS / --neko-creds
     # The public listener (CFG-1302 S4, aos/publicsrv.py, aos/authroutes.py): TLS ending here, a PROXY v1 line first, the
     # passkey gate. OFF unless tls_cert, tls_key and public_origin are ALL set — any one alone refuses to start. The RP ID is
     # the public host unless given (a registrable suffix of it). AOS_TLS_CERT / AOS_TLS_KEY / AOS_PUBLIC_ORIGIN / AOS_PUBLIC_PORT / AOS_RP_ID
@@ -364,6 +368,14 @@ def here_file_for(cfg):
     if cfg.here_file:
         return cfg.here_file
     return here.default_path(cfg.home) if cfg.host_actions else ""
+
+
+def neko_creds_for(cfg):
+    """Where the Z8 browser's member credential is read from (CFG-1302 S3): the given file; else ~/.config/afos/neko.json while a
+    stream is configured (tools/afos-browser.sh install writes it, 0600); no stream: none."""
+    if cfg.neko_creds:
+        return cfg.neko_creds
+    return os.path.join(cfg.home, ".config", "afos", "neko.json") if cfg.neko_url else ""
 
 
 def check_bind(host):
@@ -518,6 +530,11 @@ class App:
         # CFG-1449: every docked window lives in a place of a desktop — the chat, or one of its browser widgets (dock_places)
         self.dock = dock.Dock(cfg.state_dir, self.hands, owner=helpers["owner"], measurer=helpers["measurer"], windows=helpers["driver"],
                               places=self.dock_places)
+        # the Z8 browser's viewer (CFG-1302 S3, aos/viewer.py): the screenless browser's tabs as website buttons, its verbs relayed to
+        # the extension paired as `z8` in viewer mode — the PC's docked windows above keep their own door
+        self.viewer = viewer.Viewer(self.hands)
+        # …and its stream (aos/browserproxy.py): neko behind /browser/, AFOS holding the member credential; unconfigured = 503 there
+        self.neko = browserproxy.Neko(cfg.neko_url, neko_creds_for(cfg))
         # LibreOffice docked like the browser (CFG-1348): office documents from the Documents widget open in his LibreOffice,
         # its window placed over the chat by a persistent Windows helper — the live Windows shell only, never a test copy; the
         # same helper hides and shows the docked browser (CFG-1389): one powershell.exe for every docked window
@@ -3003,8 +3020,9 @@ class App:
         return {"ok": True}
 
     def dock_view(self):
-        """…and the tabs the fleet's hands are stopped in: their website buttons carry the red mark with Resume (Q-1328-11)."""
-        return dict(self.dock.view(), docs=self.office.view(), stopped=self.hands.stops())
+        """…and the tabs the fleet's hands are stopped in: their website buttons carry the red mark with Resume (Q-1328-11); and the
+        Z8 browser's tabs with their own stops (CFG-1302 S3, aos/viewer.py)."""
+        return dict(self.dock.view(), docs=self.office.view(), stopped=self.hands.stops(), z8=dict(self.viewer.view(), stream=self.neko.configured()))
 
     def office_place(self, body):
         """Where a document docks (CFG-1469): a chat widget of the active desktop named by `place`, else the chat."""
@@ -3166,7 +3184,13 @@ class App:
         """POST /api/dock (CFG-1328 Q-1328-9): open a website as a docked Chrome window of its own — an address or words, the
         Website widget's rules, logged as its addresses are (UN-110); blank: his new-tab page ("+" › Website, the DEV); CFG-1449:
         in `place` — the chat or a browser widget of the active desktop; restore: a sleeping website's key, reopened where it
-        was — or show / hide / move / close (aos/dock.py)."""
+        was — or show / hide / move / close (aos/dock.py). CFG-1302 S3: `browser` "z8" — the page that sent it shows the Z8
+        browser — is the viewer's verb (aos/viewer.py), relayed to that browser's extension; none or "pc" is the PC's docked window."""
+        browser = hands.browser_of(body.get("browser")) if isinstance(body, dict) else hands.PC
+        if browser is None:
+            return 400, {"ok": False, "error": hands.UNKNOWN_BROWSER}
+        if browser == hands.Z8:
+            return self.viewer_op(body)
         if not isinstance(body, dict) or body.get("op") != "open":
             return self.dock.op(body)
         url = "" if body.get("blank") is True else websites.normalize(str(body.get("text") or "")[:2048], self.web_settings())[0]
@@ -3177,6 +3201,17 @@ class App:
         if r.get("ok") and url:
             self.log_web("dock", url, "docked")
         return (400 if r.get("error") in (dock.BAD_URL, dock.BAD_GEO) else 200), r
+
+    def viewer_op(self, body):
+        """POST /api/dock for the Z8 browser (CFG-1302 S3): open an address or words (the Website widget's rules; blank: his new-tab
+        page) as a tab there, logged as a docked one is (UN-110, how "z8"); show / close / hide (aos/viewer.py)."""
+        if body.get("op") != "open":
+            return self.viewer.op(body)
+        url = "" if body.get("blank") is True else websites.normalize(str(body.get("text") or "")[:2048], self.web_settings())[0]
+        st, r = self.viewer.op({"op": "open", "url": url})
+        if r.get("ok") and url:
+            self.log_web("z8", url, "z8")
+        return st, r
 
     def site_info(self, body):
         """The widget's header (title, icon) and, without the AFOS frames extension, whether the site lets AFOS frame it."""
@@ -3194,7 +3229,7 @@ class App:
             if hit:
                 return {**hit, "pending": False, "reply": ""}
         text = attachments.session_line(text, files)   # the Coordinator session gets the paths in its line
-        ctx = self.dock.page_line(page) or self.office.page_line(page)   # the page or the document he is looking at
+        ctx = self.dock.page_line(page) or self.office.page_line(page) or self.viewer.page_line(page)   # the page or the document he is looking at (the Z8 browser's tab: CFG-1302 S3)
         text = f"{text} {ctx}" if ctx else text
         text = uictx.attach(text, ui, self.desk_name())   # what he is looking at (CFG-1441)
         if self.cfg.brain == "fleet":
@@ -3521,17 +3556,89 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _browser_origin_ok(self, required):
+        """The page's Origin on a /browser/ request is one of AFOS's own (aos/origins.py); `required`: it must be there (a WebSocket
+        upgrade, a POST — a browser always sends it). → None, or the refusal already sent."""
+        port = self.server.server_address[1]
+        if not self.app.origins_for(port).origin_ok(self.headers.get("Origin"), required=required):
+            return self._send(403, {"error": "the AFOS page's own origin only"})
+        # a GET carries no Origin from a browser: another site's <img> or no-cors fetch is told apart by Sec-Fetch-Site
+        if (self.headers.get("Sec-Fetch-Site") or "same-origin") not in ("same-origin", "none"):
+            return self._send(403, {"error": "the AFOS page's own origin only"})
+        return True
+
+    def _browser_ws(self):
+        """GET /browser/ws: neko's signalling WebSocket for the viewer (CFG-1302 S3, aos/browserproxy.py) — the page's own Origin
+        only, then the upstream socket with AFOS's token, the upstream's 101 handed back as it came, then bytes both ways until
+        either side closes. Nothing else is served on this connection."""
+        h = self.headers
+        key = h.get("Sec-WebSocket-Key")
+        if "websocket" not in (h.get("Upgrade") or "").lower() or "upgrade" not in (h.get("Connection") or "").lower() or not key \
+                or h.get("Sec-WebSocket-Version") != "13":
+            return self._send(400, {"error": "a WebSocket upgrade, please"})
+        if self._browser_origin_ok(required=True) is not True:
+            return
+        neko = self.app.neko
+        if not neko.configured():
+            return self._send(503, {"error": browserproxy.UNCONFIGURED})
+        try:
+            up, head, status, extra = neko.ws_connect(key)
+        except browserproxy.NoCreds as e:
+            return self._send(503, {"error": str(e)})
+        except (browserproxy.Refused, browserproxy.Unreachable) as e:
+            return self._send(502, {"error": str(e)})
+        if status != 101:
+            up.close()
+            return self._send(502, {"error": f"the Z8 browser's stream answered {status} to the WebSocket"})
+        self.close_connection = True
+        try:
+            self.connection.sendall(head + extra)   # the upstream's own 101 (its accept value is for the page's key)
+        except OSError:
+            up.close()
+            return
+        browserproxy.splice(self.connection, up)   # RFC 6455: the page sends no frame before the 101, so rfile holds nothing yet
+
+    def _browser_api(self, method):
+        """GET/POST /browser/api/<rest>: neko's REST API with AFOS's Bearer (aos/browserproxy.py); the page's cookies never travel,
+        the upstream's never come back. A dot segment or an absolute path: 404, no call."""
+        if self._browser_origin_ok(required=method == "POST") is not True:
+            return
+        neko = self.app.neko
+        if not neko.configured():
+            return self._send(503, {"error": browserproxy.UNCONFIGURED})
+        path = browserproxy.api_path(self.route[len("/browser/api/"):])
+        if path is None:
+            return self._send(404, {"error": "not found"})
+        query = urlparse(self.path).query
+        body, ctype = None, None
+        if method == "POST":
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > browserproxy.MAX_BODY:
+                return self._send(413, {"error": "too large"})
+            body, ctype = self.rfile.read(n), self.headers.get("Content-Type") or "application/json"
+        try:
+            st, ct, data = neko.request(method, path + (f"?{query}" if query else ""), body, ctype)
+        except browserproxy.NoCreds as e:
+            return self._send(503, {"error": str(e)})
+        except (browserproxy.Refused, browserproxy.Unreachable) as e:
+            return self._send(502, {"error": str(e)})
+        return self._send(st, data, ctype=ct)
+
     def _hands_ws(self):
-        """GET /api/hands: the afos-hands extension's WebSocket (CFG-1328) — its own origin only (a web page never gets the
-        door), then the pairing and the link's whole life on this thread; nothing else is served on this connection."""
+        """GET /api/hands[?browser=pc|z8]: the afos-hands extension's WebSocket (CFG-1328) — its own origin only (a web page never
+        gets the door), pinned per browser (CFG-1302 S3: the PC's Chrome, the Z8 browser; none named is the PC's), then the pairing
+        with that browser's token and the link's whole life on this thread; nothing else is served on this connection."""
         origin = self.headers.get("Origin") or ""
-        if not self.app.hands.origin_ok(origin):   # chrome-extension:// only, and once paired only that extension's id
+        browser = hands.browser_of(parse_qs(urlparse(self.path).query).get("browser", [""])[0])
+        if browser is None:
+            return self._send(400, {"error": hands.UNKNOWN_BROWSER})
+        if not self.app.hands.origin_ok(origin, browser):   # chrome-extension:// only, and once paired only that extension's id
             return self._send(403, {"error": "the AFOS hands extension only"})
         ws = wsock.accept(self)
         self.close_connection = True
         if ws is not None:
             port = self.server.server_address[1]
-            self.app.hands.serve(ws, port, origin, self.app.origins_for(port))
+            self.app.hands.serve(ws, port, origin, self.app.origins_for(port), browser)
 
     def do_GET(self):
         if not self._guard():
@@ -3553,6 +3660,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"public": False})
         if path == "/api/hands":   # the hands extension's door (CFG-1328)
             return self._hands_ws()
+        if path == "/browser/ws":   # the Z8 browser's stream: neko's WebSocket, spliced (CFG-1302 S3)
+            return self._browser_ws()
+        if path.startswith("/browser/api/"):   # … and its API, with AFOS's token
+            return self._browser_api("GET")
         if path == "/api/hands/ext":   # CFG-1443: the version the paired browser runs (versions only) — serve.sh's restart line asks it
             h = self.app.hands_ext()
             return self._send(200, {"paired": False} if h is None else {"paired": True, **h})
@@ -3681,6 +3792,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._guard():
             return
         path = self.route   # decoded once in _guard, the same string the gate judged
+        if path.startswith("/browser/api/"):   # the Z8 browser's API through AFOS (CFG-1302 S3): its own body rules, before the JSON gate
+            return self._browser_api("POST")
         if path.startswith("/api/photo/"):
             return self._post_photo(path[len("/api/photo/"):])
         if path == "/api/voice":   # the query (trigger=1) is read inside
@@ -3722,7 +3835,10 @@ class Handler(BaseHTTPRequestHandler):
             tab = body.get("tab") if isinstance(body, dict) else None
             if not isinstance(tab, int) or isinstance(tab, bool):
                 return self._send(400, {"ok": False, "error": "a tab id, please"})
-            return self._send(200, app.hands.resume(tab))
+            browser = hands.browser_of(body.get("browser"))   # CFG-1302 S3: the Z8 browser's tab, or (unnamed) the PC's
+            if browser is None:
+                return self._send(400, {"ok": False, "error": hands.UNKNOWN_BROWSER})
+            return self._send(200, app.hands.resume(tab, browser))
         if path in HOST_ACTIONS and not app.cfg.host_actions:
             print(f"refused on a test copy: {path} {json.dumps(body)[:200]}", flush=True)
             return self._send(200, {"ok": False, "error": f"test copy: {path} acts on the PC only from the live :{DEFAULT_PORT}"})
@@ -4102,6 +4218,9 @@ def config_from_args(argv=None):
     ap.add_argument("--origins", default=os.environ.get("AOS_ORIGINS", ""))   # CFG-1302 S1: more page origins (aos/origins.py)
     ap.add_argument("--voice-host", default=os.environ.get("AOS_VOICE_HOST", "z8"))   # CFG-1302 S1: where the speech socket lives
     ap.add_argument("--here-file", default=os.environ.get("AOS_HERE_FILE", ""))   # CFG-1302 S2: the fallback switch's state (aos/here.py)
+    # CFG-1302 S3: the Z8 browser's stream (neko) behind /browser/, and its member credential file (aos/browserproxy.py)
+    ap.add_argument("--neko-url", default=os.environ.get("AOS_NEKO_URL", ""))
+    ap.add_argument("--neko-creds", default=os.environ.get("AOS_NEKO_CREDS", ""))
     # CFG-1302 S4: the public listener — OFF unless all three of cert, key and origin are given (aos/publicsrv.py)
     ap.add_argument("--tls-cert", default=os.environ.get("AOS_TLS_CERT", ""))
     ap.add_argument("--tls-key", default=os.environ.get("AOS_TLS_KEY", ""))
@@ -4119,6 +4238,7 @@ def config_from_args(argv=None):
                   host_actions=a.port == DEFAULT_PORT, local_context=a.local_context, voice_cmd=a.voice_cmd,
                   z8_key_file=a.z8_key_file, pplx_key_file=a.pplx_key_file, assistant_state=a.assistant_state, machines_file=a.machines,
                   ask_dir=ask_dir, origins=a.origins, pc=pc, voice_host=a.voice_host, here_file=a.here_file, owner=not a.public,
+                  neko_url=a.neko_url, neko_creds=a.neko_creds,
                   tls_cert=a.tls_cert, tls_key=a.tls_key, public_origin=a.public_origin, public_port=a.public_port, rp_id=a.rp_id)
 
 

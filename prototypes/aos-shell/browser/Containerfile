@@ -1,0 +1,26 @@
+# The Z8 browser (CFG-1302 S3, design §2.2): neko's Chromium image, pinned by digest, with our own layer on top.
+# What our layer changes, and why (tests/test_browser_image.py lints every point):
+# - the sandbox stays ON and there is no --bwsi: supervisord.chromium.conf replaces neko's program line (theirs starts Chromium
+#   with --no-sandbox --bwsi);
+# - the extension blocklist is lifted (neko's policy blocks every extension, "*"), downloads go to the bind-mounted Downloads
+#   folder AFOS offers in its Drop area, file dialogs are on, devtools stay off, the password manager stays off (the user's
+#   never-stored-secrets rule) — policies.json;
+# - afos-hands is loaded unpacked from /opt/afos-hands, with a manifest `key` so its extension id is the same on every build
+#   (tools/afos-browser.sh copies the extension into the build context and writes the key once: never into the repo).
+# Its pairing (server address + the Z8 browser's token) reaches it as a managed policy that the run mounts read-only — not in
+# the image.
+# Debian Chromium, not branded Chrome: --load-extension works there (removed from branded Chrome 137).
+# Updating: `tools/afos-browser.sh rebuild` (its weekly timer) pulls Debian's chromium security updates on top of this pin;
+# a new neko release is a new digest here, reviewed.
+ARG NEKO_BASE=ghcr.io/m1k1o/neko/chromium:3.2.0@sha256:270face8b8111e639744fb7bcdbbf0deed227900bb89d58b2f8adfc12af8c41e
+FROM ${NEKO_BASE}
+
+# Debian's security updates for the browser itself (the rebuild timer's point); nothing else is installed
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade chromium chromium-common chromium-sandbox \
+    && apt-get clean && rm -rf /var/lib/apt/lists/* /var/cache/apt/*
+
+COPY supervisord.chromium.conf /etc/neko/supervisord/chromium.conf
+COPY policies.json /etc/chromium/policies/managed/policies.json
+COPY afos-hands/ /opt/afos-hands/
+RUN chmod -R a+rX /opt/afos-hands

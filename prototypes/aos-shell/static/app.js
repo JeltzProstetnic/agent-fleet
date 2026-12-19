@@ -190,6 +190,7 @@ async function load(quiet) {   // quiet: the 60-s timer — no redraw when only 
   if (Dock.isLegacy(activeTab) || (Dock.isDock(activeTab) && !dockHas("chat") && !(DOCK.opening && DOCK.opening.place === "chat"))) activeTab = S.coordinator;
   if (Dock.isDoc(activeTab) && !officeDoc(Dock.docKey(activeTab))) activeTab = S.coordinator;   // its window is gone (CFG-1348)
   if (Msgs.isTab(activeTab) && !MSGV.tabs.includes(activeTab)) activeTab = S.coordinator;   // a message tab closed elsewhere (CFG-1347)
+  if (Viewer.isViewer(activeTab) && !(S.dock && S.dock.z8 && (S.dock.z8.paired || S.dock.z8.stream))) activeTab = S.coordinator;   // no Z8 browser here (CFG-1302 S3)
   activeTab ||= S.coordinator;
   const sig = stateSig(S), same = sig === lastSig;
   lastSig = sig;
@@ -268,13 +269,12 @@ function render() {
   if (DRAG) return;   // a Ctrl drag in flight keeps the desk it started on (UN-073)
   if (morphPending()) return;   // a desk morph is capturing the old desk: its callback draws the current state (CFG-1494, morph)
   RENDER_DUE = false;
-  const ae = document.activeElement;   // the chat box is rebuilt below: keep its focus and cursor (the DEV ~19:5x)
-  CHAT_KEEP = ae && ae.id === "chat-in" ? [ae.selectionStart, ae.selectionEnd] : null;
-  // CFG-1365 (the DEV 2026-12-08: "this inputbox is losing focus on time at the beginning of typing every time"): a question card
-  // is the same element after the rebuild (askCard), but emptying the columns below takes it off the page and the focus
-  // with it — the field he types in gets its focus and caret back once the desk is rebuilt
-  const QKEEP = ae && ae.closest?.(".qcard") ? { el: ae, sel: ae.tagName === "TEXTAREA" ? [ae.selectionStart, ae.selectionEnd] : null } : null;
-  const PKEEP = ae && ae.classList?.contains("pane-in") ? { draft: ae.dataset.draft, sel: [ae.selectionStart, ae.selectionEnd] } : null;   // a pane's input box (CFG-1373; by its own draft — CFG-1449: browser widgets share a tab)
+  // CFG-1365 (the DEV 2026-12-08: "this inputbox is losing focus on time at the beginning of typing every time"), CFG-1592: the
+  // field he types in — a question card's, the chat's or a widget's input box — is the same element after the rebuild (askCard,
+  // keptInput), but emptying the columns below takes it off the page and the focus with it: it gets its focus and caret back at
+  // the end of this redraw, in the same task, so no key lands while it is away
+  const ae = document.activeElement;
+  const KEEP = ae && /^(INPUT|TEXTAREA)$/.test(ae.tagName) ? { el: ae, sel: textSel(ae) } : null;
   unpeek();   // the hovered name is about to be replaced, and a replaced node never reports the mouse leaving
   webPark();   // the website widgets' frames wait, still alive, while the desk is rebuilt (CFG-1230, web-ui.js)
   labPark();   // … and a lab's widgets' (CFG-1313, lab-ui.js)
@@ -312,12 +312,13 @@ function render() {
   acTickSync();   // a countdown in the rebuilt tab row keeps its 1-s tick, none stops it (CFG-1392, autocls-ui.js)
   paneTicks();   // the panes' 4-s refresh only while a pane is on the desk (CFG-1392, panes-ui.js)
   requestAnimationFrame(() => { fitFamilies(); fitPickers(); dockFit(); dockSync(); });   // the docked browser follows the new layout (CFG-1328)
-  if (QKEEP && QKEEP.el.isConnected && document.activeElement !== QKEEP.el) {
-    QKEEP.el.focus({ preventScroll: true });
-    if (QKEEP.sel) QKEEP.el.setSelectionRange(QKEEP.sel[0], QKEEP.sel[1]);
+  if (KEEP && KEEP.el.isConnected && !KEEP.el.disabled && document.activeElement !== KEEP.el) {
+    KEEP.el.focus({ preventScroll: true });
+    if (KEEP.sel) KEEP.el.setSelectionRange(KEEP.sel[0], KEEP.sel[1], KEEP.sel[2]);
   }
-  const pin = PKEEP && [...document.querySelectorAll("#desk .pane-in")].find((x) => x.dataset.draft === PKEEP.draft);
-  if (pin) { pin.focus({ preventScroll: true }); pin.setSelectionRange(PKEEP.sel[0], PKEEP.sel[1]); }
+}
+function textSel(t) {   // a text field's caret and selection; null for a box without one (a checkbox, a radio)
+  try { return t.selectionStart == null ? null : [t.selectionStart, t.selectionEnd, t.selectionDirection || "none"]; } catch { return null; }
 }
 // CFG-1392: a redraw of the desk made every picture new — each animated GIF decoded again from its first frame and every
 // face fetched again (the DEV: "thats a lot of gpu for a few animated spinners and gifs"). The pictures on the desk before the
@@ -1160,6 +1161,8 @@ const BUILD = {
     if (Dock.isDock(activeTab) || Dock.isDoc(activeTab)) return chatWrap(el("div", { class: "chat site", style: { display: "flex", flexDirection: "column", height: "100%" } }, tabbar, dockArea(), dockChat()));
     // a mail or a person's conversation opened from the People widget (CFG-1347 Q-1347-6, msgs-ui.js): its text, the input below
     if (Msgs.isTab(activeTab)) return chatWrap(msgChat(tabbar));
+    // the Z8 browser's viewer (CFG-1302 S3, viewer-ui.js): its one screen as video, the Coordinator's input below
+    if (Viewer.isViewer(activeTab)) return chatWrap(viewerChat(tabbar));
     // the log render() found, when it is this tab's: the same element and lines again (CFG-1323 reopened). The mosaic builds its
     // new cells before it drops the old ones, so it may still be on the page: taken off first — fillLog then places it once it
     // is back, never where the old cell had it
@@ -1170,16 +1173,11 @@ const BUILD = {
     const tab = activeTab;
     // a line goes when it has words or attachments (CFG-1265: files alone are a message too)
     const go = () => goSend(input, tab);   // the line stays in the box until it was accepted (CFG-1366)
-    const input = el("input", { id: "chat-in", autocomplete: "off", "data-draft": tab,
+    const input = keptInput(tab, { id: "chat-in", autocomplete: "off", "data-draft": tab,   // the same box across redraws (CFG-1592)
       placeholder: activeTab === coord ? "Tell your Agent Fleet team what you need"   // the DEV 2026-12-08
         : isPersonaTab(activeTab) ? `Write to ${byId(PChat.personaOf(activeTab))?.name}` : `Write to the ${Machines.project(activeTab)} session${Machines.where(activeTab, FS)}`,
       oninput: () => { drafts[tab] = input.value; }, onpaste: attPaste,   // Ctrl+V of a screenshot or files: chips (CFG-1265)
       onkeydown: (e) => { if (e.key === "Enter") go(); } });
-    input.value = drafts[tab] || "";
-    if (CHAT_KEEP) {
-      const [s, e] = CHAT_KEEP;
-      requestAnimationFrame(() => { if (input.isConnected) { input.focus({ preventScroll: true }); input.setSelectionRange(s, e); } });
-    }
     // UN-118 (the DEV, Q-AFOS-USAGE: "the useless no passwords disclaimer and the useless onboarding prompt suggestions"): the row
     // under the input is gone; proper prompt suggestions come later. Above the input: the chips of the next message, and
     // the 📎 split button left of the mic (CFG-1265, Q-ATTACH-HOW); the whole chat takes dropped files (attach-ui.js). Between the
@@ -1251,13 +1249,8 @@ const BUILD = {
 function dockChat() {   // below the docked browser: the Coordinator's input; its line names the page he views (send → sendFromDock)
   const tab = Dock.TAB;
   const go = () => goSend(input, tab);   // out of the box at once, into the Coordinator's queue (CFG-1442, toCoordinator)
-  const input = el("input", { id: "chat-in", autocomplete: "off", "data-draft": tab, placeholder: `Tell ${coordName()} what to do on this page — fill the form, find, compare …`,
-    oninput: () => { drafts[tab] = input.value; }, onkeydown: (e) => { if (e.key === "Enter") go(); } });
-  input.value = drafts[tab] || "";
-  if (CHAT_KEEP) {
-    const [s, e] = CHAT_KEEP;
-    requestAnimationFrame(() => { if (input.isConnected) { input.focus({ preventScroll: true }); input.setSelectionRange(s, e); } });
-  }
+  const input = keptInput(tab, { id: "chat-in", autocomplete: "off", "data-draft": tab, placeholder: `Tell ${coordName()} what to do on this page — fill the form, find, compare …`,
+    oninput: () => { drafts[tab] = input.value; }, onkeydown: (e) => { if (e.key === "Enter") go(); } });   // the same box across redraws (CFG-1592)
   return el("div", { class: "chatbar" }, input, micButton(), sendButton(tab, go));
 }
 function chatWrap(main) {   // the chat with the team strip beside it — on a phone the team is behind the top bar's button (CFG-1310, Q-1310-TEAM)
@@ -1630,7 +1623,33 @@ const views = {}, notes = {}, VIEWS = { chat: {}, console: {} };
 const viewIn = (p, kind) => (isPersonaTab(p) ? views[p] : VIEWS[kind === "console" ? "console" : "chat"][p]);
 function keepView(p, v) { views[p] = v; VIEWS[v.view === "console" ? "console" : "chat"][p] = v; }
 const drafts = {};   // what the user typed but has not sent, per chat tab: survives every redraw (the DEV ~19:5x)
-let CHAT_KEEP = null;   // [selectionStart, selectionEnd] of a focused chat box, taken at the start of render()
+// CFG-1592 (the user 2026-12-18: "when typing into the inputbox frequently the cursor jumps back to the very beginning"): every
+// redraw made the input boxes new — the box he typed in left the page, and its focus came back only an animation frame later, so
+// the keys typed in between fell on no box, and a second redraw inside that frame left no box focused at all. Each input box is
+// now ONE element per kind and draft, kept across redraws (its value, caret and listeners with it); render() gives the focus back
+// to that same element at its end, in the same task, before any key can land. Its handlers are the newest build's (they close
+// over the rebuilt widget around it, a pane's queue for one).
+const KEPT_INPUTS = new Map();
+function keptInput(key, attrs) {
+  const { placeholder, oninput, onkeydown, onpaste, ...rest } = attrs;
+  const k = (rest.id ? "#" + rest.id : "." + rest.class) + "\u0001" + key;
+  let input = KEPT_INPUTS.get(k);
+  if (input && !input.__taken) {   // back to what a new box starts as; inputState puts a session's "off" on again
+    input.disabled = false; input.removeAttribute("title"); delete input.dataset.ph;
+  } else {   // the first box of this draft — or a second one drawn in the same redraw, which gets an element of its own
+    const fresh = el("input", rest);
+    for (const t of ["input", "keydown", "paste"]) fresh.addEventListener(t, (e) => fresh.__on[t]?.(e));
+    if (!input) KEPT_INPUTS.set(k, fresh);
+    input = fresh;
+  }
+  input.__on = { input: oninput, keydown: onkeydown, paste: onpaste };
+  input.placeholder = placeholder || "";
+  const v = drafts[key] || "";
+  if (input.value !== v) input.value = v;   // the same text keeps its caret where he left it
+  input.__taken = true;
+  queueMicrotask(() => { input.__taken = false; });
+  return input;
+}
 const liveOf = (p) => S.items.projects.find((x) => x.name === p)?.live || (views[p] && views[p].live) || null;
 // A persona's own chat tab: "persona:<key>" her first, "persona:<key>~<n>" another — any persona, any brain (UN-060, UN-098,
 // UN-102, UN-117; static/pchat.js)
@@ -1660,7 +1679,7 @@ function openTab(p, here = false) {   // the docked browser (CFG-1328) and docke
   // CFG-1455: a session open in a chat widget and not in the chat's own row (a tile, a question's title): shown there
   const cw = here || p === S.coordinator || Dock.isDock(p) || tabs.includes(p) ? null : chatwOf(p);
   if (cw) return chatwFocus(cw, p);
-  const docked = Dock.isDock(p) || Dock.isDoc(p) || Msgs.isTab(p);
+  const docked = Dock.isDock(p) || Dock.isDoc(p) || Msgs.isTab(p) || Viewer.isViewer(p);
   if (p !== S.coordinator && !docked && !tabs.includes(p)) tabs.push(p);   // an automatic tab clicked becomes a hand tab (CFG-1333)
   delete closed[p];
   scrollToCard = isPersonaTab(p) || docked ? null : p;   // a session that asks: the tab opens scrolled to its question card (Q-1283-SIGNAL)
@@ -1701,7 +1720,7 @@ const tabEnding = (p) => EndTab.ending(FS, p, ENDING);
 // CFG-1477: the session clears and restarts (care's cls-restart, its loop, the automatic cls) — its ↻ blinks yellow, the × stays gray
 const tabRestarting = (p) => EndTab.restarting(FS, p, ENDING);
 const tabLive = (p) => !!(liveOf(p) || FS?.sessions?.[p]?.live);
-const tabEndable = (p) => EndTab.endable(tabLive(p), isPersonaTab(p), Dock.isDock(p) || Dock.isDoc(p) || Msgs.isTab(p), p === S.coordinator);
+const tabEndable = (p) => EndTab.endable(tabLive(p), isPersonaTab(p), Dock.isDock(p) || Dock.isDoc(p) || Msgs.isTab(p) || Viewer.isViewer(p), p === S.coordinator);
 async function closeTab(p, hide = () => hideTab(p)) {
   if (!tabEndable(p)) return jobsLeftAsk(p, hide);   // CFG-1472: its session gone, its jobs running — asked; else the tab alone goes
   if (tabRestarting(p)) return toast(EndTab.restartToast(p), 6000);   // CFG-1477: nothing asked or typed while it restarts
@@ -1836,7 +1855,7 @@ function tabBar() {   // the chat's tab row: the Coordinator first, then the han
   // the docked browser's websites (CFG-1328, CFG-1401): one button per website AFOS opened — a docked window each — the rest
   // under "+N ▾" (dock-ui.js dockFit);
   // the docked LibreOffice documents (CFG-1348, office-ui.js); the mails and conversations opened from People (CFG-1347, msgs-ui.js)
-  dockButtons("chat"), officeButtons("chat"), msgButtons(),   // the chat's own websites and documents; a chat widget carries its own (CFG-1449, CFG-1469)
+  dockButtons("chat"), officeButtons("chat"), msgButtons(), viewerButtons(),   // the Z8 browser's tabs (CFG-1302 S3, viewer-ui.js); the chat's own websites and documents; a chat widget carries its own (CFG-1449, CFG-1469)
   // "+" right of the last tab (UN-090, CFG-1219): a new tab — a website, a project's session; person or mixed chat and
   // scratchpad still placeholders (chathead-ui.js)
   el("button", { class: "tab tab-add", text: "+", title: "a new tab", onclick: (e) => { e.stopPropagation(); newTabMenu(e.currentTarget); } }),
@@ -1864,7 +1883,7 @@ function renderAutoTabs() {   // on every fleet-state poll (night-ui.js loadFS):
 let personaPoll = 0;
 async function refreshTab() {
   const p = activeTab;
-  if (Dock.isDock(p) || Dock.isDoc(p) || Msgs.isTab(p)) return;   // no transcript: the window is the page (CFG-1328, CFG-1348), the message comes from the store (CFG-1347)
+  if (Dock.isDock(p) || Dock.isDoc(p) || Msgs.isTab(p) || Viewer.isViewer(p)) return;   // no transcript: the window is the page (CFG-1328, CFG-1348), the message comes from the store (CFG-1347)
   if (isPersonaTab(p)) {   // the chat, her brain, LM Studio's state while Gemma comes up, a work-AI warning
     const r = await fetch("/api/persona-chat/" + encodeURIComponent(PChat.chatOf(p)));
     if (!r.ok) return;
@@ -2364,6 +2383,7 @@ async function send(text) {   // → true once the line was accepted; the input 
   if (!text && !files.length) return false;
   if (isPersonaTab(p)) return sendPersona(p, text, files);
   if (Dock.isDock(p) || Dock.isDoc(p)) return sendFromDock(text, files);   // below a docked window: to the Coordinator, about it (CFG-1328/1348)
+  if (Viewer.isViewer(p)) return sendFromViewer(text, files);   // below the Z8 browser: to the Coordinator, about its tab (CFG-1302 S3)
   if (Msgs.isTab(p)) return sendFromMail(text, files);   // below a message: to the Coordinator, without the message (CFG-1347)
   const q = (SENDQ[p] ||= []), same = q.find((x) => x.text === SendQ.norm(text) && x.state !== "sent");
   if (same && same.inflight) return false;   // Enter twice while it is on its way: once is enough
@@ -2872,7 +2892,8 @@ function openPanel(p) {
   if (PANEL) { box.replaceChildren(el("div", { class: "w", text: PANEL === "infrastructure" ? "Checking the machines …" : "Reading …" })); refreshPanel(); }
   panelTicks();
 }
-document.querySelectorAll("#topnav button").forEach((b) => (b.onclick = () => openPanel(b.dataset.p)));
+// each names the panel it opens (aria-controls): a docked website's window steps aside while it is open (CFG-1587, dock-ui.js)
+document.querySelectorAll("#topnav button").forEach((b) => { b.setAttribute("aria-controls", "infra"); b.onclick = () => openPanel(b.dataset.p); });
 // the open panel's refresh: Performance every 3 s, the others every 30 s, Settings never — and no timer at all while no panel
 // is open, none while the page is hidden (CFG-1392, quiet.js)
 let panelTimer = null;

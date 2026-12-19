@@ -170,6 +170,36 @@ test_list_none() {
 }
 run_test "list: no live session → 'no live sessions'" test_list_none
 
+# CFG-1593 (the user 2026-12-18: "the session just disappeared for a second and the widget showed it has no session"):
+# Claude Code deletes and rewrites its own sessions/<pid>.json while it runs (measured on Claude Code 2.1.348: absent at
+# 21:19, rewritten 21:25:31, the process alive throughout). A list taken while it is gone or half-written must still show
+# the session from its last whole record; the session leaves the list only with its process.
+# f_start_time <pid> <ticks> — the fixture /proc stat with field 22 (the process start time) set
+f_start_time() { printf '%s (claude) S 1 %s%s\n' "$1" "$(printf '0 %.0s' {1..17})" "$2" > "$PROC/$1/stat"; }
+test_list_record_blink() {
+    f_setup; local a rec="$TEST_TMPDIR/rec-a"
+    a=$(f_session "$HOME/alpha" busy); f_start_time "$a" 4242
+    f_run list; assert_eq "alpha: busy, pid $a" "$OUT" "listed while its record is there" || { f_teardown; return 1; }
+    mv "$CC/sessions/$a.json" "$rec"
+    f_run list; echo "  measured (record gone): $OUT"
+    assert_eq "alpha: busy, pid $a" "$OUT" "record missing for a poll, process alive → still listed, as last seen"
+    head -c 25 "$rec" > "$CC/sessions/$a.json"
+    f_run list; echo "  measured (record half-written): $OUT"
+    assert_eq "alpha: busy, pid $a" "$OUT" "record half-written → still listed"
+    printf '{"pid":%s,"sessionId":"sid-%s","cwd":"%s","status":"idle","kind":"interactive","entrypoint":"cli"}\n' \
+        "$a" "$a" "$HOME/alpha" > "$CC/sessions/$a.json"
+    f_run list; assert_eq "alpha: idle, pid $a" "$OUT" "the rewritten record wins again"
+    rm -f "$CC/sessions/$a.json"; f_start_time "$a" 9999
+    f_run list; echo "  measured (pid reused): $OUT"
+    assert_eq "no live sessions" "$OUT" "same pid, another start time = another process: the old record is not its"
+    f_start_time "$a" 4242; kill "$a"; wait "$a" 2>/dev/null
+    f_run list; echo "  measured (process gone): $OUT"
+    assert_eq "no live sessions" "$OUT" "the process is gone → so is the session"
+    assert_eq "" "$(ls "$RS_RECORD_CACHE" 2>/dev/null)" "and its kept record is dropped"
+    f_teardown
+}
+run_test "list (CFG-1593): a live session stays listed while its record is missing or half-written, leaves with its process" test_list_record_blink
+
 # ── start ────────────────────────────────────────────────────────────────────
 test_start_needs_ordered() {
     f_setup

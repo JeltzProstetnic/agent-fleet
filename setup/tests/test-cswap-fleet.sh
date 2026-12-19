@@ -767,6 +767,35 @@ test_shim_launches_despite_failure() {
 }
 run_test "claude shim: a failed carry is one stderr line and Claude Code launches anyway" test_shim_launches_despite_failure
 
+# CFG-1596: an account profile is a config dir of its own, so the auto-mode environment offer ("Teach auto mode about
+# your environment?") is answered there too, by cc-startup-offers.py, before Claude Code starts; silent on success.
+test_shim_answers_startup_offers_in_the_profile() {
+    local h="$TEST_TMPDIR/s4"; _setup "$h"; _run "$h" list >/dev/null; _mirror_cfg "$h/.cc-mirror/mclaude/config/.claude.json"
+    local sess="$h/.local/share/claude-swap/sessions/2-m_example.com"; mkdir -p "$sess"; _profile_cfg "$sess/.claude.json"
+    local out before; out=$(CLAUDE_CONFIG_DIR="$sess" _shim "$h" --resume 2>"$h/err")
+    echo "    measured: out=$out; err=$(cat "$h/err"); dismissed=$(_get "$sess/.claude.json" 'd.get("autoModeEnvSetup", {}).get("dismissed")')"
+    assert_eq "LAUNCH CCD=$sess HOME=$h SEC=unset ARGS=--resume" "$out" "claude still launches, args intact"
+    assert_eq "true" "$(_get "$sess/.claude.json" 'd.get("autoModeEnvSetup", {}).get("dismissed")')" "the profile carries the answer"
+    assert_eq "" "$(cat "$h/err")" "silent on success"
+    before=$(_sig "$sess/.claude.json")
+    CLAUDE_CONFIG_DIR="$sess" _shim "$h" >/dev/null 2>&1
+    assert_eq "$before" "$(_sig "$sess/.claude.json")" "an answered profile is not rewritten"
+    assert_file_contains "$h/$SHIM_REL/bin/claude" "cc-startup-offers.py" "the shim calls the repo's seeder"
+}
+run_test "claude shim: answers the auto-mode environment offer in the account profile before exec (CFG-1596)" test_shim_answers_startup_offers_in_the_profile
+
+test_shim_offer_failure_is_one_line_and_launches() {
+    local h="$TEST_TMPDIR/s5"; _setup "$h"; _run "$h" list >/dev/null; _mirror_cfg "$h/.cc-mirror/mclaude/config/.claude.json"
+    local sess="$h/.local/share/claude-swap/sessions/2-m_example.com"; mkdir -p "$sess"
+    printf '{"projects": {}, "autoModeEnvSetup": "odd"}\n' > "$sess/.claude.json"
+    local out; out=$(CLAUDE_CONFIG_DIR="$sess" _shim "$h" -p hi 2>"$h/err")
+    echo "    measured: err=$(cat "$h/err")"
+    assert_eq "LAUNCH CCD=$sess HOME=$h SEC=unset ARGS=-p hi" "$out" "an unanswerable offer never stops the launch"
+    assert_contains "$(cat "$h/err")" "SKIPPED" "the reason reaches stderr"
+    assert_contains "$(cat "$h/err")" "autoModeEnvSetup is not an object"
+}
+run_test "claude shim: an offer that cannot be answered is a stderr line, Claude Code launches anyway (CFG-1596)" test_shim_offer_failure_is_one_line_and_launches
+
 test_shim_generation_idempotent() {
     local h="$TEST_TMPDIR/s3"; _setup "$h"; _run "$h" list >/dev/null
     local first; first=$(sha256sum < "$h/$SHIM_REL/bin/claude")

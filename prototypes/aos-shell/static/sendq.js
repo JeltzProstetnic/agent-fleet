@@ -13,6 +13,8 @@
 // CFG-1442 (the user 2026-12-10: a line he sent twice by mistake hung in the queue for over an hour, delivered once by the send
 // log; only a reload cleared it — the count above never saw its second copy): a sent or unknown line the transcript has not
 // shown for STALE_MIN minutes while the session was idle turns "not confirmed" — × and "send again", as a refused one (stale).
+// CFG-1591 (the user 2026-12-18: "alrady sent messages get stuck in the queue showing as not confirmed even after a turn between
+// happened"): "not confirmed" is AFOS losing sight of a line, not a refusal — it still leaves once the transcript shows it.
 // CFG-1457 hold (decided on the user's "i should not need to press send again for something easily automatable and predictable"):
 // the lines queued behind a really refused one are `held` by the server — no button, never stale — and go in by themselves once
 // it went in: its "send again" carries its send id (`again`), its × lets them go (app.js).
@@ -34,10 +36,13 @@ const SendQ = (() => {
     it.state = "sent"; it.sent = norm(sent) || it.text; it.base = count(it.seen0, it.sent);
     return it;
   }
-  function refuse(q, id, why, detail, send) {   // send: the server's id of the refused send, when it named one (CFG-1457 hold)
+  // send: the server's id of the refused send, when it named one (CFG-1457 hold). unsure (CFG-1591): AFOS only lost sight of the
+  // line ("not confirmed": stale, or a verdict the server forgot) — it may well be in, so confirm still lets it go once the
+  // transcript shows it; a real refusal (nothing typed) stays until he sends it again or drops it
+  function refuse(q, id, why, detail, send, unsure = false) {
     const it = find(q, id);
     if (!it) return null;
-    it.state = "refused"; it.why = why || "not delivered"; it.detail = detail || null;
+    it.state = "refused"; it.why = why || "not delivered"; it.detail = detail || null; it.unsure = !!unsure;
     if (send != null) it.send = send;
     return it;
   }
@@ -47,7 +52,7 @@ const SendQ = (() => {
     const it = find(q, id);
     if (!it) return null;
     const again = it.state === "refused" ? it.send ?? null : null;
-    Object.assign(it, { state: "sending", why: null, detail: null, sent: null, send: null, quiet: null, wait: null, again, seen0: [...(seen || [])], base: count(seen, it.text) });
+    Object.assign(it, { state: "sending", why: null, detail: null, sent: null, send: null, quiet: null, wait: null, unsure: false, again, seen0: [...(seen || [])], base: count(seen, it.text) });
     return it;
   }
   function unknown(q, id, send, sent) {   // the server's `timeout` (CFG-1379): the driver is still at work — `send` is its id there
@@ -76,7 +81,7 @@ const SendQ = (() => {
     for (const it of q || []) {
       if (it.state !== "unknown") continue;
       const s = sends.find((x) => x.id === it.send);
-      if (!s) refuse(q, it.id, "not confirmed", "AFOS lost track of this line (restarted?) — look at the session's console before you send it again");
+      if (!s) refuse(q, it.id, "not confirmed", "AFOS lost track of this line (restarted?) — look at the session's console before you send it again", null, true);
       else if (s.state === "queued" || s.state === "held") { it.wait = s.state; it.hold = s.hold || null; }   // still behind the line before it (CFG-1457), held behind a refused one or for a question (CFG-1471)
       else if (s.state === "typing") { if (it.wait) it.wait = "typing"; it.hold = null; }   // a queued one's turn: being typed now
       else if (s.state === "delivered") { it.state = "sent"; it.send = null; it.wait = null; }
@@ -84,8 +89,9 @@ const SendQ = (() => {
     }
     return q;
   }
-  // the lines still waiting once the transcript shows `seen`; a refused one waits for him, whatever the transcript says
-  const confirm = (q, seen) => (q || []).filter((it) => it.state === "refused" || count(seen, it.sent || it.text) <= it.base);
+  // the lines still waiting once the transcript shows `seen`; a refused one waits for him, whatever the transcript says — except
+  // a "not confirmed" one (CFG-1591: a line typed mid-turn gets its transcript row only when the turn absorbs it, minutes later)
+  const confirm = (q, seen) => (q || []).filter((it) => (it.state === "refused" && !it.unsure) || count(seen, it.sent || it.text) <= it.base);
   // CFG-1442: called after confirm and settle with a fresh view — `now` in ms, `busy` the session's state. A sent or unknown
   // line's clock (`quiet`) starts at the first look after the send and starts over while the session is busy (a line queued
   // behind long work is still on its way); STALE_MIN idle minutes later it is "not confirmed". A line whose POST is still out
@@ -96,7 +102,7 @@ const SendQ = (() => {
       if (it.wait === "queued" || it.wait === "held") { it.quiet = null; continue; }   // waiting in AFOS's own queue: the server's to decide (CFG-1457)
       if (busy || it.quiet == null) it.quiet = now;
       else if (now - it.quiet >= STALE_MIN * 60000) refuse(q, it.id, "not confirmed", `the session's transcript has not shown this line for ${STALE_MIN} minutes `
-        + "while it was idle — look at its console before you send it again, or drop it with ×");
+        + "while it was idle — look at its console before you send it again, or drop it with ×", null, true);
     }
     return q;
   }

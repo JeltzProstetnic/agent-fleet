@@ -29,6 +29,8 @@
 #      only) to CLAUDE.md.bak-<stamp> and removes the rules symlink it made — on those versions a config-dir
 #      CLAUDE.md is unmeasured for projects under $HOME; a hand-edited file stays, with a WARNING naming it.
 #      A rollback() after a failed post-condition retracts the same way for the version it restores.
+#  8b. CFG-1596 (Phase 8.6, and on the "already up to date" path): cc-startup-offers.py ensure answers Claude Code's
+#      one-time startup offers in $CONFIG_DIR/.claude.json (autoModeEnvSetup.dismissed); a failure is a WARNING.
 #   9. CFG-1542 S2 (Phase 0.5, MG Q-1542-2 "Refuse, override flag"): before Phase 1, cc-update-gate.sh runs the fleet's
 #      no-model contract on the candidate (cc-contract.sh strings + switch diff here, version/pty/turns in a throwaway
 #      fleet testbox). Anything but `CONTRACT_GATE PASS <target>` REFUSES before anything is backed up or installed (exit
@@ -285,6 +287,18 @@ configdir_claudemd_step() {
     return "${PIPESTATUS[0]}"
 }
 
+# CFG-1596 (item 8b): a failed answer is a WARNING naming the fix — never a rollback (the install is sound).
+STARTUP_OFFERS=""
+for _c in "${CC_STARTUP_OFFERS:-}" "$(dirname "$0")" "$HOME/cfg-agent-fleet/setup/scripts" "$HOME/agent-fleet/setup/scripts"; do
+    [[ -n "$_c" && -d "$_c" ]] && _c="$_c/cc-startup-offers.py"; if [[ -n "$_c" && -f "$_c" ]]; then STARTUP_OFFERS="$_c"; break; fi
+done
+startup_offers_step() {
+    local f="$CONFIG_DIR_PATH/.claude.json"
+    if [[ -n "$STARTUP_OFFERS" ]] && _python3 "$STARTUP_OFFERS" ensure "$f" 2>&1 | sed 's/^/  /'; then return 0; fi   # pipefail: the seeder's rc
+    printf "  WARNING: the startup offers could not be answered%s — a headless session may stop at one. Fix: python3 %s ensure %s\n" \
+        "$([[ -n "$STARTUP_OFFERS" ]] || echo " (cc-startup-offers.py not found)")" "${STARTUP_OFFERS:-~/cfg-agent-fleet/setup/scripts/cc-startup-offers.py}" "$f"
+}
+
 # Phase 0.5 (CFG-1542 S2, MG Q-1542-2 "Refuse, override flag"): the contract gate. cc-update-gate.sh — same lookup as
 # the helpers — is SOURCED for gate_phase05: it skips a downgrade (SKIPPED, logged — the emergency rollback is never
 # refused), reads a gated driver's --contract-verdict or runs `${CC_UPDATE_GATE:-cc-update-gate.sh} run <target>`,
@@ -331,6 +345,7 @@ if $DRY_RUN; then
     printf "[dry-run] variant.json:  %s (binaryPath, npmVersion, claudeOrig → %s)\n" "$VARIANT_JSON" "$TARGET_VERSION"
     printf "[dry-run] Config-dir CLAUDE.md: %s %s %s %s (CFG-1545; ensure for >= %s — ROLLED BACK on failure; retract below it — the file ensure wrote goes to a dated backup)\n" \
         "${CONFIGDIR_CLAUDEMD:-<cc-configdir-claudemd.sh not found>}" "$(configdir_claudemd_verb "$TARGET_VERSION")" "$CONFIG_DIR_PATH" "$TARGET_VERSION" "$CONFIGDIR_CLAUDEMD_MIN"
+    printf "[dry-run] Startup offers: %s ensure %s/.claude.json (CFG-1596; a failure is a WARNING)\n" "${STARTUP_OFFERS:-<cc-startup-offers.py not found>}" "$CONFIG_DIR_PATH"
     printf "[dry-run] Post-condition: %s --expect-version %s → ROLLED BACK on failure\n" "${INVARIANTS:-<cc-install-invariants.sh not found>}" "$TARGET_VERSION"
     exit 0
 fi
@@ -377,6 +392,7 @@ if [[ "$CURRENT_VERSION" == "$TARGET_VERSION" ]]; then
         printf "Already up to date, but the config-dir CLAUDE.md step (%s) failed (above) — not exit 0.\n" "$CONFIGDIR_VERB"
         exit 1
     fi
+    startup_offers_step   # CFG-1596: how a machine already on the version gets the answer
     _rc=0; run_invariants --write-snapshot || _rc=$?
     if [[ "$_rc" -eq 1 ]]; then
         printf "Already up to date, but the install FAILS its invariants (above) — not exit 0.\n"
@@ -549,6 +565,8 @@ elif [[ "$_cd_rc" -ne 0 ]]; then
     printf "  WARNING: the config-dir CLAUDE.md could not be retracted (rc=%s) — review %s/CLAUDE.md by hand; on %s it is unmeasured for projects under \$HOME.\n" \
         "$_cd_rc" "$CONFIG_DIR_PATH" "$NEW_VERSION"
 fi
+printf "Phase 8.6: startup offers (CFG-1596) → %s/.claude.json\n" "$CONFIG_DIR_PATH"
+startup_offers_step
 
 # Phase 9: Post-condition — the install as a whole, against the last-known-good snapshot.
 # Exit 0 below means this passed; a FAIL restores the backup.

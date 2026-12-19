@@ -94,3 +94,8 @@
 - The strip behaves like every edge strip (hover opens, a click pins, the pin unpins); dragged 24 px or more into the desk
   (Q-1580-RESTORE: "Drag the strip inward") it brings the column back at 220 px, the other columns giving that width in
   proportion. Kept per desktop in `learned.json` `__edgecols__`; "Reset layout" forgets it.
+
+### CFG-1591 — a delivered line no longer sticks in the queue as "not confirmed" (2026-12-18; the user: "alrady sent messages get stuck in the queue showing as not confirmed even after a turn between happened")
+- A line typed while the session works gets its transcript row only when the turn takes it in, minutes later. If the
+  queue marked it "not confirmed" meanwhile, it now leaves once the transcript shows it, as a sent line does. A line the
+  session really refused (nothing typed) still waits for "send again" or ×.

@@ -22,8 +22,17 @@ It stays in this browser and is never sent.</p>
 <input id="server" placeholder="ws://127.0.0.1:8431/api/hands" autocomplete="off" spellcheck="false">
 <label for="token">Pairing token</label>
 <input id="token" type="password" autocomplete="off" spellcheck="false">
-<button id="save" type="button">Save and pair</button>
 <div id="state">…</div>
+<h3 style="margin:18px 0 0">Second AFOS (optional)</h3>
+<p class="hint">While two AFOS run side by side — the one on this PC and the Z8's through its forward, e.g.
+<code>ws://127.0.0.1:8433/api/hands</code> — pair with both: each opens and moves only its own windows. Leave the address
+empty for none.</p>
+<label for="server2">Second AFOS server</label>
+<input id="server2" placeholder="ws://127.0.0.1:8433/api/hands" autocomplete="off" spellcheck="false">
+<label for="token2">Its pairing token</label>
+<input id="token2" type="password" autocomplete="off" spellcheck="false">
+<div id="state2">…</div>
+<button id="save" type="button">Save and pair</button>
 <script src="options.js"></script>
 </body>
 </html>

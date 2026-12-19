@@ -332,7 +332,9 @@ def test_the_public_origin_drops_the_default_port_and_the_server_header_names_no
 
 def test_every_route_but_the_login_assets_is_401_without_a_session(pub):
     c = Client(pub["port"], pub["crt"])
-    for path in ("/", "/api/state", "/api/fleet-state", "/app.js", "/style.css", "/api/persona", "/open/x/y", "/lab/t/x", "/auth/me", "/auth/credentials", "/favicon.ico"):
+    # /browser/ws and /browser/api/…: the Z8 browser's stream behind the session (CFG-1302 S3, aos/browserproxy.py — "no session gives 401")
+    for path in ("/", "/api/state", "/api/fleet-state", "/app.js", "/style.css", "/api/persona", "/open/x/y", "/lab/t/x", "/auth/me", "/auth/credentials", "/favicon.ico",
+                 "/browser/ws", "/browser/api/health"):
         st, h, data = c.get(path)
         assert st == 401, (path, st)
         assert h.get("Strict-Transport-Security", "").startswith("max-age="), path

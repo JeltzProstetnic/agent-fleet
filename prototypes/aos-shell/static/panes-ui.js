@@ -54,9 +54,8 @@ function paneArea(key) {
   return el("section", { class: "area pane" + (dock ? " site" : ""), "data-w": key, "data-tab": tab, style: { flexGrow: "1", viewTransitionName: vt("area:" + key) } }, head, body);
 }
 function paneInput(tab, place, go, draft = paneDraft(tab)) {   // its own input box: the draft survives redraws as the chat's does
-  const input = el("input", { class: "pane-in", "data-tab": tab, "data-draft": draft, autocomplete: "off", placeholder: place,
+  const input = keptInput(draft, { class: "pane-in", "data-tab": tab, "data-draft": draft, autocomplete: "off", placeholder: place,   // the same box across redraws (app.js, CFG-1592)
     oninput: () => { drafts[draft] = input.value; }, onkeydown: (e) => { if (e.key === "Enter") go(); } });
-  input.value = drafts[draft] || "";
   return input;
 }
 // CFG-1323 reopened (the user 2026-12-11: "also the console is jumping position a bit again when new text is appended"): render()

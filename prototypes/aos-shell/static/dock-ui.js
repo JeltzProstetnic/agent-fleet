@@ -8,7 +8,8 @@
 // window starts, and AFOS's area between its bars, where a pseudo-maximized window goes (CFG-1409) — on every redraw, resize,
 // scroll and visibility change and 4×/s while a browser slot is on the desk (moving the AFOS window fires no event). A window
 // steps aside when its place is not on the screen (another chat tab, another desktop, the place in a closed edge panel), an AFOS
-// menu or panel opens over its slot (over the area, while it is pseudo-maximized), the Ctrl map is up, or the AFOS page is
+// menu or panel opens over its slot (over the area, while it is pseudo-maximized), a top-bar menu or panel is open (wherever it
+// lies, CFG-1587), the Ctrl map is up, or the AFOS page is
 // hidden. A window or tab he closes takes its button along (the DEV: "the websites i already closed should not stay in the tabs").
 // CFG-1440 (the user: "closing the last browser in this tab made the whole tab unusable because it show no favorites and provides
 // no other way to add new chrome windows"): a place with no website shows its launcher — the favourites and "+ Website".
@@ -35,6 +36,13 @@ let dockBusy = false;
 // what AFOS draws over the desk: while one of them overlaps a slot that slot's window steps aside, or it would hide it
 const DOCK_COVERS = "#tabmenu, #webmenu, #bmmenu, #powermenu, #startmenu, #personamenu, #brainmenu, #drawer, #overlay, #infra, #deskmenu, " +
   "#deskpick, #deskedit, #nightmenu, #loopmenu, #conpop, #peek, #edgemenu, #askdup, #edges .epanel.open";   // an open edge panel (CFG-1346); the second-window question (CFG-1455)
+// CFG-1587 (the user: "the top bar drop down menus show (are partially covered) behind the browser window, except for the
+// settings one, all should behave like the settings one and hide the browser first"): what the top bar opens — every control
+// in #bar names its menu or panel in aria-controls — puts every docked window aside while it is open, wherever it lies, and
+// they come back when it closes; one rule for all of them, read from the bar, so a new top-bar menu only declares its own
+const dockBarMenus = () => [...new Set([...document.querySelectorAll("#bar [aria-controls]")]
+  .flatMap((n) => n.getAttribute("aria-controls").split(/\s+/)).filter(Boolean))].map((id) => document.getElementById(id)).filter(Boolean);
+const dockBarMenuOpen = () => dockBarMenus().some((n) => !n.hidden && n.getClientRects().length > 0);
 const DOCK_RETRY_MS = 5000;   // a show that failed (no paired browser) is asked again this often, not 4×/s
 const dockTabs = () => (S && S.dock && Array.isArray(S.dock.tabs) ? S.dock.tabs : []);   // every docked tab, flat
 const dockDesk = () => (S && S.desktops && S.desktops.active) || null;
@@ -109,6 +117,7 @@ function dockCovered(slot) {
   if (!slot) return false;
   if (document.body.classList.contains("ctrl")) return true;   // the Ctrl map: widgets are being arranged
   if (document.body.classList.contains("dnd")) return true;   // a drag with its placeholders (CFG-1373, dnd-ui.js)
+  if (dockBarMenuOpen()) return true;   // a menu or panel of the top bar (CFG-1587)
   const rects = [...document.querySelectorAll(DOCK_COVERS)].filter((n) => !n.hidden && n.getClientRects().length)
     .map((n) => n.getBoundingClientRect());
   return Dock.covered(slot, rects);
@@ -176,7 +185,8 @@ function dockSync() {
   }
   // another window shown somewhere, or one gone from a place: the lit buttons follow at once
   if ([...DOCK.shown].map(([w, s]) => `${w}@${s.place}`).sort().join() !== before) dockRedraw(); else dockSlotFill();
-  dockPoll(Dock.isDock(activeTab) || Dock.isDoc(activeTab) || dockPaneKeys().length > 0 || chatwIds().some(dockOnBrowser));
+  dockPoll(Dock.isDock(activeTab) || Dock.isDoc(activeTab) || Viewer.isViewer(activeTab) || dockPaneKeys().length > 0 || chatwIds().some(dockOnBrowser));
+  if (typeof viewerSync === "function") viewerSync();   // the Z8 browser's viewer plays only while its tab shows (CFG-1302 S3)
   dockWatch();
 }
 // CFG-1392 (the DEV 2026-12-09: "dockSync 250 ms while docked — needed only while the slot moves/resizes?"): what moves or covers
@@ -201,6 +211,7 @@ function dockObserve(on) {
     const n = document.querySelector(sel);
     if (n) dockMO.observe(n, { attributes: true, subtree: sel === "#edges", attributeFilter: ["hidden", "class", "style"] });
   }
+  for (const n of dockBarMenus()) dockMO.observe(n, { attributes: true, attributeFilter: ["hidden", "class", "style"] });   // CFG-1587
 }
 function dockSlots() {   // the slots on the page now: a redraw makes new ones, the ResizeObserver follows them
   if (!dockRO) return;
@@ -361,6 +372,9 @@ function dockArea() {   // the chat's body while the browser is its tab: the slo
 // launcher); a widget that is not on the desk: the chat
 function dockOpen(what, where = "chat") {
   const at = where !== "chat" && (dockPaneKeys().includes(where) || chatwIds().includes(where)) ? where : "chat";
+  // CFG-1302 S3 (the DEV, Q-1302-3: "a switch so I don't get asked every time I open a site"): the chat's new website goes to the Z8
+  // browser when the switch says so — always away from the PC, where there is no docked Chrome (viewer-ui.js)
+  if (at === "chat" && typeof viewerOpensIn === "function" && viewerOpensIn() === "z8") return viewerOpen(what);
   DOCK.opening = { ...what, place: at, body: null }; DOCK.error = null; DOCK.focus = at;
   if (isChatW(at) && !dockOnBrowser(at)) chatwSet(at, { ...chatwRec(at), active: Dock.TAB });   // a chat widget shows its website now (CFG-1455)
   else if (at !== "chat" || Dock.isDock(activeTab)) { dockRedraw(); dockSync(); } else openTab(Dock.TAB);
@@ -476,7 +490,7 @@ function dockMenu(head, list, anchor) {   // the buttons that did not fit (id: t
   if (!m.hidden && m._anchor === anchor) { m.hidden = true; return; }
   m._anchor = anchor;
   m.replaceChildren(el("div", { class: "dm-hd", text: head }), ...list.map((t) => el("button", { class: "dm", "data-tab": t.id, title: t.url || "new tab",
-    onclick: (e) => { e.stopPropagation(); m.hidden = true; dockActivate(t.id); } }, el("img", { src: dockIcon(t.url), alt: "" }), el("span", { text: t.title || t.url || "New tab" }))));
+    onclick: (e) => { e.stopPropagation(); m.hidden = true; if (Number.isInteger(t.ztab)) viewerShowTab(t.ztab); else dockActivate(t.id); } }, el("img", { src: dockIcon(t.url), alt: "" }), el("span", { text: t.title || t.url || "New tab" }))));
   m.hidden = false;
   const r = anchor.getBoundingClientRect();
   m.style.left = `${Math.max(8, Math.min(r.left, innerWidth - m.offsetWidth - 8))}px`;
@@ -499,6 +513,11 @@ function dockFit() {
   rest.forEach((b) => { b.hidden = true; });
   // one entry per hidden website tab (CFG-1401): its own page's title, a click shows its window
   const tabsOf = dockGroups().filter((g) => keys.includes(String(g.key))).map((g) => ({ ...g.tabs[0], id: g.key }));
+  // …and the Z8 browser's tabs that did not fit (CFG-1302 S3, design §2.3: "Website button or ▾ entry: dock.show {tab}")
+  const zkeys = rest.map((b) => b.dataset.ztab).filter(Boolean);
+  if (zkeys.length && typeof viewerZ8 === "function") {
+    for (const b of Viewer.buttons(viewerZ8(), false)) if (zkeys.includes(String(b.tab))) tabsOf.push({ id: `z8:${b.tab}`, ztab: b.tab, url: b.url, title: `Z8 · ${b.title || b.label}` });
+  }
   const more = el("button", { class: "tab site-more", text: `+${rest.length} ▾`, title: `${rest.length} more website(s)`,
     onclick: (e) => { e.stopPropagation(); dockMenu("More websites", tabsOf, e.currentTarget); } });
   rest[0].before(more);

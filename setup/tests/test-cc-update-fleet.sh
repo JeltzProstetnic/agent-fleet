@@ -158,6 +158,10 @@ test_skips_up_to_date_host() {
     assert_eq "0" "$(count_match ssh '--via binary')" "config-only must not take the install road"
     # CFG-1545: the wrapper's up-to-date path runs cc-configdir-claudemd.sh ensure — it must travel with the wrapper
     [[ "$(count_match scp 'cc-configdir-claudemd.sh')" -ge 1 ]] || { echo "    cc-configdir-claudemd.sh was not shipped for the config-only verification" >&2; return 1; }
+    # CFG-1596: the up-to-date path answers the startup offers — the seeder and the lock-safe writer it imports travel too
+    echo "    measured: cc-startup-offers.py in $(count_match scp 'cc-startup-offers.py'), cswap-approvals.py in $(count_match scp 'cswap-approvals.py') scp call(s)"
+    [[ "$(count_match scp 'cc-startup-offers.py')" -ge 1 ]] || { echo "    cc-startup-offers.py was not shipped for the config-only verification" >&2; return 1; }
+    [[ "$(count_match scp 'cswap-approvals.py')" -ge 1 ]] || { echo "    cswap-approvals.py (the seeder's writer) was not shipped" >&2; return 1; }
 }
 run_test "skips a host already at the target version" test_skips_up_to_date_host
 
@@ -204,6 +208,9 @@ test_picks_road_per_layout() {
     # CFG-1545: Phase 8.5 looks for cc-configdir-claudemd.sh beside the wrapper — ship it, or a Deck at 2.1.348 starts without rules
     echo "    measured: cc-configdir-claudemd.sh in $(count_match scp 'cc-configdir-claudemd.sh') scp call(s)"
     [[ "$(count_match scp 'cc-configdir-claudemd.sh')" -ge 1 ]] || { echo "    cc-configdir-claudemd.sh was not shipped with the wrapper" >&2; return 1; }
+    # CFG-1596: Phase 8.6 looks for cc-startup-offers.py (and the cswap-approvals.py it imports) beside the wrapper
+    [[ "$(count_match scp 'cc-startup-offers.py')" -ge 1 && "$(count_match scp 'cswap-approvals.py')" -ge 1 ]] \
+        || { echo "    cc-startup-offers.py / cswap-approvals.py were not shipped with the wrapper" >&2; return 1; }
 
     make_stubs
     export STUB_PROBE_vps=$'arch=x86_64\nlayout=npm\nversion=2.1.87\nlive=0'

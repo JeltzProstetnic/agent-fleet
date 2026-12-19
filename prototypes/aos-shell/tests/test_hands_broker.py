@@ -56,18 +56,23 @@ def _status(port, key):
 
 
 class FakeExtension:
-    """Speaks the extension's side of the pairing: hello(nonce) → welcome(proof, nonce) → auth(proof) → ready."""
+    """Speaks the extension's side of the pairing: hello(nonce) → welcome(proof, nonce) → auth(proof) → ready. browser (CFG-1302
+    S3): which of the two browsers this extension is — the door's `?browser=` query; None sends none, which is the PC's (a 0.13
+    extension)."""
 
-    def __init__(self, port, token, origin="chrome-extension://abcdefghijklmnopabcdefghijklmnop", client_proof=None, version=None):
-        self.ws = wsock.connect("127.0.0.1", port, "/api/hands", origin=origin, host_header=f"127.0.0.1:{port}")
-        self.token, self.client_proof, self.ready, self.version = token, client_proof, None, version
+    def __init__(self, port, token, origin="chrome-extension://abcdefghijklmnopabcdefghijklmnop", client_proof=None, version=None, browser=None,
+                 verify=True):
+        path = "/api/hands" + (f"?browser={browser}" if browser is not None else "")
+        self.ws = wsock.connect("127.0.0.1", port, path, origin=origin, host_header=f"127.0.0.1:{port}")
+        self.token, self.client_proof, self.ready, self.version, self.verify = token, client_proof, None, version, verify
 
     def pair(self):   # version: what its manifest says, in the hello since afos-hands 0.12 (CFG-1443); None sends none
         self.ws.send_text(json.dumps({"type": "hello", "nonce": "0011" * 8, "v": 1,
                                       **({"version": self.version} if self.version is not None else {})}))
         welcome = json.loads(self.ws.recv_text())
         assert welcome["type"] == "welcome", welcome
-        assert welcome["proof"] == hands.proof(self.token, "server:" + "0011" * 8)   # the server proved it holds the token
+        if self.verify:   # verify=False: a fake that goes on with a token the server could not prove (to see the server's refusal)
+            assert welcome["proof"] == hands.proof(self.token, "server:" + "0011" * 8)   # the server proved it holds the token
         proof = self.client_proof or hands.proof(self.token, "client:" + welcome["nonce"])
         self.ws.send_text(json.dumps({"type": "auth", "proof": proof}))
         self.ready = json.loads(self.ws.recv_text())
@@ -86,18 +91,45 @@ class FakeExtension:
         self.ws.send_text(json.dumps({"type": "event", **body}))
 
 
+def _pairing(hands_dir, browser="pc"):
+    """A browser's pairing token: state/hands/browsers/<browser>/pairing.token (CFG-1302 S3, design §2.4 — one per browser)."""
+    return open(os.path.join(hands_dir, "browsers", browser, "pairing.token")).read().strip()
+
+
 def _tokens(hands_dir):
-    return open(os.path.join(hands_dir, "caller.token")).read().strip(), open(os.path.join(hands_dir, "pairing.token")).read().strip()
+    return open(os.path.join(hands_dir, "caller.token")).read().strip(), _pairing(hands_dir)
 
 
 def test_token_files_are_created_once_with_0600(afos):
     port, app, hands_dir = afos
     caller, pairing = _tokens(hands_dir)
     assert len(caller) >= 32 and len(pairing) >= 32 and caller != pairing
-    for n in ("caller.token", "pairing.token"):
-        assert stat.S_IMODE(os.stat(os.path.join(hands_dir, n)).st_mode) == 0o600
+    for p in ("caller.token", "browsers/pc/pairing.token", "browsers/z8/pairing.token"):
+        assert stat.S_IMODE(os.stat(os.path.join(hands_dir, p)).st_mode) == 0o600, p
+    assert stat.S_IMODE(os.stat(os.path.join(hands_dir, "browsers", "z8")).st_mode) == 0o700
+    assert _pairing(hands_dir, "z8") != pairing, "each browser has a token of its own (design §2.4)"
     again = hands.Hands(hands_dir, app.hands.policy_path)
     assert (again.caller_token, again.pairing_token) == (caller, pairing)   # a restart keeps them (the extension stays paired)
+    assert again.pairing_tokens == {"pc": pairing, "z8": _pairing(hands_dir, "z8")}
+
+
+def test_the_single_token_layout_of_s1_moves_to_browsers_pc(tmp_path):
+    """Design §3: `pairing.token` and `extension.origin` go to `browsers/pc/`, so the PC's Chrome stays paired without a new paste —
+    on WSL the broker moves them itself at its first start on this code; afos-migrate.sh already puts them there on the Z8."""
+    d = tmp_path / "hands"
+    d.mkdir()
+    for n, text in (("pairing.token", "old-pc-token-0123456789abcdef0123456789"), ("extension.origin", "chrome-extension://" + "k" * 32)):
+        p = d / n
+        p.write_text(text + "\n")
+        p.chmod(0o600)
+    h = hands.Hands(str(d), hp.default_path(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    assert h.pairing_tokens["pc"] == "old-pc-token-0123456789abcdef0123456789"
+    assert not (d / "pairing.token").exists() and not (d / "extension.origin").exists(), "moved, not copied"
+    assert (d / "browsers" / "pc" / "pairing.token").read_text().strip() == "old-pc-token-0123456789abcdef0123456789"
+    assert (d / "browsers" / "pc" / "extension.origin").read_text().strip() == "chrome-extension://" + "k" * 32
+    assert stat.S_IMODE((d / "browsers" / "pc" / "pairing.token").stat().st_mode) == 0o600
+    assert h.origin_ok("chrome-extension://" + "k" * 32, "pc") and not h.origin_ok("chrome-extension://" + "j" * 32, "pc")
+    assert h.origin_ok("chrome-extension://" + "j" * 32, "z8"), "the Z8 browser has no pin yet: any extension id may knock there"
 
 
 def test_the_callers_door_needs_the_key(afos):
@@ -106,7 +138,7 @@ def test_the_callers_door_needs_the_key(afos):
     assert _call(port, {"cmd": "tabs"}, None)[0] == 401
     assert _call(port, {"cmd": "tabs"}, "wrong")[0] == 401
     assert _status(port, None)[0] == 401
-    assert _status(port, caller) == (200, {"extension": False, "stopped": []})
+    assert _status(port, caller) == (200, {"extension": False, "browsers": [], "stopped": [], "z8_stopped": []})
     code, ans = _call(port, {"cmd": "tabs"}, caller)
     assert code == 200 and ans["ok"] is False and "not connected" in ans["error"], ans
     assert _call(port, {"cmd": "explode"}, caller) == (400, {"error": "unknown command"})
@@ -135,7 +167,8 @@ def test_a_paired_extension_gets_the_policy_and_answers_calls(afos):
     assert "bank.example" in ready["policy"]["never_stored"] and "paypal.com" in ready["policy"]["never_stored"]
     assert ready["policy"]["afos_origins"] == [f"http://127.0.0.1:{port}", f"http://localhost:{port}"]
     assert "token" not in json.dumps(ready) and pairing not in json.dumps(ready)
-    assert _status(port, caller) == (200, {"extension": True, "stopped": []})
+    assert ready["mode"] == "window" and ready["browser"] == "pc", "the PC's Chrome docks windows (design §2.3: the broker sends a mode at welcome)"
+    assert _status(port, caller) == (200, {"extension": True, "browsers": ["pc"], "stopped": [], "z8_stopped": []})
 
     def extension_side():
         m = ext.next()
@@ -518,16 +551,21 @@ def test_the_first_paired_extension_origin_is_pinned(afos):
     extension's id may (state/hands/extension.origin, 0600). A failed pairing pins nothing."""
     port, app, hands_dir = afos
     _, pairing = _tokens(hands_dir)
+    pin = os.path.join(hands_dir, "browsers", "pc", "extension.origin")
     with pytest.raises(wsock.Closed):
         FakeExtension(port, pairing, origin="chrome-extension://" + "c" * 32, client_proof="00" * 32).pair()
-    assert not os.path.exists(os.path.join(hands_dir, "extension.origin"))
+    assert not os.path.exists(pin)
     FakeExtension(port, pairing).pair()
-    assert open(os.path.join(hands_dir, "extension.origin")).read().strip() == "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
-    assert stat.S_IMODE(os.stat(os.path.join(hands_dir, "extension.origin")).st_mode) == 0o600
+    assert open(pin).read().strip() == "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
+    assert stat.S_IMODE(os.stat(pin).st_mode) == 0o600
     with pytest.raises(wsock.HandshakeFailed) as e:
         FakeExtension(port, pairing, origin="chrome-extension://" + "b" * 32)
     assert e.value.status == 403
     assert FakeExtension(port, pairing).pair()["type"] == "ready"   # the pinned one still may
+    # CFG-1302 S3: the pin is the PC's; the Z8 browser's door is still open to its own (first) extension id
+    assert not os.path.exists(os.path.join(hands_dir, "browsers", "z8", "extension.origin"))
+    FakeExtension(port, _pairing(hands_dir, "z8"), origin="chrome-extension://" + "b" * 32, browser="z8").pair()
+    assert open(os.path.join(hands_dir, "browsers", "z8", "extension.origin")).read().strip() == "chrome-extension://" + "b" * 32
 
 
 def test_a_stop_survives_a_new_extension_connection_and_is_re_sent_on_ready(afos):
@@ -561,10 +599,164 @@ def test_a_stop_survives_a_new_extension_connection_and_is_re_sent_on_ready(afos
     assert nope["ok"] is False and "stopped by the user" in nope["error"]   # refused by the broker, never forwarded
     second.event(event="stopped", tab=9, reason="the page tried to submit — stopped", user=True)   # re-sent: his, though the page's reason stands
     for _ in range(50):
-        if 9 in app.hands.users:
+        if ("pc", 9) in app.hands.users:
             break
         time.sleep(0.05)
     assert _call(port, {"cmd": "release", "tab": 9}, caller)[1]["ok"] is False   # Q-1328-11: still his after the reconnect
+
+
+# ---- CFG-1302 S3: two browsers — the PC's Chrome (window mode) and the Z8 browser (viewer mode), design §2.4 -------------------
+Z8_ORIGIN = "chrome-extension://" + "z" * 32
+
+
+def _serve_tabs(ext, tabs):
+    m = ext.next()
+    ext.reply(m, ok=True, tabs=tabs)
+    return m
+
+
+def test_the_broker_keeps_two_tokens_and_two_origins_and_a_reconnect_replaces_only_the_same_browser(afos):
+    """Design §5 S3: "the broker keeps two tokens and two origins, and a reconnect replaces only the same browser"."""
+    port, app, hands_dir = afos
+    caller, pc_token = _tokens(hands_dir)
+    z8_token = _pairing(hands_dir, "z8")
+    with pytest.raises(wsock.Closed) as e:   # the PC's token opens nothing at the Z8 browser's door (nor does the server prove it)
+        FakeExtension(port, pc_token, origin=Z8_ORIGIN, browser="z8", verify=False).pair()
+    assert e.value.code == 4401
+    with pytest.raises(wsock.HandshakeFailed) as e2:   # a browser the broker does not know
+        FakeExtension(port, z8_token, origin=Z8_ORIGIN, browser="mars")
+    assert e2.value.status == 400
+    z8 = FakeExtension(port, z8_token, origin=Z8_ORIGIN, browser="z8")
+    ready = z8.pair()
+    assert ready["type"] == "ready" and ready["mode"] == "viewer" and ready["browser"] == "z8", ready
+    assert ready["policy"]["afos_origins"] == [f"http://127.0.0.1:{port}", f"http://localhost:{port}"]
+    pc = FakeExtension(port, pc_token, browser="pc")
+    assert pc.pair()["mode"] == "window"
+    assert _status(port, caller)[1] == {"extension": True, "browsers": ["pc", "z8"], "stopped": [], "z8_stopped": []}
+    assert app.hands.connected() and app.hands.connected("pc") and app.hands.connected("z8") and app.hands.paired() == {"pc", "z8"}
+    # two pins, one per browser (state/hands/browsers/<id>/extension.origin): the PC's id may not knock as the Z8 browser and the
+    # other way round
+    pins = {b: open(os.path.join(hands_dir, "browsers", b, "extension.origin")).read().strip() for b in ("pc", "z8")}
+    assert pins == {"pc": "chrome-extension://abcdefghijklmnopabcdefghijklmnop", "z8": Z8_ORIGIN}
+    for b, origin in (("z8", pins["pc"]), ("pc", pins["z8"])):
+        with pytest.raises(wsock.HandshakeFailed) as e3:
+            FakeExtension(port, z8_token if b == "z8" else pc_token, origin=origin, browser=b)
+        assert e3.value.status == 403, b
+    # a second Z8 connection replaces the first Z8 link — and only that one: the PC stays paired
+    z8b = FakeExtension(port, z8_token, origin=Z8_ORIGIN, browser="z8")
+    z8b.pair()
+    with pytest.raises(wsock.Closed) as e4:
+        z8.next()
+    assert e4.value.code == 4409
+    assert app.hands.paired() == {"pc", "z8"}
+    t = threading.Thread(target=lambda: _serve_tabs(pc, [{"id": 1, "title": "PC", "url": "https://pc.example/", "active": True, "afos": False}]))
+    t.start()
+    code, ans = _call(port, {"cmd": "tabs", "browser": "pc"}, caller)
+    t.join()
+    assert code == 200 and ans["tabs"][0]["title"] == "PC", ans
+    z8b.ws.close()
+    for _ in range(50):
+        if "z8" not in app.hands.paired():
+            break
+        time.sleep(0.1)
+    assert app.hands.paired() == {"pc"} and _status(port, caller)[1]["browsers"] == ["pc"]
+    assert app.hands.connected("pc") and not app.hands.connected("z8")
+    events = _events(hands_dir)
+    kinds = [(e["event"], e.get("browser", "pc")) for e in events]
+    assert kinds == [("pairing refused", "z8"), ("extension pinned", "z8"), ("paired", "z8"), ("extension pinned", "pc"), ("paired", "pc"),
+                     ("paired", "z8"), ("unpaired", "z8")], kinds
+    assert "browser" not in events[3] and "browser" not in events[4], "the PC's lines read exactly as before (no browser field)"
+
+
+def test_callers_name_the_browser_and_the_default_is_the_z8_once_both_are_paired(afos):
+    """Design §2.4: "Fleet callers name the browser they want; the default is z8." Before the Z8 browser is paired the default is the
+    one browser there is (today's PC), so nothing changes for the callers until S3 is live."""
+    port, app, hands_dir = afos
+    caller, pc_token = _tokens(hands_dir)
+    pc = FakeExtension(port, pc_token)   # a 0.13 extension: no browser named — the PC's
+    pc.pair()
+    assert _call(port, {"cmd": "tabs", "browser": "mars"}, caller) == (400, {"error": "unknown browser"})
+    code, ans = _call(port, {"cmd": "tabs", "browser": "z8"}, caller)
+    assert code == 200 and ans["ok"] is False and "Z8 browser" in ans["error"] and "not paired" in ans["error"], ans
+    t = threading.Thread(target=lambda: _serve_tabs(pc, [{"id": 1, "title": "PC", "url": "https://pc.example/", "active": True, "afos": False}]))
+    t.start()
+    assert _call(port, {"cmd": "tabs"}, caller)[1]["tabs"][0]["title"] == "PC"   # the default: the one browser paired
+    t.join()
+    z8 = FakeExtension(port, _pairing(hands_dir, "z8"), origin=Z8_ORIGIN, browser="z8")
+    z8.pair()
+    t = threading.Thread(target=lambda: _serve_tabs(z8, [{"id": 1, "title": "Z8", "url": "https://z8.example/", "active": True, "afos": False}]))
+    t.start()
+    assert _call(port, {"cmd": "tabs"}, caller)[1]["tabs"][0]["title"] == "Z8"   # both paired: the Z8 browser
+    t.join()
+    t = threading.Thread(target=lambda: _serve_tabs(pc, [{"id": 1, "title": "PC", "url": "https://pc.example/", "active": True, "afos": False}]))
+    t.start()
+    assert _call(port, {"cmd": "tabs", "browser": "pc"}, caller)[1]["tabs"][0]["title"] == "PC"
+    t.join()
+    # the same tab id in both browsers is two tabs: a stop in the Z8 browser's tab 5 leaves the PC's tab 5 alone, and each
+    # browser's stops are listed as its own; a release / resume names the browser too
+    t = threading.Thread(target=_read_then_stop, args=(z8,))
+    t.start()
+    assert _call(port, {"cmd": "form.read", "tab": 5, "browser": "z8"}, caller)[1]["ok"]
+    _, fill = _call(port, {"cmd": "form.fill", "tab": 5, "frame": 0, "browser": "z8", "fields": [{"ref": "f0", "value": "1"}, {"ref": "f1", "value": "2"}]}, caller)
+    t.join()
+    assert fill["stopped"] is True and fill["filled"] == ["f0"], fill
+    st = _status(port, caller)[1]
+    assert st["stopped"] == [] and st["z8_stopped"] == [5], st
+    assert app.hands.stops() == [] and app.hands.stops("z8") == [5]
+    _, pc_read = _call(port, {"cmd": "form.fill", "tab": 5, "frame": 0, "browser": "pc", "fields": [{"ref": "f0", "value": "1"}]}, caller)
+    assert "read the form first" in pc_read["error"], "the PC's tab 5 is another tab: not stopped, simply never read"
+    _, again = _call(port, {"cmd": "form.fill", "tab": 5, "frame": 0, "browser": "z8", "fields": [{"ref": "f1", "value": "2"}]}, caller)
+    assert again["ok"] is False and "stopped by the user" in again["error"]
+    assert _resume(port, {"tab": 5})[1]["ok"] is False, "the PC's tab 5 is not stopped: nothing to resume there"
+
+    def z8_side():
+        m = z8.next()
+        assert m == {"id": m["id"], "cmd": "resume", "tab": 5}, m
+        z8.reply(m, ok=True)
+    t = threading.Thread(target=z8_side)
+    t.start()
+    assert _resume(port, {"tab": 5, "browser": "z8"})[1]["ok"] is True
+    t.join()
+    assert _status(port, caller)[1]["z8_stopped"] == []
+    lines = [json.loads(l) for l in open(os.path.join(hands_dir, "log.jsonl")).read().splitlines()]
+    z8_lines = [l for l in lines if l.get("browser") == "z8"]
+    kinds = [l.get("cmd") or l.get("event") for l in z8_lines]
+    assert kinds[:3] == ["extension pinned", "paired", "form.read"] and {"form.fill", "stopped", "resumed"} <= set(kinds), kinds
+    assert kinds.index("stopped") < kinds.index("resumed") and "Musterstadt" not in json.dumps(z8_lines)
+    assert all("browser" not in l for l in lines if l.get("cmd") == "tabs"), "the PC's lines as before"
+    assert "browser" not in lines[1] and lines[1]["event"] == "paired"
+
+
+def test_dock_verbs_are_relayed_to_the_browser_named_and_events_are_told_apart(afos):
+    """Design §5 S3: "dock.* is routed by the page that sent it" — relay(body, browser) reaches that browser's link only, and a
+    dock.tabs event from the Z8 browser goes to the viewer's listener, never into the PC's docked-window mirror."""
+    port, app, hands_dir = afos
+    _, pc_token = _tokens(hands_dir)
+    pc = FakeExtension(port, pc_token)
+    pc.pair()
+    z8 = FakeExtension(port, _pairing(hands_dir, "z8"), origin=Z8_ORIGIN, browser="z8")
+    z8.pair()
+    got = {"pc": [], "z8": []}
+    app.hands.on_dock = lambda msg: got["pc"].append(msg)
+    app.hands.on_viewer = lambda msg: got["z8"].append(msg)
+
+    def z8_side():
+        m = z8.next()
+        assert m == {"id": m["id"], "cmd": "dock.show", "open": "https://z8.example/"}, m
+        z8.reply(m, ok=True, created=True, tab=77, window=7)
+    t = threading.Thread(target=z8_side)
+    t.start()
+    r = app.hands.relay({"cmd": "dock.show", "open": "https://z8.example/"}, browser="z8")
+    t.join()
+    assert r == {"ok": True, "created": True, "tab": 77, "window": 7}
+    assert app.hands.relay({"cmd": "dock.hide"}, browser="mars")["ok"] is False
+    z8.event(event="dock.tabs", windows=[{"id": 7, "tabs": [{"id": 77, "url": "https://z8.example/", "title": "Z8", "active": True}]}])
+    pc.event(event="dock.tabs", windows=[{"id": 3, "tabs": [{"id": 4, "url": "https://pc.example/", "title": "PC", "active": True}]}])
+    for _ in range(50):
+        if got["pc"] and got["z8"]:
+            break
+        time.sleep(0.05)
+    assert [m["windows"][0]["id"] for m in got["pc"]] == [3] and [m["windows"][0]["id"] for m in got["z8"]] == [7], got
 
 
 def test_wsock_frames_round_trip_including_long_and_fragmented_ones():

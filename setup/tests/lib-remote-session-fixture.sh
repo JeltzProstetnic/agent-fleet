@@ -29,13 +29,14 @@ a_setup() {
     : > "$BIN/claude"
     APIDS=()
     export RS_PROC="$PROC" RS_CC_DIR="$CC" RS_WSL=0 RS_QDBUS="/bin/true"
+    export RS_RECORD_CACHE="$TEST_TMPDIR/records"; rm -rf "$RS_RECORD_CACHE"   # the kept records (CFG-1593), never the real ones
     source "$LIB"
 }
 a_teardown() {
     local p; for p in "${APIDS[@]}"; do kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done
     # Do not let the fixture overrides leak into Layer B's real-/proc subprocess (they did,
     # and rs_script_log then read a dead fixture dir instead of /proc).
-    unset RS_PROC RS_CC_DIR RS_WSL RS_QDBUS RS_INJECT
+    unset RS_PROC RS_CC_DIR RS_WSL RS_QDBUS RS_INJECT RS_RECORD_CACHE
 }
 
 # a_fake_proc <pid> <comm> <ppid> <tty> <exe-basename> [cwd]

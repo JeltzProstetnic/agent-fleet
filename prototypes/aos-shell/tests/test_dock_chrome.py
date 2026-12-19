@@ -152,7 +152,7 @@ def test_cfg1449_websites_side_by_side_never_moved_unless_dragged_restored_where
     ctl = ThreadingHTTPServer(("127.0.0.1", 0), type("Ctl", (_Restarter,), {"box": box}))
     threading.Thread(target=ctl.serve_forever, daemon=True).start()
     base, a = f"http://127.0.0.1:{cfg.port}", f"http://127.0.0.1:{site.server_address[1]}/"
-    pairing = open(os.path.join(str(state / "hands"), "pairing.token")).read().strip()
+    pairing = open(os.path.join(str(state / "hands"), "browsers", "pc", "pairing.token")).read().strip()
     try:
         r = subprocess.run(["node", os.path.join(HERE, "dock_multi.check.mjs")], capture_output=True, text=True, timeout=330,
                            env={**os.environ, "AOS_DOCK_BASE": base, "AOS_DOCK_PAIRING": pairing, "AOS_DOCK_A": a,
@@ -217,7 +217,7 @@ def test_cfg1401_plus_website_reaches_the_servers_mirror_fresh_after_a_worker_re
             time.sleep(0.3)
         return welcome(token, text)
     monkeypatch.setattr(hands, "proof", busy)
-    pairing = open(os.path.join(hands_dir, "pairing.token")).read().strip()
+    pairing = open(os.path.join(hands_dir, "browsers", "pc", "pairing.token")).read().strip()
     r = subprocess.run(["node", os.path.join(HERE, "dock_link.check.mjs")], capture_output=True, text=True, timeout=300,
                        env={**os.environ, "AOS_DOCK_BASE": base, "AOS_DOCK_PAIRING": pairing})
     assert r.returncode == 0, r.stderr[-3000:]
@@ -246,7 +246,7 @@ def test_cfg1401_plus_website_reaches_the_servers_mirror_fresh_after_a_worker_re
 
 def test_every_website_is_a_docked_window_of_its_own_at_the_slots_bounds(afos):
     base, hands_dir, a, b, owner = afos
-    pairing = open(os.path.join(hands_dir, "pairing.token")).read().strip()
+    pairing = open(os.path.join(hands_dir, "browsers", "pc", "pairing.token")).read().strip()
     shots = os.environ.get("CFG1401P2_SHOTS", "")   # screenshots of the AFOS page in the docked states, when the caller wants them
     r = subprocess.run(["node", os.path.join(HERE, "dock_ext.check.mjs")], capture_output=True, text=True, timeout=300,
                        env={**os.environ, "AOS_DOCK_BASE": base, "AOS_DOCK_PAIRING": pairing, "AOS_DOCK_A": a, "AOS_DOCK_B": b,
@@ -364,7 +364,7 @@ def test_cfg1440_website_tabs_in_the_chat_and_in_the_pane_never_a_dead_tab(afos_
     closed shows the favourites and "+ Website", and both open a website there; a pane removed through the API gives its websites
     back to the chat's tab row."""
     base, hands_dir, a, favs, owner, app = afos_favs
-    pairing = open(os.path.join(hands_dir, "pairing.token")).read().strip()
+    pairing = open(os.path.join(hands_dir, "browsers", "pc", "pairing.token")).read().strip()
     r = subprocess.run(["node", os.path.join(HERE, "dock_pane.check.mjs")], capture_output=True, text=True, timeout=330,
                        env={**os.environ, "AOS_DOCK_BASE": base, "AOS_DOCK_PAIRING": pairing, "AOS_DOCK_A": a, "AOS_DOCK_FAVS": ",".join(favs)})
     assert r.returncode == 0, r.stderr[-3000:]

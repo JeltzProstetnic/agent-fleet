@@ -38,6 +38,9 @@ def build(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=int(os.environ.get("AOS_PORT", 8431)))
     ap.add_argument("--state", default=os.environ.get("AOS_STATE", DEFAULT_STATE))
+    # CFG-1302 S3 (design §2.4): which browser — the PC's Chrome (pc) or the Z8's screenless browser (z8); none named: the Z8
+    # browser once it is paired, else the one browser there is
+    ap.add_argument("--browser", choices=("pc", "z8"), default=os.environ.get("AOS_HANDS_BROWSER") or None)
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("status", "pair", "tabs"):
         sub.add_parser(name)
@@ -60,6 +63,10 @@ def build(argv):
 
 
 def body_of(a):
+    return {**_body(a), **({"browser": a.browser} if getattr(a, "browser", None) else {})}
+
+
+def _body(a):
     if a.cmd == "fill":
         fields = [dict(f, overwrite=True) if f["ref"] in a.overwrite else f for f in a.field]
         return {"cmd": "form.fill", "tab": a.tab, "frame": a.frame, "fields": fields, "who": a.who,
@@ -88,9 +95,11 @@ def main(argv=None):
     a = build(argv)
     hands_dir = os.path.join(a.state, "hands")
     if a.cmd == "pair":
-        print(f"pairing token file: {os.path.join(hands_dir, 'pairing.token')}\n"
+        print(f"pairing token file (the PC's Chrome): {os.path.join(hands_dir, 'browsers', 'pc', 'pairing.token')}\n"
+              f"pairing token file (the Z8 browser):  {os.path.join(hands_dir, 'browsers', 'z8', 'pairing.token')}\n"
               f"server address for the extension's options page: ws://127.0.0.1:{a.port}/api/hands\n"
-              "Open the token file (Notepad), copy its one line into the options page of the AFOS hands extension, Save.")
+              "Open the token file (Notepad), copy its one line into the options page of the AFOS hands extension, Save.\n"
+              "The Z8 browser's copy gets its token from tools/afos-browser.sh install (a managed policy), no paste.")
         return 0
     key_file = os.path.join(hands_dir, "caller.token")
     try:

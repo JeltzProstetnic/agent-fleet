@@ -342,6 +342,78 @@ def test_the_owner_step_switches_the_minimize_animation_off_and_the_helper_measu
     assert "-Dock" not in seen[-1]   # only a handle the owner step returned (hex) reaches PowerShell
 
 
+class FrameMeasurer(FakeMeasurer):
+    """The real helper's answer: the docked window's frame comes only with its handle (-Dock)."""
+
+    def measure(self, owner_title, hint, dock=None):
+        r = super().measure(owner_title, hint, dock)
+        return {**r, "insets": [7, 0, 7, 7]} if dock else r
+
+
+def test_cfg1597_after_an_afos_restart_the_frame_is_measured_once_the_docked_windows_handle_is_known(tmp_path):
+    """CFG-1597 (the user, after an AFOS restart: "the few pixels off frame is back for the browser"). A restarted server knows no
+    docked window's handle: the first placement measures the page without the frame, the handle is looked up only when Windows
+    shows the window. The frame is measured then — without waiting for the page's size to change — and the window placed by it."""
+    m = FrameMeasurer()
+    win = FakeWindows({"docked": {"ok": True, "windows": ["0x77"]}})
+    d, h = _dock(tmp_path, measurer=m, windows=win)
+    _mirror(h, TABS, window=3)
+    assert d.op({"op": "show", **GEO}) == (200, {"ok": True})
+    assert m.calls[0] == (TITLE, {"width": 5120, "height": 1310}), m.calls   # before the handle: no frame
+    assert len(m.calls) == 2 and m.calls[1][2] == "0x77", m.calls   # measured again with the handle, the page's size unchanged
+    assert d.insets == [7, 0, 7, 7] and d.view()["insets"] == [7, 0, 7, 7]
+    assert h.sent[-1]["cmd"] == "dock.show" and h.sent[-1]["insets"] == [7, 0, 7, 7] and h.sent[-1].get("win") == 3, h.sent[-1]
+    n = len(h.sent)
+    d.op({"op": "show", **GEO})   # the next placement: by the frame, and measured no more
+    assert len(m.calls) == 2 and h.sent[n]["insets"] == [7, 0, 7, 7], (m.calls, h.sent[n:])
+
+
+def test_cfg1597_a_frame_the_helper_cannot_measure_is_tried_once_per_handle(tmp_path):
+    m = FakeMeasurer()   # never a frame
+    win = FakeWindows({"docked": {"ok": True, "windows": ["0x77"]}})
+    d, h = _dock(tmp_path, measurer=m, windows=win)
+    _mirror(h, TABS, window=3)
+    d.op({"op": "show", **GEO})
+    assert len(m.calls) == 2 and m.calls[-1][2] == "0x77", m.calls
+    d.op({"op": "show", **GEO})
+    d.op({"op": "show", **GEO})
+    assert len(m.calls) == 2 and d.insets is None, m.calls   # no PowerShell run on every show
+
+
+def test_cfg1597_with_no_handle_found_a_resize_never_measures_the_frame_the_one_measured_before_the_restart_is_kept(tmp_path):
+    """The user, after the restart: resizing AFOS or zooming does not fix it either. A restarted server that finds no single docked
+    window's handle (two docked browser windows on the screen, or none) measures the page without the frame on every size change —
+    the frame is never measured again. The frame is the same for every docked window on that PC: the one measured before the
+    restart is kept in the dock's state and places the windows from the first placement on; a live measurement replaces it."""
+    owner = FakeOwner({"ok": True, "owner": "0x1", "popup": "0x3c4d", "insets": [7, 0, 7, 7]})
+    d, h = _dock(tmp_path, FakeHands([{"ok": True, "created": True, "tab": 41, "window": 3}]), owner=owner, measurer=FrameMeasurer())
+    d.open("https://example.org/", GEO, owner_title=TITLE)
+    assert d.insets == [7, 0, 7, 7]
+    m = FrameMeasurer()
+    two = FakeWindows({"docked": {"ok": True, "windows": ["0x77", "0x78"]}})
+    e, h2 = _dock(tmp_path, measurer=m, windows=two)   # restarted: the same state, no handle
+    assert e.view()["insets"] == [7, 0, 7, 7]
+    _mirror(h2, TABS, window=3)
+    e.op({"op": "show", **GEO})
+    e.op({"op": "show", **GEO, "inner": {"width": 4800, "height": 1310}})   # his resize: measured again — still no handle
+    assert all(len(c) == 2 for c in m.calls) and len(m.calls) == 2, m.calls   # the frame itself never measured
+    shows = [s for s in h2.sent if s["cmd"] == "dock.show"]
+    assert shows and all(s.get("insets") == [7, 0, 7, 7] for s in shows), shows   # placed by the kept frame every time
+    class Dpi(FakeMeasurer):
+        def measure(self, owner_title, hint, dock=None):
+            r = super().measure(owner_title, hint, dock)
+            return {**r, "insets": [13, 2, 13, 12]} if dock else r
+
+    m2 = Dpi()
+    f, h3 = _dock(tmp_path, measurer=m2, windows=FakeWindows({"docked": {"ok": True, "windows": ["0x77"]}}))
+    _mirror(h3, TABS, window=3)
+    f.op({"op": "show", **GEO})   # one handle: the frame measured live (other DPI): it replaces the kept one, kept for the next start
+    assert f.insets == [13, 2, 13, 12] and _dock(tmp_path)[0].insets == [13, 2, 13, 12]
+    with open(tmp_path / "dock-homes.json", "w") as fh:
+        json.dump({"v": 1, "homes": {}, "gone": [], "insets": [7, 0, "x", 7]}, fh)
+    assert _dock(tmp_path)[0].insets is None   # anything odd kept is no frame
+
+
 def _mirror(h, tabs, window=3):   # as the one-window extension (before 0.10) reported its window
     h.on_dock({"type": "event", "event": "dock.tabs", "window": window, "tabs": tabs})
 
@@ -809,7 +881,7 @@ def test_the_page_opens_websites_into_the_one_window_and_reads_its_tabs(afos):
     assert app.dock.owner is None   # a test copy never runs the Windows helper
     st, r = _post(port, "/api/dock", {"op": "open", "text": "youtube.com", **GEO})
     assert st == 200 and r["ok"] is False and "AFOS hands" in r["error"]   # no browser paired yet
-    pairing = open(os.path.join(hands_dir, "pairing.token")).read().strip()
+    pairing = open(os.path.join(hands_dir, "browsers", "pc", "pairing.token")).read().strip()
     ext = FakeExtension(port, pairing)
     ext.pair()
 

@@ -31,10 +31,30 @@ let afosIntent = null;
 const afosPage = (url) => { try { const u = new URL(url); return isAfosUrl(url) && (u.pathname === "/" || u.pathname === "/index.html"); } catch { return false; } };
 const RESUME_ONLY = "stopped by the user: only his own Resume (in AFOS or on the page) lifts it";
 importScripts("geom.js");   // DockGeom: where the docked browser goes (pure; tests/dock_geom.test.mjs)
-let dockWin = null;   // the docked window AFOS shows, or showed last (CFG-1328); since CFG-1401 part 2 one per AFOS website tab (docks)
-// ws: the PAIRED link — the only socket the worker's own events (dock.tabs, stopped, resumed, dock.snap) go out on; attempt: the
-// current connect()'s socket, paired or still in its handshake (CFG-1401 part 2, below)
-let ws = null, attempt = null, bundled = null, pushed = null, afosOrigins = [], generation = 0, backoff = 1000, retry = null, keep = null;
+// ---- the links: one per AFOS server (CFG-1302 S3) ------------------------------------------------------------------------------
+// The DEV 2026-12-18 (Q-AFOS-PORT "8433"): AFOS runs twice side by side for a while — WSL's on the PC's :8431, the Z8's through a forward
+// on :8433 — and on which of them drives this Chrome: "cant each have his own chrome window(s)?". So up to two servers are paired at
+// once (the options page's two rows; in the Z8 browser the managed policy's one), each with its own token, and a link carries its
+// own state: ws — the PAIRED socket, the only one its events go out on; attempt — its connect()'s socket, paired or still in its
+// handshake (CFG-1401 part 2, below); the origins and never-stored sites its server pushed; its mode (design §2.3: "window" — this
+// Chrome docks a window per website; "viewer" — the Z8 browser: one screen and its tabs); dockWin — the docked window that server
+// shows, or showed last (CFG-1328; since CFG-1401 part 2 one per AFOS website tab, docks). Every docked window and every tab the
+// hands opened has an owner (the server's address): its commands, its mirror, its snaps and its stops belong to that server only.
+const mkLink = (n) => ({ n, server: DEFAULT_SERVER, token: "", ws: null, attempt: null, gen: 0, backoff: 1000, retry: null, keep: null,
+  pushed: null, origins: [], mode: "window", dockWin: null });
+const L1 = mkLink(1), L2 = mkLink(2), LINKS = [L1, L2];
+// the first link under the names it had before there were two (afos-hands 0.13 and its tests): ws, afosOrigins, dockWin
+for (const [name, field] of [["ws", "ws"], ["afosOrigins", "origins"], ["dockWin", "dockWin"]]) {
+  Object.defineProperty(globalThis, name, { get: () => L1[field], set: (v) => { L1[field] = v; }, configurable: true });
+}
+let bundled = null, generation = 0;
+// an owner is a server's door without its query (…/api/hands?browser=z8 and a reconnect's own query are the same server)
+const keyOf = (s) => String(s || "").replace(/[?#].*$/, "");
+const idOf = (L) => keyOf(L.server);
+const owns = (owner, L) => keyOf(owner) === idOf(L);
+const linkOf = (owner) => LINKS.find((L) => owns(owner, L) && L.token) || (owner === undefined || owns(owner, L1) ? L1 : null);
+const live = () => LINKS.filter((L) => L.ws && L.ws.readyState === 1);
+const viewing = () => LINKS.some((L) => L.mode === "viewer" && L.ws);
 
 const enc = new TextEncoder();
 const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -42,13 +62,20 @@ async function hmacHex(token, text) {
   const key = await crypto.subtle.importKey("raw", enc.encode(token), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return hex(new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(text))));
 }
-const setState = (state, detail = "") => chrome.storage.local.set({ state: { state, detail, at: Date.now() } });
+// each link's state for the options page (states, by server address); the first link's also as `state`, as before
+const states = {};
+function setState(L, state, detail = "") {
+  const s = { state, detail, at: Date.now() };
+  states[L.server] = s;
+  for (const k of Object.keys(states)) if (!LINKS.some((x) => x.server === k)) delete states[k];
+  return chrome.storage.local.set({ states: { ...states }, ...(L === L1 ? { state: s } : {}) });
+}
 async function loadBundled() {
   if (!bundled) bundled = await (await fetch(chrome.runtime.getURL("policy.json"))).json();
   return bundled;
 }
-function policy() {
-  const never = new Set([...(bundled.never_stored || []), ...((pushed && pushed.never_stored) || [])]);
+function policy() {   // the never-stored sites of every server paired: one person, one list
+  const never = new Set([...(bundled.never_stored || []), ...LINKS.flatMap((L) => (L.pushed && L.pushed.never_stored) || [])]);
   return { ...bundled, never_stored: [...never] };
 }
 
@@ -59,10 +86,13 @@ function policy() {
 // reload or a browser restart an id counts again only where that tab still shows the address it had — tab ids start over in a
 // new browser session, and a bare id is never trusted.
 const urlOf = (t) => (t && (t.url || t.pendingUrl)) || "";
+// CFG-1302 S3: which server's a tab is — the one whose hands opened it, or whose docked window holds it; none: as before (any)
+const tabOwner = new Map();
+function own(id, owner) { opened.add(id); if (owner !== undefined) tabOwner.set(id, owner); }
 async function save() {
   const all = await chrome.tabs.query({});
   const ids = new Set([...opened, ...stopped.keys()]);
-  return chrome.storage.local.set({ held: { opened: [...opened], stopped: [...stopped], mine: [...mine],
+  return chrome.storage.local.set({ held: { opened: [...opened], stopped: [...stopped], mine: [...mine], owners: [...tabOwner],
     urls: all.filter((t) => ids.has(t.id)).map((t) => [t.id, urlOf(t)]) } });
 }
 let saveT = null;
@@ -70,19 +100,30 @@ const saveSoon = () => { clearTimeout(saveT); saveT = setTimeout(() => save().ca
 async function load() {
   const [s, l] = await Promise.all([chrome.storage.session.get("live"), chrome.storage.local.get(["held", "dock", "relinkMs"])]);
   const same = s.live === true, h = l.held || {}, urls = new Map(Array.isArray(h.urls) ? h.urls : []);
+  // which servers the links are for, before the kept windows are taken up: each kept window names its owner (CFG-1302 S3)
+  const want = await config().catch(() => []);
+  LINKS.forEach((L, i) => { if (want[i]) { L.server = want[i].server; L.token = want[i].token; } });
   await relinkDock(l.dock, l.relinkMs);   // the docked window first: its tabs are AFOS's whatever their ids were
   const keep = async (id) => Number.isInteger(id) && (same || (urls.has(id) &&
     await chrome.tabs.get(id).then((t) => urlOf(t) === urls.get(id), () => false)));
   for (const id of h.opened || []) if (await keep(id)) opened.add(id);
+  for (const [id, owner] of Array.isArray(h.owners) ? h.owners : []) if (opened.has(id) && typeof owner === "string") tabOwner.set(id, owner);
   for (const [id, why] of h.stopped || []) if (await keep(id)) { stopped.set(id, why); stopAt.set(id, Date.now()); if (why === USER_STOP) mine.add(id); }
   for (const id of h.mine || []) if (stopped.has(id)) mine.add(id);
   if (!same) { await chrome.storage.session.set({ live: true }); await save(); }
 }
 const originOf = (url) => { try { return new URL(url).origin; } catch { return ""; } };
-const isAfosUrl = (url) => !!url && afosOrigins.includes(originOf(url));
-const allowed = (tab) => opened.has(tab.id) || isAfosUrl(tab.url);
-chrome.tabs.onCreated.addListener((t) => { if (t.openerTabId !== undefined && opened.has(t.openerTabId)) { opened.add(t.id); save(); } });
+// an AFOS page: of that server (L), or of any server paired (none named)
+const isAfosUrl = (url, L) => !!url && (L ? L.origins : LINKS.flatMap((x) => x.origins)).includes(originOf(url));
+// a tab the hands of server L may act in: one it opened (or that no server owns — opened before there were two), its own AFOS
+// page, and in the Z8 browser every tab (all of it is AFOS's, design §2.4)
+const ownedBy = (id, L) => !tabOwner.has(id) || owns(tabOwner.get(id), L);
+const allowed = (tab, L = L1) => L.mode === "viewer" || (opened.has(tab.id) && ownedBy(tab.id, L)) || isAfosUrl(tab.url, L);
+chrome.tabs.onCreated.addListener((t) => {
+  if (t.openerTabId !== undefined && opened.has(t.openerTabId)) { own(t.id, tabOwner.get(t.openerTabId)); save(); }
+});
 chrome.tabs.onRemoved.addListener((id) => {   // no rule outlives its tab
+  tabOwner.delete(id);
   const kept = opened.delete(id) || stopped.has(id);
   forget(id); unblock(id);
   if (kept) save();
@@ -104,78 +145,111 @@ chrome.tabs.onUpdated.addListener((id, info) => { if (info.status === "complete"
 // moment it was made, also while it was still in its handshake, where the server reads the next message as the pairing's answer
 // and refuses it (a docked window found again after a reload or a restart is told 50 ms later). Now they go out only on the
 // paired link (ws); until then they wait — the pairing itself sends the stops and the docked windows' tabs as they are.
-async function connect() {
-  clearTimeout(retry); retry = null;
-  clearInterval(keep); keep = null;
+// CFG-1302 S3: what to pair with — the managed policy's server (the Z8 browser: its image's policy, chrome.storage.managed), else
+// the options page's first row; and its second row, when it names another server. → [first, second | null]
+async function config() {
+  const [loc, man] = await Promise.all([chrome.storage.local.get(["server", "token", "server2", "token2"]),
+    chrome.storage.managed ? chrome.storage.managed.get(["server", "token"]).catch(() => ({})) : {}]);
+  const first = man && typeof man.token === "string" && man.token ? { server: man.server || DEFAULT_SERVER, token: man.token }
+    : { server: loc.server || DEFAULT_SERVER, token: loc.token || "" };
+  const second = loc.server2 && loc.token2 && loc.server2 !== first.server ? { server: loc.server2, token: loc.token2 } : null;
+  return [first, second];
+}
+// every link to what config() says now: a link whose server and token are unchanged and that is paired or on its way stays as it
+// is (the other row's change must not drop it); a changed one connects anew; one no longer configured closes
+async function connectAll() {
   const gen = ++generation;
-  ws = null;
-  if (attempt) { try { attempt.close(1000, "reconnecting"); } catch {} attempt = null; }
-  const cfg = await chrome.storage.local.get(["server", "token"]);
-  if (gen !== generation) return;   // another connect() began meanwhile: only the newest opens a socket
-  if (!cfg.token) { setState("unpaired", "paste the pairing token in the options page"); return; }
+  const want = await config();
+  if (gen !== generation) return;   // another run began meanwhile: only the newest acts
+  LINKS.forEach((L, i) => {
+    const c = want[i];
+    if (!c) { if (L !== L1) drop(L); else { drop(L); setState(L, "unpaired", "paste the pairing token in the options page"); } return; }
+    if (c.server === L.server && c.token === L.token && (L.ws || L.attempt || L.retry)) return;
+    connect(L, c);
+  });
+}
+function drop(L) {   // a link that is not wanted any more: its socket closes, its timers stop
+  clearTimeout(L.retry); L.retry = null; clearInterval(L.keep); L.keep = null;
+  L.gen++;
+  const s = L.ws || L.attempt;
+  L.ws = null; L.attempt = null; L.mode = "window";
+  if (L !== L1) { L.token = ""; L.origins = []; L.pushed = null; }
+  if (s) { try { s.close(1000, "unpaired"); } catch {} }
+}
+async function connect(L, c) {
+  clearTimeout(L.retry); L.retry = null;
+  clearInterval(L.keep); L.keep = null;
+  const gen = ++L.gen;
+  L.ws = null;
+  if (L.attempt) { try { L.attempt.close(1000, "reconnecting"); } catch {} L.attempt = null; }
+  L.server = c.server; L.token = c.token;
+  if (!c.token) { setState(L, "unpaired", "paste the pairing token in the options page"); return; }
   await loadBundled();
-  if (gen !== generation) return;
+  if (gen !== L.gen) return;
   let sock;
-  try { sock = new WebSocket(cfg.server || DEFAULT_SERVER); } catch (e) { setState("disconnected", String(e.message || e)); schedule(gen); return; }
-  attempt = sock;
+  try { sock = new WebSocket(c.server); } catch (e) { setState(L, "disconnected", String(e.message || e)); schedule(L, gen); return; }
+  L.attempt = sock;
   const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
   let stage = "hello";
   // CFG-1443: the hello says which afos-hands this is (its manifest's version), so AFOS can say when it is older than ships
   sock.onopen = () => {
-    if (gen !== generation) return;
-    sock.send(JSON.stringify({ type: "hello", nonce, v: 1, version: chrome.runtime.getManifest().version })); setState("pairing");
+    if (gen !== L.gen) return;
+    sock.send(JSON.stringify({ type: "hello", nonce, v: 1, version: chrome.runtime.getManifest().version })); setState(L, "pairing");
   };
   sock.onmessage = async (e) => {
-    if (gen !== generation) return;
+    if (gen !== L.gen) return;
     let m; try { m = JSON.parse(e.data); } catch { return; }
     if (stage === "hello") {   // after each await: still the newest connect()'s socket, or it says and sends nothing
-      const proven = m.type === "welcome" && typeof m.nonce === "string" && m.proof === await hmacHex(cfg.token, "server:" + nonce);
-      if (gen !== generation) return;
+      const proven = m.type === "welcome" && typeof m.nonce === "string" && m.proof === await hmacHex(c.token, "server:" + nonce);
+      if (gen !== L.gen) return;
       if (!proven) {
-        stage = "dead"; setState("refused", "the server could not prove the pairing token"); sock.close(4401, "pairing token mismatch"); return;
+        stage = "dead"; setState(L, "refused", "the server could not prove the pairing token"); sock.close(4401, "pairing token mismatch"); return;
       }
-      const proof = await hmacHex(cfg.token, "client:" + m.nonce);
-      if (gen !== generation) return;
+      const proof = await hmacHex(c.token, "client:" + m.nonce);
+      if (gen !== L.gen) return;
       stage = "auth"; sock.send(JSON.stringify({ type: "auth", proof })); return;
     }
     if (stage === "auth") {
       if (m.type !== "ready") return;
-      pushed = m.policy || {}; afosOrigins = Array.isArray(pushed.afos_origins) ? pushed.afos_origins : []; stage = "ready"; backoff = 1000;
-      ws = sock;   // paired: from now on the worker's events go out here
-      for (const [tab, reason] of stopped) tell("stopped", { tab, reason, user: mine.has(tab) });   // what stopped stays stopped
-      setState("connected");
+      L.pushed = m.policy || {}; L.origins = Array.isArray(L.pushed.afos_origins) ? L.pushed.afos_origins : []; stage = "ready"; L.backoff = 1000;
+      L.mode = m.mode === "viewer" ? "viewer" : "window";   // design §2.3: the broker says which (an older one says nothing: a window)
+      L.ws = sock;   // paired: from now on this link's events go out here
+      for (const [tab, reason] of stopped) if (ownedBy(tab, L)) tell("stopped", { tab, reason, user: mine.has(tab) }, L);   // what stopped stays stopped
+      setState(L, "connected");
       relinkSoon();   // a docked window the browser restored meanwhile (CFG-1388)
       pushTabs();   // the docked browser's tabs as they are now: AFOS starts with no buttons of windows he closed meanwhile
-      keep = setInterval(() => { if (sock.readyState === 1) sock.send(JSON.stringify({ type: "ping" })); }, KEEPALIVE_MS);
+      L.keep = setInterval(() => { if (sock.readyState === 1) sock.send(JSON.stringify({ type: "ping" })); }, KEEPALIVE_MS);
       return;
     }
     if (stage === "ready" && m.id !== undefined) {
-      const r = await handle(m).catch((err) => ({ ok: false, error: String((err && err.message) || err).slice(0, 300) }));
+      const r = await handle(m, L).catch((err) => ({ ok: false, error: String((err && err.message) || err).slice(0, 300) }));
       if (sock.readyState === 1) sock.send(JSON.stringify({ id: m.id, ...r }));
     }
   };
   sock.onclose = (e) => {
-    if (gen !== generation) return;
-    clearInterval(keep); keep = null; ws = null; attempt = null;
-    if (e.code === 4401) setState("refused", "the server refused the pairing token");
-    else if (e.code === 4409) setState("replaced", "another copy of this extension paired");
-    else if (stage !== "dead") setState("disconnected", `code ${e.code}`);
-    schedule(gen);
+    if (gen !== L.gen) return;
+    clearInterval(L.keep); L.keep = null; L.ws = null; L.attempt = null;
+    if (e.code === 4401) setState(L, "refused", "the server refused the pairing token");
+    else if (e.code === 4409) setState(L, "replaced", "another copy of this extension paired");
+    else if (stage !== "dead") setState(L, "disconnected", `code ${e.code}`);
+    schedule(L, gen);
   };
   sock.onerror = () => {};
 }
-function schedule(gen) {
-  if (gen !== generation) return;
-  retry = setTimeout(connect, backoff);
-  backoff = Math.min(backoff * 2, 60000);
+function schedule(L, gen) {
+  if (gen !== L.gen) return;
+  L.retry = setTimeout(() => connect(L, { server: L.server, token: L.token }), L.backoff);
+  L.backoff = Math.min(L.backoff * 2, 60000);
 }
-chrome.storage.onChanged.addListener((changes, area) => { if (area === "local" && (changes.server || changes.token)) connect(); });
+chrome.storage.onChanged.addListener((changes, area) => {
+  if ((area === "local" && (changes.server || changes.token || changes.server2 || changes.token2)) || area === "managed") connectAll();
+});
 // a browser start, an install and a reload start the worker, and its own start connects (below), after what it kept is taken up;
 // these two listeners are only there so Chrome starts it then — CFG-1401 part 2: each connecting again made two connects at once
 chrome.runtime.onStartup.addListener(() => {});
 chrome.runtime.onInstalled.addListener(() => {});
 const boot = load().catch(() => {});   // what the worker kept; events that need it wait for it
-boot.then(clearRules).then(connect);
+boot.then(clearRules).then(connectAll);
 
 // ---- the send block (review rounds 3–5) ---------------------------------------------------------------------------------
 // N3: from a fill's start the tab sends nothing and navigates nowhere — declarativeNetRequest session rules for that tab id
@@ -245,19 +319,63 @@ chrome.webRequest.onErrorOccurred.addListener((d) => {
 }, { urls: ["<all_urls>"] });
 
 // ---- commands ----------------------------------------------------------------------------------------------------------
-async function handle(m) {
+// L: the link (the server) the command came on — the first one unless named (afos-hands 0.13's single link, its tests)
+async function handle(m, L = L1) {
   switch (m.cmd) {
-    case "tabs": return { ok: true, tabs: await listTabs() };
-    case "open": return openTab(m.url);
-    case "form.read": return withTab(m.tab, readForm);
-    case "form.fill": return withTab(m.tab, (tab) => fillForm(tab, m));
-    case "highlight": return withTab(m.tab, (tab) => highlight(tab, m));
-    case "release": return withTab(m.tab, releaseTab);
+    case "tabs": return { ok: true, tabs: await listTabs(L) };
+    case "open": return openTab(m.url, L);
+    case "form.read": return withTab(m.tab, (tab) => readForm(tab, L), L);
+    case "form.fill": return withTab(m.tab, (tab) => fillForm(tab, m, L), L);
+    case "highlight": return withTab(m.tab, (tab) => highlight(tab, m, L), L);
+    case "release": return withTab(m.tab, (tab) => releaseTab(tab, L), L);
     case "resume": return afosResume(m.tab);   // his click on the stopped tab's Resume in AFOS (POST /api/hands/resume)
-    case "dock.show": case "dock.go": case "dock.hide": case "dock.close": case "dock.mark": case "dock.unmark": return dockOp(m);
-    case "dock.away": return { ok: true, away: await afosAway() };   // CFG-1409 reopened: read only, so not in the dock queue
+    case "dock.show": case "dock.go": case "dock.hide": case "dock.close": case "dock.mark": case "dock.unmark":
+      return L.mode === "viewer" ? viewerOp(m, L) : dockOp(m, L);
+    case "dock.away": return { ok: true, away: await afosAway(L) };   // CFG-1409 reopened: read only, so not in the dock queue
     default: return { ok: false, error: "unknown command" };
   }
+}
+
+// ---- the Z8 browser: viewer mode (CFG-1302 S3, design §2.3) ------------------------------------------------------------------
+// One screen and its tabs, watched through AFOS's viewer: a website button brings its tab to the front (dock.show {tab}), "+" opens
+// his new-tab page as a tab (dock.show {open: ""} — he types the address into the real address bar), × closes tabs (dock.close),
+// another chat tab pauses the page's video (dock.hide: nothing here). No window is placed, minimized or measured: the window stays
+// as it is, and never minimized (the messaging readers need a page that keeps painting). The mirror is every tab of every window.
+async function frontWin(L) {
+  const all = await chrome.windows.getAll({ windowTypes: ["normal"] });
+  return all.find((w) => w.id === L.dockWin) || all.find((w) => w.focused) || all[0] || null;
+}
+async function viewerOp(m, L) {
+  if (m.cmd === "dock.hide") return { ok: true };
+  if (m.cmd === "dock.close") {
+    const ids = [];
+    for (const id of Array.isArray(m.tabs) ? m.tabs : []) if (Number.isInteger(id) && (await chrome.tabs.get(id).then(() => true, () => false))) ids.push(id);
+    if (ids.length) await chrome.tabs.remove(ids);
+    return { ok: true };
+  }
+  if (m.cmd !== "dock.show") return { ok: false, error: "not in the Z8 browser's viewer" };
+  if (m.open !== undefined) {
+    if (m.open !== "" && !HTTP.test(m.open)) return { ok: false, error: "an http(s) address, please" };
+    const w = await frontWin(L);
+    const t = await chrome.tabs.create({ ...(w ? { windowId: w.id } : {}), url: m.open || NEWTAB, active: true });
+    own(t.id, idOf(L)); L.dockWin = t.windowId; await save(); pushTabs();
+    return { ok: true, created: true, tab: t.id };
+  }
+  if (!Number.isInteger(m.tab)) return { ok: false, error: "a tab id, please" };
+  let t;
+  try { t = await chrome.tabs.get(m.tab); } catch { return { ok: false, gone: true, error: "that tab is closed" }; }
+  await chrome.tabs.update(t.id, { active: true });
+  await chrome.windows.update(t.windowId, { focused: true }).catch(() => {});
+  L.dockWin = t.windowId; pushTabs();
+  return { ok: true, created: false, tab: t.id };
+}
+async function viewerTabs(L) {   // every tab of every window, the one in front first named (current)
+  const wins = [];
+  for (const w of await chrome.windows.getAll({ populate: true, windowTypes: ["normal"] })) {
+    wins.push({ id: w.id, tabs: (w.tabs || []).map((t) => ({ id: t.id, url: urlOf(t), title: String(t.title || "").slice(0, 200), active: !!t.active })) });
+  }
+  const cur = wins.some((w) => w.id === L.dockWin) ? L.dockWin : wins.length ? wins[0].id : null;
+  tell("dock.tabs", { windows: wins, current: cur, shown: [], pending: [] }, L);
 }
 
 // ---- the docked browser (CFG-1328, the DEV Q-1328-9; fix round 2026-12-07; CFG-1401 part 2) ------------------------------
@@ -282,23 +400,37 @@ let dockQ = Promise.resolve(), pushT = null;
 const docks = new Map();
 const dockEntry = (o = {}) => ({ seen: [], max: false, relinked: false, want: "hidden", target: null, area: null, placed: null, snapAt: [], snapOff: false, ...o });
 // the windows of the kept record not found yet after a restart (each until RELINK_MS — a test copy shortens it: relinkMs), the marker tab
-let dockPend = [], markTab = null, markPrev = null;
-// the worker's events to AFOS: only on the paired link (ws — CFG-1401 part 2: never a socket still in its handshake); false: not sent
-const tell = (name, body) => { if (!ws || ws.readyState !== 1) return false; ws.send(JSON.stringify({ type: "event", event: name, ...body })); return true; };
+let dockPend = [], markTab = null, markPrev = null, markBy = null;   // markBy: the link whose marker it is
+// the worker's events to AFOS: only on a paired link (ws — CFG-1401 part 2: never a socket still in its handshake); to: that link,
+// or a server's address (an owner) — none: the first link; false: not sent
+const tell = (name, body, to = L1) => {
+  const L = typeof to === "string" ? linkOf(to) : to;
+  if (!L || !L.ws || L.ws.readyState !== 1) return false;
+  L.ws.send(JSON.stringify({ type: "event", event: name, ...body })); return true;
+};
+// a tab's event (a stop, a resume) to the server that owns the tab — one no server owns: to every server paired
+const tellTab = (tabId, name, body) => {
+  const owner = tabOwner.get(tabId);
+  return owner !== undefined ? tell(name, body, owner) : LINKS.map((L) => (L === L1 || L.ws) && tell(name, body, L)).some(Boolean);
+};
 const okGeo = (m) => DockGeom.rect(m.slot) && !!m.inner && m.inner.width > 0 && m.inner.height > 0 &&
   Number.isFinite(m.inner.width) && Number.isFinite(m.inner.height) && (m.area === undefined || DockGeom.rect(m.area));
-function dockOp(m) {   // one at a time: two quick opens make two windows, never a third
+function dockOp(m, L = L1) {   // one at a time: two quick opens make two windows, never a third
   const run = () => ({ "dock.show": dockShow, "dock.go": dockGo, "dock.hide": dockHide, "dock.close": dockClose, "dock.mark": dockMark,
-    "dock.unmark": dockUnmark, "dock.snap": dockSnap })[m.cmd](m);
+    "dock.unmark": dockUnmark, "dock.snap": dockSnap })[m.cmd](m, L);
   const next = dockQ.then(run, run);
   dockQ = next.catch(() => {});
   return next;
 }
-async function theWin(id = dockWin) {   // a docked window as Chrome has it now, or null (closed meanwhile: forgotten)
-  if (id === null || !docks.has(id)) return null;
+// CFG-1302 S3: a docked window is its owner's — a server's commands find only its own windows
+const ownerOf = (id) => (docks.has(id) ? docks.get(id).owner : undefined);
+const isMine = (id, L) => docks.has(id) && (ownerOf(id) === undefined || owns(ownerOf(id), L));
+async function theWin(id, L = L1) {   // a docked window of L's as Chrome has it now, or null (closed meanwhile: forgotten)
+  if (id === undefined) id = L.dockWin;
+  if (id === null || !isMine(id, L)) return null;
   try { return await chrome.windows.get(id); } catch { undock(id); await writeDock(); return null; }
 }
-function undock(id) { docks.delete(id); if (dockWin === id) dockWin = null; }
+function undock(id) { docks.delete(id); for (const L of LINKS) if (L.dockWin === id) L.dockWin = null; }
 
 // ---- the link kept across an extension reload (CFG-1388) ------------------------------------------------------------------
 // chrome.storage.local "dock": the docked windows — each its id, its tabs in order as [id, address], whether it is
@@ -314,8 +446,9 @@ let relinkT = null, pendT = null;
 const boxOf = (o) => (DockGeom.rect(o) ? DockGeom.box(o) : null);
 // CFG-1449: each window's own want, slot, area and placement; the top-level fields are the one AFOS showed last (0.12 read those)
 function dockRecord() {
-  const wins = [...[...docks].map(([win, d]) => ({ win, tabs: d.seen, ...(d.max ? { max: true } : {}), ...(win === dockWin ? { cur: true } : {}),
-    want: d.want, target: d.target, area: d.area, placed: d.placed })),
+  const curOf = (win, d) => { const L = linkOf(d.owner); return !!L && L.dockWin === win; };
+  const wins = [...[...docks].map(([win, d]) => ({ win, tabs: d.seen, ...(d.max ? { max: true } : {}), ...(curOf(win, d) ? { cur: true } : {}),
+    ...(d.owner !== undefined ? { owner: d.owner } : {}), want: d.want, target: d.target, area: d.area, placed: d.placed })),
     ...dockPend.map((p) => p.w)];   // a window still awaited after a restart stays in the record
   const cur = dockWin !== null && docks.get(dockWin);
   return wins.length ? { wins, want: cur ? cur.want : "hidden", target: cur ? cur.target : null, area: cur ? cur.area : null, placed: cur ? cur.placed : null } : null;
@@ -340,9 +473,9 @@ function takeDock(w, moved, rec) {
   dockPend = dockPend.filter((p) => p.w !== rec);
   docks.set(w.id, dockEntry({ seen: (w.tabs || []).map((t) => [t.id, urlOf(t)]), max: rec.max === true, relinked: moved,
     ...(moved ? { was: rec.win } : {}), want: rec.want === "shown" ? "shown" : "hidden", target: boxOf(rec.target), area: boxOf(rec.area),
-    placed: boxOf(rec.placed) }));
-  if (rec.cur === true) dockWin = w.id;
-  for (const t of w.tabs || []) opened.add(t.id);
+    placed: boxOf(rec.placed), ...(typeof rec.owner === "string" ? { owner: rec.owner } : {}) }));
+  if (rec.cur === true) { const L = linkOf(rec.owner); if (L) L.dockWin = w.id; }
+  for (const t of w.tabs || []) own(t.id, typeof rec.owner === "string" ? rec.owner : undefined);
   save(); writeDock(); pushTabs();
 }
 const okPairs = (t) => Array.isArray(t) && t.length > 0 && t.every((p) => Array.isArray(p) && Number.isInteger(p[0]) && typeof p[1] === "string");
@@ -354,6 +487,7 @@ async function relinkDock(rec, relinkMs) {
     // the 0.12 record kept want / target / area / placed once, for the one AFOS showed (cur); 0.13 per window (CFG-1449)
     const own = "want" in w ? w : w.cur === true ? rec : {};
     const one = { win: w.win, tabs: w.tabs, ...(w.max === true ? { max: true } : {}), ...(w.cur === true ? { cur: true } : {}),
+      ...(typeof w.owner === "string" ? { owner: w.owner } : {}),
       want: own.want === "shown" ? "shown" : "hidden", target: boxOf(own.target), area: boxOf(own.area), placed: boxOf(own.placed) };
     const r = await findDock(one);
     if (r) takeDock(r.w, r.moved, one);
@@ -381,13 +515,13 @@ function relinkSoon() {   // a window or tab appeared while a kept link waits fo
   }, RELINK_WAIT_MS);
 }
 chrome.windows.onCreated.addListener(() => { boot.then(relinkSoon); });
-async function inDock(tabId, win) {   // a tab of a docked window (of that one, when named)
-  try { const t = await chrome.tabs.get(tabId); return docks.has(t.windowId) && (win === undefined || t.windowId === win); } catch { return false; }
+async function inDock(tabId, win, L = L1) {   // a tab of a docked window of L's (of that one, when named)
+  try { const t = await chrome.tabs.get(tabId); return isMine(t.windowId, L) && (win === undefined || t.windowId === win); } catch { return false; }
 }
-async function afosSpot(m) {   // the AFOS tab the page spoke from, its zoom and its window → where the slot is on the screen
+async function afosSpot(m, L = L1) {   // the AFOS tab the page spoke from (L's own AFOS), its zoom and its window → where the slot is
   const cands = [];
   for (const t of await chrome.tabs.query({ active: true })) {
-    if (!docks.has(t.windowId) && isAfosUrl(t.url)) cands.push({ tab: t, win: await chrome.windows.get(t.windowId) });
+    if (!docks.has(t.windowId) && isAfosUrl(t.url, L)) cands.push({ tab: t, win: await chrome.windows.get(t.windowId) });
   }
   const c = DockGeom.pick(cands, m.at);
   if (!c) return null;
@@ -404,22 +538,23 @@ async function afosSpot(m) {   // the AFOS tab the page spoke from, its zoom and
 // in front of its window, its window minimized: its docked windows go — or AFOS only covered by a window: on Windows his
 // maximize of a docked window covers the AFOS window, Chrome reports the page hidden, and the docked window must stay (it is
 // AFOS's owned window: it goes behind any other window together with AFOS). Gone: no AFOS tab in front of a window not minimized
-async function afosAway() {
+async function afosAway(L = L1) {
   for (const t of await chrome.tabs.query({ active: true })) {
-    if (docks.has(t.windowId) || !isAfosUrl(t.url)) continue;
+    if (docks.has(t.windowId) || !isAfosUrl(t.url, L)) continue;
     const w = await chrome.windows.get(t.windowId).catch(() => null);
     if (w && w.state !== "minimized") return false;
   }
   return true;
 }
-async function dockCreate(open, marker, at, more = []) {   // a new docked window, over the slot; on its marker page first where the server says so
+async function dockCreate(open, marker, at, more = [], L = L1) {   // a new docked window of L's, over the slot; on its marker page first where the server says so
   const url = marker ? chrome.runtime.getURL("dock.html#" + encodeURIComponent(marker)) : open || undefined;
   const w = await chrome.windows.create({ type: "normal", ...(url ? { url } : {}), focused: true, ...at });
-  docks.set(w.id, dockEntry());
+  docks.set(w.id, dockEntry({ owner: idOf(L) }));
   const tab = w.tabs && w.tabs[0] ? w.tabs[0].id : (await chrome.tabs.query({ windowId: w.id }))[0].id;
   docks.get(w.id).seen = [[tab, urlOf(w.tabs && w.tabs[0])]];
+  tabOwner.set(tab, idOf(L));
   // CFG-1449: a website reopened where it was — its other tabs behind the one he looked at (the marker page stays in front)
-  for (const u of more) { const t = await chrome.tabs.create({ windowId: w.id, url: u, active: false }); opened.add(t.id); }
+  for (const u of more) { const t = await chrome.tabs.create({ windowId: w.id, url: u, active: false }); own(t.id, idOf(L)); }
   return { w, tab };
 }
 // the one AFOS showed steps aside for another (an AFOS before CFG-1449 — no keep): hidden by AFOS's Windows helper (minimize:
@@ -434,21 +569,21 @@ async function stepAside(id, minimize) {
 // m.open: a new website — a window of its own ("" = his new-tab page; m.tabs: its other tabs, CFG-1449); m.win: the website (its
 // window) to show, else the one AFOS showed last; m.tab: bring that tab of it to the front; m.area: AFOS's area between its bars
 // (CFG-1409); m.keep (CFG-1449): every other window stays as it is — AFOS hides the one of the same place itself; then place it
-async function dockShow(m) {
+async function dockShow(m, L = L1) {
   if (!okGeo(m)) return { ok: false, error: "the slot in CSS pixels, please" };
   if (m.open !== undefined && m.open !== "" && !HTTP.test(m.open)) return { ok: false, error: "an http(s) address, please" };
   if (m.marker !== undefined && !DOCK_MARK.test(m.marker)) return { ok: false, error: "a marker of the server's own, please" };
   if (m.win !== undefined && !Number.isInteger(m.win)) return { ok: false, error: "a window id, please" };
   if (m.tabs !== undefined && !Array.isArray(m.tabs)) return { ok: false, error: "tabs: a list of addresses, please" };
   const more = (m.tabs || []).filter((u) => typeof u === "string" && HTTP.test(u)).slice(0, TABS_MAX);
-  const spot = await afosSpot(m);
+  const spot = await afosSpot(m, L);
   if (!spot) return { ok: false, error: "no AFOS tab in front to dock to" };
-  const prev = dockWin;
+  const prev = L.dockWin;
   let w, created = false, tab;
   if (m.open !== undefined) {
-    ({ w, tab } = await dockCreate(m.open, m.marker, spot.target, more)); created = true;
+    ({ w, tab } = await dockCreate(m.open, m.marker, spot.target, more, L)); created = true;
   } else {
-    w = await theWin(m.win !== undefined ? m.win : dockWin);
+    w = await theWin(m.win !== undefined ? m.win : L.dockWin, L);
     if (!w) return { ok: false, gone: true, error: "the docked window is closed" };
     // CFG-1409 reopened: AFOS never maximizes a docked window — one maximized while shown is his maximize, its look not taken
     // yet (AFOS's page, covered by it for a moment, came back first): taken now, so it goes between the bars, not into the slot
@@ -457,15 +592,15 @@ async function dockShow(m) {
       clearTimeout(snapT.get(w.id)); snapT.delete(w.id);
       dw.snapOff = false; dw.snapAt = [];   // AFOS places it again: its watch starts afresh (as below), this look first
       await dockSnap({ win: w.id });
-      w = (await theWin(w.id)) || w;
+      w = (await theWin(w.id, L)) || w;
     }
-    if (Number.isInteger(m.tab) && (await inDock(m.tab, w.id))) await chrome.tabs.update(m.tab, { active: true });
+        if (Number.isInteger(m.tab) && (await inDock(m.tab, w.id, L))) await chrome.tabs.update(m.tab, { active: true });
     if (w.state !== "normal") w = await chrome.windows.update(w.id, { state: "normal" });
   }
-  dockWin = w.id;
-  if (prev !== dockWin && m.keep !== true) await stepAside(prev, m.minimize !== false);
-  if (tab !== undefined) { opened.add(tab); await save(); }
-  const d = docks.get(dockWin);
+  L.dockWin = w.id;
+  if (prev !== L.dockWin && m.keep !== true) await stepAside(prev, m.minimize !== false);
+  if (tab !== undefined) { own(tab, idOf(L)); await save(); }
+  const d = docks.get(L.dockWin);
   d.target = spot.target; d.area = spot.area;
   const goal = place(d);
   const moved = created || DockGeom.RECT.some((k) => w[k] !== goal[k]);   // a new window too: headless puts it elsewhere
@@ -480,9 +615,9 @@ async function dockShow(m) {
 }
 // where a docked window goes: its slot, or — pseudo-maximized (CFG-1409) — AFOS's area between its bars
 const place = (d) => (d.max && d.area ? d.area : d.target);
-async function dockGo(m) {   // after the owner helper: the site ("" = his new-tab page) loads in the marker page's tab
+async function dockGo(m, L = L1) {   // after the owner helper: the site ("" = his new-tab page) loads in the marker page's tab
   if (m.url !== "" && !HTTP.test(m.url || "")) return { ok: false, error: "an http(s) address, please" };
-  if (!(await inDock(m.tab))) return { ok: false, error: "not a tab of the docked window" };
+  if (!(await inDock(m.tab, undefined, L))) return { ok: false, error: "not a tab of the docked window" };
   await chrome.tabs.update(m.tab, { url: m.url || NEWTAB });
   return { ok: true };
 }
@@ -490,14 +625,15 @@ async function dockGo(m) {   // after the owner helper: the site ("" = his new-t
 // the owned window itself (SW_HIDE — CFG-1389: a minimized window AFOS owns has no taskbar button, so Windows drew its caption
 // stub at the bottom left) and says minimize: false — nothing to do here but know it is hidden
 // CFG-1449: m.win names the window; none named — AFOS's page went away — every one it shows
-async function dockHide(m) {
+async function dockHide(m, L = L1) {   // CFG-1302 S3: L's windows only
   if (m && m.win !== undefined && !Number.isInteger(m.win)) return { ok: false, error: "a window id, please" };
-  const ids = m && m.win !== undefined ? [m.win] : [...docks].filter(([id, d]) => d.want === "shown" || id === dockWin).map(([id]) => id);
+  const ids = (m && m.win !== undefined ? [m.win] : [...docks].filter(([id, d]) => d.want === "shown" || id === L.dockWin).map(([id]) => id))
+    .filter((id) => isMine(id, L));
   for (const id of ids) if (docks.has(id)) docks.get(id).want = "hidden";
   await writeDock();
   if (m && m.minimize === false) return { ok: true };
   for (const id of ids) {
-    const w = await theWin(id);
+    const w = await theWin(id, L);
     if (w && w.state !== "minimized") await chrome.windows.update(w.id, { state: "minimized" });
   }
   return { ok: true };
@@ -505,22 +641,22 @@ async function dockHide(m) {
 // ---- CFG-1388 after a browser restart (or an AFOS restart, CFG-1401 part 2): AFOS's Windows helper finds a window by its
 // title, so the named docked window (m.win, else the one AFOS shows) shows its marker page for a moment (the same dock.html a
 // new window opens on); the server then has it taken away again
-async function dockMark(m) {
+async function dockMark(m, L = L1) {
   if (!DOCK_MARK.test(m.marker || "")) return { ok: false, error: "a marker of the server's own, please" };
   if (m.win !== undefined && !Number.isInteger(m.win)) return { ok: false, error: "a window id, please" };
-  const w = await theWin(m.win !== undefined ? m.win : dockWin);
+  const w = await theWin(m.win !== undefined ? m.win : L.dockWin, L);
   if (!w) return { ok: false, gone: true, error: "the docked window is closed" };
   const prev = (await chrome.tabs.query({ windowId: w.id, active: true }))[0];
   markPrev = prev ? prev.id : null;
   const t = await chrome.tabs.create({ windowId: w.id, url: chrome.runtime.getURL("dock.html#" + encodeURIComponent(m.marker)), active: true });
-  markTab = t.id;
+  markTab = t.id; markBy = L;
   return { ok: true, tab: t.id };
 }
-async function dockUnmark(m) {
-  if (!Number.isInteger(m.tab) || m.tab !== markTab) return { ok: false, error: "not the marker tab" };
+async function dockUnmark(m, L = L1) {
+  if (!Number.isInteger(m.tab) || m.tab !== markTab || markBy !== L) return { ok: false, error: "not the marker tab" };
   const prev = markPrev;
   markTab = null; markPrev = null;
-  if (Number.isInteger(prev) && (await inDock(prev))) await chrome.tabs.update(prev, { active: true });   // in its own window
+  if (Number.isInteger(prev) && (await inDock(prev, undefined, L))) await chrome.tabs.update(prev, { active: true });   // in its own window
   await chrome.tabs.remove(m.tab).catch(() => {});
   pushTabs();
   return { ok: true };
@@ -552,34 +688,37 @@ function snapSoon(id) {
   snapT.set(id, setTimeout(() => { snapT.delete(id); dockOp({ cmd: "dock.snap", win: id }).catch(() => {}); }, SNAP_MS));
 }
 const snapAll = () => { for (const [id, d] of docks) if (d.want === "shown") snapSoon(id); };
-async function dockSnap(m) {
+async function dockSnap(m) {   // the window's own owner hears of it (CFG-1302 S3), whoever asked
   const id = m && Number.isInteger(m.win) ? m.win : dockWin, d = docks.get(id);
   if (!d || d.want !== "shown" || !d.target || !d.placed || d.snapOff) return { ok: true };
-  const w = await theWin(id);
+  const L = linkOf(d.owner);
+  if (!L) return { ok: true };
+  const w = await theWin(id, L);
   if (!w || (w.state === "normal" && DockGeom.RECT.every((k) => w[k] === d.placed[k]))) return { ok: true };
   const now = Date.now(), from = DockGeom.box(w);
   d.snapAt = d.snapAt.filter((t) => now - t < SNAP_WINDOW_MS).concat(now);
-  if (d.snapAt.length > SNAP_MAX) { d.snapOff = true; tell("dock.snap", { from, state: w.state, gaveUp: true }); return { ok: true }; }
+  if (d.snapAt.length > SNAP_MAX) { d.snapOff = true; tell("dock.snap", { from, state: w.state, gaveUp: true }, L); return { ok: true }; }
   const next = DockGeom.after({ state: w.state, max: d.max, area: !!d.area });
   d.max = next.max;
   if (w.state !== "normal") await chrome.windows.update(w.id, { state: "normal" });
   await chrome.windows.update(w.id, place(d));
   d.placed = DockGeom.box(await chrome.windows.get(w.id)); await writeDock();
-  tell("dock.snap", { from, state: w.state, to: d.placed, ...(next.toggled ? { max: d.max } : {}) });
+  tell("dock.snap", { from, state: w.state, to: d.placed, ...(next.toggled ? { max: d.max } : {}) }, L);
   if (next.toggled) pushTabs();   // AFOS learns it: its menus over that area make the window step aside
   return { ok: true };
 }
 if (chrome.windows.onBoundsChanged) chrome.windows.onBoundsChanged.addListener((w) => { boot.then(() => snapSoon(w.id)); });
 chrome.windows.onFocusChanged.addListener(() => { boot.then(snapAll); });
-async function dockClose(m) {   // a website button's ×: its tabs, and only the docked windows'
+async function dockClose(m, L = L1) {   // a website button's ×: its tabs, and only the docked windows' of that server
   const mine = [];
-  for (const id of Array.isArray(m.tabs) ? m.tabs : []) if (Number.isInteger(id) && (await inDock(id))) mine.push(id);
+  for (const id of Array.isArray(m.tabs) ? m.tabs : []) if (Number.isInteger(id) && (await inDock(id, undefined, L))) mine.push(id);
   if (mine.length) await chrome.tabs.remove(mine);
   return { ok: true };
 }
 // every docked window's tabs now, to AFOS: the website buttons, which one it showed last (current), which is pseudo-maximized,
 // which was found again after a browser restart (relinked, and — CFG-1449 — the id it had: was; said once), which it shows
-// (shown), and which windows of its record it still waits for after a restart (pending) — a burst of events: one message
+// (shown), and which windows of its record it still waits for after a restart (pending) — a burst of events: one message per
+// server, each with ITS windows only (CFG-1302 S3); a server in viewer mode gets every tab of the browser instead
 function pushTabs() {
   clearTimeout(pushT);
   pushT = setTimeout(async () => {
@@ -589,18 +728,26 @@ function pushTabs() {
       try { all = (await chrome.tabs.query({ windowId: id })).filter((t) => t.id !== markTab); } catch { continue; }   // never the marker page
       if (!docks.has(id)) continue;
       d.seen = all.map((t) => [t.id, urlOf(t)]);   // the kept link follows its tabs (CFG-1388)
-      wins.push({ id, tabs: all.map((t) => ({ id: t.id, url: urlOf(t), title: String(t.title || "").slice(0, 200), active: !!t.active })),
+      wins.push({ id, owner: d.owner, tabs: all.map((t) => ({ id: t.id, url: urlOf(t), title: String(t.title || "").slice(0, 200), active: !!t.active })),
         ...(d.max ? { max: true } : {}), ...(d.relinked ? { relinked: true, ...(Number.isInteger(d.was) ? { was: d.was } : {}) } : {}) });
     }
     await writeDock();
-    const shown = [...docks].filter(([, d]) => d.want === "shown").map(([id]) => id);
-    if (tell("dock.tabs", { windows: wins, current: dockWin !== null && docks.has(dockWin) ? dockWin : null, shown, pending: dockPend.map((p) => p.w.win) })) {
-      for (const x of wins) if (x.relinked && docks.has(x.id)) { docks.get(x.id).relinked = false; delete docks.get(x.id).was; }
+    for (const L of LINKS) {
+      if (L !== L1 && !L.ws) continue;
+      if (L.mode === "viewer") { await viewerTabs(L); continue; }
+      const its = wins.filter((x) => x.owner === undefined ? L === L1 : owns(x.owner, L));
+      const shown = [...docks].filter(([id, d]) => d.want === "shown" && isMine(id, L) && (d.owner !== undefined || L === L1)).map(([id]) => id);
+      const pending = dockPend.filter((p) => (p.w.owner === undefined ? L === L1 : owns(p.w.owner, L))).map((p) => p.w.win);
+      const cur = L.dockWin !== null && docks.has(L.dockWin) ? L.dockWin : null;
+      if (tell("dock.tabs", { windows: its.map(({ owner, ...x }) => x), current: cur, shown, pending }, L)) {
+        for (const x of its) if (x.relinked && docks.has(x.id)) { docks.get(x.id).relinked = false; delete docks.get(x.id).was; }
+      }
     }
   }, 50);
 }
 const isDock = (windowId) => docks.has(windowId);
-const adopt = (id) => { opened.add(id); save(); pushTabs(); };   // a tab he opened in it, or dragged into it: AFOS's too
+// a tab he opened in it, or dragged into it: AFOS's too — the window's server's
+const adopt = (id, windowId) => { own(id, ownerOf(windowId)); save(); pushTabs(); };
 // his close is final: the link goes at once; the kept record a moment later — a browser that quits reports its windows
 // closed too, one after another, and a record still there after a restart finds the restored windows again (CFG-1388): so
 // for FORGET_MS after a docked window closed nothing is written, then what is left
@@ -611,34 +758,35 @@ chrome.windows.onRemoved.addListener((id) => {
   clearTimeout(holdT);
   holdT = setTimeout(() => { holdT = null; writeDock(); }, FORGET_MS);
 });
-chrome.tabs.onCreated.addListener((t) => { if (isDock(t.windowId)) adopt(t.id); else boot.then(relinkSoon); });
-chrome.tabs.onAttached.addListener((id, info) => { if (isDock(info.newWindowId)) adopt(id); });
-chrome.tabs.onDetached.addListener((id, info) => { if (isDock(info.oldWindowId)) pushTabs(); });
-chrome.tabs.onRemoved.addListener((id, info) => { if (info && isDock(info.windowId) && !info.isWindowClosing) pushTabs(); });
-chrome.tabs.onActivated.addListener((info) => { if (isDock(info.windowId)) pushTabs(); });
+// the Z8 browser (viewer mode): every tab change is the mirror's
+chrome.tabs.onCreated.addListener((t) => { if (isDock(t.windowId)) adopt(t.id, t.windowId); else if (viewing()) pushTabs(); else boot.then(relinkSoon); });
+chrome.tabs.onAttached.addListener((id, info) => { if (isDock(info.newWindowId)) adopt(id, info.newWindowId); else if (viewing()) pushTabs(); });
+chrome.tabs.onDetached.addListener((id, info) => { if (isDock(info.oldWindowId) || viewing()) pushTabs(); });
+chrome.tabs.onRemoved.addListener((id, info) => { if (info && (isDock(info.windowId) || viewing()) && !info.isWindowClosing) pushTabs(); });
+chrome.tabs.onActivated.addListener((info) => { if (isDock(info.windowId) || viewing()) pushTabs(); });
 chrome.tabs.onUpdated.addListener((id, info, tab) => {
-  if (isDock(tab.windowId) && (info.title !== undefined || info.url !== undefined || info.status === "complete")) pushTabs();
+  if ((isDock(tab.windowId) || viewing()) && (info.title !== undefined || info.url !== undefined || info.status === "complete")) pushTabs();
   else if (info.url !== undefined) boot.then(relinkSoon);
 });
-async function withTab(id, f) {
+async function withTab(id, f, L = L1) {
   const refused = { ok: false, error: "not an AFOS tab: the hands act only in tabs opened within AFOS" };
   if (!Number.isInteger(id)) return refused;
   let tab;
-  try { tab = await chrome.tabs.get(id); } catch { opened.delete(id); forget(id); save(); return { ok: false, error: "that tab is gone" }; }
-  return allowed(tab) ? f(tab) : refused;   // judged on the tab's CURRENT address, every time
+  try { tab = await chrome.tabs.get(id); } catch { opened.delete(id); tabOwner.delete(id); forget(id); save(); return { ok: false, error: "that tab is gone" }; }
+  return allowed(tab, L) ? f(tab) : refused;   // judged on the tab's CURRENT address, every time
 }
 const site = (url) => { try { const u = new URL(url); return u.origin + u.pathname; } catch { return ""; } };
-async function listTabs() {
+async function listTabs(L = L1) {
   const out = [];
   for (const t of await chrome.tabs.query({})) {
-    if (allowed(t)) out.push({ id: t.id, title: (t.title || "").slice(0, 200), url: site(t.url), active: !!t.active, afos: isAfosUrl(t.url) });
+    if (allowed(t, L)) out.push({ id: t.id, title: (t.title || "").slice(0, 200), url: site(t.url), active: !!t.active, afos: isAfosUrl(t.url, L) });
   }
   return out;
 }
-async function openTab(url) {
+async function openTab(url, L = L1) {
   if (!/^https?:\/\/\S+$/.test(url || "")) return { ok: false, error: "an http(s) address, please" };
   const t = await chrome.tabs.create({ url, active: true });
-  opened.add(t.id); await save();
+  own(t.id, idOf(L)); await save();
   await loaded(t.id);
   return { ok: true, tab: t.id };
 }
@@ -659,22 +807,22 @@ async function inject(tabId, target, func, args) {   // guard.js first: a no-op 
 // off the AFOS origin can navigate in between. The page's own answer carries its origin: frame 0 must report an AFOS origin,
 // or the result is dropped.
 const NOT_AFOS = { ok: false, error: "not an AFOS tab: the hands act only in tabs opened within AFOS" };
-const frame0Afos = (tab, res) => opened.has(tab.id) ||
-  res.some((r) => r && r.frameId === 0 && r.result && afosOrigins.includes(r.result.origin));
-async function readForm(tab) {
+const frame0Afos = (tab, res, L = L1) => L.mode === "viewer" || (opened.has(tab.id) && ownedBy(tab.id, L)) ||
+  res.some((r) => r && r.frameId === 0 && r.result && L.origins.includes(r.result.origin));
+async function readForm(tab, L = L1) {
   const res = await inject(tab.id, { allFrames: true }, (p) => globalThis[Symbol.for("afos.hands")].read(p), [policy()]);
-  if (!frame0Afos(tab, res)) return NOT_AFOS;
+  if (!frame0Afos(tab, res, L)) return NOT_AFOS;
   return { ok: true, frames: res.filter((r) => r && r.result).map((r) => ({ frame: r.frameId, ...r.result })) };
 }
 const stopError = (why, his) => his || why === USER_STOP ? RESUME_ONLY : `stopped: ${why} — release the tab first`;
 const stoppedReply = (tabId) => ({ ok: false, error: stopError(stopped.get(tabId), mine.has(tabId)), stopped: true,
   reason: stopped.get(tabId), user: mine.has(tabId) });
-async function fillForm(tab, m) {
+async function fillForm(tab, m, L = L1) {
   if (stopped.has(tab.id)) return stoppedReply(tab.id);
   const who = typeof m.who === "string" && m.who ? m.who.slice(0, 40) : "Coordinator", p = policy();
   takeAt.set(tab.id, Date.now());
   const taken = await inject(tab.id, { allFrames: true }, (a) => globalThis[Symbol.for("afos.hands")].take(a), [{ who, policy: p }]);
-  if (!frame0Afos(tab, taken)) { await releaseTab(tab); return NOT_AFOS; }
+  if (!frame0Afos(tab, taken, L)) { await releaseTab(tab); return NOT_AFOS; }
   if (stopped.has(tab.id)) return stoppedReply(tab.id);   // his Esc, or a frame the page inserted, landed during take
   const frame = Number.isInteger(m.frame) ? m.frame : 0, b = await block(tab.id, originsOf(taken));
   let res, failed = false;
@@ -690,7 +838,7 @@ async function fillForm(tab, m) {
     return stoppedReply(tab.id);
   }
   const r = (res[0] && res[0].result) || { filled: [], kept: [], refused: [], stopped: true, reason: LEFT };
-  if (frame === 0 && !frame0Afos(tab, res)) { await releaseTab(tab); return NOT_AFOS; }
+  if (frame === 0 && !frame0Afos(tab, res, L)) { await releaseTab(tab); return NOT_AFOS; }
   delete r.origin;
   if (r.stopped || stopped.has(tab.id)) {   // also a send blocked, or his input, after the last field; the first reason stands
     await markStopped(tab.id, r.reason || USER_STOP);
@@ -698,11 +846,11 @@ async function fillForm(tab, m) {
   }
   return { ok: true, ...r };
 }
-async function highlight(tab, m) {
+async function highlight(tab, m, L = L1) {
   const frame = Number.isInteger(m.frame) ? m.frame : 0;
-  if (!opened.has(tab.id)) {   // N4: the tab's current frame 0 must still be AFOS's
+  if (!opened.has(tab.id) && L.mode !== "viewer") {   // N4: the tab's current frame 0 must still be AFOS's
     const probe = await inject(tab.id, { frameIds: [0] }, () => ({ origin: location.origin }), []);
-    if (!frame0Afos(tab, probe)) return NOT_AFOS;
+    if (!frame0Afos(tab, probe, L)) return NOT_AFOS;
   }
   const res = await inject(tab.id, { frameIds: [frame] }, (a) => globalThis[Symbol.for("afos.hands")].highlight(a), [{ ref: m.ref, ms: m.ms, policy: policy() }]);
   const r = (res[0] && res[0].result) || { ok: false, error: "no such frame" };
@@ -729,8 +877,8 @@ async function releaseTab(tab) {   // the fleet ends the take-over: the bar goes
 function banner(tabId, on) {   // "Fleet stopped here — Resume" in the tab's top frame (page.js, the extension's own UI)
   return inject(tabId, { frameIds: [0] }, (o) => globalThis[Symbol.for("afos.hands")].banner(o), [on]).catch(() => {});
 }
-function tellStop(tabId) {   // not paired now: the pairing sends every stop (connect)
-  tell("stopped", { tab: tabId, reason: stopped.get(tabId), user: mine.has(tabId) });
+function tellStop(tabId) {   // to the tab's server (CFG-1302 S3); not paired now: the pairing sends every stop (connect)
+  tellTab(tabId, "stopped", { tab: tabId, reason: stopped.get(tabId), user: mine.has(tabId) });
 }
 // The first reason stands; every frame's fill learns it; his stays his. A stop already there becomes his only by his press
 // (heard: user=true) — never by a USER_STOP that is just a default reason (a fill's answer that names none).
@@ -770,7 +918,7 @@ async function pageResume(sender) {   // the banner's Resume (page.js asks only 
   if (!stopped.has(tabId)) return { ok: false, error: "this tab is not stopped" };
   if (!(await pressed(tabId))) return { ok: false, error: "no press of his on the banner" };
   await resumeTab(tabId);
-  tell("resumed", { tab: tabId });
+  tellTab(tabId, "resumed", { tab: tabId });
   return { ok: true };
 }
 async function afosResume(tabId) {   // his click on the tab's Resume in AFOS, relayed by the server

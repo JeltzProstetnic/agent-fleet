@@ -132,16 +132,24 @@ pass_through() {
 
 # ── sessions ─────────────────────────────────────────────────────────────────
 # fs_sessions — "<pid>|<cwd>|<status>|<sessionId>" per live interactive session (rs_live_claudes: every config dir),
-# minus headless SDK processes (entrypoint sdk-*: a `claude -p` is not a session, CFG-1131)
+# minus headless SDK processes (entrypoint sdk-*: a `claude -p` is not a session, CFG-1131). Claude Code deletes and
+# rewrites the record while it runs (CFG-1593): a record that parses is kept (rs_record_keep), and while the file is
+# missing or half-written the kept one stands in — the session leaves the list with its process, not with its file.
 fs_sessions() {
-    local p f
+    local p f js
     for p in $(rs_live_claudes); do
-        f=$(python3 -I -c 'import json,sys
-d = json.load(open(sys.argv[1]))
-if not str(d.get("entrypoint", "")).startswith("sdk"):
-    print("|".join(str(d.get(k, "")) for k in ("cwd", "status", "sessionId")))' "$(rs_cc_dir_of "$p")/sessions/$p.json" 2>/dev/null) || continue
+        js=""; { IFS= read -r -d '' js < "$(rs_cc_dir_of "$p")/sessions/$p.json"; } 2>/dev/null
+        if f=$(fs_record_fields <<< "$js"); then rs_record_keep "$p" "$js"
+        else js=$(rs_record_cached "$p") && f=$(fs_record_fields <<< "$js") || continue; fi
         [[ -n "$f" ]] && echo "$p|$f"
     done
+}
+# fs_record_fields — "<cwd>|<status>|<sessionId>" of the record on stdin; nothing for an SDK record; 1 when it does not parse
+fs_record_fields() {
+    python3 -I -c 'import json,sys
+d = json.load(sys.stdin)
+if not str(d.get("entrypoint", "")).startswith("sdk"):
+    print("|".join(str(d.get(k, "")) for k in ("cwd", "status", "sessionId")))' 2>/dev/null
 }
 
 # fs_registry_row <dir> — "<name>|<parent>" of the registry project whose path is <dir> (a worktree counts as its

@@ -192,3 +192,59 @@ test("fit(): as many buttons as the row has room for, in order; the rest go to t
   assert.equal(D.fit([60, 60], 30, 40), 0);
   assert.equal(D.fit([], 100, 40), 0);
 });
+
+// ---- the Z8 browser's viewer (CFG-1302 S3, design §2.3–2.4; static/viewer.js) ------------------------------------------------
+const V = createRequire(import.meta.url)("../static/viewer.js");
+
+test("viewer: its own chat tab, never the docked browser's; the plan plays only on that tab, visible, with room and a stream", () => {
+  assert.ok(V.isViewer(V.TAB) && V.TAB === "web:z8" && !D.isDock(V.TAB) && !V.isViewer(D.TAB));
+  const on = { active: V.TAB, visible: true, slot: SLOT, covered: false, stream: true, paired: true };
+  assert.deepEqual(V.plan(on), { play: true, note: "" });
+  assert.equal(V.plan({ ...on, active: "cfg-agent-fleet" }).play, false, "another chat tab: the video pauses (dock.hide does nothing)");
+  assert.equal(V.plan({ ...on, active: "cfg-agent-fleet" }).note, "");
+  assert.equal(V.plan({ ...on, visible: false }).play, false, "a hidden page");
+  assert.equal(V.plan({ ...on, covered: true }).play, false, "a menu over it");
+  assert.equal(V.plan({ ...on, slot: { ...SLOT, height: 40 } }).play, false, "no room");
+  assert.match(V.plan({ ...on, stream: false }).note, /not set up/);
+  assert.match(V.plan({ ...on, paired: false }).note, /starting/);
+});
+
+test("viewer: one website button per Z8 tab, its site as label, the one in front lit only while the viewer shows, the hands' stops", () => {
+  const view = { tabs: [{ id: 21, url: "https://web.whatsapp.com/", title: "WhatsApp" }, { id: 22, url: "", title: "New Tab" },
+    { id: 23, url: "https://www.example.org/x", title: "" }, { id: "x" }], active: 22, stopped: [23] };
+  const b = V.buttons(view, true);
+  assert.deepEqual(b.map((x) => [x.tab, x.label, x.on, x.stopped]), [[21, "web.whatsapp.com", false, false], [22, "New Tab", true, false], [23, "example.org", false, true]]);
+  assert.equal(V.buttons(view, false).some((x) => x.on), false, "another tab in the chat: none lit");
+  assert.deepEqual(V.buttons(null, true), []);
+});
+
+test("viewer: where a new website opens — the switch at the PC (his Chrome by default), always the Z8 browser elsewhere", () => {
+  for (const o of ["http://127.0.0.1:8431", "http://127.0.0.1:8433", "http://localhost:8431"]) {
+    assert.equal(V.opensIn(undefined, o, true), "pc", o);
+    assert.equal(V.opensIn("pc", o, true), "pc");
+    assert.equal(V.opensIn("z8", o, true), "z8", "his switch");
+    assert.equal(V.opensIn("z8", o, false), "pc", "the Z8 browser not paired: his Chrome");
+  }
+  assert.equal(V.opensIn("pc", "https://afos.example.org", true), "z8", "the phone or a Deck has no docked Chrome");
+  assert.equal(V.opensIn(undefined, "https://afos.example.org", false), "z8");
+});
+
+test("viewer: the screen size follows the slot in device pixels, even, within bounds; a pointer maps through the letterbox", () => {
+  assert.deepEqual(V.size({ width: 1700, height: 900 }, 1), { width: 1700, height: 900 });
+  assert.deepEqual(V.size({ width: 1201, height: 701 }, 1.25), { width: 1502, height: 876 });
+  assert.deepEqual(V.size({ width: 5000, height: 3000 }, 1), { width: 3840, height: 2160 });
+  assert.equal(V.size({ width: 50, height: 900 }), null);
+  const box = { left: 100, top: 50, width: 1000, height: 1000 }, screen = { width: 1920, height: 1080 };   // letterboxed top and bottom
+  const scale = 1000 / 1920, oy = (1000 - 1080 * scale) / 2;
+  assert.deepEqual(V.point(100, 50 + oy, box, screen), { x: 0, y: 0 });
+  assert.deepEqual(V.point(100 + 500, 50 + 500, box, screen), { x: 960, y: 540 });
+  assert.equal(V.point(100 + 500, 60, box, screen), null, "the black bar is no pixel of the screen");
+});
+
+test("viewer: keys become X11 keysyms (named keys, Latin-1, other Unicode), mouse buttons X11 buttons", () => {
+  assert.equal(V.keysym("a"), 0x61); assert.equal(V.keysym("Ä"), 0xc4); assert.equal(V.keysym("€"), 0x010020ac);
+  assert.equal(V.keysym("Enter"), 0xff0d); assert.equal(V.keysym("Escape"), 0xff1b); assert.equal(V.keysym("ArrowLeft"), 0xff51);
+  assert.equal(V.keysym("Unidentified"), null); assert.equal(V.keysym(""), null);
+  assert.equal(V.keysym("😀"), 0x01000000 + 0x1f600);
+  assert.deepEqual([0, 1, 2, 7].map(V.button), [1, 2, 3, null]);
+});

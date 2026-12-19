@@ -304,7 +304,8 @@ def test_an_older_paired_afos_hands_gets_the_notice(afos, no_copy):  # noqa: F81
 def test_a_copy_behind_too_is_named_in_the_notice(afos, no_copy):  # noqa: F811
     port, app, hands_dir = afos
     ext(no_copy, "afos-hands", "0.1")
-    FakeExtension(port, _tokens(hands_dir)[1], version="0.1").pair()
+    keep = FakeExtension(port, _tokens(hands_dir)[1], version="0.1")   # kept: a collected one closes its socket and unpairs
+    keep.pair()
     h = app.hands_ext()
     print(h)
     where = extcheck.copy_label(str(no_copy), "afos-hands")
@@ -314,13 +315,15 @@ def test_a_copy_behind_too_is_named_in_the_notice(afos, no_copy):  # noqa: F811
 
 def test_the_shipped_version_paired_has_no_notice(afos, no_copy):  # noqa: F811
     port, app, hands_dir = afos
-    FakeExtension(port, _tokens(hands_dir)[1], version=_shipped()).pair()
+    keep = FakeExtension(port, _tokens(hands_dir)[1], version=_shipped())   # kept: a collected one closes its socket and unpairs
+    keep.pair()
     assert app.hands_ext() == {"loaded": _shipped(), "shipped": _shipped(), "copy": None, "notice": None}
 
 
 @pytest.mark.parametrize("version", [None, "1.2.3.4.5", "<b>0.1</b>", 7])
 def test_a_hello_without_a_readable_version_is_a_copy_from_before_it_said_one(afos, no_copy, version):  # noqa: F811
     port, app, hands_dir = afos
-    FakeExtension(port, _tokens(hands_dir)[1], version=version).pair()
+    keep = FakeExtension(port, _tokens(hands_dir)[1], version=version)   # kept: a collected one closes its socket and unpairs
+    keep.pair()
     h = app.hands_ext()
     assert h["loaded"] is None and h["notice"] == f"afos-hands 0.11 or older is loaded, {_shipped()} ships — reload it: {STEP}"

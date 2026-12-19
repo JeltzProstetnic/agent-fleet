@@ -27,8 +27,8 @@ def test_status_tabs_and_fill_through_the_cli(afos):
     port, app, hands_dir = afos
     state = os.path.dirname(hands_dir)
     code, out, err = _cli("--port", str(port), "status", state=state)
-    assert code == 0 and json.loads(out) == {"extension": False, "stopped": []}, (out, err)
-    pairing = open(os.path.join(hands_dir, "pairing.token")).read().strip()
+    assert code == 0 and json.loads(out) == {"extension": False, "browsers": [], "stopped": [], "z8_stopped": []}, (out, err)
+    pairing = open(os.path.join(hands_dir, "browsers", "pc", "pairing.token")).read().strip()
     ext = FakeExtension(port, pairing)
     ext.pair()
     seen = []
@@ -70,7 +70,9 @@ def test_a_refusal_is_exit_1_and_a_missing_key_file_exit_2(afos, tmp_path):
 def test_pair_names_the_token_file_and_never_prints_the_token(afos):
     port, app, hands_dir = afos
     state = os.path.dirname(hands_dir)
-    pairing = open(os.path.join(hands_dir, "pairing.token")).read().strip()
+    pairing = open(os.path.join(hands_dir, "browsers", "pc", "pairing.token")).read().strip()
+    z8 = open(os.path.join(hands_dir, "browsers", "z8", "pairing.token")).read().strip()
     code, out, err = _cli("--port", str(port), "pair", state=state)
-    assert code == 0 and os.path.join(hands_dir, "pairing.token") in out and pairing not in out + err
+    assert code == 0 and os.path.join(hands_dir, "browsers", "pc", "pairing.token") in out and pairing not in out + err
+    assert os.path.join(hands_dir, "browsers", "z8", "pairing.token") in out and z8 not in out + err, "the Z8 browser's token file is named too (CFG-1302 S3)"
     assert "ws://127.0.0.1:%d/api/hands" % port in out   # the server address the options page wants

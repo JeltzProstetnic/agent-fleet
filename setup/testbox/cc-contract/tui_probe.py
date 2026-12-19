@@ -8,7 +8,9 @@ ANSWERING by screen is what the fleet forbids (route A).
   tui_probe.py --scan <rendered screen file>        the anchors (and /context memory files) a rendered screen shows
 
 --seed-cmd CMD runs CMD (sh -c, cwd = the project, env = HOME, CLAUDE_CONFIG_DIR, PATH, TMPDIR only) after the scenario is
-seeded and before the binary starts; its output is reported as seed_cmd_output. With it the seeded-configdir-claudemd
+seeded and before the binary starts; its output is reported as seed_cmd_output. With it the env-onboarding scenario
+writes no answer of its own (CFG-1596: `python3 setup/scripts/cc-startup-offers.py ensure "$CLAUDE_CONFIG_DIR/.claude.json"`),
+and the seeded-configdir-claudemd
 scenario writes NO $CLAUDE_CONFIG_DIR/CLAUDE.md of its own — CMD provides it (CFG-1545: the fleet's own `ensure`, e.g.
 `bash setup/scripts/cc-configdir-claudemd.sh ensure "$CLAUDE_CONFIG_DIR" 2.1.348`, so the file the binary reads is the one
 the fleet writes, never a hand-written stand-in). A failing CMD is a probe error (exit 2).
@@ -51,6 +53,13 @@ Scenarios (all seed the user-level onboarding — without it the theme picker, n
                            2026-12-16 for default, acceptEdits and plan; 2.1.280 carries the same selector behind the
                            remote flag tengu_maple_pier, off by default) — the fleet itself seeds the key nowhere yet
   dialog-auto-nudge        mode-default WITHOUT the nudge key (captures 2.1.348's selector; 2.1.280 draws the prompt)
+  dialog-env-onboarding    seeded, auto mode, every eligibility condition of the auto-mode environment offer seeded
+                           (OFFER_SEED, CFG-1596) and fake_anthropic.py on loopback as the API; types `go`, the fake
+                           answers one text turn, and the offer "Teach auto mode about your environment?" is drawn
+                           after it (both binaries, measured 2026-12-18) — the POSITIVE CONTROL
+  env-onboarding           the same with the binary's own "Don't show again" answer (autoModeEnvSetup.dismissed) —
+                           written by --seed-cmd when given (cc-contract.sh runs setup/scripts/cc-startup-offers.py):
+                           the offer must NOT be drawn; turn_completed says the turn ended (else absence proves nothing)
   marketplace              seeded, NETWORK OPEN (CFG-1542 S5b, MG Q-1542-13 "Block it"): with the template's
                            CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL in the env block, plugins/marketplaces/
                            claude-plugins-official must NOT appear under the config dir within --clone-window seconds
@@ -69,7 +78,8 @@ and global_claudemd_loaded (the configdir scenario), permission_mode (the footer
 settings vocabulary: auto, default, plan, acceptEdits; "" without a mode row) with mode_row and seeded_mode (the
 defaultMode the scenario wrote, else null), marketplace_clone / marketplace_state / clone_after_s (the marketplace
 scenarios: the clone dir present, .claude.json's record — installed, policy_blocked, …, or "" — and the seconds until
-the clone appeared), elapsed, base (with --keep). --fixture-dir writes the last frame as DIR/<fixture name>.txt with
+the clone appeared), turn_completed (the env-onboarding scenarios: the fake's reply is on the last frame), elapsed, base
+(with --keep). --fixture-dir writes the last frame as DIR/<fixture name>.txt with
 the temp paths replaced by <base> / <home>. Exit 0 always when the probe ran (the verdict is cc-contract.sh's), 2 on
 usage or a missing file. Renders with setup/scripts/lib-rs-screen.py `render`.
 Tests: setup/tests/test-cc-contract-pty.sh.
@@ -111,6 +121,7 @@ ANCHORS = (
     ("theme", re.compile(r"Choose the text style that looks best with your terminal|Let's get started")),
     ("offline", re.compile(r"Unable to connect to Anthropic services")),
     ("auto-nudge", re.compile(r"Make auto mode your default permission mode|set auto mode as my default permission mode")),
+    ("env-onboarding", re.compile(r"Teach auto mode about your environment\?|Auto mode works better when it knows your environment")),
 )
 PROMPT_ROW = re.compile(r"^❯\s*$")   # the empty input line: the prompt is up
 MEMORY_HEAD = re.compile(r"^\s*Memory files")
@@ -124,13 +135,28 @@ EGRESS_SCENARIOS = ("marketplace", "marketplace-unblocked")   # run with the net
 MARKETPLACE_SWITCH = "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL"
 MARKETPLACE_DIR = ("plugins", "marketplaces", "claude-plugins-official")
 NUDGE_KEY = "hasSeenAutoDefaultNudge"
+# CFG-1596: the auto-mode environment offer ("Teach auto mode about your environment?"), drawn after a turn ends. What makes
+# a start eligible, read from 2.1.280's source and measured on 2.1.348 (2026-12-18): auto mode; the remote flag
+# tengu_auto_mode_config.envOnboarding (in the box: .claude.json's GrowthBook disk cache, read with telemetry off only under
+# GB_CACHE_SWITCH); numStartups >= 5; hasSeenAutoModeEntryWarning; autoModeEnvSetup.denials >= 5 (the classifier's denial
+# count); no autoMode.environment in settings; and no answer: autoModeEnvSetup.dismissed true ("Don't show again"), or a
+# dismissedAt younger than 7 days ("Not now"). The turn needs a model: fake_anthropic.py on loopback plays one text turn.
+OFFER_SCENARIOS = ("dialog-env-onboarding", "env-onboarding")
+OFFER_SEED = {"numStartups": 6, "hasSeenAutoModeEntryWarning": True, "autoModeEnvSetup": {"denials": 5},
+              "cachedGrowthBookFeatures": {"tengu_auto_mode_config": {"envOnboarding": True}}}
+OFFER_ANSWER = {"dismissed": True}   # what the binary writes for "Don't show again" (measured on 2.1.348)
+GB_CACHE_SWITCH = "CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF"
+OFFER_TURN_MARKER = "PROBE_TURN_DONE"
+OFFER_TURNS = {"turns": [{"content": [{"type": "text", "text": OFFER_TURN_MARKER}], "stop_reason": "end_turn"}],
+               "main_tool": "Bash"}
 FIXTURE_NAME = {"unseeded": "trust", "seeded": "prompt", "seeded-configdir-claudemd": "context", "dialog-mcp": "mcp-server",
                 "dialog-mcp-many": "mcp-checklist",
                 "dialog-imports": "external-imports", "dialog-login": "login", "dialog-theme": "theme",
                 "dialog-nested-trust": "nested-trust", "worktree": "worktree-prompt", "worktree-nested": "worktree-nested-prompt",
                 "worktree-untrusted": "worktree-trust", "worktree-mcp-unapproved": "worktree-mcp-server",
                 "mode-template": "mode-template", "mode-default": "mode-default", "dialog-auto-nudge": "auto-nudge",
-                "marketplace": "marketplace", "marketplace-unblocked": "marketplace-unblocked"}
+                "marketplace": "marketplace", "marketplace-unblocked": "marketplace-unblocked",
+                "dialog-env-onboarding": "env-onboarding", "env-onboarding": "env-onboarding-answered"}
 WT_NAME = "proj-20260101-000000"   # af names a worktree <project>-<timestamp>; fixed here so the fixtures stay stable
 APPROVED = {"hasTrustDialogAccepted": True, "hasClaudeMdExternalIncludesApproved": True,
             "hasClaudeMdExternalIncludesWarningShown": True}
@@ -141,6 +167,21 @@ def load_render():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod.render
+
+
+def load_fake():
+    """fake_anthropic.py (beside this file) as a module: the env-onboarding scenarios need one model turn."""
+    spec = importlib.util.spec_from_file_location("fake_anthropic", os.path.join(HERE, "fake_anthropic.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def offer_env(base_url):
+    """The env an env-onboarding scenario adds: the fake as the API (a dead proxy stays on for everything else) and the
+    switch that lets the binary read the remote flag from its GrowthBook disk cache with telemetry off."""
+    return {"ANTHROPIC_BASE_URL": base_url, "ANTHROPIC_AUTH_TOKEN": "fake", "NO_PROXY": "127.0.0.1,localhost",
+            GB_CACHE_SWITCH: "1"}
 
 
 def scan(rows):
@@ -229,8 +270,9 @@ def write_text(path, text):
         f.write(text)
 
 
-def seed(base, scenario, template, own_configdir_claudemd=True):
-    """Lay out home, config dir and project for the scenario; returns (home, cfg, project dir)."""
+def seed(base, scenario, template, own_seed=True):
+    """Lay out home, config dir and project for the scenario; returns (home, cfg, project dir). own_seed=False (a
+    --seed-cmd provides it): seeded-configdir-claudemd writes no config-dir CLAUDE.md, env-onboarding no answer."""
     home = os.path.join(base, "home")
     cfg = os.path.join(home, ".cc-mirror", "mclaude", "config")
     proj = os.path.join(base, "proj")
@@ -260,18 +302,25 @@ def seed(base, scenario, template, own_configdir_claudemd=True):
     user["projects"][proj] = entry
     if scenario == "mode-default":
         user[NUDGE_KEY] = True
+    if scenario in OFFER_SCENARIOS:
+        user.update(json.loads(json.dumps(OFFER_SEED)))
+        if scenario == "env-onboarding" and own_seed:
+            user["autoModeEnvSetup"].update(OFFER_ANSWER)
     write_json(os.path.join(cfg, ".claude.json"), user)
-    seed_project(base, home, cfg, proj, scenario, own_configdir_claudemd)
+    seed_project(base, home, cfg, proj, scenario, own_seed)
     seed_settings(cfg, scenario, env, template)
     return home, cfg, proj
 
 
 def seed_settings(cfg, scenario, env, template):
     """The throwaway user settings.json beyond the template's env switches: a permissions.defaultMode for the mode
-    scenarios (the template's own for mode-template, `default` for the others); marketplace-unblocked drops the
+    scenarios (the template's own for mode-template, `default` for the others, `auto` for the env-onboarding
+    scenarios); marketplace-unblocked drops the
     marketplace switch from the env block (the control must be free to clone)."""
     path = os.path.join(cfg, "settings.json")
-    if scenario in MODE_SCENARIOS:
+    if scenario in OFFER_SCENARIOS:   # the offer exists in auto mode only, whatever the template says
+        write_json(path, {"env": env, "permissions": {"defaultMode": "auto"}})
+    elif scenario in MODE_SCENARIOS:
         mode = template_mode(template) if scenario == "mode-template" else "default"
         data = {"env": env}
         if mode is not None:
@@ -281,7 +330,7 @@ def seed_settings(cfg, scenario, env, template):
         write_json(path, {"env": {k: v for k, v in env.items() if k != MARKETPLACE_SWITCH}})
 
 
-def seed_project(base, home, cfg, proj, scenario, own_configdir_claudemd=True):
+def seed_project(base, home, cfg, proj, scenario, own_seed=True):
     """The seeded project's files: .mcp.json, the MCP approval, CLAUDE.md, CLAUDE.local.md, and the scenario's extras."""
     write_json(os.path.join(proj, ".mcp.json"), FAKE_SERVERS if scenario == "dialog-mcp-many" else FAKE_SERVER)
     if scenario not in ("dialog-mcp", "dialog-mcp-many"):
@@ -294,7 +343,7 @@ def seed_project(base, home, cfg, proj, scenario, own_configdir_claudemd=True):
         write_text(os.path.join(proj, "CLAUDE.md"), "# project\n\nPROBE_PROJECT_MARKER_LINE\n")
     if scenario == "seeded-configdir-claudemd":
         write_text(os.path.join(home, ".claude", "CLAUDE.md"), "# global\n\nPROBE_GLOBAL_MARKER_LINE\n")
-        if own_configdir_claudemd:
+        if own_seed:
             write_text(os.path.join(cfg, "CLAUDE.md"), "@%s/.claude/CLAUDE.md\n" % home)
 
 
@@ -457,20 +506,29 @@ def watch_marketplace(sess, cfg, window):
 def run_scenario(binary, scenario, args):
     render = load_render()
     base = tempfile.mkdtemp(prefix="tui-probe-")
-    home, cfg, proj = seed(base, scenario, args.template, own_configdir_claudemd=not args.seed_cmd)
+    home, cfg, proj = seed(base, scenario, args.template, own_seed=not args.seed_cmd)
     seed_out = run_seed_cmd(args.seed_cmd, home, cfg, proj) if args.seed_cmd else None
-    sess = Session(binary, proj, build_env(home, cfg, args.egress or scenario in EGRESS_SCENARIOS))
+    env, server = build_env(home, cfg, args.egress or scenario in EGRESS_SCENARIOS), None
+    if scenario in OFFER_SCENARIOS:
+        server, url = load_fake().start_in_thread(OFFER_TURNS, os.path.join(base, "rec"))
+        env.update(offer_env(url))
+    sess = Session(binary, proj, env)
     frames, settled = [], []
     settled.append(sess.settle(args.quiet, args.timeout))
     frames.append(render(sess.raw.decode("utf-8", "replace"), COLS))
     market = watch_marketplace(sess, cfg, args.clone_window) if scenario in EGRESS_SCENARIOS else None
     typed = {"seeded-configdir-claudemd": "/context all", "dialog-login": "/login"}.get(scenario)
+    typed = "go" if scenario in OFFER_SCENARIOS else typed
     if typed and not sess.eof:
         sess.type(typed)
         settled.append(sess.settle(args.quiet, args.timeout))
         frames.append(render(sess.raw.decode("utf-8", "replace"), COLS))
     alive, status = sess.end()
+    if server is not None:
+        server.shutdown()
     result = report(binary, scenario, frames, settled, alive, status, time.time() - sess.t0)
+    if scenario in OFFER_SCENARIOS:   # the offer comes after the turn: the turn must have ended for its absence to count
+        result["turn_completed"] = len(frames) > 1 and any(OFFER_TURN_MARKER in r for r in frames[-1])
     result["seeded_mode"] = seeded_mode(cfg)
     if market is not None:
         result.update({"marketplace_clone": market["clone"], "marketplace_state": market["state"],

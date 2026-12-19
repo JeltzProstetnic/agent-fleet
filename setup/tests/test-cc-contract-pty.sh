@@ -136,6 +136,37 @@ test_auto_nudge_fixture() {
     assert_eq "" "$MODE" "the selector replaces the footer: no mode row"
 }
 
+# CFG-1596: 2.1.348's (and, behind the same remote flag, 2.1.280's) auto-mode environment offer, drawn after a turn.
+test_env_onboarding_fixture() {
+    assert_anchors "$FX/cc348/env-onboarding.txt" "env-onboarding prompt"
+    assert_anchors "$FX/cc280/env-onboarding.txt" "env-onboarding prompt"
+}
+
+# The probe's env-onboarding layouts, without a binary: eligibility seeded as the binary needs it (numStartups >= 5, the
+# entry warning seen, 5 classifier denials, the remote flag through the GrowthBook disk cache), auto mode, a trusted
+# project; the gate carries the "Don't show again" answer unless --seed-cmd provides it (own_seed=False).
+test_probe_seeds_env_onboarding_layouts() {
+    local out
+    out=$(python3 - "$PROBE" "$TEST_TMPDIR" <<'PY' 2>&1
+import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("tui", sys.argv[1]); tui = importlib.util.module_from_spec(spec); spec.loader.exec_module(tui)
+for scenario, own in (("dialog-env-onboarding", True), ("env-onboarding", True), ("env-onboarding", False)):
+    base = os.path.join(sys.argv[2], "%s-%s" % (scenario, own)); os.makedirs(base)
+    home, cfg, proj = tui.seed(base, scenario, tui.TEMPLATE, own_seed=own)
+    u = json.load(open(os.path.join(cfg, ".claude.json"))); s = json.load(open(os.path.join(cfg, ".claude.json").replace(".claude.json", "settings.json")))
+    env = tui.offer_env("http://127.0.0.1:1")
+    print(scenario, own, u["numStartups"] >= 5, u["hasSeenAutoModeEntryWarning"], u["autoModeEnvSetup"].get("denials"),
+          u["autoModeEnvSetup"].get("dismissed"), u["cachedGrowthBookFeatures"]["tengu_auto_mode_config"]["envOnboarding"],
+          s["permissions"]["defaultMode"], u["projects"][proj]["hasTrustDialogAccepted"],
+          env["CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF"], env["ANTHROPIC_BASE_URL"], env["NO_PROXY"])
+PY
+)
+    echo "    measured: $(printf '%s' "$out" | tr '\n' ';')"
+    assert_contains "$out" "dialog-env-onboarding True True True 5 None True auto True 1 http://127.0.0.1:1 127.0.0.1,localhost"
+    assert_contains "$out" "env-onboarding True True True 5 True True auto True 1"
+    assert_contains "$out" "env-onboarding False True True 5 None True auto True 1"
+}
+
 test_mode_row_wordings_both_binaries() {   # the footer rows captured 2026-12-16, mapped to settings vocabulary
     local s="$TEST_TMPDIR/modes.txt" want got row
     while IFS='|' read -r row want; do
@@ -219,6 +250,8 @@ make_stub() {
     cat > "$STUB" <<'PY'
 import os, sys
 scenario = sys.argv[2]
+with open(os.path.join(os.environ["STUB_DIR"], "argv.log"), "a") as f:
+    f.write(" ".join(sys.argv[2:]) + "\n")
 if os.environ.get("STUB_GARBAGE") == "1":
     print("not json at all"); sys.exit(0)
 with open(os.path.join(os.environ["STUB_DIR"], scenario + ".json")) as f:
@@ -236,7 +269,15 @@ PY
     stub_mode_json mode-default default default
     stub_market_json marketplace false policy_blocked
     stub_market_json marketplace-unblocked true installed
+    stub_env_json dialog-env-onboarding '["env-onboarding", "prompt"]' true
+    stub_env_json env-onboarding '["prompt"]' true
     printf 'bin\n' > "$TEST_TMPDIR/claude"
+}
+# stub_env_json <scenario> <anchors_final json> <turn_completed json bool>: an env-onboarding scenario's probe JSON (the
+# offer is drawn after a turn, so its verdict reads the final frame; the startup frame shows only the prompt)
+stub_env_json() {
+    printf '{"scenario": "%s", "anchors_seen": ["prompt"], "anchors_final": %s, "turn_completed": %s, "settled": true, "alive": true, "exit_status": null, "frames": ["x", "y"], "screen": "y"}\n' \
+        "$1" "$2" "$3" > "$STUB_DIR/$1.json"
 }
 # stub_json <scenario> <anchors json> <global_claudemd_loaded json> [memory_files json]
 stub_json() {
@@ -276,8 +317,52 @@ test_pty_all_good() {
     assert_contains "$OUT" "PTY_OK marketplace (prompt reached, no dialog)"
     assert_contains "$OUT" "MARKETPLACE marketplace-unblocked cloned"
     assert_contains "$OUT" "PTY_OK marketplace-unblocked (clone appeared — the oracle sees clones)"
-    assert_contains "$OUT" "PTY_OK 11 scenarios"
+    assert_contains "$OUT" "PTY_OK dialog-env-onboarding (env-onboarding dialog drawn — the oracle sees dialogs)"
+    assert_contains "$OUT" "PTY_OK env-onboarding (turn done, no dialog)"
+    assert_contains "$OUT" "PTY_OK 13 scenarios"
     assert_not_contains "$OUT" "PTY_FAIL"
+}
+
+# CFG-1596: the env-onboarding gate runs with the FLEET's seeder as --seed-cmd (the key the binary reads is the one the
+# fleet writes, never a stand-in); the control runs without it.
+test_pty_env_gate_seeds_with_the_fleet_seeder() {
+    make_stub
+    run_cc pty "$TEST_TMPDIR/claude" --probe "$STUB"
+    local gate control
+    gate=$(grep '^env-onboarding ' "$STUB_DIR/argv.log"); control=$(grep '^dialog-env-onboarding' "$STUB_DIR/argv.log")
+    echo "    measured: gate argv='$gate'; control argv='$control'"
+    assert_contains "$gate" "--seed-cmd"
+    assert_contains "$gate" "setup/scripts/cc-startup-offers.py ensure"
+    assert_contains "$gate" '$CLAUDE_CONFIG_DIR/.claude.json'
+    assert_not_contains "$control" "--seed-cmd" "the control keeps the offer unanswered"
+}
+
+test_pty_fail_when_env_gate_draws_the_offer() {
+    make_stub
+    stub_env_json env-onboarding '["env-onboarding", "prompt"]' true
+    run_cc pty "$TEST_TMPDIR/claude" --probe "$STUB"
+    echo "    measured: rc=$RC; $(printf '%s\n' "$OUT" | tr '\n' ';')"
+    assert_eq 1 "$RC"
+    assert_contains "$OUT" "PTY_FAIL env-onboarding env-onboarding"
+    assert_contains "$OUT" "PTY_FAIL 1 of 13 scenarios"
+}
+
+test_pty_fail_when_env_gate_turn_never_ends() {   # no turn = no offer either: an absent dialog would prove nothing
+    make_stub
+    stub_env_json env-onboarding '["prompt"]' false
+    run_cc pty "$TEST_TMPDIR/claude" --probe "$STUB"
+    echo "    measured: rc=$RC; $(printf '%s\n' "$OUT" | tr '\n' ';')"
+    assert_eq 1 "$RC"
+    assert_contains "$OUT" "PTY_FAIL env-onboarding no-turn"
+}
+
+test_pty_oracle_lost_when_env_control_draws_nothing() {
+    make_stub
+    stub_env_json dialog-env-onboarding '["prompt"]' true
+    run_cc pty "$TEST_TMPDIR/claude" --probe "$STUB"
+    echo "    measured: rc=$RC; $(printf '%s\n' "$OUT" | tr '\n' ';')"
+    assert_eq 1 "$RC"
+    assert_contains "$OUT" "ORACLE_LOST dialog-env-onboarding drew no env-onboarding dialog"
 }
 
 # CFG-1542 S5b: a mode gate whose footer shows another mode than the one seeded fails naming both (2.1.348 starting in
@@ -289,7 +374,7 @@ test_pty_fail_when_footer_mode_is_not_the_seeded_one() {
     echo "    measured: rc=$RC; $(printf '%s\n' "$OUT" | tr '\n' ';')"
     assert_eq 1 "$RC"
     assert_contains "$OUT" "PTY_FAIL mode-default mode auto (want default)"
-    assert_contains "$OUT" "PTY_FAIL 1 of 11 scenarios"
+    assert_contains "$OUT" "PTY_FAIL 1 of 13 scenarios"
 }
 
 test_pty_fail_when_footer_shows_no_mode() {
@@ -319,7 +404,7 @@ test_pty_fail_when_marketplace_clone_appears() {
     assert_eq 1 "$RC"
     assert_contains "$OUT" "MARKETPLACE marketplace cloned"
     assert_contains "$OUT" "PTY_FAIL marketplace clone-present"
-    assert_contains "$OUT" "PTY_FAIL 1 of 11 scenarios"
+    assert_contains "$OUT" "PTY_FAIL 1 of 13 scenarios"
 }
 
 test_pty_oracle_lost_when_unblocked_control_does_not_clone() {
@@ -329,7 +414,7 @@ test_pty_oracle_lost_when_unblocked_control_does_not_clone() {
     echo "    measured: rc=$RC; $(printf '%s\n' "$OUT" | tr '\n' ';')"
     assert_eq 1 "$RC"
     assert_contains "$OUT" "ORACLE_LOST marketplace-unblocked drew no clone"
-    assert_contains "$OUT" "PTY_FAIL 1 of 11 scenarios"
+    assert_contains "$OUT" "PTY_FAIL 1 of 13 scenarios"
 }
 
 # 2.1.348 draws the trust dialog's repository variant for a worktree: TWO dialog anchors (trust, worktree) on one
@@ -341,7 +426,7 @@ test_pty_control_passes_with_two_dialog_anchors() {
     echo "    measured: rc=$RC; $(printf '%s\n' "$OUT" | tr '\n' ';')"
     assert_eq 0 "$RC"
     assert_contains "$OUT" "PTY_OK worktree-untrusted (trust dialog drawn"
-    assert_contains "$OUT" "PTY_OK 11 scenarios"
+    assert_contains "$OUT" "PTY_OK 13 scenarios"
 }
 
 test_pty_oracle_lost_when_worktree_controls_draw_nothing() {
@@ -353,7 +438,7 @@ test_pty_oracle_lost_when_worktree_controls_draw_nothing() {
     assert_eq 1 "$RC"
     assert_contains "$OUT" "ORACLE_LOST worktree-untrusted drew no trust dialog"
     assert_contains "$OUT" "ORACLE_LOST worktree-mcp-unapproved drew no mcp-server dialog"
-    assert_contains "$OUT" "PTY_FAIL 2 of 11 scenarios"
+    assert_contains "$OUT" "PTY_FAIL 2 of 13 scenarios"
 }
 
 # A worktree gate that draws a dialog fails naming the FIRST dialog anchor (trust before worktree, as ANCHORS orders them).
@@ -366,7 +451,7 @@ test_pty_fail_worktree_gates_name_the_dialog() {
     assert_eq 1 "$RC"
     assert_contains "$OUT" "PTY_FAIL worktree trust"
     assert_contains "$OUT" "PTY_FAIL worktree-nested mcp-server"
-    assert_contains "$OUT" "PTY_FAIL 2 of 11 scenarios"
+    assert_contains "$OUT" "PTY_FAIL 2 of 13 scenarios"
 }
 
 test_pty_oracle_lost_when_unseeded_shows_no_trust() {
@@ -377,7 +462,7 @@ test_pty_oracle_lost_when_unseeded_shows_no_trust() {
     assert_eq 1 "$RC"
     assert_contains "$OUT" "ORACLE_LOST unseeded"
     assert_contains "$OUT" "prompt" "the anchors it did see are named"
-    assert_not_contains "$OUT" "PTY_OK 11 scenarios"
+    assert_not_contains "$OUT" "PTY_OK 13 scenarios"
 }
 
 test_pty_fail_names_scenario_and_anchor() {
@@ -389,7 +474,7 @@ test_pty_fail_names_scenario_and_anchor() {
     assert_contains "$OUT" "PTY_FAIL seeded mcp-server"
     assert_contains "$OUT" "PTY_OK unseeded" "the other scenarios still run and report"
     assert_contains "$OUT" "PTY_OK seeded-configdir-claudemd"
-    assert_contains "$OUT" "PTY_FAIL 1 of 11 scenarios"
+    assert_contains "$OUT" "PTY_FAIL 1 of 13 scenarios"
 }
 
 test_pty_fail_when_global_claudemd_does_not_load() {
@@ -451,10 +536,13 @@ test_live_pty() {
     assert_contains "$OUT" "MARKETPLACE marketplace blocked (policy_blocked)" "the template's switch stops the official-marketplace clone (Q-1542-13)"
     assert_contains "$OUT" "PTY_OK marketplace (prompt reached, no dialog)"
     assert_contains "$OUT" "PTY_OK marketplace-unblocked (clone appeared" "without the switch the clone appears (oracle)"
+    assert_contains "$OUT" "PTY_OK dialog-env-onboarding (env-onboarding dialog drawn" "an eligible auto-mode start draws the offer after a turn (oracle)"
+    assert_contains "$OUT" "PTY_OK env-onboarding (turn done, no dialog)" "the fleet seeder's answer keeps the offer away (CFG-1596)"
     assert_live_fixture unseeded trust.txt "$fxdir" "$ver"
     assert_live_fixture worktree-untrusted worktree-trust.txt "$fxdir" "$ver"
     assert_live_fixture mode-default mode-default.txt "$fxdir" "$ver"
     assert_live_fixture dialog-auto-nudge auto-nudge.txt "$fxdir" "$ver"
+    # env-onboarding.txt is not diffed live: its turn line carries the clock and a random verb ("Crunched for 0s · done …")
 }
 # assert_live_fixture <scenario> <fixture file> <fixture dir> <version>: the committed frame is what the binary draws today
 assert_live_fixture() {
@@ -479,17 +567,23 @@ run_test "fixtures: prompt reached, no dialog" test_prompt_reached_draws_no_dial
 run_test "fixtures: the unconfigured start is auto on 348, manual on 280 (footer mode)" test_footer_mode_of_the_unconfigured_start
 run_test "fixtures: defaultMode default → manual mode on both (S5b, Q-1542-12)" test_mode_default_fixture_is_manual_on_both
 run_test "fixtures: 2.1.348's auto-mode nudge is a dialog anchor" test_auto_nudge_fixture
+run_test "fixtures: the auto-mode environment offer is a dialog anchor (CFG-1596)" test_env_onboarding_fixture
+run_test "probe: env-onboarding layouts (eligibility seeds, auto mode, the gate's answer, fake-API env)" test_probe_seeds_env_onboarding_layouts
 run_test "footer mode rows map to settings vocabulary" test_mode_row_wordings_both_binaries
 run_test "probe: mode and marketplace layouts (template mode, nudge seed, switch kept/dropped, egress)" test_probe_seeds_mode_and_marketplace_layouts
 run_test "fixtures: /context all lists both memory files" test_context_all_lists_the_memory_files
 run_test "anchors are content words, never key hints" test_anchors_are_content_words_not_key_hints
 run_test "--scan of a missing file exits 2" test_scan_missing_file_exit_2
-run_test "pty: all eleven scenarios pass → PTY_OK, exit 0" test_pty_all_good
+run_test "pty: all thirteen scenarios pass → PTY_OK, exit 0" test_pty_all_good
 run_test "pty: footer mode differs from the seeded mode → PTY_FAIL <scenario> mode <got> (want <seeded>)" test_pty_fail_when_footer_mode_is_not_the_seeded_one
 run_test "pty: no mode row on a mode gate → PTY_FAIL mode-unreadable" test_pty_fail_when_footer_shows_no_mode
 run_test "pty: the auto-mode nudge on a mode gate → PTY_FAIL <scenario> auto-nudge" test_pty_fail_when_mode_gate_draws_the_auto_nudge
 run_test "pty: the marketplace clone appears → PTY_FAIL marketplace clone-present" test_pty_fail_when_marketplace_clone_appears
 run_test "pty: the unblocked control does not clone → ORACLE_LOST" test_pty_oracle_lost_when_unblocked_control_does_not_clone
+run_test "pty: the env-onboarding gate is seeded by cc-startup-offers.py (--seed-cmd), the control is not" test_pty_env_gate_seeds_with_the_fleet_seeder
+run_test "pty: the offer on the env-onboarding gate → PTY_FAIL env-onboarding env-onboarding" test_pty_fail_when_env_gate_draws_the_offer
+run_test "pty: the env-onboarding gate's turn never ends → PTY_FAIL env-onboarding no-turn" test_pty_fail_when_env_gate_turn_never_ends
+run_test "pty: the env-onboarding control draws nothing → ORACLE_LOST" test_pty_oracle_lost_when_env_control_draws_nothing
 run_test "pty: a control drawing two dialog anchors (348 worktree trust) passes" test_pty_control_passes_with_two_dialog_anchors
 run_test "pty: unseeded without trust → ORACLE_LOST, exit 1" test_pty_oracle_lost_when_unseeded_shows_no_trust
 run_test "pty: worktree controls drawing nothing → ORACLE_LOST each" test_pty_oracle_lost_when_worktree_controls_draw_nothing

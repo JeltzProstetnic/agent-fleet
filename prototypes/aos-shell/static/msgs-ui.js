@@ -221,13 +221,8 @@ function mailCard(m, ctx) {   // the text from the store: who, when, the subject
 }
 function mailInput(t) {   // the DEV Q-1347-6: "so the User has the chat input Box below it and realizes he can get help"
   const go = () => goSend(input, t);   // out of the box at once, into the Coordinator's queue (CFG-1442, toCoordinator)
-  const input = el("input", { id: "chat-in", autocomplete: "off", "data-draft": t, placeholder: `Ask ${coordName()} for help — the message is not shown to the team yet`,
-    oninput: () => { drafts[t] = input.value; }, onkeydown: (e) => { if (e.key === "Enter") go(); } });
-  input.value = drafts[t] || "";
-  if (CHAT_KEEP) {
-    const [s, e] = CHAT_KEEP;
-    requestAnimationFrame(() => { if (input.isConnected) { input.focus({ preventScroll: true }); input.setSelectionRange(s, e); } });
-  }
+  const input = keptInput(t, { id: "chat-in", autocomplete: "off", "data-draft": t, placeholder: `Ask ${coordName()} for help — the message is not shown to the team yet`,
+    oninput: () => { drafts[t] = input.value; }, onkeydown: (e) => { if (e.key === "Enter") go(); } });   // the same box across redraws (app.js, CFG-1592)
   return el("div", { class: "chatbar" }, input, micButton(), sendButton(t, go));
 }
 // A line typed below a message goes to the Coordinator as below the docked browser, WITHOUT the message: a person's words reach

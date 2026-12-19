@@ -11,7 +11,7 @@
 <header id="bar">
   <!-- CFG-1289: the badge — the one accumulated status dot, or the user's AFOS logo with every persona's session dots (pstate-ui.js);
        it moves into #tb-badge at the left end of the taskbar when the user puts it there -->
-  <div class="brand"><span id="brand-mark" class="brand-mark" data-state="off"><span class="dot sdot"></span><span class="bwrap"><img class="logo" alt=""></span></span><span title="Agent Fleet Operating System">AFOS</span> <small>alpha 0.1</small></div>
+  <div class="brand"><span id="brand-mark" class="brand-mark" data-state="off" aria-controls="personamenu brainmenu"><span class="dot sdot"></span><span class="bwrap"><img class="logo" alt=""></span></span><span title="Agent Fleet Operating System">AFOS</span> <small>alpha 0.1</small></div>
   <!-- CFG-1342, Q-1342-POS (the DEV: "In the header"): "AFOS was updated — Reload" next to the version until clicked (build-ui.js) -->
   <span id="buildnote" class="buildnote" role="status" hidden></span>
   <!-- CFG-1302 S2: while this AFOS is the PC's fallback — "AFOS runs on this PC — the Z8 has not answered since HH:MM", then
@@ -31,11 +31,11 @@
        CFG-1259: the account chip (UN-115: name, status symbol, the weekly window — CFG-1269) and the real moon with its ▾ (night-ui.js);
        CFG-1310: the team button, phone only — the chat's "Your team" column as an overlay (Q-1310-TEAM; phone-ui.js) -->
     <button id="teambtn" class="tr" aria-label="Your team" title="Your team"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><circle cx="9" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M2.5 19a6.5 6.5 0 0 1 13 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="17" cy="9" r="2.6" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16.5 14.2a5 5 0 0 1 5 4.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
-    <button id="acct" class="acct" data-tr="account" aria-label="Your account"><span class="acct-sym"></span><span class="acct-name"></span><span class="acct-week" hidden><i></i><b></b></span><span class="acct-five" hidden><i></i></span></button>
-    <span class="moonsplit"><button class="tr" data-tr="moon" aria-label="Good night"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a6.8 6.8 0 0 0 10.7 10.7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button><button class="tr-more" data-tr="moon-more" aria-label="Do not disturb, AFK, care, parked decisions">▾</button></span>
+    <button id="acct" class="acct" data-tr="account" aria-label="Your account" aria-controls="infra"><span class="acct-sym"></span><span class="acct-name"></span><span class="acct-week" hidden><i></i><b></b></span><span class="acct-five" hidden><i></i></span></button>
+    <span class="moonsplit"><button class="tr" data-tr="moon" aria-label="Good night"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a6.8 6.8 0 0 0 10.7 10.7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button><button class="tr-more" data-tr="moon-more" aria-controls="nightmenu" aria-label="Do not disturb, AFK, care, parked decisions">▾</button></span>
     <button class="tr" data-tr="minimize"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M5 18h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
     <button class="tr" data-tr="repack"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M20 3.5v4.8h-4.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-    <button class="tr" data-tr="power"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+    <button class="tr" data-tr="power" aria-controls="powermenu"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
   </div>
 </header>
 <main id="desk">
@@ -103,6 +103,9 @@
 <script src="/lab-ui.js"></script>   <!-- a lab's brain and wiring, proxied and sandboxed (CFG-1313, UN-128) -->
 <script src="/dock.js"></script>
 <script src="/dock-ui.js"></script>
+<script src="/viewer.js"></script>
+<script src="/neko.js"></script>
+<script src="/viewer-ui.js"></script>   <!-- the Z8 browser's viewer: its tabs as buttons with a Z8 chip, its screen as video (CFG-1302 S3) -->
 <script src="/office-ui.js"></script>
 <script src="/opens.js"></script>
 <script src="/opens-ui.js"></script>   <!-- what a session opens for him lands in its chat widget: a docked website, a docked document (CFG-1474) -->

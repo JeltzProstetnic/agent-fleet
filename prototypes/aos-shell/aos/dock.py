@@ -309,7 +309,10 @@ class Dock:
         # (gone, waiting for the extension, asleep — ready to be reopened); the windows AFOS shows now (one per place); the
         # windows just opened that the mirror has not listed yet (window → when); where each window was placed last (its settle)
         self.state_dir = state_dir
-        self.homes, self.gone, self.seq = self._load_homes()
+        # CFG-1597: the docked windows' frame is the same for all of them on this PC — the one measured last is kept with the
+        # homes, so a restarted server that finds no handle (yet) still places them by it; frame_live: measured since this start
+        self.homes, self.gone, self.seq, self.insets = self._load_homes()
+        self.frame_live = False
         self.shown, self.fresh, self.geo = set(), {}, {}
         self.shown_known = False   # what is on the screen: unknown after an AFOS start until it shows something or the first mirror
         # the windows the mirror listed last (one listed and then lost has gone — one just opened and not listed yet keeps its
@@ -518,7 +521,16 @@ class Dock:
             if changed:
                 self._save_homes()
         self._win_show(self.current)   # placed while still hidden; now Windows shows it (CFG-1389)
+        self._frame_late(self.current)
         return {"ok": True}
+
+    def _frame_late(self, win):
+        """CFG-1597: a restarted server learns a docked window's handle only when Windows shows it — after the page was measured
+        without its frame. With no frame measured since this start (the kept one may be another DPI's), the page is measured again with that handle (once per handle) and the window
+        placed by the frame, never left a few pixels off until the page's size changes."""
+        h = self.hwnds.get(win) if win is not None else None
+        if self.measurer and not self.frame_live and h and self.content is not None and self.content.get("dock") != h:
+            self.spawn(lambda: self._settle(win, wait=False))
 
     def _hide(self, win):
         """That docked window off the screen: hidden by Windows (the extension told minimize: false — no caption stub, CFG-1389),
@@ -563,11 +575,22 @@ class Dock:
                 homes[int(k)] = h
         gone = [g for g in (_gone(x) for x in (raw.get("gone") if isinstance(raw.get("gone"), list) else [])) if g][-GONE_MAX:]
         seq = max([int(g["key"][1:]) for g in gone] + [0])
-        return homes, gone, seq
+        ins = raw.get("insets")
+        ins = list(ins) if isinstance(ins, list) and len(ins) == 4 and all(_num(v, 0, 40) for v in ins) else None
+        return homes, gone, seq, ins
+
+    def _frame(self, ins):
+        """A docked window's frame measured live: used from now on, and kept for the next start when it changed."""
+        ins = [round(v) for v in ins]
+        self.frame_live = True
+        if ins != self.insets:
+            self.insets = ins
+            self._save_homes()
 
     def _save_homes(self):
         with self.lock:
-            data = {"v": 1, "homes": {str(k): v for k, v in sorted(self.homes.items())}, "gone": self.gone[-GONE_MAX:]}
+            data = {"v": 1, "homes": {str(k): v for k, v in sorted(self.homes.items())}, "gone": self.gone[-GONE_MAX:],
+                    **({"insets": list(self.insets)} if self.insets else {})}
             try:
                 os.makedirs(self.state_dir, exist_ok=True)
                 tmp = os.path.join(self.state_dir, HOMES + ".tmp")
@@ -727,10 +750,12 @@ class Dock:
         key = (g["inner"]["width"], g["inner"]["height"])
         if fresh or not self.content or self.content["key"] != key:
             hint = {"width": round(key[0] * self.zoom), "height": round(key[1] * self.zoom)}
-            r = self.measurer.measure(title, hint, dock=self.hwnds.get(self.current))   # and the shown docked window's frame, once it has one
-            self.content = dict(r, key=key) if r.get("ok") is True else {"key": key, "ok": False}
+            h = self.hwnds.get(self.current)
+            r = self.measurer.measure(title, hint, dock=h)   # and the shown docked window's frame, once it has one
+            # dock: the handle the frame was measured with (CFG-1597: none yet after an AFOS restart — measured again once known)
+            self.content = dict(r, key=key, dock=h) if r.get("ok") is True else {"key": key, "ok": False, "dock": h}
             if isinstance(r.get("insets"), list):
-                self.insets = r["insets"]
+                self._frame(r["insets"])
         return self.content if self.content.get("ok") else None
 
     @staticmethod
@@ -750,12 +775,13 @@ class Dock:
             r = {**r, "geom": r2.get("geom")} if r2.get("ok") is True else r
         return r
 
-    def _settle(self, window=None):
+    def _settle(self, window=None, wait=True):
         """A new docked window, settled: its frame (and the page) measured again; placed again — on its own slot — when the
-        frame changed."""
+        frame changed. wait: False for a window that is not new (CFG-1597), nothing to settle."""
         if not self.measurer or not self.last or not self.hands.connected():
             return
-        time.sleep(self.settle_s)
+        if wait:
+            time.sleep(self.settle_s)
         title = self.last[1]
         g = self.geo.get(window) or self.last[0]
         before = self.insets
@@ -803,7 +829,7 @@ class Dock:
             return
         ins = r.get("insets")
         if isinstance(ins, list) and len(ins) == 4 and all(_num(v, 0, 40) for v in ins):
-            self.insets = [round(v) for v in ins]
+            self._frame(ins)
         if isinstance(r.get("popup"), str) and HWND_RX.match(r["popup"]):
             self.hwnds[window], self.hidden[window] = r["popup"], hidden
             if self.windows:

@@ -168,11 +168,36 @@ test("an entry the transcript never shows turns 'not confirmed' after STALE_MIN 
   assert.match(a.detail, /3 minutes/);
   assert.match(a.detail, /console/);
   assert.equal(Q.label(a, false), "not confirmed");
-  q = Q.confirm(q, ["the same line twice"]);
-  assert.equal(q.length, 2, "not confirmed waits for him, as a refused line does, whatever the transcript says now");
+  assert.equal(Q.confirm(q, ["something else"]).length, 2, "not confirmed waits for him while the transcript does not show it");
+  // CFG-1591: "not confirmed" is AFOS losing sight of the line, never a refusal — once the transcript shows it, it goes
+  assert.deepEqual(Q.confirm(q, ["the same line twice"]), [], "the transcript shows it after all: out of the queue");
   const again = Q.retry(q, a.id, ["the same line twice"]);
   assert.deepEqual([again.state, again.why, again.quiet], ["sending", null, null], "send again: a fresh clock");
   assert.equal(Q.dismiss(q, b.id).length, 1, "× drops it");
+});
+
+// CFG-1591 (the user 2026-12-18: "alrady sent messages get stuck in the queue showing as not confirmed even after a turn between
+// happened"; real rows in tests/test_cfg1591_queue.py): a line typed mid-turn gets its transcript row only when the turn absorbs it
+test("a not-confirmed line leaves once the transcript shows it; a really refused one stays; send again forgets the doubt", () => {
+  const MIN = 60000, t0 = 2_000_000;
+  let q = [];
+  const stale = Q.add(q, "stale one", []), lost = Q.add(q, "lost one", []), real = Q.add(q, "real one", []);
+  Q.took(q, stale.id, "stale one");
+  Q.unknown(q, lost.id, 5, "lost one");
+  Q.refuse(q, real.id, "waits for your answer", "x");
+  Q.settle(q, []);   // the server no longer knows send 5 (restarted)
+  Q.stale(q, t0, false);
+  Q.stale(q, t0 + 3 * MIN, false);
+  assert.deepEqual(q.map((x) => [x.state, x.why]), [["refused", "not confirmed"], ["refused", "not confirmed"], ["refused", "waits for your answer"]]);
+  q = Q.confirm(q, ["stale one", "lost one", "real one"]);
+  assert.deepEqual(q.map((x) => x.text), ["real one"], "a real refusal waits for him whatever the transcript says");
+  const r = [], it = Q.add(r, "again", []);
+  Q.took(r, it.id, "again");
+  Q.stale(r, t0, false);
+  Q.stale(r, t0 + 3 * MIN, false);
+  Q.retry(r, it.id, []);
+  Q.refuse(r, it.id, "waits for your answer", "y");
+  assert.equal(Q.confirm(r, ["again"]).length, 1, "sent again and refused for real: the earlier doubt is gone");
 });
 
 test("stale never touches a line still on its way to the server, a refused one, or one the clock has not seen idle long enough", () => {

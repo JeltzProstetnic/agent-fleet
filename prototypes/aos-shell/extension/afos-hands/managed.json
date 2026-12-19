@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "properties": {
+    "server": {
+      "title": "AFOS server",
+      "description": "The AFOS hands door this browser pairs with, e.g. ws://127.0.0.1:8431/api/hands?browser=z8 (the Z8 browser, CFG-1302 S3)",
+      "type": "string"
+    },
+    "token": {
+      "title": "Pairing token",
+      "description": "That browser's pairing token (state/hands/browsers/<id>/pairing.token on the AFOS server)",
+      "type": "string"
+    }
+  }
+}

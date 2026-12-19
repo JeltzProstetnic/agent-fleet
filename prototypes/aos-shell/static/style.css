@@ -684,6 +684,11 @@ h2.favhead:hover .bmbar, h2.favhead.bm-open .bmbar { display: flex; }
    the background jobs panel" — the background-work panel's 6 px (.chat .bgwork) */
 .chat.site .dockslot { flex: 1; min-height: 0; position: relative; display: grid; place-items: center; border-radius: 10px;
   margin-bottom: 6px; background: #0b0e13; border: 1px dashed #ffffff14; }
+/* the Z8 browser's viewer (CFG-1302 S3, viewer-ui.js): its one screen, letterboxed into the chat's body */
+.chat.site.z8 .z8-view { flex: 1; min-height: 0; position: relative; margin-bottom: 6px; border-radius: 10px; background: #0b0e13; overflow: hidden; }
+.z8-view .z8-video { width: 100%; height: 100%; object-fit: contain; display: block; outline: none; cursor: default; }
+.z8-view .z8-note { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; font-size: 13px; color: var(--ink3); pointer-events: none; }
+.tab.z8-switch { font-size: 11px; opacity: .8; }
 .dockslot .docknote { max-width: 80%; text-align: center; font-size: 13px; color: var(--ink3); line-height: 1.45; }
 .dockslot .docknote.err { color: var(--warn); }
 /* CFG-1440: a place of the docked browser that shows no website — why, "+ Website" and the favourites, each opening there */

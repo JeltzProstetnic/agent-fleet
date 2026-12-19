@@ -153,7 +153,7 @@ except Exception: pass' "${3:-$(rs_cc_dir_of "$1")}/sessions/$1.json" "$2" 2>/de
 # kind (bg), or a headless `claude -p` (entrypoint sdk-*, CFG-1131), has no terminal to type into.
 rs_record_current() {
     local js="" ps st=() s
-    { IFS= read -r -d '' js < "$(rs_cc_dir_of "$1")/sessions/$1.json"; } 2>/dev/null
+    js=$(rs_record_text "$1" "$(rs_cc_dir_of "$1")/sessions/$1.json")   # missing / half-written: the kept one (CFG-1593)
     [[ -n "$js" ]] || return 1
     [[ "$js" =~ \"kind\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" && "${BASH_REMATCH[1]}" != interactive ]] && return 1
     # a headless `claude -p` (entrypoint sdk-*) records kind interactive but has no terminal either (CFG-1131)
@@ -169,6 +169,7 @@ rs_record_current() {
 rs_live_claudes() {
     local f p d cand=" "
     for f in "$RS_CC_DIR"/sessions/*.json; do p="${f##*/}"; p="${p%.json}"; [[ "$p" =~ ^[0-9]+$ ]] && cand+="$p "; done
+    for p in $(rs_record_pids); do [[ "$cand" == *" $p "* ]] || cand+="$p "; done   # record file gone for now (CFG-1593)
     for d in "$RS_PROC"/[0-9]*; do
         p="${d##*/}"; [[ "$cand" == *" $p "* ]] || ! rs_argv0_claude "$p" || cand+="$p "
     done
@@ -593,3 +594,4 @@ source "$RS_LIB_DIR/remote-session-follow-lib.sh"
 # shellcheck source=remote-session-submit-lib.sh
 source "$RS_LIB_DIR/remote-session-submit-lib.sh"
 source "$RS_LIB_DIR/session-worktree-lib.sh"   # sw_info: a session in a worktree is its project's (CFG-1531)
+source "$RS_LIB_DIR/remote-session-record-lib.sh"   # a live session's last whole record, while its file is rewritten (CFG-1593)

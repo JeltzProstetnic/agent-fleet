@@ -8,5 +8,6 @@
   "background": { "service_worker": "background.js" },
   "content_scripts": [{ "matches": ["<all_urls>"], "js": ["guard.js"], "run_at": "document_start", "all_frames": true,
                         "match_about_blank": true, "match_origin_as_fallback": true }],
-  "options_ui": { "page": "options.html", "open_in_tab": false }
+  "options_ui": { "page": "options.html", "open_in_tab": false },
+  "storage": { "managed_schema": "managed.json" }
 }

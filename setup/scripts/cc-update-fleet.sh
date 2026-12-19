@@ -32,6 +32,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# CFG-1596: the wrapper's Phase 8.6 answers Claude Code's startup offers with cc-startup-offers.py, which imports the
+# lock-safe .claude.json writer of cswap-approvals.py from beside itself — both ship with the wrapper.
+OFFER_FILES=("$SCRIPT_DIR/cc-startup-offers.py" "$SCRIPT_DIR/cswap-approvals.py")
 SSH="${CC_FLEET_SSH:-ssh}"
 SCP="${CC_FLEET_SCP:-scp}"
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=25)
@@ -239,7 +242,7 @@ for host in "${HOSTS[@]}"; do
         fi
         printf "  already at %s — verifying configuration (no binary shipped)...\n" "$h_ver"
         "$SSH" "${SSH_OPTS[@]}" "$host" "mkdir -p ~/$STAGING" >/dev/null 2>&1 || true
-        if "$SCP" "${SSH_OPTS[@]}" -q "$SCRIPT_DIR/cc-update.sh" "$SCRIPT_DIR/cc-install-invariants.sh" "$SCRIPT_DIR/cc-configdir-claudemd.sh" "$SCRIPT_DIR/cc-update-gate.sh" "$host:~/$STAGING/"; then
+        if "$SCP" "${SSH_OPTS[@]}" -q "$SCRIPT_DIR/cc-update.sh" "$SCRIPT_DIR/cc-install-invariants.sh" "$SCRIPT_DIR/cc-configdir-claudemd.sh" "$SCRIPT_DIR/cc-update-gate.sh" "${OFFER_FILES[@]}" "$host:~/$STAGING/"; then
             "$SSH" "${SSH_OPTS[@]}" "$host" \
                 "bash ~/$STAGING/cc-update.sh --version $TARGET_VERSION --skip-npm" 2>&1 \
                 | grep -E 'update-checker|FOREIGN|RESULT:|FAIL' | sed 's/^/    /' || true
@@ -269,7 +272,7 @@ for host in "${HOSTS[@]}"; do
     # plus cc-update-gate.sh (the wrapper sources its Phase 0.5 from it) and the contract-gate verdict from step 2.5
     # (which that Phase 0.5 reads instead of running the gate).
     "$SSH" "${SSH_OPTS[@]}" "$host" "mkdir -p ~/$STAGING" >/dev/null 2>&1 || true
-    if ! "$SCP" "${SSH_OPTS[@]}" -q "$SCRIPT_DIR/cc-update.sh" "$SCRIPT_DIR/cc-install-invariants.sh" "$SCRIPT_DIR/cc-configdir-claudemd.sh" "$SCRIPT_DIR/cc-update-gate.sh" "$VERDICT_FILE" "$host:~/$STAGING/"; then
+    if ! "$SCP" "${SSH_OPTS[@]}" -q "$SCRIPT_DIR/cc-update.sh" "$SCRIPT_DIR/cc-install-invariants.sh" "$SCRIPT_DIR/cc-configdir-claudemd.sh" "$SCRIPT_DIR/cc-update-gate.sh" "${OFFER_FILES[@]}" "$VERDICT_FILE" "$host:~/$STAGING/"; then
         printf "  FAILED: could not ship cc-update.sh\n"
         RESULTS+=("$host|ship failed|$h_ver"); FAILED=$((FAILED + 1)); continue
     fi

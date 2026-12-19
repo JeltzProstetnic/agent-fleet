@@ -18,6 +18,7 @@ SHIM="$REAL_HOME/.cc-mirror/mclaude/cswap-home"
 DATA="${XDG_DATA_HOME:-$REAL_HOME/.local/share}"
 STATE="${XDG_STATE_HOME:-$REAL_HOME/.local/state}/cswap-fleet"
 APPROVALS="$(dirname "$(readlink -f "$0")")/cswap-approvals.py"   # CFG-1022, run by bin/claude (build_shim)
+OFFERS="$(dirname "$(readlink -f "$0")")/cc-startup-offers.py"     # CFG-1596, run by bin/claude (build_shim)
 # lib-portable.sh: the mclaude launcher location per platform (_cc_launcher_find; CFG-1087 slice 2) and the native
 # Windows probe. Linux defaults without it.
 source "$(dirname "$(readlink -f "$0")")/../../global/hooks/lib-portable.sh" 2>/dev/null \
@@ -56,7 +57,14 @@ if [ -n "\${CLAUDE_CONFIG_DIR:-}" ] && [ "\$CLAUDE_CONFIG_DIR" != "$MIRROR" ]; t
     # CFG-1022: the mirror's per-project approvals (folder trust, CLAUDE.md imports, .mcp.json server answers) reach
     # the profile, so an account session opens without dialogs already answered on the mirror. Grant-only, under
     # Claude Code's config lock; a failure is one stderr line and the launch goes on. cswap's auth probe shows none.
-    [ "\${1:-}" = auth ] || python3 "$APPROVALS" "$MIRROR/.claude.json" "\$CLAUDE_CONFIG_DIR/.claude.json" </dev/null >&2 || :
+    # CFG-1596: the profile is a config dir of its own — Claude Code's one-time startup offers (2.1.348's "Teach auto
+    # mode about your environment?") are answered there too. Silent on success; its failure line is printed only when
+    # the carry above did not already warn about the same file (one stderr line per launch).
+    if [ "\${1:-}" != auth ]; then
+        _carry=0; python3 "$APPROVALS" "$MIRROR/.claude.json" "\$CLAUDE_CONFIG_DIR/.claude.json" </dev/null >&2 || _carry=\$?
+        _offers=\$(python3 "$OFFERS" ensure "\$CLAUDE_CONFIG_DIR/.claude.json" </dev/null 2>&1) || [ "\$_carry" -ne 0 ] \
+            || printf 'cswap: %s\n' "\$_offers" >&2
+    fi
 fi
 # CFG-922: an af session's per-session credential store goes back to the claude ONLY when its target is this
 # claude's own config dir (same lineage) — never to cswap's auth-status probe of another profile.

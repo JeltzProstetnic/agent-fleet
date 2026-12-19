@@ -55,12 +55,12 @@ def _run(env):
 def test_hands_in_a_real_chrome(two_servers):
     a, b, hands_a = two_servers
     caller = open(os.path.join(hands_a, "caller.token")).read().strip()
-    pairing = open(os.path.join(hands_a, "pairing.token")).read().strip()
+    pairing = open(os.path.join(hands_a, "browsers", "pc", "pairing.token")).read().strip()
     r = _run({"AOS_HANDS_PORT_A": str(a.server_address[1]), "AOS_HANDS_PORT_B": str(b.server_address[1]),
               "AOS_HANDS_CALLER": caller, "AOS_HANDS_PAIRING": pairing})
     assert r["errors"] == [], r["errors"]
     # pairing: a wrong token and a stranger server are both refused by the extension; the right one connects
-    assert r["wrong_token_state"] == "refused" and r["wrong_token_status"] == {"extension": False, "stopped": []}
+    assert r["wrong_token_state"] == "refused" and r["wrong_token_status"] == {"extension": False, "browsers": [], "stopped": [], "z8_stopped": []}
     assert r["stranger_state"] == "refused"
     assert r["paired_state"] == "connected" and r["paired_status"]["extension"] is True
     # tabs: the broker's open, and a tab at AFOS's own origin; a tab the user opened himself is neither listed nor readable

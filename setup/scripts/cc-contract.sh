@@ -14,14 +14,14 @@
 #       new=<n> gone=<n>`. Exit 0 — it informs; deciding each new name is the update procedure's job.
 #   cc-contract.sh pty <binary> [--probe <tui_probe.py>] [--fixture-dir <dir>]
 #       S1 (plan §2 A3): starts the binary under a pty in a throwaway home (setup/testbox/cc-contract/tui_probe.py,
-#       no credentials; no network but for the two marketplace scenarios) eleven times. Positive controls MUST draw
+#       no credentials; no network but for the two marketplace scenarios) thirteen times. Positive controls MUST draw
 #       their dialog, else `ORACLE_LOST <scenario> drew no <dialog> dialog …` (the check would be blind; exit 1):
 #       `unseeded` — the project unknown to .claude.json — trust; `worktree-untrusted` — a linked git worktree of an
 #       UNTRUSTED main — trust; `worktree-mcp-unapproved` — a worktree of a trusted main without the MCP approval —
 #       mcp-server; `marketplace-unblocked` — the network open and the template's marketplace switch dropped — the
 #       official-marketplace clone under the config dir (`ORACLE_LOST … drew no clone` also when the box has no
 #       network). Gates must reach the prompt with no dialog anchor (trust, worktree, mcp-server, external-imports,
-#       account, remote-control, login, theme, auto-nudge): `seeded` — trust, the imports keys and the MCP approval
+#       account, remote-control, login, theme, auto-nudge, env-onboarding): `seeded` — trust, the imports keys and the MCP approval
 #       seeded as the fleet seeds them; `seeded-configdir-claudemd` — plus $CLAUDE_CONFIG_DIR/CLAUDE.md importing
 #       ~/.claude/CLAUDE.md (CFG-1545); `worktree` (af's ~/.afleet-worktrees layout) and `worktree-nested`
 #       (<main>/.claude/worktrees/) — a worktree seeded with nothing of a main seeded as `seeded`: both binaries
@@ -35,8 +35,13 @@
 #       env block: `MARKETPLACE <scenario> blocked (<.claude.json record>)|cloned (after <n>s)`, a clone =
 #       `PTY_FAIL marketplace clone-present`. `PTY_OK <scenario> …` or `PTY_FAIL <scenario> <anchor|exited <n>|
 #       unsettled|no-prompt|global-claudemd-not-loaded|mode …|clone-present>`; the configdir run also prints
-#       `IMPORT_DIALOG none|drawn` and `GLOBAL_CLAUDEMD loaded|not-loaded` from `/context all`. Last line `PTY_OK 11
-#       scenarios …` (exit 0) or `PTY_FAIL <m> of 11 scenarios …` (exit 1). Exit 2: no python3, or the probe printed
+#       `IMPORT_DIALOG none|drawn` and `GLOBAL_CLAUDEMD loaded|not-loaded` from `/context all`. CFG-1596 — the auto-mode
+#       environment offer ("Teach auto mode about your environment?", drawn after a turn, so both are judged on the final
+#       frame, with fake_anthropic.py playing the turn): `dialog-env-onboarding` — every eligibility condition seeded, no
+#       answer — MUST draw `env-onboarding` (control); `env-onboarding` — the same with the answer written by the fleet's
+#       own setup/scripts/cc-startup-offers.py as --seed-cmd — must end its turn with no dialog (`PTY_OK env-onboarding
+#       (turn done, no dialog)`, else `PTY_FAIL env-onboarding env-onboarding|no-turn`). Last line `PTY_OK 13
+#       scenarios …` (exit 0) or `PTY_FAIL <m> of 13 scenarios …` (exit 1). Exit 2: no python3, or the probe printed
 #       no JSON (a broken check is never a verdict). Run it inside `afx testbox` — never against the live config dir.
 #   cc-contract.sh turns <binary> [--probe <turns_probe.py>] [--scenarios <dir>]
 #       S3 (plan §2(b)): scripted model turns, no model. For every setup/testbox/cc-contract/scenarios/*.json the
@@ -83,11 +88,14 @@ DEFAULT_PROBE="$SETUP_DIR/testbox/cc-contract/tui_probe.py"
 DEFAULT_TURNS_PROBE="$SETUP_DIR/testbox/cc-contract/turns_probe.py"
 DEFAULT_SCENARIOS="$SETUP_DIR/testbox/cc-contract/scenarios"
 PTY_SCENARIOS=(unseeded seeded seeded-configdir-claudemd worktree-untrusted worktree worktree-nested worktree-mcp-unapproved
-               mode-template mode-default marketplace marketplace-unblocked)
+               mode-template mode-default marketplace marketplace-unblocked dialog-env-onboarding env-onboarding)
 # Positive controls: <scenario>=<the dialog anchor it MUST draw, or `clone`>; every other pty scenario is a gate.
-PTY_CONTROLS=" unseeded=trust worktree-untrusted=trust worktree-mcp-unapproved=mcp-server marketplace-unblocked=clone "
+PTY_CONTROLS=" unseeded=trust worktree-untrusted=trust worktree-mcp-unapproved=mcp-server marketplace-unblocked=clone dialog-env-onboarding=env-onboarding "
 PTY_EGRESS=" marketplace marketplace-unblocked "   # run with the network open (the probe forces it for them too)
-DIALOG_ANCHORS=" trust worktree mcp-server external-imports account remote-control login theme auto-nudge "
+PTY_AFTER_TURN=" dialog-env-onboarding env-onboarding "   # the dialog comes after a turn: judged on the final frame
+DIALOG_ANCHORS=" trust worktree mcp-server external-imports account remote-control login theme auto-nudge env-onboarding "
+# CFG-1596: the env-onboarding gate's answer is written by the fleet's own seeder, never by the probe.
+OFFER_SEEDER="$SETUP_DIR/scripts/cc-startup-offers.py"
 KINDS=" switch hook-event hook-field config-key phrase phrase-info "
 # No leading \b: 2.1.348 packs strings back to back (`nsions_are_1disableAllHooksInChec`), so a name is often glued
 # to its neighbour. Presence on the other side is decided by fixed-string search, never by this regex.
@@ -254,7 +262,9 @@ pty_control_want() {
 # can match several dialog anchors (2.1.348's worktree trust: trust + worktree), so they are kept as a list.
 pty_verdict() {
     local scenario="$1" json="$2" anchors alive status settled a dialogs="" want mem loaded clone="" state="" mode="" smode=""
-    anchors=$(probe_field "$json" anchors_seen); alive=$(probe_field "$json" alive)
+    if [[ "$PTY_AFTER_TURN" == *" $scenario "* ]]; then anchors=$(probe_field "$json" anchors_final)
+    else anchors=$(probe_field "$json" anchors_seen); fi
+    alive=$(probe_field "$json" alive)
     status=$(probe_field "$json" exit_status); settled=$(probe_field "$json" settled)
     for a in $anchors; do [[ "$DIALOG_ANCHORS" == *" $a "* ]] && dialogs="$dialogs $a"; done
     dialogs="${dialogs# }"
@@ -290,6 +300,10 @@ pty_verdict() {
         printf 'PTY_FAIL %s global-claudemd-not-loaded\n' "$scenario"; return 1
     fi
     if [[ "$clone" == true ]]; then printf 'PTY_FAIL %s clone-present\n' "$scenario"; return 1; fi
+    if [[ "$PTY_AFTER_TURN" == *" $scenario "* ]]; then
+        if [[ "$(probe_field "$json" turn_completed)" != true ]]; then printf 'PTY_FAIL %s no-turn\n' "$scenario"; return 1; fi
+        printf 'PTY_OK %s (turn done, no dialog)\n' "$scenario"; return 0
+    fi
     if [[ "$scenario" == mode-* ]]; then
         if [[ -z "$smode" ]]; then printf 'PTY_FAIL %s template-sets-no-mode\n' "$scenario"; return 1; fi
         if [[ -z "$mode" ]]; then printf 'PTY_FAIL %s mode-unreadable (want %s)\n' "$scenario" "$smode"; return 1; fi
@@ -299,7 +313,7 @@ pty_verdict() {
 }
 
 cmd_pty() {
-    local bin="" probe="$DEFAULT_PROBE" fxdir="" json rc scenario failed=0
+    local bin="" probe="$DEFAULT_PROBE" fxdir="" json rc scenario failed=0 seed=()
     while (($#)); do
         case "$1" in
             --probe) [[ $# -ge 2 ]] || usage; probe="$2"; shift 2 ;;
@@ -313,7 +327,9 @@ cmd_pty() {
     need_file "$probe" "probe"
     command -v python3 >/dev/null 2>&1 || die2 "python3 is required for the pty check"
     for scenario in "${PTY_SCENARIOS[@]}"; do
-        json=$(python3 "$probe" "$bin" "$scenario" ${fxdir:+--fixture-dir "$fxdir"} \
+        seed=()
+        [[ "$scenario" == env-onboarding ]] && seed=(--seed-cmd "python3 $(printf '%q' "$OFFER_SEEDER") ensure \"\$CLAUDE_CONFIG_DIR/.claude.json\"")
+        json=$(python3 "$probe" "$bin" "$scenario" ${fxdir:+--fixture-dir "$fxdir"} "${seed[@]}" \
             $([[ "$PTY_EGRESS" == *" $scenario "* ]] && echo --egress) 2>/dev/null); rc=$?
         [[ $rc -eq 0 ]] && probe_field "$json" scenario >/dev/null 2>&1 \
             || die2 "the probe printed no JSON for $scenario (exit $rc): ${json:0:200}"

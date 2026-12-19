@@ -1117,5 +1117,65 @@ test_wrapper_alone_still_lets_a_downgrade_through() {
 run_test "CFG-1542: wrapper alone (no gate library) still lets a downgrade through with SKIPPED" test_wrapper_alone_still_lets_a_downgrade_through
 
 # ══════════════════════════════════════════════════════════════════════════════
+# CFG-1596: Claude Code's one-time startup offers (today 2.1.348's "Teach auto mode about your environment?") hold a
+# headless session nobody can answer. Phase 8.6 runs cc-startup-offers.py ensure on the config dir's .claude.json after
+# every update and on the "already up to date" path. A failure there is a WARNING naming the fix, never a rollback: the
+# install is sound, only the offer may come back.
+OFFERS_CFG_REL=".cc-mirror/mclaude/config/.claude.json"
+offers_cfg() { mkdir -p "$HOME/.cc-mirror/mclaude/config"; printf '{"numStartups": 9, "projects": {}}\n' > "$HOME/$OFFERS_CFG_REL"; }
+offer_answer() { python3 -c 'import json,sys; print(json.dumps((json.load(open(sys.argv[1])).get("autoModeEnvSetup") or {}).get("dismissed")))' "$HOME/$OFFERS_CFG_REL" 2>&1; }
+
+test_update_answers_the_startup_offers() {
+    create_cc_mirror_sandbox "2.1.280"; offers_cfg
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    setup_mock_npm "2.1.348"
+    local out rc=0; out=$(bash "$CC_UPDATE" --version 2.1.348 2>&1) || rc=$?
+    echo "    measured: rc=$rc; $(printf '%s\n' "$out" | grep -E 'Phase 8.6|DISMISSED' | head -2 | tr '\n' ';' | cut -c1-220); dismissed=$(offer_answer)"
+    assert_eq 0 "$rc"
+    assert_contains "$out" "Phase 8.6: startup offers"
+    assert_contains "$out" "DISMISSED $HOME/$OFFERS_CFG_REL"
+    assert_eq "true" "$(offer_answer)" "the config dir's .claude.json carries the answer"
+    assert_contains "$out" "Update complete"
+}
+run_test "CFG-1596: an update answers the auto-mode environment offer in the config dir's .claude.json" test_update_answers_the_startup_offers
+
+test_up_to_date_still_answers_the_startup_offers() {
+    create_cc_mirror_sandbox "2.1.348"; offers_cfg
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    local out rc=0; out=$(bash "$CC_UPDATE" --skip-npm --version 2.1.348 2>&1) || rc=$?
+    echo "    measured: rc=$rc; $(printf '%s\n' "$out" | grep -E 'up to date|DISMISSED' | head -2 | tr '\n' ';' | cut -c1-200); dismissed=$(offer_answer)"
+    assert_eq 0 "$rc"
+    assert_contains "$out" "Already up to date"
+    assert_eq "true" "$(offer_answer)" "an up-to-date install gets the answer too (how the live machines get it)"
+}
+run_test "CFG-1596: an already-up-to-date install still answers the startup offers" test_up_to_date_still_answers_the_startup_offers
+
+test_failing_offer_seeder_warns_and_never_rolls_back() {
+    create_cc_mirror_sandbox "2.1.280"; offers_cfg
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    setup_mock_npm "2.1.348"
+    mkdir -p "$TEST_TMPDIR/fail"
+    printf '#!/usr/bin/env python3\nprint("SKIPPED x: stub")\nraise SystemExit(1)\n' > "$TEST_TMPDIR/fail/cc-startup-offers.py"
+    local out rc=0; out=$(CC_STARTUP_OFFERS="$TEST_TMPDIR/fail/cc-startup-offers.py" bash "$CC_UPDATE" --version 2.1.348 2>&1) || rc=$?
+    echo "    measured: rc=$rc; $(printf '%s\n' "$out" | grep -E 'WARNING.*offer' | head -1 | cut -c1-240)"
+    assert_eq 0 "$rc" "the install is sound; only the offer may come back"
+    assert_contains "$out" "Update complete"
+    assert_not_contains "$out" "ROLLED BACK"
+    assert_contains "$out" "WARNING: the startup offers could not be answered"
+    assert_contains "$out" "cc-startup-offers.py ensure $HOME/$OFFERS_CFG_REL" "the fix is named with its argument"
+}
+run_test "CFG-1596: a failing offer seeder is a WARNING with the fix, never a rollback" test_failing_offer_seeder_warns_and_never_rolls_back
+
+test_dry_run_names_the_offer_step_and_writes_nothing() {
+    create_cc_mirror_sandbox "2.1.280"; offers_cfg
+    unset CLAUDE_CONFIG_DIR 2>/dev/null || true
+    local out; out=$(bash "$CC_UPDATE" --dry-run --version 2.1.348 2>&1 || true)
+    echo "    measured: $(printf '%s\n' "$out" | grep -i 'startup offers' | head -1 | cut -c1-200)"
+    assert_contains "$out" "[dry-run] Startup offers:"
+    assert_eq "null" "$(offer_answer)" "a dry run writes nothing"
+}
+run_test "CFG-1596: --dry-run names the startup-offers step and writes nothing" test_dry_run_names_the_offer_step_and_writes_nothing
+
+# ══════════════════════════════════════════════════════════════════════════════
 
 suite_summary
