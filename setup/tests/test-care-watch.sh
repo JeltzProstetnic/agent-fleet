@@ -53,14 +53,25 @@ status_json() {   # <main pct> [spare pct] [main resetsAt] — the account statu
     mkdir -p "$(dirname "$CARE_STATUS_FILE")"
     printf '{"schemaVersion":1,"activeAccountNumber":1,"accounts":[{"number":1,"alias":"main","active":true,"usageStatus":"ok","usage":{"sevenDay":{"pct":%s,"resetsAt":"%s"}}},{"number":2,"alias":"spare","active":false,"usageStatus":"ok","usage":{"sevenDay":{"pct":%s,"resetsAt":"2030-01-02T00:00:00+00:00"}}}]}' "$1" "${3:-2030-01-01T00:00:00+00:00}" "${2:-10.0}" > "$CARE_STATUS_FILE"
 }
+gate_afk() { mkdir -p "$CARE_DIR"; : > "$CARE_DIR/start-at-afk"; }   # 'care … afk': the shift waits for AFK (standby)
 watch_once() { RC=0; OUT=$(CARE_ONCE=1 bash "$WATCH" 2>"$TEST_TMPDIR/err") || RC=$?; }
 field() { awk -v n="$1" '{ print $n }' "$CARE_F" 2>/dev/null; }
 count() { grep -c -- "$2" <<< "$1" || true; }
 
 # ── standby ──────────────────────────────────────────────────────────────────────
-test_standby_silent() {
+test_armed_starts_at_once() {   # the owner 2026-12-20: "care on means the shift starts from now on"
     setup_env
     arm armed
+    watch_once
+    assert_eq "CARE_START" "$OUT" "a plain arming starts the shift at the first poll, AFK off (out: $OUT; err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "active" "$(field 1)" "the care file is active"
+    assert_file_not_exists "$AFK" "AFK stays off"
+}
+run_test "12a: armed without the afk word → CARE_START at the first poll, no AFK needed" test_armed_starts_at_once
+
+test_standby_silent() {
+    setup_env
+    arm armed; gate_afk
     session 2001 sess-a "$TEST_TMPDIR/alpha"; sidecar sess-a 95
     status_json 99
     watch_once
@@ -71,7 +82,7 @@ test_standby_silent() {
     assert_eq "1 1" "$(( ${be:-0} >= $(now) - 5 )) $bp" "the heartbeat holds '<epoch> <poll> <pid>' (beat: $be $bp $bw)"
     assert_eq "1" "$([[ "$bw" =~ ^[0-9]+$ ]] && echo 1 || echo 0)" "including the watch's own pid (beat pid: '$bw')"
 }
-run_test "12: standby is silent and beats" test_standby_silent
+run_test "12: standby ('care … afk', AFK off) is silent and beats" test_standby_silent
 
 test_flock_missing_is_broken() {
     setup_env
@@ -119,7 +130,7 @@ run_test "14: AFK that was on before 'care' starts the shift at once (CFG-1078)"
 
 test_afk_off_at_arming_waits() {
     setup_env
-    arm armed
+    arm armed; gate_afk
     rm -f "$AFK"
     watch_once
     assert_eq "" "$OUT" "AFK off: the shift waits (out: $OUT)"
@@ -166,7 +177,7 @@ test_care_gone_prints_off() {
     setup_env
     watch_once
     assert_eq "CARE_OFF 0" "$OUT $RC" "with no care file the watch prints CARE_OFF and exits 0"
-    arm armed
+    arm armed; gate_afk
     CARE_POLL=1 bash "$WATCH" > "$TEST_TMPDIR/loop.out" 2>&1 &
     local pid=$! i rc=0
     sleep 1.5
@@ -188,6 +199,24 @@ test_care_gone_prints_off() {
     assert_eq "0 CARE_OFF" "$rc $(cat "$TEST_TMPDIR/loop2.out")" "a replaced arming ends this watch with CARE_OFF"
 }
 run_test "17: care file gone (or replaced) → CARE_OFF and exit 0" test_care_gone_prints_off
+
+test_taken_over_is_not_care_off() {
+    setup_env
+    arm active "$(now)" 50 alpha
+    local e; e=$(field 2)
+    CARE_POLL=1 bash "$WATCH" > "$TEST_TMPDIR/loop3.out" 2>&1 &
+    local pid=$! i rc=0
+    sleep 1.5
+    printf 'active %s 2002 fleet-care sess-fc 50 alpha\n' "$e" > "$CARE_F"   # care takeover: same shift, new owner
+    for i in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+    if kill -0 "$pid" 2>/dev/null; then kill "$pid" 2>/dev/null; fi
+    wait "$pid" || rc=$?
+    local out; out=$(cat "$TEST_TMPDIR/loop3.out")
+    assert_eq "0" "$rc" "the old caretaker's watch exits 0 after a takeover (measured $rc; out: $out)"
+    assert_contains "$out" "CARE_TAKEN_OVER: fleet-care (pid 2002)" "it says who holds the shift now (out: $out)"
+    assert_not_contains "$out" "CARE_OFF" "never CARE_OFF: the shift did not end, so the old caretaker must not run §Stop (out: $out)"
+}
+run_test "17b (CFG-1634): the same shift under a new owner → CARE_TAKEN_OVER, never CARE_OFF" test_taken_over_is_not_care_off
 
 test_rearmed_watch_repeats_nothing() {
     setup_env
@@ -562,7 +591,7 @@ run_test "CARE_5H_RESET <labels>: the watched sessions whose transcript ends on 
 
 test_5h_standby_silent() {
     setup_env
-    arm armed
+    arm armed; gate_afk
     session 2001 sess-a "$TEST_TMPDIR/alpha"; sidecar sess-a 10; transcript sess-a limit
     status_5h 99 "$R5"
     CARE_NOW=$(( R5 - 60 )) watch_once
@@ -679,7 +708,7 @@ test_7d_absent_standby_pruned() {
     rm -rf "$(dirname "$CARE_STATUS_FILE")"
     CARE_NOW=$(( R7 + 180 )) watch_once
     assert_eq "0||" "$RC|$OUT|$(cat "$TEST_TMPDIR/err")" "no account state at all (no cswap layer) is silent"
-    arm armed; rm -rf "$CARE_DIR"
+    arm armed; rm -rf "$CARE_DIR"; gate_afk
     status_7d 99 "$R7" 99 "$R7"
     CARE_NOW=$(( R7 - 60 )) watch_once; CARE_NOW=$(( R7 + 120 )) watch_once
     assert_eq "|armed|0" "$OUT|$(field 1)|$(seen_count '^7d')" "standby (armed, AFK off) prints no 7-day event and records no mark"
@@ -778,7 +807,7 @@ run_test "CARE_IDLE: only the record's own idle; never the caretaker, a dialog, 
 
 test_idle_standby_scope_knob() {
     setup_env
-    arm armed
+    arm armed; gate_afk
     rec 2001 sess-a "$TEST_TMPDIR/alpha" idle $(( TI - 7200 )) $(( TI - 7200 ))
     CARE_NOW=$TI watch_once
     assert_eq "|armed|0" "$OUT|$(field 1)|$(seen_count '^idle ')" "standby (armed, AFK off) prints no idle event and records no mark"
@@ -931,7 +960,7 @@ run_test "CARE_LEDGER_DUE from events: job <name> done by the tmux-launch record
 
 test_ledger_standby_and_absent() {
     setup_env
-    arm armed
+    arm armed; gate_afk
     ledger '- L-1 · trigger: at 19:00 2026-12-12 · action: x · order: owner: y'
     CARE_NOW=$(epoch "2026-12-13 03:00") watch_once
     assert_eq "|armed|0" "$OUT|$(field 1)|$(seen_count '^ledger')" "standby (armed, AFK off) prints no ledger line and records no mark"

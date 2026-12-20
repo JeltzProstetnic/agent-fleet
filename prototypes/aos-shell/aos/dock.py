@@ -492,6 +492,7 @@ class Dock:
             return 400, {"ok": False, "error": "unknown action"}
         if not self.hands.connected():
             return 200, {"ok": True}
+        self.hands.log({"kind": "dock-close", "route": "button", "tabs": len(tabs)})   # CFG-1630: who closed it, on record
         r = self._relay({"cmd": "dock.close", "tabs": tabs})
         return 200, {"ok": r.get("ok") is True}
 
@@ -663,7 +664,7 @@ class Dock:
         self.gone = [g for g in self.gone if not pick(g["home"])]
         return wins
 
-    def _close(self, pick):
+    def _close(self, pick, route):
         """Q-1449-REMOVE "Close them": those windows' tabs are closed through the extension (every tab: Chrome closes the window
         with its last one), their homes go; how many live windows that was."""
         with self.lock:
@@ -675,16 +676,18 @@ class Dock:
             self.shown.discard(w)
         self._save_homes()
         if tabs and self.hands.connected():
+            # CFG-1630: every close AFOS sends is one line (route: place = a widget removed, desk = a desktop deleted)
+            self.hands.log({"kind": "dock-close", "route": route, "tabs": len(tabs[:TABS_MAX])})
             self._relay({"cmd": "dock.close", "tabs": tabs[:TABS_MAX]})
         return len(wins)
 
     def close_place(self, desk, place):
         """A browser widget removed (its ✕, a session through the API): its websites close — nothing goes to the chat."""
-        return self._close(lambda r: r["desk"] == desk and r["place"] == place)
+        return self._close(lambda r: r["desk"] == desk and r["place"] == place, "place")
 
     def close_desk(self, desk):
         """A desktop deleted: the websites that lived there close."""
-        return self._close(lambda r: r["desk"] == desk)
+        return self._close(lambda r: r["desk"] == desk, "desk")
 
     def move_place(self, desk, place, to):
         """A browser widget dragged onto the chat (his drag): its websites live in the chat now — the chat's front stays."""
@@ -912,6 +915,7 @@ class Dock:
         rec = self.homes.pop(win, None)
         self.fresh.pop(win, None)
         if rec is not None:
+            self.hands.log({"kind": "dock-lost", "win": win})   # CFG-1630: when the browser stopped listing it, on record
             self.seq += 1
             self.gone.append({"key": f"z{self.seq}", "was": win, "state": "gone", "at": now, "since": since, "hold": GONE_HOLD, "home": rec})
 

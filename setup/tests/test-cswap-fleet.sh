@@ -509,6 +509,25 @@ test_approvals_missing_copied() {
 }
 run_test "approvals: every mirror project's missing approvals land in the profile, new entries shaped as Claude Code makes them" test_approvals_missing_copied
 
+test_approvals_grant_one_project() {   # CFG-1619: fleet-care's first start needs its own dir approved, no mirror to copy from
+    local d="$TEST_TMPDIR/g1" rc=0 p; mkdir -p "$d"; p="$d/.claude.json"
+    _profile_cfg "$p"; chmod 600 "$p"
+    python3 "$APPROVALS" --grant /home/x/fleet-care "$p" 2>"$d/err" || rc=$?
+    assert_eq "0" "$rc" "granted (err: $(cat "$d/err"))"
+    assert_eq '{"allowedTools": [], "disabledMcpjsonServers": [], "enabledMcpjsonServers": [], "hasClaudeMdExternalIncludesApproved": true, "hasClaudeMdExternalIncludesWarningShown": true, "hasTrustDialogAccepted": true, "mcpContextUris": [], "mcpServers": {}}' \
+        "$(_get "$p" 'd["projects"]["/home/x/fleet-care"]')" "a new entry shaped as Claude Code makes it, with trust + imports approved"
+    assert_eq "600" "$(stat -c %a "$p")" "the file keeps its mode"
+    assert_eq "false" "$(_get "$p" 'd["projects"]["/p/alpha"]["hasClaudeMdExternalIncludesApproved"]')" "other projects untouched (a decline stays)"
+    python3 "$APPROVALS" --grant /p/alpha "$p" 2>"$d/err2"
+    assert_eq "false" "$(_get "$p" 'd["projects"]["/p/alpha"]["hasClaudeMdExternalIncludesApproved"]')" "grant-only: an answered imports dialog (a decline) is never flipped"
+    local before; before=$(_sig "$p")
+    python3 "$APPROVALS" --grant /home/x/fleet-care "$p" 2>/dev/null
+    assert_eq "$before" "$(_sig "$p")" "nothing missing: no write"
+    rc=0; python3 "$APPROVALS" --grant relative/dir "$p" 2>/dev/null || rc=$?
+    assert_eq "2" "$rc" "a relative dir is a usage error"
+}
+run_test "approvals --grant <dir> (CFG-1619): one project trusted + imports approved, grant-only, same lock" test_approvals_grant_one_project
+
 test_approvals_never_revoked() {
     local d="$TEST_TMPDIR/a2"; mkdir -p "$d"; _approve "$d"; local p="$d/profile/.claude.json"
     assert_eq '[["jira"], ["github"]]' "$(_get "$p" '[d["projects"]["/p/alpha"][k] for k in ("enabledMcpjsonServers", "disabledMcpjsonServers")]')" \

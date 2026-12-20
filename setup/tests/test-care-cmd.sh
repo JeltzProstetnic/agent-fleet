@@ -362,4 +362,58 @@ test_deployed_lib_by_default() {
 }
 run_test "production sources the DEPLOYED ~/.claude/hooks/lib-care.sh; missing: exit 4, nothing changed" test_deployed_lib_by_default
 
+# ── status (CFG-1051 part 1): a cared session asks whether its caretaker still lives ───────────────
+test_status_reports_each_state() {
+    setup_env
+    run_cmd status
+    assert_eq "1" "$RC" "no care file: exit 1 (measured $RC; out: $OUT)"
+    assert_contains "$OUT" "CARE_NONE" "no care file: CARE_NONE (out: $OUT)"
+    set_state "armed $(now) 2002 cfg-agent-fleet sess-x 50 alpha"
+    run_cmd status
+    assert_eq "1" "$RC" "armed: exit 1 (measured $RC)"
+    assert_contains "$OUT" "CARE_NOT_ACTIVE armed" "armed: CARE_NOT_ACTIVE armed (out: $OUT)"
+    printf 'claude\0--hotswap\0' > "$CARE_PROC/2002/cmdline"
+    set_state "active $(now) 2002 cfg-agent-fleet sess-x 50 alpha bravo"
+    run_cmd status
+    assert_eq "0" "$RC" "active + caretaker alive: exit 0 (measured $RC; out: $OUT; err: $ERR)"
+    assert_contains "$OUT" "CARE_ALIVE pid 2002 cfg-agent-fleet threshold 50 scope alpha bravo" "names pid, project, threshold, scope (out: $OUT)"
+    printf 'bash\0-c\0x\0' > "$CARE_PROC/2002/cmdline"   # the pid now runs something else (reused)
+    run_cmd status
+    assert_eq "1" "$RC" "active + pid reused by a non-claude process: exit 1 (measured $RC; out: $OUT)"
+    assert_contains "$OUT" "CARE_DEAD pid 2002" "a reused pid counts as dead (out: $OUT)"
+    set_state "active $(now) 3003 cfg-agent-fleet sess-x 50"
+    run_cmd status
+    assert_eq "1" "$RC" "active + caretaker pid gone: exit 1 (measured $RC; out: $OUT)"
+    assert_contains "$OUT" "CARE_DEAD pid 3003" "a gone pid: CARE_DEAD (out: $OUT)"
+    assert_contains "$OUT" "ask the user" "and says what to do (out: $OUT)"
+    assert_eq "active $(field 2) 3003 cfg-agent-fleet sess-x 50" "$(cat "$CARE_FILE")" "status changes nothing (file: $(cat "$CARE_FILE"))"
+}
+run_test "status: CARE_NONE / CARE_NOT_ACTIVE / CARE_ALIVE / CARE_DEAD (gone or reused pid), read-only (CFG-1051)" test_status_reports_each_state
+
+# ── takeover (CFG-1634): a running shift moves to this session without ending ───────────────────────
+test_takeover_moves_the_running_shift() {
+    setup_env
+    run_cmd takeover
+    assert_eq "1" "$RC" "no shift: exit 1 (measured $RC; out: $OUT)"
+    assert_contains "$OUT" "CARE_TAKEOVER: FAILED" "no shift: CARE_TAKEOVER: FAILED (out: $OUT)"
+    printf 'claude\0x\0' > "$CARE_PROC/2002/cmdline"
+    set_state "active 1797000000 2002 bravo sess-old 50 alpha charlie-tools"
+    mkdir -p "$CARE_STATE_DIR"; echo "1 2 3" > "$CARE_STATE_DIR/beat"; touch "$CARE_STATE_DIR/ctx.sess-a.50"
+    run_cmd takeover
+    assert_eq "0" "$RC" "takeover: exit 0 (measured $RC; out: $OUT; err: $ERR)"
+    assert_eq "active 1797000000 1001 cfg-agent-fleet sess-rec 50 alpha charlie-tools" "$(cat "$CARE_FILE")" "same state, epoch, threshold, scope — this session the owner (file: $(cat "$CARE_FILE"))"
+    assert_contains "$OUT" "CARE_TAKEOVER: this session (cfg-agent-fleet, pid 1001) holds the running shift" "says it holds the shift (out: $OUT)"
+    assert_contains "$OUT" "from bravo (pid 2002)" "names the previous caretaker (out: $OUT)"
+    [[ ! -e "$CARE_STATE_DIR/beat" ]]; assert_eq "0" "$?" "the old watch's heartbeat is gone, so the new caretaker arms its own watch"
+    assert_file_exists "$CARE_STATE_DIR/ctx.sess-a.50" "the watch's dedupe marks stay (no repeated alerts)"
+    assert_contains "$(cat "$CARE_LOG")" "care-takeover" "logged (log: $(cat "$CARE_LOG" 2>/dev/null))"
+    run_cmd takeover
+    assert_eq "0" "$RC" "taking over one's own shift: exit 0, nothing changed"
+    assert_contains "$OUT" "already" "says it already holds it (out: $OUT)"
+    set_state "armed 1797000000 2002 bravo sess-old 50"
+    run_cmd takeover
+    assert_eq "0 armed" "$RC $(awk '{print $1}' "$CARE_FILE")" "an armed (not yet started) caretaking is taken over too, still armed (out: $OUT)"
+}
+run_test "takeover: a running (or armed) shift moves here unchanged, old heartbeat dropped, marks kept (CFG-1634)" test_takeover_moves_the_running_shift
+
 suite_summary

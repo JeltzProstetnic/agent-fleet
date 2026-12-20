@@ -31,6 +31,7 @@ over the file only if a fresh lstat still shows that identity: a writer that ign
 write takes none) wins, and ours is dropped (F3). The common case (nothing missing) takes no lock and writes nothing.
 
 Usage: cswap-approvals.py <mirror .claude.json> <profile .claude.json>
+       cswap-approvals.py --grant <absolute project dir> <.claude.json>   (CFG-1619: one project trusted + imports approved)
 Exit 0 carried or nothing missing (one stderr line when an odd project was skipped); 1 skipped (one stderr line — the
 launch goes on); 2 usage. Never prints to stdout. CSWAP_APPROVALS_TEST_HOOK=<prefix> is a TEST seam only: after the
 under-lock read it creates <prefix>.ready and waits up to 5 s for <prefix>.go. Tests: setup/tests/test-cswap-fleet.sh.
@@ -205,6 +206,17 @@ def carry(mirror_path, profile_path):
     if os.path.realpath(mirror_path) == os.path.realpath(profile_path):
         return 0, []  # the profile IS the mirror
     mirror, _ = load(mirror_path, "the mirror's", follow=True)   # Claude Code renames its writes in: no lock to read it
+    return carry_from(mirror, profile_path)
+
+
+def grant_dir(project_dir, profile_path):
+    """CFG-1619: trust + CLAUDE.md imports approved for ONE project (fleet-care's first start has no mirror entry to copy):
+    the same grant-only plan and lock as a carry, from a one-project 'mirror' that approves both."""
+    return carry_from({"projects": {project_dir: {TRUST: True, IMPORTS_OK: True}}}, profile_path)
+
+
+def carry_from(mirror, profile_path):
+    """Carry what `mirror` (a parsed .claude.json) approves and the profile lacks; (projects written, dirs skipped)."""
     grants, skipped = plan(mirror, load(profile_path, "the profile's", follow=False)[0])
     if not grants:
         return 0, skipped
@@ -231,11 +243,13 @@ def warn(why):
 
 
 def main(argv):
-    if len(argv) != 3:
-        print("usage: cswap-approvals.py <mirror .claude.json> <profile .claude.json>", file=sys.stderr)
+    grant = len(argv) == 4 and argv[1] == "--grant"
+    if not (len(argv) == 3 or grant) or (grant and not os.path.isabs(argv[2])):
+        print("usage: cswap-approvals.py <mirror .claude.json> <profile .claude.json> | --grant <absolute project dir> "
+              "<.claude.json>", file=sys.stderr)
         return 2
     try:
-        carried, skipped = carry(argv[1], argv[2])
+        carried, skipped = grant_dir(argv[2], argv[3]) if grant else carry(argv[1], argv[2])
     except Skip as e:
         warn(str(e))
         return 1

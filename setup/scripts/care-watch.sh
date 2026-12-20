@@ -118,7 +118,8 @@ mine() { care_read && [[ "$CARE_EPOCH" == "$MY_EPOCH" && "$CARE_OWNER" == "$MY_O
 # when `care` armed counts (CFG-1078, the owner 2026-11-18: "care must not wait for afk to start").
 try_start() {
     mine && [[ "$CARE_STATE" == armed ]] || return 0
-    [[ -f "$CARE_AFK" ]] || return 0
+    # the owner 2026-12-20: "care on means the shift starts from now on" — AFK gates it only after `care … afk`
+    [[ -f "$CARE_D/start-at-afk" && ! -f "$CARE_AFK" ]] && return 0
     [[ -n "${CARE_TEST_HOLD:-}" ]] && sleep "$CARE_TEST_HOLD"
     care_write active "$CARE_EPOCH" "$CARE_OWNER" "$CARE_PROJECT" "$CARE_SID" "$CARE_THRESHOLD" "$CARE_SCOPE" || return 0
     CARE_STATE=active
@@ -485,6 +486,11 @@ main() {
     fi
     while :; do
         care_paths
+        if care_read && [[ "$CARE_EPOCH" == "$MY_EPOCH" && "$CARE_OWNER" != "$MY_OWNER" ]]; then
+            # CFG-1634: the same shift under a new owner — taken over, not ended: the old caretaker must not run §Stop
+            echo "CARE_TAKEN_OVER: $CARE_PROJECT (pid $CARE_OWNER) holds the shift now; this watch stops — do NOT run §Stop, the shift goes on"
+            exit 0
+        fi
         if ! care_read || [[ "$CARE_EPOCH" != "$MY_EPOCH" || "$CARE_OWNER" != "$MY_OWNER" ]]; then
             echo CARE_OFF
             exit 0

@@ -169,19 +169,56 @@ _care_arm_locked() {
     owner="${CARE_MY_PID:--}" t="${CARE_NEW_THRESHOLD:-$CARE_DEFAULT_THRESHOLD}" s="$CARE_NEW_SCOPE"
     care_write armed "$now" "$owner" "$me" "${sid:--}" "$t" "$s" || { echo "CARE_ARMED: FAILED — $CARE_F could not be written; caretaking is NOT armed."; return 0; }
     care_clear_dir
+    _care_at_afk_mark
     _care_my_tombs "$sid"; rm -f ${CARE_MY_TOMBS[@]+"${CARE_MY_TOMBS[@]}"} 2>/dev/null   # this session's own, never another's
     ct="${s:-all}"
-    care_log "care-armed by=hook project=$me pid=$owner threshold=$t scope=${ct// /,}${prev:+ takeover-from=$CARE_PROJECT}"
-    [[ -f "$CARE_AFK" ]] && note=" AFK is already on: the shift starts at once — CARE_START comes from the watch's first poll (§Prepare step 6)."
+    care_log "care-armed by=hook project=$me pid=$owner threshold=$t scope=${ct// /,}${CARE_NEW_AT_AFK:+ at-afk}${prev:+ takeover-from=$CARE_PROJECT}"
+    [[ -n "${CARE_NEW_AT_AFK:-}" && -f "$CARE_AFK" ]] && note=" AFK is already on: the shift starts at once — CARE_START comes from the watch's first poll (§Prepare step 6)."
     ct=" $(care_caretakers) "
     [[ "${ct,,}" == *" ${me,,} "* ]] || note="$note WARNING: $me is not the ideal context for caretaking (intended:${ct%% }); tell the user once."
-    echo "CARE_ARMED: ${prev}this session ($me, pid $owner) is the caretaker; $(_care_scope_text "$s" "$t"). Once the work in flight is done, load $CARE_DOC and run §Prepare; the shift starts while AFK is on — at the next AFK switch-on (afk, from any console or Telegram), or at once when it already is; type care off to stop.$note"
+    echo "CARE_ARMED: ${prev}this session ($me, pid $owner) is the caretaker; $(_care_scope_text "$s" "$t"). Once the work in flight is done, load $CARE_DOC and run §Prepare; $(_care_start_text); type care off to stop.$note"
+}
+
+# care_takeover <me> <sid> — CFG-1634: this session takes over the running (or armed) caretaking WITHOUT ending it (a
+# caretaker that cannot go on hands its shift to another session): state, epoch, threshold and scope stay, the owner becomes
+# this session; the old watch's heartbeat goes (that watch sees the new owner and says CARE_TAKEN_OVER, never CARE_OFF), its
+# dedupe marks stay so no alert repeats. Prints one CARE_TAKEOVER line; rc 1 when there is nothing to take over.
+care_takeover() {
+    local rc=0
+    care_paths
+    care_locked _care_takeover_locked "$@" || rc=$?
+    (( rc != CARE_LOCK_BUSY )) || { echo "CARE_TAKEOVER: FAILED — the care lock is busy (or flock is missing); nothing changed."; return 1; }
+    return "$rc"
+}
+_care_takeover_locked() {
+    local me="$1" sid="$2" prev
+    care_my_pid
+    if ! care_read; then echo "CARE_TAKEOVER: FAILED — no caretaking is armed or running, so there is nothing to take over; nothing changed."; return 1; fi
+    if care_is_owner "$sid"; then echo "CARE_TAKEOVER: this session already holds the $CARE_STATE caretaking; nothing changed."; return 0; fi
+    prev="$CARE_PROJECT (pid $CARE_OWNER)"
+    care_write "$CARE_STATE" "$CARE_EPOCH" "${CARE_MY_PID:--}" "$me" "${sid:--}" "$CARE_THRESHOLD" "$CARE_SCOPE" \
+        || { echo "CARE_TAKEOVER: FAILED — $CARE_F could not be written; nothing changed."; return 1; }
+    rm -f "$CARE_D/beat" 2>/dev/null || true
+    care_log "care-takeover by=hook project=$me pid=${CARE_MY_PID:--} from=$CARE_PROJECT/$CARE_OWNER state=$CARE_STATE"
+    echo "CARE_TAKEOVER: this session ($me, pid ${CARE_MY_PID:--}) holds the running shift from $prev — $CARE_STATE; $(_care_scope_text "$CARE_SCOPE" "$CARE_THRESHOLD"). Load $CARE_DOC: arm the watch (§Watch), re-brief the watched sessions with your address (§Run 1), take over the ledger from the old caretaker's care file."
+}
+
+# _care_at_afk_mark — after an arming's words were resolved: the AFK gate (`care … afk`) set, or lifted when the words lack it
+_care_at_afk_mark() {
+    mkdir -p "$CARE_D" 2>/dev/null || true
+    if [[ -n "${CARE_NEW_AT_AFK:-}" ]]; then : > "$CARE_D/start-at-afk" 2>/dev/null || true
+    else rm -f "$CARE_D/start-at-afk" 2>/dev/null || true; fi
+}
+_care_start_text() {
+    if [[ -n "${CARE_NEW_AT_AFK:-}" ]]; then echo "you said afk: the shift starts at the next AFK switch-on (afk, from any console or Telegram), or at once when AFK already is on"
+    else echo "the shift starts at the watch's first poll (the owner 2026-12-20: care on starts it now; add afk to the command to wait for AFK instead)"; fi
 }
 
 # _care_rearm <sid> — the owner typed `care` again: state and epoch kept, the threshold only when it
 # names one, the scope always (the projects it names; none = every session), the line re-emitted.
 _care_rearm() {
     local t="${CARE_NEW_THRESHOLD:-$CARE_THRESHOLD}" s="$CARE_NEW_SCOPE" since text
+    _care_at_afk_mark
     if ! care_write "$CARE_STATE" "$CARE_EPOCH" "$CARE_OWNER" "$CARE_PROJECT" "${1:-$CARE_SID}" "$t" "$s"; then
         echo "CARE_ARMED: FAILED — $CARE_F could not be written; caretaking is unchanged ($CARE_STATE). Type care again."
         return 0
@@ -190,7 +227,9 @@ _care_rearm() {
     text=$(_care_scope_text "$s" "$t")
     [[ -n "$CARE_SCOPE" && -z "$s" ]] && text="scope widened to every live session; restart threshold $t %"
     if [[ "$CARE_STATE" == armed ]]; then
-        echo "CARE_ARMED: you are already the caretaker (armed $since; $text). Re-run §Prepare of $CARE_DOC once the work in flight is done; the shift starts at the next AFK switch-on, or at once when AFK is already on; type care off to stop."
+        local note=""
+        [[ -n "${CARE_NEW_AT_AFK:-}" && -f "$CARE_AFK" ]] && note=" AFK is already on: the shift starts at once — CARE_START comes from the watch's first poll (§Prepare step 6)."
+        echo "CARE_ARMED: you are already the caretaker (armed $since; $text). Re-run §Prepare of $CARE_DOC once the work in flight is done; $(_care_start_text); type care off to stop.$note"
     else
         echo "CARE_ACTIVE: the shift is running (armed $since; $text). Re-run the inventory of $CARE_DOC §Prepare and brief only the sessions that are new since CARE_START."
     fi

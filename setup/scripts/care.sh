@@ -7,6 +7,9 @@
 #   care.sh                          arm: every live session, restart threshold 75 %
 #   care.sh <project>… [<50-90>]     arm: those registry projects (a unique prefix works), that threshold
 #   care.sh off                      end caretaking (any state, any session)
+#   care.sh status                   CFG-1051: CARE_ALIVE (exit 0) / CARE_NONE / CARE_NOT_ACTIVE / CARE_DEAD (exit 1),
+#                                    read-only — what a cared session checks before it sends RESTART
+#   care.sh takeover                 CFG-1634: this session takes over the running caretaking without ending it
 #   care.sh ledger add|done|list …   the caretaker's ledger of conditional orders (CFG-1467): handed to
 #                                    care-ledger.sh beside this script, its exit code and output through; it
 #                                    never arms or ends anything (`afx care ledger …`)
@@ -29,7 +32,7 @@
 # Tests: setup/tests/test-care-cmd.sh
 
 usage() {
-    echo "usage: care.sh [off | <project>... [<50-90>] | ledger add|done|list …] — the words after a typed care: registry projects (a unique prefix works) and one restart threshold 50-90 (default: the machine's care default, else 75); off ends caretaking; ledger … keeps the caretaker's ledger (care-ledger.sh)" >&2
+    echo "usage: care.sh [off | <project>... [<50-90>] | status | takeover | ledger add|done|list …] — the words after a typed care: registry projects (a unique prefix works) and one restart threshold 50-90 (default: the machine's care default, else 75); off ends caretaking; ledger … keeps the caretaker's ledger (care-ledger.sh)" >&2
     exit 2
 }
 
@@ -70,10 +73,46 @@ read_record() {
     return 0
 }
 
+# status — CFG-1051 part 1: may a cared session send RESTART? One line, read-only: CARE_ALIVE (exit 0) only while
+# caretaking is active and its caretaker pid still runs Claude Code (care_alive: a reused pid is dead too); else
+# CARE_NONE / CARE_NOT_ACTIVE <state> / CARE_DEAD (exit 1) — then the session asks the user and sends one Telegram line.
+status() {
+    load_lib
+    care_paths
+    if ! care_read; then
+        [[ -f "$CARE_F" ]] && { echo "CARE_NOT_ACTIVE off — no caretaker; ask the user"; return 1; }
+        echo "CARE_NONE — no caretaker; ask the user"; return 1
+    fi
+    if [[ "$CARE_STATE" != active ]]; then echo "CARE_NOT_ACTIVE $CARE_STATE — no caretaker yet; ask the user"; return 1; fi
+    if care_alive "$CARE_OWNER"; then
+        echo "CARE_ALIVE pid $CARE_OWNER $CARE_PROJECT threshold $CARE_THRESHOLD scope ${CARE_SCOPE:-all}"; return 0
+    fi
+    echo "CARE_DEAD pid $CARE_OWNER ($CARE_PROJECT) is gone — ask the user and send one Telegram line; do not send RESTART"
+    return 1
+}
+
+# takeover — CFG-1634: this session takes over the running (or armed) caretaking without ending it (lib-care's care_takeover)
+takeover() {
+    local cwd me
+    load_lib
+    care_paths
+    care_my_pid
+    if [[ -z "$CARE_MY_PID" ]]; then
+        echo "care.sh: no Claude Code process among this command's callers, so there is no session to hand the shift to; nothing changed." >&2
+        return 3
+    fi
+    read_record "$CARE_MY_PID"
+    cwd="${REC_CWD:-$PWD}"
+    me=$(afd_project_of "$cwd" 2>/dev/null || basename "$cwd")
+    care_takeover "$me" "$REC_SID"
+}
+
 main() {
     local prompt="care" w cwd me
     # CFG-1467: `care ledger …` is the ledger command, never a care word; its exit code is ours
     if [[ "${1-}" == ledger ]]; then shift; exec "${BASH:-bash}" "$(dirname "${BASH_SOURCE[0]}")/care-ledger.sh" "$@"; fi
+    if [[ "${1-}" == status && $# -eq 1 ]]; then status; exit $?; fi
+    if [[ "${1-}" == takeover && $# -eq 1 ]]; then takeover; exit $?; fi
     for w in "$@"; do prompt="$prompt $w"; done
     load_lib
     words_ok "$prompt" || usage

@@ -16,7 +16,7 @@ without a caretaker: a session that restarts itself (the owner: "self caretaking
 2a. Care's threshold is the agreed limit it gives each session, as always (the owner 2026-12-03, Q-1242-CARENUM: *"care ignores the warnings and does no countdown neither immediate shutdown but lets the sessin under care know … what the limit is and to notify and ask for startup when it is a good moment not too far away from the agreed number"*): a session under an active shift gets no `CLS_DUE` line from the context-budget hook, and AFOS's automatic cls (§Automatic cls) writes no flag for a session an active shift covers, for the caretaker, or for a looping session — a countdown already running goes when care takes the session; a session already told (`AUTO_CLS_DUE`) finishes its cls.
 3. The scope is always what the latest `care` names: the caretaker typing `care <projects>` again narrows or changes it, and a bare `care` resets it to every live session (the threshold changes only when a number is given).
 4. The state is one line in `~/.afd-care` (state, armed epoch, caretaker claude pid, project, session id, threshold, scope), and every transition is logged in `~/.claude/logs/afk.log` as `care-armed`, `care-active` or `care-off`.
-5. The shift starts (armed → active, one `CARE_START` from the watch) while AFK is on: at the first AFK switch-on after arming, from any console or Telegram, or at the watch's first poll when AFK was already on (CFG-1078).
+5. The shift starts (armed → active, one `CARE_START` from the watch) at the watch's first poll — the user 2026-12-20: "care on means the shift starts from now on, the afk trigger was for testing. except if user explicitly says that care should only start when afk is started." Only `care … afk` (the word `afk` among the care words) waits: then the shift starts at the first AFK switch-on, from any console or Telegram, or at the first poll when AFK was already on (CFG-1078).
 6. Later `afk off` / `afk on` never change care state, so the user may drop in, switch AFK off and on again, and the shift runs on.
 7. `care off` typed in any session, or a Telegram message that is only `care off`, ends caretaking from any state and never touches AFK; a Telegram `care` arms nothing and is an ordinary message.
 8. The shift ends ONLY by `care off`: neither `afk off` nor the user simply resuming work in the sessions ends it, so when you see the user working in the sessions without a `care off`, ask once (in your reply and on Telegram) whether to end caretaking, except while AFOS is in use, where care stays on without asking (the owner 2026-12-06, 2026-12-09; CFG-1325).
@@ -44,18 +44,21 @@ without a caretaker: a session that restarts itself (the owner: "self caretaking
 5. Add a `<!-- Tracked-by: … -->` line naming the backlog item behind the user's order when there is one.
 6. Arm the watch (§Watch) unless `~/.afd-care.d/beat` names a running watch that beat within the last three polls.
 7. Do not brief the sessions yet: they are briefed at `CARE_START`, so a stop before the shift has nothing to cancel.
-8. Tell the user "prepared — `afk` starts the shift, `care off` stops it" (with AFK already on: "the shift starts now"), with scope, threshold and anything in the inventory that needs them (a session waiting on their question or dialog, an account near its limit).
+8. Tell the user "the shift starts now — `care off` stops it" (after `care … afk` with AFK off: "prepared — `afk` starts the shift, `care off` stops it"), with scope, threshold and anything in the inventory that needs them (a session waiting on their question or dialog, an account near its limit).
 9. On `CARE_ACTIVE` (a `care` during a running shift) re-run steps 1–3 and brief only the sessions that are new since `CARE_START`.
 
 ## Run (from `CARE_START` until `CARE_OFF`)
 
 1. Brief each watched session once with `SendMessage`, or with `remote-session.sh <project> send "<line>" --caretaker <pid>` (one line) for one missing from `ListAgents`, using this text. `<pid>` is your claude pid, field 3 of `~/.afd-care` (`cut -d' ' -f3 ~/.afd-care`): the typing gate (CFG-1028, `afd-ops.md` §Remote) lets keystrokes into another session only from the caretaker during the active shift, and a command run as a `tmux-launch.sh` job has no claude above it to prove that, so every typing command of the shift carries `--caretaker <pid>`; from your own shell it is optional, and it never hurts.
+   `<caretaker address>` is your own name as other sessions see it — the line `ListAgents` opens with ("This session is <name> [<ref>]"), copied exactly (CFG-1625: a brief without it once sent a session's RESTART to fleet-care).
    ```
-   <caretaker project>: I am caretaking. Keep working on your plan. At <threshold> % context,
+   <caretaker project>: I am caretaking — I am "<caretaker address>" (pid <pid>); send every RESTART and
+   handover request to that address with SendMessage, never to a session named for its role, and never name
+   yourself after caretaking. Keep working on your plan. At <threshold> % context,
    or as soon as you can after it, commit and push your handover, then send me RESTART; do the same before
    <threshold> % when your next piece of work would not fit below it. Send RESTART or handover requests to me only while
-   caretaking runs: before each one check ~/.afd-care - no file, a first word other than "active", or a
-   caretaker pid (field 3) that `kill -0` says is gone means no caretaker: ask the user and send one Telegram
+   caretaking runs: before each one run `afx care status` - any answer but CARE_ALIVE (no file, not active, or
+   a caretaker pid that is gone or reused) means no caretaker: ask the user and send one Telegram
    line - and stop sending them when I write "caretaking ended". Report
    significant news yourself, short, with afd notify all "[<project>] ..." --channel telegram (you decide what
    is significant). Ask every decision for the user with AskUserQuestion, also under AFK (it reaches the user on Telegram);
@@ -105,6 +108,14 @@ without a caretaker: a session that restarts itself (the owner: "self caretaking
 8. It writes a heartbeat (`<epoch> <poll> <watch pid>`) to `~/.afd-care.d/beat` every poll (120 s); the caretaker's prompt hook prints `CARE_WATCH_STALE` on any turn when the beat is missing, its watch pid has stopped (a Monitor expiry, at once) or it is older than three polls.
 9. `CARE_WATCH_FOREIGN` (exit 3) means it was started in a session that is not the caretaker: run it in the caretaker.
 10. `CARE_WATCH_BROKEN` (exit 2) means `lib-care.sh` is missing (redeploy with `sync.sh deploy` from the config repo) or `flock` is missing (install util-linux).
+11. `CARE_TAKEN_OVER: <project> (pid <n>) …` (CFG-1634) means another session took the shift over: the shift goes on, so do NOT run §Stop and send no "caretaking ended"; stop re-arming the watch, hand the new caretaker your ledger and anything in flight by `SendMessage`, and demote your care pending file to `reference` (`status=done; next=none (taken over by <project>)`).
+
+## Takeover — `afx care takeover` (CFG-1634)
+
+1. Run it in the session that takes over, when the caretaker cannot go on (its machine reboots or powers down, its context is spent) — or on the user's order; it moves the armed or running shift here unchanged (state, start, threshold, scope) and never needs an AFK toggle.
+2. On `CARE_TAKEOVER: this session … holds the running shift from <old>`: arm the watch (§Watch), create this session's own care pending file (§Prepare 4) with the old caretaker's open ledger items re-added by `afx care ledger add`, and re-brief every watched session with your address (§Run 1).
+3. `afx care status` in any session names the new caretaker at once; a session that still sends RESTART to the old address gets one line pointing it to the new one.
+4. Same machine only for now: the care state and the watch are per machine (cross-machine takeover is CFG-1634 slice 2).
 
 ## Stop (on `CARE_OFF`)
 

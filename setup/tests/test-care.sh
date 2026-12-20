@@ -79,7 +79,8 @@ test_care_arms() {
     assert_contains "$OUT" "CARE_ARMED:" "the model is told (out: $OUT)"
     assert_contains "$OUT" "knowledge/session-care.md" "to load the procedure"
     assert_contains "$OUT" "§Prepare" "and run §Prepare"
-    assert_contains "$OUT" "next AFK switch-on" "and that the shift starts at the next AFK switch-on"
+    assert_contains "$OUT" "the shift starts at the watch's first poll" "and that the shift starts at once, never waiting for AFK (the owner 2026-12-20) (out: $OUT)"
+    assert_file_not_exists "$CARE_DIR/start-at-afk" "a plain 'care' sets no AFK gate"
     assert_contains "$OUT" "type care off to stop" "and how to stop it"
     assert_not_contains "$OUT" "WARNING" "the config repo is an intended caretaker"
     assert_file_contains "$AFKLOG" "care-armed by=hook project=cfg-agent-fleet" "the transition is logged"
@@ -254,15 +255,23 @@ test_personal_caretakers_from_settings_env() {
 }
 run_test "CFG-1571: this fleet's intended caretakers come from settings.json env.CARE_CARETAKERS; the shipped lib names none" test_personal_caretakers_from_settings_env
 
-test_afk_already_on_note() {
+test_care_afk_word_gates_on_afk() {
+    # the owner 2026-12-20: "care on means the shift starts from now on ... except if user explicitly says that care should
+    # only start when afk is started" — the word `afk` after `care` is that explicit order
     setup_env
+    run_prompt "care alpha afk"
+    assert_contains "$OUT" "CARE_ARMED:" "'care alpha afk' arms (out: $OUT)"
+    assert_eq "alpha" "$(field 7)" "afk is no project: the scope stays alpha (file: $(cat "$CARE_F" 2>/dev/null))"
+    assert_file_exists "$CARE_DIR/start-at-afk" "it marks the shift to wait for AFK"
+    assert_contains "$OUT" "next AFK switch-on" "and says so (out: $OUT)"
     touch "$HOME/.afd-afk"
-    run_prompt "care"
-    assert_contains "$OUT" "AFK is already on: the shift starts at once" "arming while AFK is on says the shift starts at once (out: $OUT)"
-    assert_not_contains "$OUT" "switched on again" "and no longer asks for a fresh afk (CFG-1078) (out: $OUT)"
-    assert_file_exists "$HOME/.afd-afk" "and leaves AFK alone"
+    run_prompt "care alpha afk"
+    assert_contains "$OUT" "AFK is already on: the shift starts at once" "with AFK already on it starts at once (CFG-1078) (out: $OUT)"
+    run_prompt "care alpha"
+    assert_file_not_exists "$CARE_DIR/start-at-afk" "re-armed without afk: the gate goes"
+    assert_file_exists "$HOME/.afd-afk" "arming never touches AFK"
 }
-run_test "arming while AFK is already on says the shift starts at once (CFG-1078)" test_afk_already_on_note
+run_test "'care … afk' (and only that) makes the shift wait for AFK; a re-arm without it lifts the gate" test_care_afk_word_gates_on_afk
 
 # ── 4: synthetic turns never arm or disarm ───────────────────────────────────────
 _synthetic_cases() {   # <word> — sets CASES (prompt|source pairs)

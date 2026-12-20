@@ -50,12 +50,14 @@ care_resolve_project() {
     echo "${m##*/}"
 }
 
-# care_resolve_words <word…> — CARE_NEW_THRESHOLD / CARE_NEW_SCOPE: each word is a threshold 50–90 (an
-# optional %; CFG-1458) or a registry project; 1 for any other word or a second threshold (a sentence, not a command).
+# care_resolve_words <word…> — CARE_NEW_THRESHOLD / CARE_NEW_SCOPE / CARE_NEW_AT_AFK: each word is a threshold 50–90 (an
+# optional %; CFG-1458), `afk` (the shift waits for AFK) or a registry project; 1 for any other word or a second threshold (a sentence, not a command).
 care_resolve_words() {
     local w label rows="" loaded=0
-    CARE_NEW_THRESHOLD="" CARE_NEW_SCOPE=""
+    CARE_NEW_THRESHOLD="" CARE_NEW_SCOPE="" CARE_NEW_AT_AFK=""
     for w in "$@"; do
+        # the owner 2026-12-20: the shift starts at once unless the user explicitly says it waits for AFK — `care … afk`
+        if [[ "$w" == afk ]]; then CARE_NEW_AT_AFK=1; continue; fi
         if [[ "$w" =~ ^(5[0-9]|6[0-9]|7[0-9]|8[0-9]|90)%?$ ]]; then
             [[ -z "$CARE_NEW_THRESHOLD" ]] || return 1
             CARE_NEW_THRESHOLD="${BASH_REMATCH[1]}"

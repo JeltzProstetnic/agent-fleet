@@ -1013,3 +1013,28 @@ def test_the_callers_door_cannot_drive_the_dock(afos):
     assert e.value.code == 400
     assert app.hands.relay({"cmd": "form.fill", "tab": 1})["ok"] is False   # relay carries dock.* only
     assert hands.COMMANDS == ("tabs", "open", "form.read", "form.fill", "highlight", "release")
+
+
+def test_cfg1630_every_close_afos_sends_is_one_dock_close_line_naming_its_route(tmp_path):
+    """CFG-1630 (2026-12-20 15:39: a docked Outlook window closed and nothing said who closed it): every dock.close AFOS relays is
+    one "dock-close" hands-log line — the route (button: a website button's ×; place: a browser or chat widget removed; desk: a
+    desktop deleted) and how many tabs. No line for a close means AFOS did not close it (Chrome, the site, or his own click)."""
+    d, h = _dock(tmp_path, FakeHands([{"ok": True}] * 4))
+    _mirror(h, TABS)
+    assert d.op({"op": "close", "tabs": [5, 6]}) == (200, {"ok": True})
+    closes = [x for x in h.logged if x.get("kind") == "dock-close"]
+    assert closes == [{"kind": "dock-close", "route": "button", "tabs": 2}], h.logged
+    n = len(h.logged)
+    d.op({"op": "close", "tabs": ["x"]})   # refused: nothing relayed, nothing logged
+    assert len(h.logged) == n
+    assert d.close_desk(dock.DEFAULT_DESK) == 1   # the mirrored window lives in the default desktop's chat
+    assert [x for x in h.logged if x.get("kind") == "dock-close"][-1] == {"kind": "dock-close", "route": "desk", "tabs": len(TABS)}
+
+
+def test_cfg1630_a_window_that_leaves_the_mirror_is_one_dock_lost_line(tmp_path):
+    """…and the moment the extension stops listing a docked window is on record too ("dock-lost", the window id)."""
+    d, h = _dock(tmp_path)
+    _mirror(h, TABS)
+    assert not [x for x in h.logged if x.get("kind") == "dock-lost"]
+    _mirror(h, [], window=None)
+    assert [x for x in h.logged if x.get("kind") == "dock-lost"] == [{"kind": "dock-lost", "win": 3}], h.logged
