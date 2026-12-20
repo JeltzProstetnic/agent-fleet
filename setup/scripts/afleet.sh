@@ -596,7 +596,7 @@ resolve_project() {
     MODEL_ARG=""
     ACCOUNT_ARG=""          # claude-swap account for this terminal only (CFG-917)
     AFLEET_CONTINUE=""
-    AFLEET_HOTSWAP="${AFLEET_HOTSWAP:-0}"   # CFG-922 per-session account store (in-session `swap <acct>`), opt-in
+    AFLEET_HOTSWAP="${AFLEET_HOTSWAP:-default}"   # CFG-922 per-session account store (in-session `swap <acct>`): 1 = asked for (--hotswap, strict), default = every launch (CFG-926a, soft), 0 = off (--no-hotswap)
     SHOW_MODEL_PICKER=false
     MCP_MODE="none"        # none | minimal | all  (CFG-506; default none by design)
     AFLEET_IDE="${AFLEET_IDE:-0}"   # CFG-991: pass --ide to the CLI; opt-in per launch, default off
@@ -665,6 +665,7 @@ resolve_project() {
             --account) [[ $# -ge 2 ]] || { echo "Error: --account requires an account (alias, number or email)" >&2; exit 1; }; ACCOUNT_ARG="$2"; shift 2 ;;
             --continue) AFLEET_CONTINUE=1; shift ;;
             --hotswap) AFLEET_HOTSWAP=1; shift ;;
+            --no-hotswap) AFLEET_HOTSWAP=0; shift ;;   # CFG-926a: the default store off for this launch
             # IDE terminal mode (CFG-991): --ide is handed to the CLI; `ide …` only reports or
             # writes the opt-in, never launches — everything after the word is its own.
             --ide) AFLEET_IDE=1; shift ;;
@@ -921,7 +922,7 @@ launch_mclaude() {
     local _cc_extra; _cc_extra="$(_afleet_cc_extra_args)"
     _afleet_resolve_launcher   # before the dry-run report, so a dry run shows (and may ask) the launcher too
     if [[ "$DRY_RUN" == "1" ]]; then
-        echo "DRY_RUN: would cd to $TARGET_DIR and exec mclaude${ACCOUNT_ARG:+ as account $ACCOUNT_ARG}${AFLEET_CONTINUE:+ (continuing)}$([[ "$AFLEET_HOTSWAP" == 1 ]] && echo ' with a hot-swap account store')${_cc_extra:+ with$_cc_extra}${MCLAUDE:+ via $MCLAUDE}"
+        echo "DRY_RUN: would cd to $TARGET_DIR and exec mclaude${ACCOUNT_ARG:+ as account $ACCOUNT_ARG}${AFLEET_CONTINUE:+ (continuing)}$([[ "$AFLEET_HOTSWAP" != 0 ]] && echo ' with a hot-swap account store')${_cc_extra:+ with$_cc_extra}${MCLAUDE:+ via $MCLAUDE}"
         afleet_release_dry_run_locks
         exit 0
     fi
@@ -948,14 +949,17 @@ launch_mclaude() {
         MCLAUDE="$_AFLEET_DIR/cswap-launch.sh"
     fi
 
-    # Per-session credential store (CFG-922, setup/scripts/cc-account-store.sh), opt-in via --hotswap /
-    # AFLEET_HOTSWAP=1: `! swap <acct>` inside this session then moves only this session. Owner = this
-    # shell ($$), alive as long as the session (CC runs under script(1)); released in post_session_cleanup.
-    if [[ "$AFLEET_HOTSWAP" == "1" ]]; then
-        local _store
-        if _store=$(bash "$_AFLEET_DIR/cc-account-store.sh" init "$AFLEET_SESSION_ID" --owner $$ ${ACCOUNT_ARG:+--account "$ACCOUNT_ARG"}); then
+    # Per-session credential store (CFG-922, setup/scripts/cc-account-store.sh), on for every launch since CFG-926a
+    # (the owner 2026-12-20), off with --no-hotswap / AFLEET_HOTSWAP=0: `! swap <acct>` inside this session then moves only this
+    # session. Owner = this shell ($$), alive as long as the session (CC runs under script(1)); released in
+    # post_session_cleanup. A default store that cannot be set up never blocks the launch (afleet_hotswap_store, rc 2).
+    if [[ "$AFLEET_HOTSWAP" != "0" ]]; then
+        local _store _hs_rc=0
+        _store=$(afleet_hotswap_store "$([[ "$AFLEET_HOTSWAP" == 1 ]] && echo explicit || echo default)" \
+            "$_AFLEET_DIR/cc-account-store.sh" "$AFLEET_SESSION_ID" $$ "$ACCOUNT_ARG") || _hs_rc=$?
+        if [[ $_hs_rc -eq 0 ]]; then
             export AFLEET_ACCOUNT_STORE="$_store" CLAUDE_SECURESTORAGE_CONFIG_DIR="$_store"
-        else
+        elif [[ $_hs_rc -eq 1 ]]; then
             echo "Error: could not prepare the hot-swap account store (cc-account-store.sh init)" >&2; exit 1
         fi
     fi

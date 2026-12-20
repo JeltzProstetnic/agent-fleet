@@ -586,6 +586,42 @@ test_afleet_calls_preflight() {
 }
 run_test "afleet.sh runs the preflight before launch" test_afleet_calls_preflight
 
+# ── Hot-swap store by default (CFG-926a, the owner 2026-12-20 "should anyways be default") ──
+
+_hs_stub() {   # a stand-in for cc-account-store.sh: $1 = exit code; prints a store path on success, records its args
+    local f="$TEST_TMPDIR/store-$1.sh"
+    printf '#!/usr/bin/env bash\necho "$*" > "%s/store-args"\n[ %s -eq 0 ] && echo /tmp/store-ok\nexit %s\n' "$TEST_TMPDIR" "$1" "$1" > "$f"
+    echo "$f"
+}
+
+test_hotswap_store_default_ok() {
+    local out rc=0 stub; stub=$(_hs_stub 0)
+    out=$( (source "$SCRIPT"; afleet_hotswap_store default "$stub" sid-1 4242 "") 2>&1) || rc=$?
+    assert_eq "0" "$rc" "default store set up: rc 0"
+    assert_eq "/tmp/store-ok" "$out" "prints the store path"
+    assert_eq "init sid-1 --owner 4242" "$(cat "$TEST_TMPDIR/store-args")" "init gets id and owner"
+    (source "$SCRIPT"; afleet_hotswap_store default "$stub" sid-2 7 ultra) >/dev/null 2>&1
+    assert_eq "init sid-2 --owner 7 --account ultra" "$(cat "$TEST_TMPDIR/store-args")" "an account reaches init"
+}
+run_test "afleet_hotswap_store: the default store is set up and its path printed" test_hotswap_store_default_ok
+
+test_hotswap_store_default_fails_soft() {
+    local out err rc=0 stub; stub=$(_hs_stub 2)
+    out=$( (source "$SCRIPT"; afleet_hotswap_store default "$stub" sid-1 4242 "") 2>"$TEST_TMPDIR/err") || rc=$?
+    err=$(cat "$TEST_TMPDIR/err")
+    assert_eq "2" "$rc" "a default store that cannot be set up: rc 2 (launch goes on without it)"
+    assert_eq "" "$out" "no store path"
+    assert_contains "$err" "without a hot-swap" "says the session starts without one"
+}
+run_test "afleet_hotswap_store: a default store that fails never blocks the launch (native Windows, no cswap)" test_hotswap_store_default_fails_soft
+
+test_hotswap_store_explicit_fails_hard() {
+    local rc=0 stub; stub=$(_hs_stub 1)
+    (source "$SCRIPT"; afleet_hotswap_store explicit "$stub" sid-1 4242 "") >/dev/null 2>&1 || rc=$?
+    assert_eq "1" "$rc" "an explicit --hotswap that fails stays fatal"
+}
+run_test "afleet_hotswap_store: an explicit --hotswap that fails is fatal" test_hotswap_store_explicit_fails_hard
+
 # ── Summary ──────────────────────────────────────────────────────────────────
 
 suite_summary

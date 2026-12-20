@@ -476,14 +476,27 @@ test_hotswap_dry_run() {
 }
 run_test "--hotswap (CFG-922, opt-in) reaches launch with a per-session account store" test_hotswap_dry_run
 
-test_default_launch_has_no_store() {
+test_default_launch_has_store() {
     local env_dir; env_dir=$(create_mock_env)
     local home="$TEST_TMPDIR/home"; mkdir -p "$home/project-alpha"
     local output
     output=$(CONFIG_REPO="$env_dir" HOME="$home" AFLEET_DRY_RUN=1 bash "$SCRIPT" project-alpha 2>&1)
-    assert_not_contains "$output" "hot-swap" "a normal launch must stay untouched"
+    assert_contains "$output" "with a hot-swap account store" "every af launch is hot-swappable by default (CFG-926a, the owner 2026-12-20)"
 }
-run_test "a normal af launch gets no hot-swap store" test_default_launch_has_no_store
+run_test "a plain af launch gets a hot-swap store by default (CFG-926a)" test_default_launch_has_store
+
+test_no_hotswap_opts_out() {
+    local env_dir; env_dir=$(create_mock_env)
+    local home="$TEST_TMPDIR/home"; mkdir -p "$home/project-alpha"
+    local output
+    output=$(CONFIG_REPO="$env_dir" HOME="$home" AFLEET_DRY_RUN=1 bash "$SCRIPT" --no-hotswap project-alpha 2>&1)
+    assert_not_contains "$output" "hot-swap" "--no-hotswap launches without a store"
+    assert_contains "$output" "DRY_RUN: would cd" "--no-hotswap still launches"
+    output=$(CONFIG_REPO="$env_dir" HOME="$home" AFLEET_HOTSWAP=0 AFLEET_DRY_RUN=1 bash "$SCRIPT" project-alpha 2>&1)
+    assert_not_contains "$output" "hot-swap" "AFLEET_HOTSWAP=0 launches without a store"
+    assert_contains "$output" "DRY_RUN: would cd" "AFLEET_HOTSWAP=0 still launches"
+}
+run_test "--no-hotswap / AFLEET_HOTSWAP=0 opt out of the default store" test_no_hotswap_opts_out
 
 # ── --ide / `af ide …` (CFG-991 step 1: IDE terminal mode) ───────────────────
 

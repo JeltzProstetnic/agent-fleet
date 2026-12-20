@@ -2054,18 +2054,21 @@ function fillLog(log) {
 }
 // CFG-1321 (Q-1321-6, the DEV: a ▾ offering WSL or Z8, default WSL until the move flips it): "Start it on WSL ▾" — the ▾ lists the
 // other machines; a tab of another machine starts there. Single-machine mode: the plain button as before.
+// CFG-1623: the panes and chat widgets draw it too (panes-ui.js fillPaneLog) — after a start, every place showing the tab is refreshed;
+// a start still coming up at the server's wait says so (r.note), a refusal says the script's reason (r.error)
 function startRow(p) {
   const base = Machines.project(p), t = Machines.startTargets(p, FS);
+  const again = () => { refreshTab(); if (typeof paneFetch === "function") paneFetch(p); };
   const go = async (mid) => {
     const r = await api(`/api/session/${encodeURIComponent(p)}/start`, mid ? { machine: mid } : {});
-    if (r.ok === false) { toast(r.error || `${base} was not started`, 5000); return; }
-    toast(`Starting ${base}${mid ? " on " + Machines.label(mid, FS) : ""} — it opens in a console tab too`); setTimeout(refreshTab, 8000);
+    if (r.ok === false) { toast(r.error || `${base} was not started`, 8000); return; }
+    toast(r.note || `Starting ${base}${mid ? " on " + Machines.label(mid, FS) : ""} — it opens in a console tab too`, 8000); setTimeout(again, 8000);
   };
   // CFG-1530 (the owner 2026-12-14, P0): the same project on the Z8's local LLM — works with no Claude tokens left; tmux <project>-z8
   const goZ8 = async () => {
     const r = await api(`/api/session/${encodeURIComponent(p)}/start`, { model: "z8" });
     if (r.ok === false) { toast(r.error || `${base} was not started on the Z8 model`, 8000); return; }
-    toast(r.note || `Starting ${base} on the Z8 model`, 8000); setTimeout(refreshTab, 8000);
+    toast(r.note || `Starting ${base} on the Z8 model`, 8000); setTimeout(again, 8000);
   };
   const z8 = el("button", { class: "soft", "data-start": "z8-model", text: "on the Z8 model (local)", title: `start ${base} on the Z8's local LLM (no Claude tokens)`, onclick: goZ8 });
   if (!t) return el("div", { class: "sys" }, `${p} has no live session.`, el("button", { class: "soft", text: "Start it", onclick: () => go(null) }), z8);

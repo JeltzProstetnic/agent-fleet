@@ -161,6 +161,89 @@ def test_a_driver_that_outlives_the_timeout_is_unknown_not_refused_and_its_verdi
     assert refusal(4, "remote-session: typed but NOT submitted") == "other"
 
 
+# CFG-1623 (measured 2026-12-20 12:31): POST /api/session/alpha/start answered {"ok": false} after exactly 30 s while the start
+# went on and succeeded (12:32:30 'gate passed start → pid 4042713') — a start waits for the new session's prompt and submits
+# startup, which can take longer than the client's wait. A start still at work at the timeout is "starting", not failed (and
+# never killed, CFG-1379); a real refusal carries the script's last stderr line.
+START_STUB = """#!/usr/bin/env bash
+printf '%s\\n' "$(printf '%s\\x1f' "$@")" >> "$STUB_LOG"
+sleep "${STUB_SLEEP:-0}"
+echo finished >> "$STUB_DONE"
+if [ -n "$STUB_FAIL" ]; then echo "some progress line" >&2; echo "fleet-session: $STUB_FAIL" >&2; exit 3; fi
+echo "started $2"
+"""
+
+
+def _start_stub(tmp_path, **env):
+    script = tmp_path / "start.sh"
+    script.write_text(START_STUB)
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    os.environ.update(STUB_LOG=str(tmp_path / "calls.log"), STUB_DONE=str(tmp_path / "done"), STUB_SLEEP="0", STUB_FAIL="")
+    os.environ.update(env)
+    return script
+
+
+def test_a_start_that_outlives_the_timeout_is_still_starting_not_failed(tmp_path):
+    import time
+    c = FleetClient(str(_start_stub(tmp_path, STUB_SLEEP="1.5")), "alpha", timeout=0.5)
+    t0 = time.monotonic()
+    r = c.start_verdict("start alpha (clicked in aos-shell)")
+    assert time.monotonic() - t0 < 1.3, "answered at the timeout"
+    assert r["ok"] is True and r["why"] == "starting" and r["rc"] is None, r
+    assert calls(tmp_path)[-1] == ["start", "alpha", "--ordered", "start alpha (clicked in aos-shell)"]
+    assert _wait_for(lambda: (tmp_path / "done").exists()), "the start was killed instead of left to finish"
+    assert c.start("start alpha (clicked in aos-shell)") is True, "start() says True for a start still coming up"
+
+
+def test_a_start_that_fails_says_why_in_the_scripts_last_line(tmp_path):
+    c = FleetClient(str(_start_stub(tmp_path, STUB_FAIL="alpha: already running (pid 7)")), "alpha", timeout=5)
+    r = c.start_verdict("start alpha (clicked in aos-shell)")
+    assert r["ok"] is False and r["rc"] == 3 and r["detail"] == "alpha: already running (pid 7)", r
+    assert c.start("x") is False
+    ok = FleetClient(str(_start_stub(tmp_path)), "alpha", timeout=5).start_verdict("x")
+    assert ok == {"ok": True, "why": None, "rc": 0, "detail": ""}, ok
+
+
+def test_the_start_endpoint_answers_starting_with_a_note_or_the_failure_text(tmp_path, monkeypatch):
+    import threading
+    import urllib.request
+
+    import server
+    for k in ("CARE_FILE", "CARE_AFK_FILE", "LOOP_STATE_DIR", "LOOP_STATUS_FILE", "CONTEXT_BUDGET_DIR", "GPI_STATE", "AFD_URL", "AFD_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    fleet = tmp_path / "fleet"
+    for d in ("cross-project", "setup/config"):
+        (fleet / d).mkdir(parents=True)
+    (fleet / "registry.md").write_text("## Projects\n\n| Project | Priority | Parent | Path | GitHub Remote | Machines | Type | Phase | Notes |\n"
+                                       "|---|---|---|---|---|---|---|---|---|\n| alpha | P1 | — | `~/alpha` | x | w | code | active | n |\n")
+    (tmp_path / "alpha").mkdir()
+    script = _start_stub(tmp_path, STUB_SLEEP="1.5")
+    cfg = server.Config(fleet_root=str(fleet), home=str(tmp_path), state_dir=str(tmp_path / "state"), port=0, brain="fleet",
+                        fleet_session=str(script), remote_session=str(script))
+    httpd = server.make_server(cfg)
+    app = httpd.RequestHandlerClass.app
+    app.fleet_client = FleetClient(str(script), "cfg-agent-fleet", timeout=0.5)
+    monkeypatch.setattr(app, "session_view", lambda p: {"project": p, "live": None, "confidential": False, "messages": []})
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+    def post(path):
+        req = urllib.request.Request(base + path, data=b"{}", headers={"Content-Type": "application/json"})
+        return json.loads(urllib.request.urlopen(req, timeout=10).read())
+
+    try:
+        r = post("/api/session/alpha/start")
+        assert r["ok"] is True and r["note"] == "Starting alpha — still coming up, it opens in a console tab", r
+        os.environ.update(STUB_SLEEP="0", STUB_FAIL="alpha: already running (pid 7)")
+        r = post("/api/session/alpha/start")
+        assert r["ok"] is False and r["error"] == "alpha was not started: alpha: already running (pid 7)", r
+        os.environ.update(STUB_FAIL="")
+        r = post("/api/session/alpha/start")
+        assert r["ok"] is True and "note" not in r, r
+    finally:
+        httpd.shutdown()
+
+
 def test_is_busy():
     assert is_busy("cfg-agent-fleet: busy, no finished reply yet", "cfg-agent-fleet")
     assert is_busy("cfg-agent-fleet: still busy after 5 s, no finished reply yet", "cfg-agent-fleet")

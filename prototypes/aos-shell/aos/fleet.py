@@ -130,8 +130,17 @@ class FleetClient:
     def live(self):
         return self.project in self.sessions()
 
+    def start_verdict(self, words):
+        """CFG-1623: a start's answer in deliver()'s shape. A start waits for the new session's prompt and submits startup, so it
+        can outlive the wait: still at work at the timeout is ok with why "starting" (never killed, CFG-1379), not a failure;
+        a refusal carries the script's last stderr line as its detail."""
+        rc, _, err = self._call("start", self.project, "--ordered", words)
+        if rc is None and _TIMED_OUT.match(err or ""):
+            return {"ok": True, "why": "starting", "rc": None, "detail": ""}
+        return self.verdict(rc, err)
+
     def start(self, words):
-        return self._run("start", self.project, "--ordered", words) is not None
+        return self.start_verdict(words)["ok"]
 
     def deliver(self, text, ordered=None, late=None):
         """Send one line and say what became of it: ok, and when not, why ("dialog" | "not-running" | "timeout" | "other"),

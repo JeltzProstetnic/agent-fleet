@@ -531,6 +531,21 @@ def test_cfg1401_part2_after_an_afos_restart_with_several_windows_each_handle_is
     assert d.hwnds == {3: "0xd3", 4: "0xd4"}
 
 
+def test_cfg1626_a_single_docked_window_nobody_owns_is_owned_again_through_its_marker_page(tmp_path):
+    """2026-12-20 12:4x live: Windows listed NO docked window owned by AFOS (office-dock 'docked' -> []) — the windows had been
+    opened while the owner helper could not run (\\\\wsl.localhost unreachable, 26e8ea9f), so they stayed unowned and fell
+    behind AFOS on every click. With one docked window the restarted server only looked for an OWNED frame and gave up; now it
+    owns that window again through its marker page, as after a browser restart (CFG-1388)."""
+    owner, win = FakeOwner(), FakeWindows({"docked": {"ok": True, "windows": []}})
+    owner.answer = {"ok": True, "owner": "0x1", "popup": "0xe5"}
+    d, h = _dock(tmp_path, FakeHands([{"ok": True, "tab": 95, "window": 3}] * 4), owner=owner, windows=win)
+    _mirror(h, TABS)
+    assert d.op({"op": "show", **GEO}) == (200, {"ok": True})
+    assert [m["cmd"] for m in h.sent if m["cmd"] in ("dock.mark", "dock.unmark")] == ["dock.mark", "dock.unmark"], h.sent
+    assert len(owner.calls) == 1 and d.hwnds.get(3) == "0xe5", (owner.calls, d.hwnds)
+    assert win.verbs()[0] == "docked" and {"cmd": "dockshow", "hwnd": "0xe5"} in win.calls, win.calls
+
+
 def test_cfg1409_the_area_between_afos_bars_travels_with_every_placement_and_a_toggle_is_one_dock_snap_line(tmp_path):
     """The DEV: "also maximizing (p3) should pseudo maximize the chrome tab (or later also other applications) within afos, so that
     only top and bottom bar remain visible. restoring the window sends it back within the chat widget." The page sends AFOS's

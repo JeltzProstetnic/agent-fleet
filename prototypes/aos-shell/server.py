@@ -127,6 +127,14 @@ COORDINATOR = "persona:coordinator"   # the team's first: the Coordinator's seat
 TEAM_FIELDS = ("key", "sub_of", "name", "role", "importance", "call", "line", "invite", "desks", "character", "presentation")
 
 
+def start_answer(project, where, r):
+    """CFG-1623: a start's verdict (FleetClient.start_verdict) → (ok, the answer's extra fields). Still at work at the wait's end
+    is a start coming up, with the note the page shows; a refusal says the script's own reason."""
+    if r["ok"]:
+        return True, ({"note": f"Starting {project}{where} — still coming up, it opens in a console tab"} if r["why"] == "starting" else {})
+    return False, {"error": f"{project} was not started{where}: {r['detail']}" if r.get("detail") else f"{project} was not started{where}"}
+
+
 def team_of(ov):
     """The team under an overlay: the core's five with the overlay's patches (default names, lines, desks), then each extra
     member right after the one it names. Unknown fields and a broken entry are left out; a key is never doubled."""
@@ -1864,7 +1872,7 @@ class App:
         elif body.get("model") == "z8":   # CFG-1530 (the owner 2026-12-14, P0): on the Z8's local LLM — no Claude tokens needed
             ok, out = self.start_on_z8(project)
         else:
-            ok = client.start(f"start {project} (clicked in aos-shell)")
+            ok, out = start_answer(project, "", client.start_verdict(f"start {project} (clicked in aos-shell)"))
         self._cache.pop("sessions", None)
         if view["live"]:
             self._cache.pop(f"dialog-{view['live']['pid']}", None)
@@ -1965,9 +1973,9 @@ class App:
             return 404, {"error": "unknown project"}
         client, out = machines.RemoteFleetClient(self.machines, mid, project), {}
         if verb == "start":
-            ok = client.start(f"start {project} on {label} (clicked in aos-shell)")
+            ok, out = start_answer(project, f" on {label}", client.start_verdict(f"start {project} on {label} (clicked in aos-shell)"))
             self._cache.pop(f"snap-{mid}", None)
-            return 200, {"ok": ok, "machine": mid}
+            return 200, {"ok": ok, "machine": mid, **out}
         if not view["live"]:
             return 200, {"ok": False, "why": "not-running", "error": f"{project} has no live session on {label}"}
         if not view["reachable"]:

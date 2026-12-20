@@ -233,9 +233,7 @@ function dockWatch() {
 // one request at a time (the browser's /api/dock and the documents' /api/office); a newer show of the same window replaces
 // one still waiting (a window dragged across the screen) — CFG-1449: of the SAME window only, never another place's
 function dockPost(body, path = "/api/dock") {
-  const i = DOCK_Q.findIndex((q) => q.path === path && q.body.op === "show" && body.op === "show" && q.body.tab === undefined &&
-    q.body.key === body.key && q.body.win === body.win);
-  if (i >= 0) DOCK_Q[i] = { path, body }; else DOCK_Q.push({ path, body });
+  DOCK_Q.splice(0, DOCK_Q.length, ...Dock.enqueue(DOCK_Q, { path, body }));   // CFG-1628: the latest show runs last, never before a later hide
   dockPump();
 }
 async function dockPump() {

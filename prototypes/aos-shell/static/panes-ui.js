@@ -105,7 +105,7 @@ function fillPaneLog(log, p) {   // the tab's log as the chat draws it: its line
   if (v && SENDQ[p]) SENDQ[p] = SendQ.settle(SendQ.confirm(SENDQ[p], (v.messages || []).filter(isUser).map(msgText)), v.sends);   // a sent line the transcript shows leaves the queue; an unknown one takes the driver's late verdict (CFG-1379)
   if (!v) kids.push(el("div", { class: "sys", text: "Loading " + paneTitle(paneOfTab(p) || "") + " …" }));
   else if (isPersonaTab(p)) kids.push(...personaLog(p, v, log));
-  else if (!v.live) kids.push(el("div", { class: "sys", text: `${p} has no live session.` }));
+  else if (!v.live) kids.push(startRow(p));   // CFG-1623: the chat's own "Start it" row (app.js), never a bare line
   else if (v.confidential) kids.push(el("div", { class: "sys", text: `${p} is confidential: status only — ${v.live.status}, ${v.live.context} % context. Its content stays in its own console.` }));
   else if (v.view === "console") kids.push(consoleBox(log, p, v, !pos.stick));
   else {

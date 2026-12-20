@@ -248,3 +248,25 @@ test("viewer: keys become X11 keysyms (named keys, Latin-1, other Unicode), mous
   assert.equal(V.keysym("😀"), 0x01000000 + 0x1f600);
   assert.deepEqual([0, 1, 2, 7].map(V.button), [1, 2, 3, null]);
 });
+
+test("CFG-1628: the request queue never lets a waiting show overtake a hide queued after it — the latest intent runs last", () => {
+  const show = (win, h) => ({ path: "/api/dock", body: { op: "show", win, h } });
+  const hide = (win) => ({ path: "/api/dock", body: { op: "hide", win } });
+  const ops = (q) => q.map((x) => `${x.body.op}:${x.body.win}${x.body.h ? "/" + x.body.h : ""}`);
+  // measured in the isolated repro: show(220) waiting, hide queued (a menu opened), show(220) again (the menu closed)
+  let q = D.enqueue([], show(7, 220));
+  q = D.enqueue(q, hide(7));
+  q = D.enqueue(q, show(7, 220));
+  assert.deepEqual(ops(q), ["hide:7", "show:7/220"]);   // ends shown, as the page believes — before: ["show:7/220", "hide:7"]
+  // a window dragged across the screen: its newer show still replaces the waiting one (one request, the latest slot)
+  q = D.enqueue(D.enqueue([], show(7, 100)), show(7, 200));
+  assert.deepEqual(ops(q), ["show:7/200"]);
+  // another window's requests are never merged nor dropped (CFG-1449: of the SAME window only)
+  q = D.enqueue(D.enqueue(D.enqueue([], show(7, 100)), show(8, 100)), show(7, 300));
+  assert.deepEqual(ops(q), ["show:8/100", "show:7/300"]);
+  // a show for a tab (dock.go), an open, another path: queued as they come, never merged
+  const go = { path: "/api/dock", body: { op: "show", win: 7, tab: 3 } }, doc = { path: "/api/office", body: { op: "show", win: 7 } };
+  q = D.enqueue(D.enqueue(D.enqueue([], go), doc), show(7, 1));
+  assert.equal(q.length, 3);
+  assert.ok(!Object.isFrozen(q) && q !== D.enqueue(q, hide(1)));   // a new array each time; the old one untouched
+});

@@ -720,6 +720,11 @@ class Dock:
             return self.hwnds.get(win)
         r = self.windows.call({"cmd": "docked"})
         hs = [h for h in (r.get("windows") or []) if isinstance(h, str) and HWND_RX.match(h)] if r.get("ok") is True else []
+        if not hs and r.get("ok") is True and self.owner:
+            # CFG-1626 (2026-12-20): no docked window is owned by AFOS — one opened while the owner helper could not run stays
+            # unowned and falls behind AFOS on every click; own it again through its marker page, as after a browser restart
+            self._reown(win, hidden=None)
+            return self.hwnds.get(win)
         if len(hs) != 1:
             return None
         self.hwnds[win], self.hidden[win] = hs[0], None

@@ -576,3 +576,18 @@ telegram_inbox_check() {
         printf '  📨 %d Telegram message(s) → inbox (%s)\n' "$count" "$project_list"
     fi
 }
+
+# afleet_hotswap_store <explicit|default> <store-script> <session-id> <owner-pid> [account] — the per-session account store
+# (CFG-922) that makes a session hot-swappable (`! swap <acct>` moves only it). Since CFG-926a (the owner 2026-12-20: "should anyways
+# be default") every af launch asks for one. Prints the store path, rc 0. A store that cannot be set up: --hotswap asked for it
+# (explicit) → rc 1, the launch stops; the default → one warning, rc 2, and the session starts without one (native Windows and
+# machines without claude-swap refuse init — a default must never lock anyone out).
+afleet_hotswap_store() {
+    local mode="$1" script="$2" sid="$3" owner="$4" acct="${5:-}" store
+    if store=$(bash "$script" init "$sid" --owner "$owner" ${acct:+--account "$acct"}); then
+        printf '%s\n' "$store"; return 0
+    fi
+    [[ "$mode" == "explicit" ]] && return 1
+    echo "  Note: this session starts without a hot-swap account store (cc-account-store.sh init failed) — \`swap <acct>\` relaunches it instead." >&2
+    return 2
+}

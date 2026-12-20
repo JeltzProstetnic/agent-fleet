@@ -158,7 +158,16 @@ const Dock = (() => {
     while (n < widths.length && used + widths[n] <= avail - more) used += widths[n++];
     return n;
   }
+  // the page's request queue (dockPost): a newer show of a window replaces one of the SAME window still waiting (a window dragged
+  // across the screen — CFG-1449: never another place's) — and goes to the END, after whatever was queued since. CFG-1628: it used
+  // to take the waiting one's place, so show · hide · show became show · hide on the server — the window hidden while the page
+  // counted it shown, and nothing asked again until a menu opened and closed. → a new array; the given one is left as it was
+  function enqueue(queue, item) {
+    const b = item.body, same = (q) => q.path === item.path && q.body.op === "show" && b.op === "show" && q.body.tab === undefined &&
+      q.body.key === b.key && q.body.win === b.win;
+    return [...queue.filter((q) => !same(q)), item];
+  }
   return { TAB, isDock, isLegacy, covered, plan, site, buttons, windows, activeOf, maxed, area, fit, isDoc, docKey, planDoc, planDocs, stoppedTab,
-    places, pick, hasRoom, planAll };
+    places, pick, hasRoom, planAll, enqueue };
 })();
 if (typeof module !== "undefined") module.exports = Dock;
