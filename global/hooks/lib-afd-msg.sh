@@ -488,8 +488,31 @@ for l in open(sys.argv[1]):
             new="$new #$id"
             mkdir -p "$dir/.told" && echo "$p:$id" >> "$told"
         done
-        [[ -n "$new" ]] && out="$out @$p:$new;"
+        [[ -n "$new" ]] && out="$out @$p:$new ($(_afd_live_session "$p"));"
     done
     [[ -n "$out" ]] || return 0
-    echo "TELEGRAM_UNDELIVERED (CFG-776):${out%;} — Telegram message(s) from the user are queued for another project whose session has not picked them up (it is probably idle; a session drains its queue only on its next prompt). Do not act on them. Run ListAgents and SendMessage each named project's session: \"Telegram message(s) are queued for you; your prompt hook delivers them.\" If no such session is live, tell the user: afd notify all \"[$me] @<project> has no live session; your message waits for its next start\" --channel telegram"
+    echo "TELEGRAM_UNDELIVERED (CFG-776):${out%;} — Telegram message(s) from the user are queued for another project whose session has not picked them up (it is probably idle; a session drains its queue only on its next prompt). Do not act on them. For each one named live: SendMessage to the quoted name (its current ListAgents name, resolved by pid — never search by project name): \"Telegram message(s) are queued for you; your prompt hook delivers them.\" For each with no live session, tell the user: afd notify all \"[$me] @<project> has no live session; your message waits for its next start\" --channel telegram"
+}
+
+# _afd_live_session <project> — CFG-1636: "live as pid <pid>, ListAgents name \"<name>\"" for each live pid whose Claude
+# Code session record has that project as its cwd (basename, or the project above a .claude/worktrees/ path), else "no
+# live session". ListAgents shows the record's auto title, never the project name, and records live in every config dir
+# (the mirror, claude-swap stores), so all are read; only a record with a messagingSocketPath is a session (a claude-swap
+# lease record has the af shell's pid and no socket). AFD_SESSION_DIRS (colon-separated) replaces the defaults (tests).
+_afd_live_session() {
+    local dirs="${AFD_SESSION_DIRS:-${CLAUDE_CONFIG_DIR:+$CLAUDE_CONFIG_DIR/sessions:}$HOME/.cc-mirror/mclaude/config/sessions:$HOME/.local/share/claude-swap/sessions/*/sessions}"
+    _python3 -I -c '
+import glob, json, os, re, sys
+p, seen, out = sys.argv[1], set(), []
+for d in sys.argv[2].split(":"):
+    for f in glob.glob(os.path.join(d, "*.json")):
+        try: r = json.load(open(f))
+        except Exception: continue
+        pid, cwd = r.get("pid"), r.get("cwd") or ""
+        m = re.match(r"(.*)/\.claude/worktrees/", cwd)
+        if not r.get("messagingSocketPath") or not isinstance(pid, int) or pid in seen or os.path.basename(m.group(1) if m else cwd.rstrip("/")) != p: continue
+        try: os.kill(pid, 0)
+        except Exception: continue
+        seen.add(pid); out.append("live as pid %d, ListAgents name \"%s\"" % (pid, r.get("name") or "?"))
+print("; ".join(out) or "no live session")' "$1" "$dirs" 2>/dev/null || echo "liveness unknown"
 }
