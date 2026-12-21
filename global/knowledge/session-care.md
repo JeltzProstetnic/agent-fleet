@@ -110,6 +110,11 @@ without a caretaker: a session that restarts itself (the owner: "self caretaking
 10. `CARE_WATCH_BROKEN` (exit 2) means `lib-care.sh` is missing (redeploy with `sync.sh deploy` from the config repo) or `flock` is missing (install util-linux).
 11. `CARE_TAKEN_OVER: <project> (pid <n>) …` (CFG-1634) means another session took the shift over: the shift goes on, so do NOT run §Stop and send no "caretaking ended"; stop re-arming the watch, hand the new caretaker your ledger and anything in flight by `SendMessage`, and demote your care pending file to `reference` (`status=done; next=none (taken over by <project>)`).
 
+## Writing for other projects (fleet-care, CFG-1645)
+
+1. fleet-care does for any project only the work that needs none of that project's own context (the cross-project boundary in global CLAUDE.md lists it); a fix to its code, tests or models goes to that project's session, however simple it looks.
+2. While that project's session is running, file its backlog lines and tasks with `afx inbox-file --project <p> --type work`, never by editing its files directly; with no session running, write its `backlog.md` directly.
+
 ## Takeover — `afx care takeover` (CFG-1634)
 
 1. Run it in the session that takes over, when the caretaker cannot go on (its machine reboots or powers down, its context is spent) — or on the user's order; it moves the armed or running shift here unchanged (state, start, threshold, scope) and never needs an AFK toggle.
