@@ -522,6 +522,41 @@ test_wake_hint_silent_without_queues() {
 }
 run_test "wake hint: silent when nothing is queued" test_wake_hint_silent_without_queues
 
+# CFG-1636 (2026-12-21, the user misled twice): the hint said "Run ListAgents and SendMessage each named project's
+# session", but ListAgents shows Claude Code's auto TITLE (project A = "Voice stack local fallback"), so another session
+# found no "A" and told the user "@A has no live session" while A's session ran. The hook resolves the session itself: a live pid whose
+# session record's cwd is the project, named with its pid and its current record name; no such pid = said as a fact.
+session_rec() {  # session_rec <dir> <pid> <cwd> <name>
+    mkdir -p "$1"; printf '{"pid":%s,"cwd":"%s","name":"%s","kind":"interactive","messagingSocketPath":"/run/x/%s.sock"}\n' "$2" "$3" "$4" "$2" > "$1/$2.json"
+}
+
+test_wake_hint_names_live_session_by_pid_and_title() {
+    setup_env
+    local d1="$TEST_TMPDIR/cc-a/sessions" d2="$TEST_TMPDIR/cc-b/sessions" got
+    session_rec "$d2" "$$" "/home/u/alpha" "Voice stack local fallback"
+    export AFD_SESSION_DIRS="$d1:$d2"
+    queue_for alpha '-2 minutes' 379
+    got=$(afd_wake_hint "config-repo" "sess-1")
+    assert_contains "$got" "pid $$" "the live session is named by pid (got: $got)" || return 1
+    assert_contains "$got" '"Voice stack local fallback"' "and by its current ListAgents name (got: $got)" || return 1
+    assert_not_contains "$got" "each named project's session" "no guessing a session from a project name (got: $got)"
+}
+run_test "wake hint: a live session is named by pid and current title, from any config dir (CFG-1636)" test_wake_hint_names_live_session_by_pid_and_title
+
+test_wake_hint_says_no_live_session_by_pid() {
+    setup_env
+    local d="$TEST_TMPDIR/cc-a/sessions" got
+    session_rec "$d" 999999 "/home/u/alpha" "Old title"        # a dead pid's leftover record
+    session_rec "$d" "$$" "/home/u/beta" "Some other project"  # live, but another project
+    printf '{"pid":%s,"cwd":"/home/u/alpha","fleetLease":"x"}\n' "$$" > "$TEST_TMPDIR/cc-a/sessions/lease.json"  # a claude-swap lease (pid = the af shell): no socket, not a session
+    export AFD_SESSION_DIRS="$d"
+    queue_for alpha '-2 minutes' 380
+    got=$(afd_wake_hint "config-repo" "sess-1")
+    assert_contains "$got" "@alpha: #380 (no live session)" "no live pid with that project's cwd = no live session, as a fact (got: $got)" || return 1
+    assert_not_contains "$got" "Old title" "a dead pid's record is never offered as an address (got: $got)"
+}
+run_test "wake hint: no live pid for the project = 'no live session', never a dead record (CFG-1636)" test_wake_hint_says_no_live_session_by_pid
+
 test_question_waiting() {
     setup_env
     afd_question_waiting alpha && r=0 || r=1
