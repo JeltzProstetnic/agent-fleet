@@ -246,7 +246,7 @@ test_personal_caretakers_from_settings_env() {
     local v p
     v=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("env", {}).get("CARE_CARETAKERS", ""))' "$REPO_ROOT/setup/config/settings.json")
     echo "    measured: settings.json env.CARE_CARETAKERS=[$v]"
-    for p in cfg-agent-fleet caretaker fleet-auditor infrastructure; do
+    for p in cfg-agent-fleet caretaker fleet-auditor infrastructure fleet-care; do   # fleet-care: CFG-1589 (the owner: fleet-care owns care)
         [[ " $v " == *" $p "* ]] || { assert_eq "$p among them" "$v" "settings.json names $p as an intended caretaker"; return 1; }
         rm -f "$CARE_F"; OUT=$(payload "care" "$(mkproj "$p")" | CARE_CARETAKERS="$v" bash "$HOOK" 2>&1)
         assert_not_contains "$OUT" "WARNING" "$p arms without a warning under this fleet's env (out: $OUT)" || return 1

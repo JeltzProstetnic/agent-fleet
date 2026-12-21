@@ -75,7 +75,13 @@ rs_dialog_up() {
     if tr=$(rs_transcript_of "$1" 2>/dev/null) && rs_ask_pending "$tr"; then
         # CFG-1363: the AFK relay (afd-relay.sh) holds that question in PreToolUse — no picker is up, and a typed
         # line reaches the relay through the prompt hook (lib-afd-console.sh) — while its slot for this session is live.
-        if rs_afk_relay_holds "$tr"; then RS_DIALOG_EVIDENCE=""; return 1; fi
+        # CFG-1595: that line is taken as the USER's (an answer, or "Chat about this" closing the question), so only the
+        # user's own line passes: CALLER 0 = no calling Claude session (AFOS, his shell). A caretaker or any other session
+        # (2026-12-21 00:49: fleet-care-c2's brief closed a held 4-question round) waits until he has answered.
+        if rs_afk_relay_holds "$tr"; then
+            if [[ "${CALLER:-0}" == 0 ]]; then RS_DIALOG_EVIDENCE=""; return 1; fi
+            RS_DIALOG_EVIDENCE="an AskUserQuestion held for the user — only his own lines may type into it, retry once he has answered"; return 0
+        fi
         RS_DIALOG_EVIDENCE="an unanswered AskUserQuestion in its transcript"; return 0
     fi
     RS_DIALOG_EVIDENCE=""; return 1

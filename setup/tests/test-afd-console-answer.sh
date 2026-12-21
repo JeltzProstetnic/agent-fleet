@@ -24,6 +24,10 @@ setup_env() {
     export AFD_MSG_DIR="$HOME/.afd-msgs" AFD_AFK_POLL_INTERVAL=1
     unset AFD_PROJECT_ROOTS AFD_AFK_TIMEOUT CARE_FILE
     mkdir -p "$HOME/.local/bin" "$HOME/.claude/logs" "$HOME/proj-a"
+    # 2026-12-21 01:03-01:04: the "show care" case below ran the REAL fleet-care.sh show (the hook finds the config repo,
+    # tmux is the real server) and opened three Windows Terminal tabs on the user's desktop. A stub, always.
+    printf '#!/usr/bin/env bash\necho "stub fleet-care $*" >> "%s/fleet-care.calls"\n' "$HOME" > "$HOME/fleet-care-stub.sh"
+    export FLEET_CARE_SCRIPT="$HOME/fleet-care-stub.sh"
     git -C "$HOME/proj-a" init -q
     # Mock afd: notify numbers from #42 and logs its argv; poll never answers (free text comes as a message) and
     # snapshots the console slot, so a test can see what the relay wrote while it waited; messages hands out
@@ -208,6 +212,27 @@ test_dialog_gate_lets_afos_type_while_the_relay_holds_the_question() {
     a_teardown
 }
 run_test "6: remote-session's dialog gate lets a line through while the AFK relay, not a picker, holds the question" test_dialog_gate_lets_afos_type_while_the_relay_holds_the_question
+
+# CFG-1595 (2026-12-21 00:49, cfg): the caretaker fleet-care-c2 typed its brief (remote-session.sh send --caretaker, caller
+# 138457) into a session whose 4-question AskUserQuestion was held for AFOS; the gate let it through as if it were the
+# user's line, the prompt hook closed all four questions as "Chat about this", and the user had to answer them twice.
+# Only the user's own line (AFOS / his shell: no calling Claude session, CALLER 0) may pass a held question.
+test_dialog_gate_refuses_another_session_while_a_question_is_held() {
+    a_setup; export AFD_MSG_DIR="$TEST_TMPDIR/msgs"
+    local trx="$TEST_TMPDIR/sid-8.jsonl" rc
+    du() { ( rs_cc_dir_of() { echo "$TEST_TMPDIR"; }; rs_session_field() { echo busy; }
+             rs_transcript_of() { [[ -f "$trx" ]] && echo "$trx"; }
+             CALLER="$1"; rs_dialog_up 4242; rc=$?; echo "rc=$rc ev=$RS_DIALOG_EVIDENCE" ); }
+    printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_Q2","name":"AskUserQuestion","input":{}}]}}' > "$trx"
+    mkdir -p "$AFD_MSG_DIR/.console"
+    for mode in afos afk; do
+        echo "$$ afos proj-a $mode" > "$AFD_MSG_DIR/.console/sid-8"
+        assert_contains "$(du 138457)" "rc=0 ev=an AskUserQuestion held for the user" "a caretaker's line (caller 138457) is refused while the question is held ($mode)" || return 1
+        assert_contains "$(du 0)" "rc=1" "the user's own line (no calling session) still passes ($mode, CFG-1406 / CFG-1363)" || return 1
+    done
+    a_teardown
+}
+run_test "6b: while a question is held, a line typed by another session (caretaker) is refused, the user's own passes (CFG-1595)" test_dialog_gate_refuses_another_session_while_a_question_is_held
 
 # ── the hook stays under the 300-line hard limit ─────────────────────────────
 

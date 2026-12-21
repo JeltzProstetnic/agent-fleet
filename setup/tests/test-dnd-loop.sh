@@ -24,6 +24,9 @@ suite_header "dnd (CFG-1257: AFK, first-message end, DND_END, parking) + the loo
 setup_env() {
     export HOME="$TEST_TMPDIR/home"
     export AFD_MSG_DIR="$HOME/.afd-msgs" AFD_AFK_POLL_INTERVAL=0
+    # The "show care" cases must never reach the real fleet-care.sh show (it opens a Windows Terminal tab on the user's
+    # desktop: test-afd-console-answer.sh did that three times 2026-12-21 01:03). A stub, always.
+    mkdir -p "$HOME"; printf '#!/usr/bin/env bash\nexit 0\n' > "$HOME/fleet-care-stub.sh"; export FLEET_CARE_SCRIPT="$HOME/fleet-care-stub.sh"
     unset AFD_PROJECT_ROOTS AFD_AFK_TIMEOUT CARE_FILE CARE_STATE_DIR CARE_AFK_FILE CARE_LOG CARE_DEFAULT_THRESHOLD
     export CARE_PROC="$TEST_TMPDIR/proc"; mkdir -p "$CARE_PROC/1001" "$CARE_PROC/2002"
     export CARE_CLAUDE_PID=1001
