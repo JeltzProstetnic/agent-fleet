@@ -60,6 +60,12 @@ launch_mode() {
     fi
     (( ${HEADLESS:-0} || ${WINDOW:-0} )) && return 0
     if [[ -n "${2:-}" ]] && rs_in_headless "$2" "$1"; then HEADLESS=1 LAUNCH_KEPT=1; return 0; fi
+    # a Linux box that is not WSL has no terminal this script can open (the Z8, 2026-12-21: "launch command: none on this
+    # platform", the start refused): headless there, the only way a session starts on it
+    if [[ -z "${RS_LAUNCH:-}" ]] && ! rs_is_wsl; then
+        echo "remote-session: no terminal to open on this machine (not WSL) — starting headless in tmux $(headless_name "$1")" >&2
+        HEADLESS=1; return 0
+    fi
     game_check
     [[ -z "$GAME_REASON" ]] || echo "remote-session: game check: $GAME_REASON — starting headless, no window (--window forces one)" >&2
     [[ -z "$GAME_FAILED" ]] || echo "remote-session: game check: $GAME_FAILED — opening a window as before (--headless avoids it)" >&2

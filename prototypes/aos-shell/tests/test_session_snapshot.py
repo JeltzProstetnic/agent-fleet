@@ -194,3 +194,46 @@ def test_bad_names_on_stdin_are_ignored_not_fatal(box):
     assert by["quiet"] == "coordinator", "Ben is nobody without the user's names: the hook's persona, then"
     rc, j = box["run"]("--snapshot", stdin=json.dumps({"names": {"x; id": "../etc"}}))
     assert rc == 0 and len(j["sessions"]) == 4, "the dispatcher already refused such names; the CLI drops them too"
+
+
+def test_the_snapshot_carries_this_machines_care_dnd_and_afk_and_which_sessions_care_watches(box):
+    """CFG-1654: AFOS on the Z8 showed 'care off' while WSL's shift was active — the shift lives in WSL's ~/.afd-care. The
+    snapshot carries the machine's care line, DND and AFK as read there, and per session whether care watches it."""
+    t = box["tmp"]
+    (t / ".afd-care").write_text("active 1797858326 41499 quiet c5d1 50 waity loose\n")
+    (t / ".afd-dnd").write_text("2026-12-21T21:00\n")
+    rc, j = box["run"]("--snapshot")
+    assert rc == 0, j
+    n = j["night"]
+    assert n["care"] == {"state": "active", "since": 1797858326, "owner": 41499, "project": "quiet", "threshold": 50,
+                         "scope": ["waity", "loose"]}, n
+    assert n["dnd"] == {"on": True, "since": "2026-12-21T21:00"} and n["afk"] == {"on": False, "since": None}
+    by = {s["project"]: s for s in j["sessions"]}
+    assert by["waity"]["care"] is True and by["loose"]["care"] is True, "in the shift's scope"
+    assert by["sealed"]["care"] is False, "outside the scope"
+    assert by["quiet"]["care"] is False and by["quiet"]["caretaker"] is True, "the caretaker is never watched by its own shift"
+    assert by["waity"]["caretaker"] is False
+
+
+def test_no_care_file_is_care_off_in_the_snapshot(box):
+    rc, j = box["run"]("--snapshot")
+    assert rc == 0 and j["night"]["care"] is None and j["night"]["dnd"]["on"] is False
+    assert all(s["care"] is False and s["caretaker"] is False for s in j["sessions"])
+
+
+def test_the_snapshot_carries_this_machines_jobs_and_the_status_line_marks(box):
+    """CFG-1654 (the owner, 2026-12-21: 'jobs show zero and the rendered console also doesnt show any running jobs'): GPI's jobs live in this
+    machine's ~/.claude/.gpi-state.json — the snapshot carries them, and each session's status line carries the statusline's marks
+    (the GPI job, AFK) as read here."""
+    import time as _t
+    t = box["tmp"]
+    (t / ".claude" / ".gpi-state.json").write_text(json.dumps({"ops": {
+        "a": {"label": "Z8 run.sh gate", "pct": 40, "detail": "suite 7", "started": _t.time()},
+        "s": {"label": "a server", "kind": "service", "started": _t.time()}}}))
+    rc, j = box["run"]("--snapshot")
+    assert rc == 0, j
+    jobs = j["night"]["tasks"]
+    assert [x["label"] for x in jobs] == ["Z8 run.sh gate"] and jobs[0]["pct"] == 40, "jobs as the statusline shows them, no service"
+    q = {s["project"]: s for s in j["sessions"]}["quiet"]
+    assert q["statusline"]["gpi"] and "Z8 run.sh gate" in json.dumps(q["statusline"]["gpi"]), q["statusline"]
+    assert q["statusline"]["afk"] is False

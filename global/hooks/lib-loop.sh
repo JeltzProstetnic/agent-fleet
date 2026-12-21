@@ -122,7 +122,7 @@ _loop_care_note() {
     [[ "$CARE_STATE" == active && "$CARE_OWNER" != "$CARE_MY_PID" ]] || return 0
     label="${LOOP_CWD%/}"; label="${label##*/}"
     [[ -z "$CARE_SCOPE" || " $CARE_SCOPE " == *" $label "* ]] || return 0
-    echo " Care is active and covers this session: its watch restarts you by cls past the care threshold once you are idle (CARETAKER_LIMIT tells you when; afx care ask restart for an earlier one) — no LOOP_CLS_DUE; the loop's own limits still end it."
+    echo " Care is active and covers this session: its watch restarts you by cls past the care threshold once you are idle (CARETAKER_LIMIT tells you when; push your handover, then afx care ask restart) — no LOOP_CLS_DUE; the loop's own limits still end it."
 }
 
 # _loop_arm_locked <me> <sid> <cwd> <transcript> — a typed `loop …` (LOOP_NEW_* resolved), under the lock

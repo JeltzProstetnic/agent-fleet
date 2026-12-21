@@ -81,7 +81,7 @@ fi
 # handover, go idle; the caretaker's watch restarts it by cls after CARE_RESTART_IDLE_MIN idle minutes, or at its next idle
 # moment after `afx care ask restart`. A new session id (after the cls) starts clean.
 if (( _uc )) && [[ "$_CARE_T" =~ ^[0-9]+$ && "$PCT" -ge "$_CARE_T" && ! -f "$ONESHOT_BASE.carelimit" ]]; then
-    OUTPUT="${OUTPUT:+$OUTPUT | }CARETAKER_LIMIT: context at ${PCT}% — the care threshold is ${_CARE_T} %: finish the step in flight, commit and push your handover, then go idle; the caretaker's (${_CARE_PROJECT}) watch restarts you by cls after ${CARE_RESTART_IDLE_MIN:-15} idle minutes — afx care ask restart for your next idle moment"
+    OUTPUT="${OUTPUT:+$OUTPUT | }CARETAKER_LIMIT: context at ${PCT}% — the care threshold is ${_CARE_T} %: finish the step in flight, commit and push your handover, then run \`afx care ask restart\` and go idle — the caretaker's (${_CARE_PROJECT}) watch restarts you by cls at your next idle moment, or after ${CARE_RESTART_IDLE_MIN:-15} idle minutes if you never ask"
     touch "$ONESHOT_BASE.carelimit"
 fi
 # CFG-1242 S2: AFOS's automatic cls reaches the session through its own hooks (lib-autocls.sh, flag ~/.afd-autocls.d/<claude

@@ -33,7 +33,10 @@ RS_PROC="${RS_PROC:-/proc}"
 RS_CC_DIR="${RS_CC_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}"
 RS_INJECTOR="${RS_INJECTOR:-$RS_LIB_DIR/tty-inject.py}"
 RS_PROBE="${RS_PROBE:-$RS_LIB_DIR/tty-probe.py}"
-RS_INJECT="${RS_INJECT:-env -C /mnt/c wsl.exe -u root -e python3}"
+# wsl.exe by absolute path when PATH has no Windows dirs: an ssh forced command (afos-remote.sh, the Z8's AFOS typing into
+# WSL sessions) runs with sshd's PATH, so a bare wsl.exe was not found and every pid read "not alive" (2026-12-21, CFG-1302 S1)
+RS_WSL_EXE="${RS_WSL_EXE:-$(command -v wsl.exe 2>/dev/null || echo /mnt/c/Windows/System32/wsl.exe)}"
+RS_INJECT="${RS_INJECT:-env -C /mnt/c $RS_WSL_EXE -u root -e python3}"
 RS_TMUX="${RS_TMUX:-tmux}"
 RS_BG_PATTERN="${RS_BG_PATTERN:-Background work is running}"
 RS_POLL="${RS_POLL:-2}"

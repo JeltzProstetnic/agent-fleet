@@ -254,7 +254,8 @@ test_care_limit_line_under_care() {
     assert_contains "$o75" "coord" "naming the caretaker project (out: $o75)" &&
     assert_contains "$o75" "handover" "telling it to push its handover and go idle (out: $o75)" &&
     assert_contains "$o75" "5 idle minutes" "and after how long idle the watch restarts it (out: $o75)" &&
-    assert_contains "$o75" "afx care ask restart" "or how to ask for it at once (out: $o75)" &&
+    assert_contains "$o75" "commit and push your handover, then run \`afx care ask restart\` and go idle" "the ask is the last step of the chain, not an option after it (CFG-1653, MG Q-RULE-1653) (out: $o75)" &&
+    assert_contains "$o75" "at your next idle moment, or after 15 idle minutes if you never ask" "the 15-minute wait only as the fallback (CFG-1653) (out: $o75)" &&
     assert_not_contains "$o75" "CLS_DUE" "no CLS_DUE with it (out: $o75)" &&
     assert_not_contains "$o76" "CARETAKER_LIMIT" "once per session id (out: $o76)" &&
     assert_not_contains "$o_out" "CARETAKER_LIMIT" "a session outside the scope gets none" &&

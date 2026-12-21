@@ -22,6 +22,15 @@ test_resolve_pid() {
 }
 run_test "resolve: a pid resolves to itself" test_resolve_pid
 
+# 2026-12-21 (CFG-1302 S1, measured): the Z8's AFOS types into WSL sessions through afos-remote.sh, a forced ssh command
+# whose PATH lacks the Windows dirs — `wsl.exe` was not found, the root probe printed nothing, every pid read "not alive".
+test_inject_finds_wsl_exe_without_windows_path() {
+    local out
+    out=$(env -i HOME="$HOME" PATH=/usr/local/bin:/usr/bin:/bin bash -c 'source "$1" >/dev/null 2>&1; echo "$RS_INJECT"' _ "$LIB")
+    assert_contains "$out" "/mnt/c/Windows/System32/wsl.exe -u root" "with no wsl.exe on PATH the injector uses its absolute path (got: $out)"
+}
+run_test "RS_INJECT: wsl.exe by absolute path when PATH has no Windows dirs (ssh forced command, afos-remote.sh)" test_inject_finds_wsl_exe_without_windows_path
+
 test_resolve_project_single() {
     a_setup
     local p; p=$(a_spawn claude /dev/pts/40 /home/user/alpha claude)
@@ -662,8 +671,10 @@ test_relaunch_launcher_and_refusals() {
     local cmd; cmd=$( (source "$RS"; RS_WSL=1; ACCOUNT=ultra; launch_cmd /home/user/demo demo-app; printf '%s|' "${LAUNCH[@]}") )
     assert_eq "env|-C|/mnt/c|wt.exe|-w|0|nt|--title|demo-app|--suppressApplicationTitle|wsl.exe|--cd|/home/user/demo|--|bash|-l|-c|af --hotswap --account ultra demo-app|" "$cmd" \
         "WSL: a new Windows Terminal tab in the project dir (afleet-nav's form), started from a Windows cwd, titled with the project name and kept so (the owner, 2026-11-14)"
-    local out rc; out=$(r_run "$old" relaunch --account ultra 2>&1); rc=$?
-    assert_eq 4 "$rc" "no terminal launcher on this platform → exit 4 BEFORE anything is typed"
+    # 2026-12-21: no terminal launcher (not WSL, no RS_LAUNCH — the Z8) is no longer a refusal: the relaunch goes headless
+    local out rc; out=$(TMUX_TMPDIR="$TEST_TMPDIR/tmux" RS_WSL=0 r_run "$old" relaunch --account ultra --dry-run 2>&1); rc=$?
+    assert_eq 0 "$rc" "no terminal launcher on this platform → a headless plan, not exit 4 ($out)"
+    assert_contains "$out" "detached tmux session" "the plan is a detached tmux session"
     assert_contains "$out" "af --hotswap --account ultra demo-app" "the exact command is printed for a human"
     assert_eq "" "$(cat "$R_TYPED")" "the session was not touched"
     export RS_LAUNCH="$TEST_TMPDIR/launch"

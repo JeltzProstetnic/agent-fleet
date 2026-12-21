@@ -188,6 +188,18 @@ t_start_dry_run_plans_tmux() {
 }
 run_test "start --dry-run while vrserver.exe runs: the plan is a detached tmux session, no wt.exe" t_start_dry_run_plans_tmux
 
+# 2026-12-21 (CFG-1302 S1, measured): the Z8's AFOS clicked "Start it" for life; the Z8 is not WSL and has no terminal to open, so
+# the plan was "launch command: none on this platform" and the start was refused (exit 4) with nothing shown in AFOS
+t_start_without_any_window_goes_headless() {
+    r_setup; local dir out rc; dir=$(g_dir); unset RS_LAUNCH
+    out=$(TMUX_TMPDIR="$TEST_TMPDIR/tmux" RS_WSL=0 r_run start delta --dry-run 2>&1); rc=$?
+    assert_eq 0 "$rc" "dry run: $out" || { r_teardown; return 1; }
+    assert_contains "$out" "start a detached tmux session fleet-delta (no window)" "a box with no terminal to open starts headless" || { r_teardown; return 1; }
+    assert_not_contains "$out" "none on this platform" "never refused for want of a window"
+    r_teardown
+}
+run_test "start on a Linux box that is not WSL (the Z8): headless by itself, never 'none on this platform'" t_start_without_any_window_goes_headless
+
 t_start_window_forces_tab() {
     r_setup; local dir out rc p="$TEST_TMPDIR/probe"; dir=$(g_dir); g_probe "$p" 'X4\n'; unset RS_LAUNCH
     out=$(RS_WSL=1 RS_GAME_PROBE="$p" r_run start delta --window --dry-run 2>&1); rc=$?

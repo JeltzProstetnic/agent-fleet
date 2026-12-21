@@ -497,6 +497,9 @@ class App:
         # it was not pointed at (tests replace the runner with a fake)
         self.machines = machines.Machines(machines.load_config(cfg.machines_file or (machines.DEFAULT_CONFIG if cfg.host_actions else None)),
                                           runner=machines.ssh_runner())
+        # the Home tab's key: this machine's coordinator project, or "<project>@<machine>" when machines.json's "coordinator" names
+        # another machine — then the Home tab IS that session, reached over the hop as its own "<project>@<machine>" tab would be
+        self.coord_key = self.machines.key(cfg.coordinator, (self.machines.cfg or {}).get("coordinator"))
         # the Windows PC over the key (CFG-1302 S1, aos/winremote.py): the remote-windows platform only — AFOS on the Z8, the
         # PC named by machines.json's "pc": true; every PC part answers "PC off" while it does not answer
         self.pc = winremote.PcLink(self.machines, cfg.pc or machines.pc_of(self.machines.cfg)) \
@@ -812,7 +815,7 @@ class App:
         from before CFG-1494 is a chat widget holding its tab, in its place (layout.adopt_panes)."""
         with self.lock:
             learned, did = self.learned(), self.desks.active()
-            out = layout.unghost(layout.adopt_panes(learned, self.cfg.coordinator), AREA_BASE, did)
+            out = layout.unghost(layout.adopt_panes(learned, self.coord_key), AREA_BASE, did)
             if self.lab is not None and (self.desk_name() or "").casefold() == labwall.desk_name().casefold():
                 out = labwall.seed_wiring(labwall.seed(out, did, AREA_BASE), did, AREA_BASE)   # CFG-1313; CFG-1496: the wiring into the bottom-left empty widget, once
             # CFG-1494: an adopted pane's tab leaves the desktop's tab list in the same read (the live desk showed it in the chat's row
@@ -861,10 +864,10 @@ class App:
         if self.cfg.brain == "fleet":
             ts, ok = self._brain_ok
             if time.time() - ts > 30:
-                ok = self.fleet_client.live()
+                ok = self.coord_live() is not None if self.coord_remote() else self.fleet_client.live()
                 self._brain_ok = (time.time(), ok)
             return {"kind": "fleet", "live": ok,
-                    "name": f"Coordinator session {self.cfg.coordinator} (agent fleet on Claude Code)"}
+                    "name": f"Coordinator session {self.coord_key} (agent fleet on Claude Code)"}
         return {"kind": "openai", "live": self.model_available(),
                 "name": f"OpenAI-compatible endpoint {self.cfg.model_url}"}
 
@@ -924,7 +927,7 @@ class App:
         live = self.sessions() if live is None else live
         path = self._p("firstrun.json")
         prog = firstrun.load(path)
-        up = self.cfg.coordinator in (live or {})
+        up = self.coord_live(live or {}) is not None
         if up and not prog.get("coordinator"):
             prog = firstrun.mark(path, "coordinator", "done")
         pending = os.path.exists(os.path.join(self.cfg.fleet_root, ".setup-pending"))
@@ -972,7 +975,7 @@ class App:
         op, path = body.get("op") if isinstance(body, dict) else None, self._p("firstrun.json")
         if op == "start":   # "Start the Coordinator": the chat's own start (fleet-session.sh start <config project>)
             self.first_registry()
-            code, r = self.session_verb(self.cfg.coordinator, "start", {})
+            code, r = self.session_verb(self.coord_key, "start", {})
             ok = code == 200 and r.get("ok") is True
             out = {"ok": ok, "step": self.firstrun_view().get("step")}
             if not ok:
@@ -1160,7 +1163,7 @@ class App:
             # the strip, this desktop's filter (UN-079); one family: its projects as their own tiles (UN-101, CFG-1240)
             "desktops": dict(self.desks.view(), facets=self.known_facets(), one_family=facets.one_family(filt)),
             "insight": insight.insight_sources(self.insight_defs(), load_json(self._p("permissions.json"), {})),
-            "brain": self.brain_state(), "coordinator": self.cfg.coordinator,
+            "brain": self.brain_state(), "coordinator": self.coord_key,
             "start_gif": self.agif.url_for("ui:start"),   # the taskbar's Start button: tron.gif, else the Windows logo (CFG-1281)
             # the personas whose face is an animated GIF (e.g. a local Coordinator's blink.gif, UN-098): the page shows it still
             # unless it should move (CFG-1392, the DEV: "<his> face blinks only while he has a session open, or on mouse over")
@@ -1281,7 +1284,7 @@ class App:
         busy = self.chats.busy(key)
         if busy or self.own_brain(key):
             return {"active": cur, "working": busy}
-        status = (live.get(self.cfg.coordinator) or {}).get("status")
+        status = (self.coord_live(live) or {}).get("status")
         return {"active": cur, "working": status in ("busy", "shell")}
 
     def logo_view(self):
@@ -1368,7 +1371,7 @@ class App:
         if old["kind"] == "fleet" and not personachat.talked(self.chats.log(key)):
             # she never talked in her own tab: the Coordinator tab's visible conversation is the chat so far (Q-1244-SHOW);
             # once she has (UN-117), her own chat is, and nothing of the Coordinator's is mixed into it
-            view = self.session_view(self.cfg.coordinator) or {}
+            view = self.session_view(self.coord_key) or {}
             seed = [{"role": m["role"], "text": m["text"]} for m in view.get("messages") or []
                     if m.get("role") in ("user", "assistant") and not m.get("working")]
             self.chats.add(key, *seed, {"role": "note", "text": f"{name} is on {new['label']} now, with the chat so far."})
@@ -1963,7 +1966,7 @@ class App:
             return True, {"note": (r.stdout.strip().splitlines() or [""])[-1]}
         return False, {"error": (r.stderr.strip().splitlines() or [f"z8-session exit {r.returncode}"])[-1]}
 
-    def remote_verb(self, key, verb, body):
+    def remote_verb(self, key, verb, body, resolved=None):
         """A tab's send / start / answer for a session on another machine (S2, S3): the local answers plus why "unreachable"
         (nothing sent while the machine is down) and "readonly" (a session outside tmux there). Files go to that machine's
         inbox first (`put`, Q-1321-5) and the line names their paths THERE; the typing gate runs and logs on that machine."""
@@ -1988,7 +1991,8 @@ class App:
         if verb == "answer":
             ok, out = self.remote_answer(key, view, body)
         else:
-            files, err = self.resolve_refs(body.get("files"))   # the chips (CFG-1265): ids AFOS listed, never a path
+            # the chips (CFG-1265): ids AFOS listed, never a path — or, from Home (chat_remote), the ones /api/chat resolved
+            files, err = (resolved, None) if resolved is not None else self.resolve_refs(body.get("files"))
             if err:
                 return 400, {"ok": False, "error": err}
             try:
@@ -2115,16 +2119,20 @@ class App:
             asked = {**live, **self.machines.remote_live(remote)}
         status = nightcare.read_json(p["cswap"])
         gpi = nightcare.gpi_entries(nightcare.read_json(p["gpi"]), now, self._cached("tmux", 10, self.tmux_live))
-        tasks = [j for j, _ in gpi] + leases
+        tasks = [j for j, _ in gpi] + (self.machines.remote_tasks() if self.machines.enabled else []) + leases   # CFG-1654: every machine's jobs
         bg = self.background(fl, live, recs, now, gpi, leases)
         self.set_states(sessions, bg, leases, conf)
         # every waiting question with its card, oldest first (CFG-1329): the pinned card in every tab; the flags above are
         # its only source, so the "?" on a tab, a tile or a face always has this card behind it
         questions = self.questions_view(sessions, asked, conf, now)
-        dnd = nightcare.read_flag(p["dnd"])
+        dnd, afk = nightcare.read_flag(p["dnd"]), nightcare.read_flag(p["afk"])
+        if self.coord_remote():   # CFG-1654: care, DND and AFK are the files on the Coordinator's machine, read there
+            n = self.machines.night(machines.split_key(self.coord_key)[1]) or {}
+            off = {"on": False, "since": None}
+            care, dnd, afk = n.get("care"), n.get("dnd") or off, n.get("afk") or off
         st = self.autocls_settings()
         total, by_machine = self.machines.live_counts(sessions)   # the 3–5 warning counts both machines (Q-1321-10)
-        return {"user": self._cached("user", 60, self.user_info), "dnd": dnd, "afk": nightcare.read_flag(p["afk"]),
+        return {"user": self._cached("user", 60, self.user_info), "dnd": dnd, "afk": afk,
                 "machines": self.machines.view(), "live_total": total, "live_by_machine": by_machine,
                 "care": care, "care_default": autocls.read_care_default(autocls.care_default_path(self.cfg.home, os.environ), os.environ),
                 "night": dnd["on"], "autocls": {"on": st["auto_cls"], "care_threshold": st["care_threshold"]},
@@ -2132,7 +2140,7 @@ class App:
                 # the list behind `sessions` answered (CFG-1391): a failed one is no session at all, which must not close a tab
                 "sessions_read": self.sessions_read,
                 "parked": [dict(d, project=n) for n in sorted(parked) for d in parked[n]],
-                "parked_total": sum(len(v) for v in parked.values()), "coordinator": self.cfg.coordinator,
+                "parked_total": sum(len(v) for v in parked.values()), "coordinator": self.coord_key,
                 "opens": self.opens.pending(),   # what a session opened for him, waiting for a page to show it (CFG-1474)
                 "sending": self.night_job(), "background": bg, "glance": self.glance(),
                 "ending": self.ending_view(now),   # AFOS's own end / interrupt jobs: running, interrupting, done, failed, interrupted (CFG-1451)
@@ -2290,9 +2298,39 @@ class App:
             return None
         return {"op": job["op"], "done": job["done"], "started": job["started"], "lines": [dict(s) for s in list(job["lines"])]}
 
+    # ---- the Coordinator by its key (self.coord_key): this machine's, or another machine's over the hop ----
+    def coord_remote(self):
+        return self.machines.is_remote(self.coord_key)
+
+    def coord_client(self):
+        """The fleet client that types into the Coordinator session: the local script, or the hop to its machine."""
+        if self.coord_remote():
+            proj, mid = machines.split_key(self.coord_key)
+            return machines.RemoteFleetClient(self.machines, mid, proj)
+        return self.fleet_client
+
+    def coord_live(self, live=None):
+        """The Coordinator's live row {status, pid, context}, or None: from `live` (this machine's list; read when None), or
+        from its machine's last snapshot (refreshed off this thread) when it runs elsewhere."""
+        if not self.coord_remote():
+            return (self.sessions() if live is None else live or {}).get(self.coord_key)
+        proj, mid = machines.split_key(self.coord_key)
+        self._background(f"snap-{mid}", machines.SNAP_TTL, lambda: self.machines.refresh(mid, self.persona_names()))
+        s = self.machines.session(mid, proj)
+        return {"status": s["status"], "pid": s["pid"], "context": s.get("context")} if s else None
+
+    def coord_peers(self):
+        """The other live sessions on the Coordinator's machine (the care line's projects)."""
+        if not self.coord_remote():
+            return set(self.fleet_client.sessions()) - {self.coord_key}
+        proj, mid = machines.split_key(self.coord_key)
+        return {s["project"] for s in (self.machines.snapshot(mid)["data"] or {}).get("sessions", [])} - {proj}
+
     def coord_status(self):
-        """The Coordinator's status now: its own record, else the session list's (both read fresh)."""
-        lv = self.fleet_client.sessions().get(self.cfg.coordinator)
+        """The Coordinator's status now: its own record, else the session list's (both read fresh); over the hop the snapshot's."""
+        if self.coord_remote():
+            return (self.coord_live() or {}).get("status")
+        lv = self.fleet_client.sessions().get(self.coord_key)
         return ((self.session_record(lv["pid"]) or {}).get("status") or lv["status"]) if lv else None
 
     def wait_idle(self):
@@ -2305,15 +2343,19 @@ class App:
     def night_op(self, body):
         """POST /api/night → (status, answer). The moon (Q-AFOS-NIGHT): on = good night (`dnd`, then `care`), off = good
         morning (`dnd off`, `care off`); its ▾'s switches: dnd, care (scope, limit) — each typed into the Coordinator
-        session as the whole message, in its own thread, one line at a time while it is idle; afk through the afd CLI."""
+        session as the whole message, in its own thread, one line at a time while it is idle; afk through the afd CLI — or, with
+        the Coordinator on another machine, typed there as `afk` / `afk off` (CFG-1654: `afd afk` writes ~/.afd-afk where it
+        runs, and the hooks read it on the Coordinator's machine)."""
         op = body.get("op") if isinstance(body, dict) else None
-        if op == "afk":
+        if op == "afk" and not self.coord_remote():
             return self.afk_switch(bool(body.get("on")))
         what = {"on": "good night: the moon", "off": "good morning: the moon", "dnd": "do not disturb: the moon's ▾",
-                "care": "care: the moon's ▾"}.get(op)
-        if op == "care":
+                "care": "care: the moon's ▾", "afk": "afk: the moon's ▾"}.get(op)
+        if op == "afk":
+            lines = ["afk" if body.get("on") else "afk off"]
+        elif op == "care":
             line, why = nightcare.care_line(bool(body.get("on")), body.get("projects") or [], body.get("threshold"),
-                                            set(self.fleet_client.sessions()) - {self.cfg.coordinator})
+                                            self.coord_peers())
             if why:
                 return 400, {"ok": False, "error": why}
             lines = [line]
@@ -2321,10 +2363,10 @@ class App:
             lines = nightcare.night_lines(op, on=bool(body.get("on"))) if what else None
         if not lines:
             return 400, {"ok": False, "error": "unknown night action (on, off, dnd, care, afk)"}
-        c = self.cfg.coordinator
+        c = self.coord_key
         if self.cfg.brain != "fleet":
             return 409, {"ok": False, "error": "AFOS talks to a model endpoint here, not to the Coordinator session, so nothing can switch care or DND"}
-        if c not in self.fleet_client.sessions():
+        if not self.coord_live(None if self.coord_remote() else self.fleet_client.sessions()):
             return 409, {"ok": False, "error": f"The Coordinator session ({c}) is not running, so nothing switched. Start it with: af {c}"}
         with self.lock:
             if self._night and not self._night["done"]:
@@ -2341,7 +2383,7 @@ class App:
                     self.sleep(NIGHT_SETTLE)   # the last line's turn has started
                 self.wait_idle()
                 step["state"] = "typing"
-                r = self.fleet_client.deliver(step["line"], ordered=f"{step['line']} — {what}, clicked in aos-shell")
+                r = self.coord_client().deliver(step["line"], ordered=f"{step['line']} — {what}, clicked in aos-shell")
                 if r["ok"]:
                     step["state"] = "sent"
                     continue
@@ -2883,7 +2925,7 @@ class App:
                     ok, learned = layout.fill_widget(learned, dict(body, key=wid), AREA_BASE, did)
             elif op == "fill":   # "Chat" while the chat is on the desk: a chat widget of its own there (CFG-1455)
                 before = set(chatwidgets.of(learned))
-                ok, learned = layout.fill_widget(learned, body, AREA_BASE, did, coordinator=self.cfg.coordinator)
+                ok, learned = layout.fill_widget(learned, body, AREA_BASE, did, coordinator=self.coord_key)
                 wid = next((c for c in chatwidgets.of(learned) if c not in before), None) if ok else None
             if ok:
                 save_json(self._dp("learned.json"), learned)
@@ -3123,7 +3165,7 @@ class App:
             rec = self.opens.add(kind, req["name"], hit["place"], req["project"], url=req["url"], words=req["words"], win=hit["win"])
             return 200, {"ok": True, "id": rec["id"], "kind": kind, "place": hit["place"], "name": rec["name"], "href": rec["href"], "key": None}
         with self.lock:   # Q-1474-TAB "The opening session's tab" — for a website and a document alike
-            place = opens.place_for(req["project"], self.desks.view(), chatwidgets.of(self.learned()), self.cfg.coordinator)
+            place = opens.place_for(req["project"], self.desks.view(), chatwidgets.of(self.learned()), self.coord_key)
         if kind == "office":
             r = self.opens_office(req["win"], place)
             if not r["ok"]:
@@ -3174,7 +3216,7 @@ class App:
         persona chat's tab is back in the desktop's tab list on the server too — the page took it out when it became a pane, and
         only the page that asked put it back, so a removal it did not ask for left it with no entry. The Coordinator's tab is
         never listed (aos/desktops.py); a browser widget's websites are dock_pane_gone's (CFG-1449)."""
-        if not isinstance(tab, str) or tab == self.cfg.coordinator or tab == dock.TAB:
+        if not isinstance(tab, str) or tab == self.coord_key or tab == dock.TAB:
             return
         d = self.desks.view()
         if tab not in d["tabs"]:
@@ -3237,8 +3279,10 @@ class App:
         carries the Chrome tab he is viewing, so "fill the rest of this form" has its target (aos/dock.py page_line); with
         the page's view, the view line last (CFG-1441, aos/uictx.py)."""
         # Q-LOCAL-ON (CFG-1297): this tab is the Coordinator's on Claude, whatever a local Coordinator does in his own
+        if self.cfg.brain == "fleet" and self.coord_remote():   # Home is another machine's Coordinator: its tab's own route
+            return self.chat_remote(text, files, page, ui)
         if self.cfg.brain == "fleet" and not files:   # CFG-1471: exactly an option of the Coordinator's one waiting question answers it
-            hit = self.answer_by_line(self.cfg.coordinator, text)
+            hit = self.answer_by_line(self.coord_key, text)
             if hit:
                 return {**hit, "pending": False, "reply": ""}
         text = attachments.session_line(text, files)   # the Coordinator session gets the paths in its line
@@ -3458,6 +3502,22 @@ class App:
         if r["why"] == "not-running":
             return {**sent, "reply": f"The Coordinator session ({c}) is not running, so nobody can answer yet. Start it with: af {c}"}
         return {**sent, "reply": f"The Coordinator session ({c}) did not take your line: {r['detail']}"}
+
+    def chat_remote(self, text, files, page, ui):
+        """A Home line when the Coordinator runs on another machine: the send of its "<project>@<machine>" tab (remote_verb —
+        files put into that machine's inbox, the gate there), answered in chat()'s shape; the reply arrives in its view."""
+        c = self.coord_key
+        ctx = self.dock.page_line(page) or self.office.page_line(page) or self.viewer.page_line(page)
+        code, r = self.remote_verb(c, "send", {"text": f"{text} {ctx}" if ctx else text, "ui": ui}, resolved=files)
+        if code == 200 and r.get("ok"):
+            return {"pending": True, "reply": "", "sent": r.get("sent", "")}
+        why = r.get("why")
+        if why == "dialog":
+            return {"waiting": True, "why": why, "reply": f"The Coordinator ({c}) is waiting for your answer to a question, so your "
+                                                          "line was not sent. Answer it in the question card below, then send your line again."}
+        if why == "not-running":
+            return {"why": why, "reply": f"The Coordinator session ({c}) is not running, so nobody can answer yet. Start it from its tab."}
+        return {"ok": False, **({"why": why} if why else {}), "reply": f"The Coordinator session ({c}) did not take your line: {r.get('error') or 'refused'}"}
 
     def chat_reply(self):
         """The Coordinator's next finished reply after the last line sent, or not yet."""
@@ -3969,7 +4029,7 @@ class Handler(BaseHTTPRequestHandler):
             with app.lock:
                 learned, op, tab = app.learned(), body.get("op"), None
                 if op == "add":
-                    ok, learned, pid, why = layout.pane_add(learned, body, AREA_BASE, app.cfg.coordinator, app.desks.active())
+                    ok, learned, pid, why = layout.pane_add(learned, body, AREA_BASE, app.coord_key, app.desks.active())
                     out = {"ok": True, "id": pid}
                 elif op == "remove":
                     ok, learned, tab = layout.pane_remove(learned, body.get("id"))
@@ -4079,13 +4139,13 @@ class Handler(BaseHTTPRequestHandler):
             text = str(body.get("text", ""))[:2000]
             files, err = app.resolve_refs(body.get("files"))   # the chips (CFG-1265)
             if err:
-                app.log_send(app.cfg.coordinator, "refused", "attachment", text)
+                app.log_send(app.coord_key, "refused", "attachment", text)
                 return self._send(400, {"ok": False, "error": err, "reply": err})
             try:
                 return self._send(200, app.chat(text, files, body.get("page"), body.get("ui"), body.get("again")))   # page: the docked tab he views; ui: his view (CFG-1441); again (CFG-1457 hold)
             except Exception as e:  # noqa: BLE001 — CFG-1366: a failure inside AFOS answers with its reason, never a dropped line
                 why = f"{type(e).__name__}: {e}"[:200]
-                app.log_send(app.cfg.coordinator, "error", why, text)
+                app.log_send(app.coord_key, "error", why, text)
                 return self._send(500, {"ok": False, "error": f"AFOS could not handle the line ({type(e).__name__}) — it was not sent"})
         else:
             return self._send(404, {"error": "unknown action"})

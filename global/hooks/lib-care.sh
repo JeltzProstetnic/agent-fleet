@@ -341,7 +341,7 @@ care_notice_check() {
     m="$CARE_D/noticed/${sid//[^A-Za-z0-9_-]/_}"
     [[ -e "$m" ]] && return 0
     { mkdir -p "$CARE_D/noticed" && : > "$m"; } 2>/dev/null || true
-    echo "CARETAKER_NOTICE: caretaking is on ($CARE_PROJECT): past $CARE_THRESHOLD % context it restarts you by cls once you have been idle ${CARE_RESTART_IDLE_MIN:-15} min (a CARETAKER_LIMIT line comes at the threshold). For an early restart: afx care ask restart. For anything else it offers — reaching another session or machine, a boot, … — afx care ask \"<what you need>\"."
+    echo "CARETAKER_NOTICE: caretaking is on ($CARE_PROJECT): past $CARE_THRESHOLD % context it restarts you by cls once you have been idle ${CARE_RESTART_IDLE_MIN:-15} min (a CARETAKER_LIMIT line comes at the threshold). At the limit, once your handover is pushed, or for an early restart: afx care ask restart. For anything else it offers — reaching another session or machine, a boot, … — afx care ask \"<what you need>\"."
 }
 
 # care_on_prompt <prompt> <me> <sid> <synthetic-test-fn> [cwd] — afk-deactivate.sh §1b. A care command

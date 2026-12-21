@@ -81,7 +81,12 @@ def load_config(path):
     if c["this"] not in ids or len(set(ids)) != len(ids):
         return None
     start = c.get("start_default")
-    return {"this": c["this"], "start_default": start if start in ids else c["this"], "machines": ms}
+    out = {"this": c["this"], "start_default": start if start in ids else c["this"], "machines": ms}
+    # the machine whose coordinator session the Home tab IS (AFOS on the Z8, the owner's coordinator on WSL); one of ours, else
+    # dropped — absent means this machine's, as before
+    if isinstance(c.get("coordinator"), str) and c["coordinator"] in ids:
+        out["coordinator"] = c["coordinator"]
+    return out
 
 
 def pc_of(cfg):
@@ -218,6 +223,16 @@ class Machines:
     def snapshot(self, mid):
         return self._snap.get(mid) or {"data": None, "up": None, "since": None, "why": None}
 
+    def remote_tasks(self):
+        """Every other machine's GPI jobs from its last good snapshot, each tagged with its machine (CFG-1654)."""
+        return [dict(j, machine=m["id"]) for m in self.remote for j in (self.night(m["id"]) or {}).get("tasks") or [] if isinstance(j, dict)]
+
+    def night(self, mid):
+        """That machine's care line, DND and AFK from its last good snapshot (CFG-1654); None when it has none (unread yet, or a
+        session_snapshot.py from before CFG-1654) — then care reads off, never an error."""
+        n = (self.snapshot(mid)["data"] or {}).get("night")
+        return n if isinstance(n, dict) else None
+
     def session(self, mid, project):
         """The last snapshot's entry of that project on that machine, or None."""
         data = self.snapshot(mid)["data"] or {}
@@ -312,7 +327,7 @@ class Machines:
 
     @staticmethod
     def _entry(mid, s, up, default_persona):
-        return {"live": True, "loop": None, "care": False, "caretaker": False, "ctx": s.get("ctx"), "parked": [], "autocls": None,
+        return {"live": True, "loop": None, "care": s.get("care") is True, "caretaker": s.get("caretaker") is True, "ctx": s.get("ctx"), "parked": [], "autocls": None,
                 "idle_s": s.get("idle_s"), "question": bool(s.get("question")),
                 "persona": f"persona:{s['persona']}" if s.get("persona") else default_persona, "state": "off", "asked_at": s.get("asked_at"),
                 "sid": s.get("sid"), "_status": s.get("status"), "machine": mid, "reachable": up, "drivable": bool(s.get("drivable")),

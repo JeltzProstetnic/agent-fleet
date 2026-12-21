@@ -13,7 +13,7 @@ beats this machine's heartbeat through the hop, so a question asked here is held
 round that no hook holds goes read-only (`kind: ask-console`: Claude Code's own picker is up in this console, never typed into
 from there — as locally since CFG-1503). A held question makes the session wait, as live_now reads it there.
 
-  --snapshot                        {v, machine, label, host, rev, at, sessions: [...], errors: []}
+  --snapshot                        {v, machine, label, host, rev, at, sessions: [...], night: {care, dnd, afk, tasks}, errors: []}
   --view <project> [--pid N] --kind chat|console
                                     {project, pid, kind, confidential, messages, size}; exit 1 + {"error"} when no such session
 stdin (optional): {"names": {lower-case persona name: persona key}} — the names the user gave his personas, for the
@@ -137,7 +137,7 @@ def dialog_of(project, held, sid, path, perm=None):
     return None
 
 
-def session_entry(a, project, lv, conf, names, paths, now):
+def session_entry(a, project, lv, conf, names, paths, now, care=None, marks=None):
     pid = lv["pid"]
     rec = transcript.session_record(pid, a.proc, a.cc) or {}
     path = transcript.session_file(pid, a.proc, a.cc)
@@ -156,10 +156,13 @@ def session_entry(a, project, lv, conf, names, paths, now):
     return {"project": project, "pid": pid, "sid": f"{pid}:{sid or ''}", "status": status, "context": lv["context"],
             "question": question, "asked_at": sc["asked_at"], "persona": sc["persona"], "idle_s": autocls.idle_seconds(rec, now),
             "confidential": confidential, "drivable": drivable(a.lib, a.proc, pid), "dialog": dialog,
-            "statusline": constatus.line(project, live, constatus.read_sidecar(paths["sidecars"], sid), nightcare.read_json(paths["cswap"])),
+            "statusline": {**constatus.line(project, live, constatus.read_sidecar(paths["sidecars"], sid), nightcare.read_json(paths["cswap"])),
+                           **(marks or {})},
             "ctx": nightcare.ring(lv["context"], nightcare.read_sidecar(paths["sidecars"], sid)),
             "size": os.path.getsize(path) if path and os.path.exists(path) else None,
-            "worktree": worktree_shown(lv.get("worktree"), confidential)}   # CFG-1531: a confidential one's names never leave
+            "worktree": worktree_shown(lv.get("worktree"), confidential),   # CFG-1531: a confidential one's names never leave
+            # CFG-1654: whether this machine's care shift watches it, and whether it is that shift's caretaker
+            "care": nightcare.covers(care, project), "caretaker": bool(care) and care.get("project") == project}
 
 
 def snapshot(a, names):
@@ -167,13 +170,18 @@ def snapshot(a, names):
     listed, err = list_sessions(a.fs)
     conf, paths = confidential_set(a.fleet_root, a.home), nightcare.paths(a.home, os.environ)
     sessions, errors = [], [err] if err else []
+    # CFG-1654: care, DND and AFK live in this machine's files; AFOS elsewhere shows them from here
+    tm = nightcare.tmux_sessions()
+    night = {"care": nightcare.read_care(paths["care"]), "dnd": nightcare.read_flag(paths["dnd"]), "afk": nightcare.read_flag(paths["afk"]),
+             "tasks": nightcare.gpi_jobs(nightcare.read_json(paths["gpi"]), now, tm)}   # this machine's GPI jobs, as its statusline shows them
+    marks = constatus.marks(a.home, now, tm, os.environ)   # the statusline's marks here: persona, [AFK], cswap's pending switch, the GPI job
     for project in sorted(listed):
         try:
-            sessions.append(session_entry(a, project, listed[project], conf, names, paths, now))
+            sessions.append(session_entry(a, project, listed[project], conf, names, paths, now, night["care"], marks))
         except Exception as e:  # noqa: BLE001 — one unreadable session must not hide the others
             errors.append(f"{project}: {type(e).__name__}: {e}"[:200])
     return {"v": V, "machine": a.machine, "label": a.label, "host": socket.gethostname(), "rev": git_rev(a.fleet_root), "at": now,
-            "sessions": sessions, "errors": errors}
+            "sessions": sessions, "night": night, "errors": errors}
 
 
 def view(a):
