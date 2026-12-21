@@ -622,6 +622,45 @@ test_hotswap_store_explicit_fails_hard() {
 }
 run_test "afleet_hotswap_store: an explicit --hotswap that fails is fatal" test_hotswap_store_explicit_fails_hard
 
+# ── afleet_continue_arg (CFG-1635): `--continue` only for a conversation this directory had in the last 30 min ──
+# Moved here from cswap-launch.sh when `af --account` stopped using cswap session mode: an older transcript would
+# reload a stale session, so `swap <acct>` in a plain terminal continues only what the user just left.
+_transcript() {  # $1 config dir, $2 project dir, $3 touch -d spec — Claude Code's transcript dir for a cwd
+    local enc="${2//[^a-zA-Z0-9]/-}"
+    mkdir -p "$1/projects/$enc"; touch -d "$3" "$1/projects/$enc/conv.jsonl"
+}
+
+test_continue_arg_fresh_conversation() {
+    local cfg="$TEST_TMPDIR/cfg-a" p="$TEST_TMPDIR/proj-a" out rc=0; mkdir -p "$p"
+    _transcript "$cfg" "$p" "5 minutes ago"
+    out=$( (source "$SCRIPT"; afleet_continue_arg "$p" "$cfg") 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq "0" "$rc" "rc 0"
+    assert_eq "--continue" "$out" "a conversation from 5 min ago is continued"
+    assert_eq "" "$(cat "$TEST_TMPDIR/err")" "silent when it continues"
+}
+run_test "afleet_continue_arg: a conversation from the last 30 min → --continue" test_continue_arg_fresh_conversation
+
+test_continue_arg_stale_conversation() {
+    local cfg="$TEST_TMPDIR/cfg-b" p="$TEST_TMPDIR/proj-b" out rc=0; mkdir -p "$p"
+    _transcript "$cfg" "$p" "3 hours ago"
+    out=$( (source "$SCRIPT"; afleet_continue_arg "$p" "$cfg") 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq "0" "$rc" "rc 0 (not continuing is not an error)"
+    assert_eq "" "$out" "an old conversation is not resumed"
+    assert_contains "$(cat "$TEST_TMPDIR/err")" "fresh" "says a fresh session starts"
+    out=$( (source "$SCRIPT"; SWAP_CONTINUE_MAX_AGE_MIN=300 afleet_continue_arg "$p" "$cfg") 2>/dev/null)
+    assert_eq "--continue" "$out" "SWAP_CONTINUE_MAX_AGE_MIN widens the window"
+}
+run_test "afleet_continue_arg: older than 30 min → nothing, one 'fresh' note; the window is tunable" test_continue_arg_stale_conversation
+
+test_continue_arg_no_conversation() {
+    local cfg="$TEST_TMPDIR/cfg-c" p="$TEST_TMPDIR/proj-c" out; mkdir -p "$p" "$cfg"
+    out=$( (source "$SCRIPT"; afleet_continue_arg "$p" "$cfg") 2>/dev/null)
+    assert_eq "" "$out" "no transcript dir → nothing"
+    out=$( (source "$SCRIPT"; afleet_continue_arg "$p" "$TEST_TMPDIR/no-such-config") 2>/dev/null)
+    assert_eq "" "$out" "no config dir at all → nothing, no error"
+}
+run_test "afleet_continue_arg: no conversation in this directory → nothing" test_continue_arg_no_conversation
+
 # ── Summary ──────────────────────────────────────────────────────────────────
 
 suite_summary

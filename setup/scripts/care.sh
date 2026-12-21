@@ -8,7 +8,12 @@
 #   care.sh <project>… [<50-90>]     arm: those registry projects (a unique prefix works), that threshold
 #   care.sh off                      end caretaking (any state, any session)
 #   care.sh status                   CFG-1051: CARE_ALIVE (exit 0) / CARE_NONE / CARE_NOT_ACTIVE / CARE_DEAD (exit 1),
-#                                    read-only — what a cared session checks before it sends RESTART
+#                                    read-only — what a cared session checks before it sends RESTART; CARE_ALIVE ends
+#                                    with `address "<name>"`, the caretaker's current SendMessage address (CFG-1635)
+#   care.sh address                  CFG-1635: the caretaker's CURRENT session name alone (its `sessions/<pid>.json`
+#                                    `name`, read from its own config dir at call time — Claude Code renames a session
+#                                    on every /clear, so a name copied into a brief goes stale); exit 1 + the CARE_*
+#                                    line on stderr when there is no live caretaker, or no record with a name
 #   care.sh takeover                 CFG-1634: this session takes over the running caretaking without ending it
 #   care.sh ledger add|done|list …   the caretaker's ledger of conditional orders (CFG-1467): handed to
 #                                    care-ledger.sh beside this script, its exit code and output through; it
@@ -32,7 +37,7 @@
 # Tests: setup/tests/test-care-cmd.sh
 
 usage() {
-    echo "usage: care.sh [off | <project>... [<50-90>] | status | takeover | ledger add|done|list …] — the words after a typed care: registry projects (a unique prefix works) and one restart threshold 50-90 (default: the machine's care default, else 75); off ends caretaking; ledger … keeps the caretaker's ledger (care-ledger.sh)" >&2
+    echo "usage: care.sh [off | <project>... [<50-90>] | status | address | takeover | ledger add|done|list …] — the words after a typed care: registry projects (a unique prefix works) and one restart threshold 50-90 (default: the machine's care default, else 75); off ends caretaking; status / address are read-only (the caretaker's state / its current SendMessage name); ledger … keeps the caretaker's ledger (care-ledger.sh)" >&2
     exit 2
 }
 
@@ -57,11 +62,22 @@ words_ok() {
     [[ "$CARE_MATCH" == arm ]] && care_resolve_words ${CARE_WORDS[@]+"${CARE_WORDS[@]}"}
 }
 
-# read_record <pid> — REC_SID / REC_CWD from that session's record, when it is that pid's
+# record_dir_of <pid> — the config dir that pid records itself in: CLAUDE_CONFIG_DIR from its environ (a session on
+# another account store, CFG-1635), else this shell's, else the mirror
+record_dir_of() {
+    local kv
+    while IFS= read -r -d '' kv; do
+        [[ "$kv" == CLAUDE_CONFIG_DIR=* ]] && { echo "${kv#*=}"; return 0; }
+    done 2>/dev/null < "$CARE_P/$1/environ"
+    echo "${CLAUDE_CONFIG_DIR:-$HOME/.cc-mirror/mclaude/config}"
+}
+
+# read_record <pid> — REC_SID / REC_CWD / REC_NAME (its current display name, as ListAgents shows it) from that
+# session's record in its own config dir, when it is that pid's; REC_DIR = the dir read
 read_record() {
-    local js="" ps="" st="" f=() cfg="${CLAUDE_CONFIG_DIR:-$HOME/.cc-mirror/mclaude/config}"
-    REC_SID="" REC_CWD=""
-    { IFS= read -r -d '' js < "$cfg/sessions/$1.json"; } 2>/dev/null
+    local js="" ps="" st="" f=()
+    REC_SID="" REC_CWD="" REC_NAME=""; REC_DIR=$(record_dir_of "$1")
+    { IFS= read -r -d '' js < "$REC_DIR/sessions/$1.json"; } 2>/dev/null
     [[ -n "$js" ]] || return 0
     [[ "$js" =~ \"procStart\"[[:space:]]*:[[:space:]]*\"?([0-9]+) ]] && ps="${BASH_REMATCH[1]}"
     if [[ -n "$ps" ]] && { read -r st < "$CARE_P/$1/stat"; } 2>/dev/null; then
@@ -70,25 +86,41 @@ read_record() {
     fi
     [[ "$js" =~ \"sessionId\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] && REC_SID="${BASH_REMATCH[1]}"
     [[ "$js" =~ \"cwd\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]] && REC_CWD="${BASH_REMATCH[1]}"
+    [[ "$js" =~ \"name\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]] && REC_NAME="${BASH_REMATCH[1]}"   # up to an escaped quote
     return 0
 }
 
 # status — CFG-1051 part 1: may a cared session send RESTART? One line, read-only: CARE_ALIVE (exit 0) only while
 # caretaking is active and its caretaker pid still runs Claude Code (care_alive: a reused pid is dead too); else
 # CARE_NONE / CARE_NOT_ACTIVE <state> / CARE_DEAD (exit 1) — then the session asks the user and sends one Telegram line.
-status() {
+status_eval() {   # STATUS_LINE + status's exit code, in THIS shell (care_read's state and the caretaker's record stay loaded)
     load_lib
     care_paths
     if ! care_read; then
-        [[ -f "$CARE_F" ]] && { echo "CARE_NOT_ACTIVE off — no caretaker; ask the user"; return 1; }
-        echo "CARE_NONE — no caretaker; ask the user"; return 1
+        [[ -f "$CARE_F" ]] && { STATUS_LINE="CARE_NOT_ACTIVE off — no caretaker; ask the user"; return 1; }
+        STATUS_LINE="CARE_NONE — no caretaker; ask the user"; return 1
     fi
-    if [[ "$CARE_STATE" != active ]]; then echo "CARE_NOT_ACTIVE $CARE_STATE — no caretaker yet; ask the user"; return 1; fi
+    if [[ "$CARE_STATE" != active ]]; then STATUS_LINE="CARE_NOT_ACTIVE $CARE_STATE — no caretaker yet; ask the user"; return 1; fi
     if care_alive "$CARE_OWNER"; then
-        echo "CARE_ALIVE pid $CARE_OWNER $CARE_PROJECT threshold $CARE_THRESHOLD scope ${CARE_SCOPE:-all}"; return 0
+        # CFG-1635: the caretaker's current SendMessage address, read now — never the name it had when it briefed you
+        read_record "$CARE_OWNER"
+        STATUS_LINE="CARE_ALIVE pid $CARE_OWNER $CARE_PROJECT threshold $CARE_THRESHOLD scope ${CARE_SCOPE:-all}${REC_NAME:+ address \"$REC_NAME\"}"; return 0
     fi
-    echo "CARE_DEAD pid $CARE_OWNER ($CARE_PROJECT) is gone — ask the user and send one Telegram line; do not send RESTART"
+    STATUS_LINE="CARE_DEAD pid $CARE_OWNER ($CARE_PROJECT) is gone — ask the user and send one Telegram line; do not send RESTART"
     return 1
+}
+status() { local rc=0; status_eval || rc=$?; echo "$STATUS_LINE"; return "$rc"; }
+
+# address — CFG-1635: the caretaker's current session name, the `to` of a SendMessage to it, on stdout alone (exit 0).
+# Exit 1 with status's own CARE_* line on stderr when nobody is caretaking, or with one line when the live caretaker's
+# record (in its own config dir) is missing, another process's, or carries no name yet.
+address() {
+    if ! status_eval; then echo "$STATUS_LINE" >&2; return 1; fi
+    if [[ -z "$REC_NAME" ]]; then
+        echo "care address: no session record with a name for caretaker pid $CARE_OWNER ($CARE_PROJECT) in $REC_DIR/sessions — SendMessage by its ListAgents name, or wait for Claude Code to write its record" >&2
+        return 1
+    fi
+    echo "$REC_NAME"
 }
 
 # takeover — CFG-1634: this session takes over the running (or armed) caretaking without ending it (lib-care's care_takeover)
@@ -112,6 +144,7 @@ main() {
     # CFG-1467: `care ledger …` is the ledger command, never a care word; its exit code is ours
     if [[ "${1-}" == ledger ]]; then shift; exec "${BASH:-bash}" "$(dirname "${BASH_SOURCE[0]}")/care-ledger.sh" "$@"; fi
     if [[ "${1-}" == status && $# -eq 1 ]]; then status; exit $?; fi
+    if [[ "${1-}" == address && $# -eq 1 ]]; then address; exit $?; fi
     if [[ "${1-}" == takeover && $# -eq 1 ]]; then takeover; exit $?; fi
     for w in "$@"; do prompt="$prompt $w"; done
     load_lib

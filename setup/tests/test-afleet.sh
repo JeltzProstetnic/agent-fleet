@@ -498,6 +498,41 @@ test_no_hotswap_opts_out() {
 }
 run_test "--no-hotswap / AFLEET_HOTSWAP=0 opt out of the default store" test_no_hotswap_opts_out
 
+# ── CFG-1635: `af --account` is an af session on the MIRROR config dir with its store pinned to the account ──
+# Measured 2026-12-21: sessions started through cswap session mode (CLAUDE_CONFIG_DIR = the account's claude-swap
+# profile) keep their `sessions/<pid>.json` in that profile, so ListAgents / SendMessage could not see them from the
+# mirror and the other way round, and the caretaker's RESTART protocol broke across stores. Since CFG-1635 every af
+# launch — `--account` included — runs on the mirror; the account travels in the per-session store (CFG-922) only.
+test_account_is_a_store_session_on_the_mirror() {
+    local env_dir; env_dir=$(create_mock_env)
+    local home="$TEST_TMPDIR/home"; mkdir -p "$home/project-alpha"
+    local output
+    output=$(CONFIG_REPO="$env_dir" HOME="$home" AFLEET_DRY_RUN=1 bash "$SCRIPT" --account max --continue project-alpha 2>&1)
+    assert_contains "$output" "as account max (continuing) with a hot-swap account store" "the account rides in the store (out: $output)"
+    assert_not_contains "$output" "cswap-launch" "no cswap session mode: the session would record itself in the profile, invisible to ListAgents (out: $output)"
+}
+run_test "--account <alias> launches on the mirror with the store pinned, never cswap session mode (CFG-1635)" test_account_is_a_store_session_on_the_mirror
+
+test_account_without_store_refused() {
+    local env_dir; env_dir=$(create_mock_env)
+    local home="$TEST_TMPDIR/home"; mkdir -p "$home/project-alpha"
+    local output rc=0
+    output=$(CONFIG_REPO="$env_dir" HOME="$home" AFLEET_DRY_RUN=1 bash "$SCRIPT" --account max --no-hotswap project-alpha 2>&1) || rc=$?
+    assert_eq "1" "$rc" "--account with --no-hotswap: nothing could carry the account — refused (measured $rc; out: $output)"
+    assert_contains "$output" "--account" "names --account (out: $output)"
+    assert_contains "$output" "--no-hotswap" "names --no-hotswap (out: $output)"
+    rc=0; output=$(CONFIG_REPO="$env_dir" HOME="$home" AFLEET_HOTSWAP=0 AFLEET_DRY_RUN=1 bash "$SCRIPT" --account max project-alpha 2>&1) || rc=$?
+    assert_eq "1" "$rc" "--account with AFLEET_HOTSWAP=0: refused the same way (measured $rc; out: $output)"
+}
+run_test "--account with the store switched off is refused, not silently launched on the default account" test_account_without_store_refused
+
+test_no_cswap_session_mode_left_in_af() {
+    assert_file_not_contains "$SCRIPT" "cswap-launch" "afleet.sh no longer launches cswap session mode"
+    [[ -e "$REPO_ROOT/setup/scripts/cswap-launch.sh" ]] && { echo "setup/scripts/cswap-launch.sh still exists — a second session registry per account is one launch away"; return 1; }
+    return 0
+}
+run_test "cswap session mode is gone from the launcher and the script tree (CFG-1635)" test_no_cswap_session_mode_left_in_af
+
 # ── --ide / `af ide …` (CFG-991 step 1: IDE terminal mode) ───────────────────
 
 test_ide_flag_reaches_launch() {

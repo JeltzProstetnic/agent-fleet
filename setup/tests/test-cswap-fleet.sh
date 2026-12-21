@@ -355,7 +355,8 @@ test_no_mirror_passthrough() {
 run_test "no mclaude mirror: plain passthrough" test_no_mirror_passthrough
 
 # CFG-1174 D5: a machine without claude-swap (the template's default) gets exit 2 and ONE line naming the install
-# verb — not bash's "No such file" exit 127 — before the shim home is built; `af --account` (cswap-launch.sh) surfaces it.
+# verb — not bash's "No such file" exit 127 — before the shim home is built; cc-account-store.sh's profile bootstrap
+# (`af --account`, CFG-1635) surfaces it.
 test_no_cswap_installed_refuses_with_setup_hint() {
     local h="$TEST_TMPDIR/g1"; _setup "$h"; rm "$h/.local/bin/cswap"
     local out rc; out=$(_run "$h" list); rc=$?
@@ -363,10 +364,10 @@ test_no_cswap_installed_refuses_with_setup_hint() {
     assert_eq "1" "$(printf '%s\n' "$out" | grep -c .)" "exactly one line: $out"
     assert_contains "$out" "claude-swap is not installed"; assert_contains "$out" "afx cswap-setup" "names the install verb"
     [ -e "$h/$SHIM_REL" ] && { echo "the shim home was built although nothing can run"; return 1; }
-    out=$(AFLEET_ACCOUNT=max HOME="$h" PATH="/usr/bin:/bin" bash "$REPO_ROOT/setup/scripts/cswap-launch.sh" 2>&1); rc=$?
-    assert_eq "2" "$rc" "af --account path: same refusal"; assert_contains "$out" "afx cswap-setup"
+    out=$(_run "$h" run 2 --require-session -- --version); rc=$?
+    assert_eq "2" "$rc" "the profile bootstrap's call (run … --require-session): same refusal"; assert_contains "$out" "afx cswap-setup"
 }
-run_test "no claude-swap installed → exit 2, one line naming afx cswap-setup, nothing built; same through cswap-launch.sh" test_no_cswap_installed_refuses_with_setup_hint
+run_test "no claude-swap installed → exit 2, one line naming afx cswap-setup, nothing built; same for the bootstrap's run" test_no_cswap_installed_refuses_with_setup_hint
 
 # CFG-1174 D17: native Windows (Git Bash) is unmeasured for the whole layer — refuse before anything else runs.
 test_native_windows_refused_first() {
@@ -379,19 +380,6 @@ test_native_windows_refused_first() {
 }
 run_test "native Windows (PLATFORM=windows) → exit 2 'Linux/WSL only' before the shim or cswap run" test_native_windows_refused_first
 
-test_launch_runs_account_session() {
-    local h="$TEST_TMPDIR/f11"; _setup "$h"
-    local out; out=$(AFLEET_ACCOUNT=max HOME="$h" PATH="/usr/bin:/bin" bash "$REPO_ROOT/setup/scripts/cswap-launch.sh" --resume)
-    assert_contains "$out" "ARGS=run max -- --resume"
-}
-run_test "cswap-launch.sh: AFLEET_ACCOUNT → cswap run <alias> -- <claude args>" test_launch_runs_account_session
-
-test_launch_requires_account() {
-    local rc; env -u AFLEET_ACCOUNT bash "$REPO_ROOT/setup/scripts/cswap-launch.sh" >/dev/null 2>&1; rc=$?
-    assert_eq "2" "$rc" "no AFLEET_ACCOUNT → exit 2"
-}
-run_test "cswap-launch.sh refuses without AFLEET_ACCOUNT" test_launch_requires_account
-
 test_refresh_after_switch() {
     local h="$TEST_TMPDIR/f12"; _setup "$h"
     printf '#!/usr/bin/env bash\necho "$*" >> "$HOME/systemctl.calls"\n' > "$h/.local/bin/systemctl"; chmod +x "$h/.local/bin/systemctl"
@@ -401,12 +389,6 @@ test_refresh_after_switch() {
 }
 run_test "switch refreshes the statusline state at once (one poll), list does not" test_refresh_after_switch
 
-# Transcript dir Claude Code keeps for a cwd: every non-alphanumeric character becomes '-'.
-_transcript() {  # $1 home, $2 project dir, $3 touch -d spec
-    local enc="${2//[^a-zA-Z0-9]/-}" d="$1/.cc-mirror/mclaude/config/projects"
-    mkdir -p "$d/$enc"; touch -d "$3" "$d/$enc/conv.jsonl"
-}
-
 test_securestorage_dropped() {
     local h="$TEST_TMPDIR/f14"; _setup "$h"
     printf '#!/usr/bin/env bash\necho "SEC=${CLAUDE_SECURESTORAGE_CONFIG_DIR-unset}"\n' > "$h/.local/bin/cswap"
@@ -415,36 +397,10 @@ test_securestorage_dropped() {
 }
 run_test "CLAUDE_SECURESTORAGE_CONFIG_DIR is dropped before cswap runs (CFG-922)" test_securestorage_dropped
 
-test_launch_continue() {
-    local h="$TEST_TMPDIR/f13"; _setup "$h"; local p="$TEST_TMPDIR/proj13"; mkdir -p "$p"
-    _transcript "$h" "$p" "5 minutes ago"
-    local out; out=$(env -C "$p" AFLEET_ACCOUNT=max AFLEET_CONTINUE=1 HOME="$h" PATH="/usr/bin:/bin" bash "$REPO_ROOT/setup/scripts/cswap-launch.sh")
-    assert_contains "$out" "ARGS=run max -- --continue"
-}
-run_test "cswap-launch.sh: AFLEET_CONTINUE=1 + a conversation from the last 30 min → --continue" test_launch_continue
-
-test_launch_stale_conversation_starts_fresh() {
-    local h="$TEST_TMPDIR/f14"; _setup "$h"; local p="$TEST_TMPDIR/proj14"; mkdir -p "$p"
-    _transcript "$h" "$p" "3 hours ago"
-    local out; out=$(env -C "$p" AFLEET_ACCOUNT=max AFLEET_CONTINUE=1 HOME="$h" PATH="/usr/bin:/bin" bash "$REPO_ROOT/setup/scripts/cswap-launch.sh" 2>&1)
-    assert_contains "$out" "ARGS=run max --"
-    assert_not_contains "$out" "--continue" "an old conversation must not be resumed"
-    assert_contains "$out" "fresh"
-}
-run_test "cswap-launch.sh: last conversation older than 30 min → fresh session, says so" test_launch_stale_conversation_starts_fresh
-
-test_launch_no_conversation_starts_fresh() {
-    local h="$TEST_TMPDIR/f15"; _setup "$h"; local p="$TEST_TMPDIR/proj15"; mkdir -p "$p"
-    local out; out=$(env -C "$p" AFLEET_ACCOUNT=max AFLEET_CONTINUE=1 HOME="$h" PATH="/usr/bin:/bin" bash "$REPO_ROOT/setup/scripts/cswap-launch.sh" 2>&1)
-    assert_not_contains "$out" "--continue"
-}
-run_test "cswap-launch.sh: no conversation in this directory → fresh session" test_launch_no_conversation_starts_fresh
-
-# `swap <acct>` / `af --account <acct>` when <acct> IS the current default needs no fleet logic: cswap's own
-# same-account fast path (session.py:789-826) prints "Account-N (email) is already the active default login —
-# launching claude directly", pops CLAUDE_CONFIG_DIR and execs claude — through our bin/claude shim, i.e. on the
-# mirror. A second profile copy of the default's token is never created. cswap-launch.sh therefore passes the
-# account through unchanged (test_launch_runs_account_session above); the claude shim's fast-path test covers the rest.
+# The `--continue` freshness rule (a conversation under 30 min old) lives in afleet-lib.sh's afleet_continue_arg since
+# CFG-1635 (`af --account` no longer runs cswap session mode); its tests are in test-afleet-lib.sh. A bare `cswap run
+# <default account>` still takes cswap's same-account fast path (session.py:789-826): CLAUDE_CONFIG_DIR popped, claude
+# exec'd through our bin/claude shim on the mirror — the claude shim's fast-path test below covers it.
 
 # ── CFG-1022: the mirror's per-project approvals reach an account profile ──────────────────────────────────────
 # 2026-11-14 (WSL): `remote-session.sh start life --account max` stopped at Claude Code's folder-trust dialog, then at

@@ -19,8 +19,8 @@
 #   repin <acct> <id>...    put those sessions back on <acct> (a switch that failed after the unpin)
 #   pinned [--long]         "<id> <alias>" per session off the default lineage; --long adds its project dir
 #   holders <acct>|--any    "<pid> <slot> <cwd>" per live Claude Code whose CLAUDE_CONFIG_DIR is <acct>'s (any) profile
-#                            dir — a `cswap run`/`af --account` session: the lineage itself, nothing to unpin, so
-#                            cswap-fleet.sh refuses the switch. Scan: cc-account-holders.py (exe + environ + CC records)
+#                            dir — a bare `cswap run` session (`af --account` too until CFG-1635; af now pins the store on
+#                            the mirror): the lineage itself, nothing to unpin, so cswap-fleet.sh refuses the switch. Scan: cc-account-holders.py (exe + environ + CC records)
 #   release <id> [--force]  drop link, sidecar, leases — af's post_session_cleanup, after Claude Code exited
 #   status | prune | resolve <acct>
 # Exit codes: 2 usage/unknown account or pid, 3 no per-session store, 4 default disagreement, 5 no live owner,
@@ -328,9 +328,9 @@ cmd_pinned() {  # "<id> <alias>" for every session whose link points at a profil
     done
     return 0
 }
-# A `cswap run` / `af --account` claude has the account's PROFILE DIR as its CLAUDE_CONFIG_DIR — the lineage itself,
-# which no store link can fold (2026-11-11: a session lost its login 5 min after `swap global` copied its refresh
-# generation into the mirror). cswap-fleet.sh refuses a switch while one lives. CC_STORE_PROC is a TEST seam only.
+# A `cswap run` claude (an `af --account` one too before CFG-1635, 2026-12-21) has the account's PROFILE DIR as its
+# CLAUDE_CONFIG_DIR — the lineage itself, which no store link can fold (2026-11-11: a session lost its login 5 min after
+# `swap global` copied its refresh generation into the mirror). cswap-fleet.sh refuses a switch while one lives. CC_STORE_PROC is a TEST seam only.
 cmd_holders() {  # <acct> | --any — "<pid> <slot> <cwd>" per live claude on <acct>'s profile dir / on any profile dir
     local scope; [ -f "$DATA/sequence.json" ] || return 0   # no cswap registry: nothing can be held
     if [ "${1:-}" = --any ]; then scope=(--under "$DATA/sessions")

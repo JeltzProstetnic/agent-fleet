@@ -390,6 +390,60 @@ test_status_reports_each_state() {
 }
 run_test "status: CARE_NONE / CARE_NOT_ACTIVE / CARE_ALIVE / CARE_DEAD (gone or reused pid), read-only (CFG-1051)" test_status_reports_each_state
 
+# ── address (CFG-1635): the caretaker's SendMessage address, read from its record at call time ─────────────────
+# Claude Code names a session after its first task and renames it on every /clear (record `name`, nameSource auto,
+# formerNames), so a name copied into the care brief goes stale within the shift. `care address` reads the
+# caretaker's CURRENT name from its own session record (its config dir from /proc/<pid>/environ, else the
+# caller's), and CARE_ALIVE carries it too, so a cared session gets the address in the check it already runs.
+_named_record() {  # <dir> <pid> <name> [procStart] — a Claude Code record carrying a display name
+    mkdir -p "$1/sessions"
+    printf '{"pid":%s,"sessionId":"sess-ct","cwd":"%s","startedAt":1,"procStart":"%s","kind":"interactive","name":"%s","nameSource":"auto"}\n' \
+        "$2" "$PROJ" "${4:-}" "$3" > "$1/sessions/$2.json"
+}
+
+test_address_follows_the_caretakers_current_name() {
+    setup_env
+    run_cmd address
+    assert_eq "1" "$RC" "no care file: exit 1 (measured $RC; out: $OUT)"
+    assert_contains "$OUT$ERR" "CARE_NONE" "no care file: says CARE_NONE (out: $OUT; err: $ERR)"
+    printf 'claude\0--hotswap\0' > "$CARE_PROC/2002/cmdline"
+    set_state "active $(now) 2002 cfg-agent-fleet sess-x 50 alpha bravo"
+    _named_record "$CLAUDE_CONFIG_DIR" 2002 "Compute utilization overnight and console focus"
+    run_cmd address
+    assert_eq "0" "$RC" "active caretaker with a named record: exit 0 (measured $RC; out: $OUT; err: $ERR)"
+    assert_eq "Compute utilization overnight and console focus" "$OUT" "prints the record's current name, nothing else"
+    run_cmd status
+    assert_contains "$OUT" 'CARE_ALIVE pid 2002 cfg-agent-fleet threshold 50 scope alpha bravo address "Compute utilization overnight and console focus"' "CARE_ALIVE carries the address (out: $OUT)"
+    _named_record "$CLAUDE_CONFIG_DIR" 2002 "Fleet-care reboot postponement"   # Claude Code renamed the session
+    run_cmd address
+    assert_eq "Fleet-care reboot postponement" "$OUT" "after a rename the NEW name is printed: resolved at call time, never cached"
+}
+run_test "address: the caretaker's current record name, exit 1 with the CARE_* reason when there is no caretaker (CFG-1635)" test_address_follows_the_caretakers_current_name
+
+test_address_reads_the_caretakers_own_config_dir() {
+    setup_env
+    local other="$TEST_TMPDIR/other-cfg"
+    printf 'claude\0--hotswap\0' > "$CARE_PROC/2002/cmdline"
+    printf 'CLAUDE_CONFIG_DIR=%s\0HOME=%s\0' "$other" "$HOME" > "$CARE_PROC/2002/environ"
+    set_state "active $(now) 2002 cfg-agent-fleet sess-x 50"
+    _named_record "$other" 2002 "Caretaker on another store"
+    run_cmd address
+    assert_eq "0 Caretaker on another store" "$RC $OUT" "the record is read from the caretaker's own CLAUDE_CONFIG_DIR (out: $OUT; err: $ERR)"
+    rm -f "$other/sessions/2002.json"
+    run_cmd address
+    assert_eq "1" "$RC" "no record anywhere: exit 1 (measured $RC; out: $OUT)"
+    assert_contains "$ERR" "no session record" "says why (err: $ERR)"
+    run_cmd status
+    assert_eq "0" "$RC" "status still answers CARE_ALIVE without an address (measured $RC; out: $OUT)"
+    assert_contains "$OUT" "CARE_ALIVE pid 2002 cfg-agent-fleet threshold 50 scope all" "the line keeps its shape (out: $OUT)"
+    assert_not_contains "$OUT" "address" "no address claimed when the record is missing (out: $OUT)"
+    printf '1001 (claude) S 1 1001 1001 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 777 0 0\n' > "$CARE_PROC/2002/stat"
+    _named_record "$other" 2002 "Earlier process at this pid" 555
+    run_cmd address
+    assert_eq "1" "$RC" "a record whose procStart is not this pid's start time is an earlier process's: not an address (measured $RC; out: $OUT)"
+}
+run_test "address: read from the caretaker's own config dir; no record or a stale one → exit 1, CARE_ALIVE stays" test_address_reads_the_caretakers_own_config_dir
+
 # ── takeover (CFG-1634): a running shift moves to this session without ending ───────────────────────
 test_takeover_moves_the_running_shift() {
     setup_env

@@ -3,15 +3,16 @@
 #   swap                   dashboard (this session's account, then accounts, usage, active)
 #   swap <acct>            THIS session on <acct>, nobody else. Typed via `!` inside an af session: hot-swap
 #                          in place (no restart; the store symlink is retargeted, cc-account-store.sh pin).
-#                          In a plain terminal: (re)starts agent fleet (af --account) continuing this
-#                          directory's last conversation — a plain af session when <acct> already IS the default.
+#                          In a plain terminal: (re)starts agent fleet (af --account: an af session on the mirror
+#                          config dir, visible to ListAgents like every other, with its store pinned to <acct> —
+#                          CFG-1635) continuing this directory's last conversation.
 #   swap <acct> --new      fresh conversation on <acct> (always a restart)
 #   swap global <acct> [--force]
 #                          switch the default account: every session on the default lineage moves — and
 #                          sessions pinned to <acct> join it first (one token lineage per account); sessions
-#                          pinned to OTHER accounts stay where they are. Refused while a session started with
-#                          `swap <acct>` (cswap session mode) still runs: /exit it first, or --force to switch
-#                          anyway and log it out.
+#                          pinned to OTHER accounts stay where they are. Refused while a cswap session-mode claude
+#                          (a bare `cswap run <acct>`, or a `swap <acct>` session from before 2026-12-21) still
+#                          runs on <acct>: /exit it first, or --force to switch anyway and log it out.
 #   swap confirm [--force] accept the switch the timer proposed (statusline '→ <acct>?')
 #   swap session <project|pid> <acct>
 #                          ANOTHER running session onto <acct> in place, nobody else (cc-account-store.sh

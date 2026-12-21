@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """cc-account-holders.py — live Claude Code processes whose CLAUDE_CONFIG_DIR is a claude-swap profile dir (CFG-946).
 
-Called by cc-account-store.sh `holders`. Such a claude (`cswap run <acct>` / `af --account <acct>`) runs on the
+Called by cc-account-store.sh `holders`. Such a claude (a bare `cswap run <acct>`; until CFG-1635, 2026-12-21, also
+`af --account <acct>`, which now pins the per-session store and stays on the mirror) runs on the
 account's PROFILE dir — the token lineage itself, which no per-session store link can fold — so activating that
 account as the default puts one refresh generation into two places (2026-11-11: a session lost its login
 5 min after `swap global <acct>`). Two signals, unioned:
@@ -10,8 +11,8 @@ account as the default puts one refresh generation into two places (2026-11-11: 
      CLAUDE_CONFIG_DIR is in scope;
   2. Claude Code's own <profile>/sessions/<pid>.json records (pid alive, procStart = /proc/<pid>/stat field 22),
      which also catch a node/cli.js claude or one whose exe link is unreadable.
-Not a holder: a process whose CLAUDE_SECURESTORAGE_CONFIG_DIR is a live fleet store link (<state>/sess-*, an
-`af --account X --hotswap` session) — unpin-all folds that link onto the mirror, so it survives the switch; our own
+Not a holder: a process whose CLAUDE_SECURESTORAGE_CONFIG_DIR is a live fleet store link (<state>/sess-*, every
+af session since CFG-926a, `af --account X` included) — unpin-all folds that link onto the mirror, so it survives the switch; our own
 fleetLease records; dead or reused pids. An unreadable environ is reported on stderr, never skipped silently.
 Never reads a credential value.  Tests: setup/tests/test-cc-account-store.sh ("holders").
 

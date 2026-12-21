@@ -591,3 +591,17 @@ afleet_hotswap_store() {
     echo "  Note: this session starts without a hot-swap account store (cc-account-store.sh init failed) — \`swap <acct>\` relaunches it instead." >&2
     return 2
 }
+
+# afleet_continue_arg <project-dir> <config-dir> — prints `--continue` when <config-dir>/projects/<encoded dir> holds a
+# transcript younger than SWAP_CONTINUE_MAX_AGE_MIN minutes (default 30), else nothing and one stderr note: `swap <acct>`
+# in a plain terminal continues only the conversation the user just left; an older one would reload a stale session.
+# Claude Code's transcript dir for a cwd: every non-alphanumeric character of the path becomes '-'. rc 0 either way.
+# (CFG-1635: moved here from cswap-launch.sh when `af --account` stopped running cswap session mode.)
+afleet_continue_arg() {
+    local tdir="$2/projects/${1//[^a-zA-Z0-9]/-}" max="${SWAP_CONTINUE_MAX_AGE_MIN:-30}"
+    if [[ -d "$tdir" ]] && [[ -n "$(find "$tdir" -maxdepth 1 -name '*.jsonl' -mmin "-$max" 2>/dev/null | head -1)" ]]; then
+        printf -- '--continue'; return 0
+    fi
+    echo "  No conversation here in the last $max min — starting a fresh session." >&2
+    return 0
+}

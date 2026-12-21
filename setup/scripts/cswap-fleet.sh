@@ -28,7 +28,7 @@ source "$(dirname "$(readlink -f "$0")")/../../global/hooks/lib-portable.sh" 2>/
 # CFG-1174 D17: Linux/WSL only for now — /proc, symlink stores and the systemd timer are unmeasured on native Windows (port: CFG-1178).
 _is_native_windows && { echo "cswap: Linux/WSL only for now (native Windows is CFG-1178)" >&2; exit 2; }
 # CFG-1174 D5: without claude-swap, one line naming the install verb instead of bash's exit 127 — reached from swap.sh,
-# cswap-launch.sh (af --account), cswap-poll.sh and cc-account-store.sh's profile bootstrap alike.
+# cswap-poll.sh and cc-account-store.sh's profile bootstrap (`af --account`, CFG-1635) alike.
 [ -x "$CSWAP" ] || { echo "cswap: claude-swap is not installed ($CSWAP) — run: afx cswap-setup   (pipx install claude-swap==1.5.0; see knowledge/multi-account.md)" >&2; exit 2; }
 
 [ -d "$MIRROR" ] || exec "$CSWAP" "$@"
@@ -109,15 +109,16 @@ pinned_sessions() { "${STORE[@]}" pinned 2>/dev/null; }
 alias_of() {  # slot|alias|email → display alias (whole-line parse: an alias may contain spaces); falls back to the input
     local a; a=$("${STORE[@]}" resolve "$1" 2>/dev/null | sed -n 's/^num=[^ ]* email=[^ ]* alias=\(.*\) dir=[^ ]* default=.*/\1/p'); echo "${a:-$1}"
 }
-# A `cswap run` / `af --account <acct>` claude has <acct>'s PROFILE DIR as its CLAUDE_CONFIG_DIR — the lineage itself,
+# A `cswap run <acct>` claude (cswap session mode — until CFG-1635 also `af --account <acct>`; af now pins the per-session
+# store instead and stays on the mirror) has <acct>'s PROFILE DIR as its CLAUDE_CONFIG_DIR — the lineage itself,
 # which no store link can fold (2026-11-11: a session lost its login 5 min after `swap global <acct>` put its
 # refresh generation into the mirror as well; cswap had only warned). `holders` (cc-account-store.sh) = "<pid> <slot>
 # <cwd>" per such claude: refuse (exit 9) while one lives on the target — and, for a target-less switch, while ANY
 # lives: cswap picks the rotation target (strategy, quota), and with two accounts it is always the other one.
 held_lines() { local pid slot cwd; while read -r pid slot cwd; do [ -n "$pid" ] && echo "    pid $pid  $(alias_of "$slot")  cwd ${cwd:-?}"; done; }
 refuse_held() {  # target|"" holders override-command
-    if [ -n "$1" ]; then echo "cswap: a running Claude Code session is on $(alias_of "$1") in cswap session mode (swap <acct> / af --account <acct>) — its config dir IS that account's token lineage:" >&2
-    else echo "cswap: running Claude Code session(s) are in cswap session mode (swap <acct> / af --account <acct>) — their config dirs ARE those accounts' token lineages, and a rotation may land on one:" >&2; fi
+    if [ -n "$1" ]; then echo "cswap: a running Claude Code session is on $(alias_of "$1") in cswap session mode (a bare \`cswap run <acct>\`, or an af --account session from before 2026-12-21) — its config dir IS that account's token lineage:" >&2
+    else echo "cswap: running Claude Code session(s) are in cswap session mode (a bare \`cswap run <acct>\`, or af --account sessions from before 2026-12-21) — their config dirs ARE those accounts' token lineages, and a rotation may land on one:" >&2; fi
     held_lines <<< "$2" >&2
     echo "  Activating a held account as the default puts one refresh generation into two places; the first refresh logs the other out mid-session." >&2
     if [ -n "$1" ]; then echo "  End that session first (/exit, or 'end' inside it), then re-run — or switch anyway, accepting that it loses its login:" >&2
@@ -182,7 +183,7 @@ case "${1:-}" in
     tui | --tui | menubar | --menubar | "")
         # The TUI/menubar switch the default without this chokepoint; bare `cswap` on a TTY opens the TUI (cli.py:1426).
         if { [ -n "${1:-}" ] || { [ -t 0 ] && [ -t 1 ]; }; } && { [ -n "$(pinned_sessions)" ] || [ -n "$("${STORE[@]}" holders --any 2>/dev/null)" ]; }; then
-            echo "cswap: sessions are hot-swapped onto an account or run in cswap session mode (swap) — the TUI/menubar would switch the default behind their back; use swap / swap global" >&2; exit 1
+            echo "cswap: sessions are hot-swapped onto an account or run in cswap session mode (cswap run) — the TUI/menubar would switch the default behind their back; use swap / swap global" >&2; exit 1
         fi ;;
     auto)  # a real auto run switches by strategy — the target-less guards apply; the poller's `--once --dry-run` never switches
         case " $* " in *" --dry-run "*) ;; *)

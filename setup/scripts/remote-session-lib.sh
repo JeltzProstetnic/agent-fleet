@@ -454,8 +454,8 @@ rs_wait_shutdown() {
 
 # ── relaunch: finding the NEW session and its prompt ─────────────────────────
 # cmdline and environ of another session are readable as the same user (cwd/exe are not), so
-# discovery needs no root. A claude records itself in ITS OWN config dir: an `af --account`
-# session (cswap session mode) writes <profile>/sessions/<pid>.json, not RS_CC_DIR.
+# discovery needs no root. A claude records itself in ITS OWN config dir: a cswap session-mode claude (a bare `cswap run`,
+# or an `af --account` session from before CFG-1635) writes <profile>/sessions/<pid>.json, not RS_CC_DIR.
 rs_env_var() { tr '\0' '\n' 2>/dev/null < "$RS_PROC/$1/environ" | sed -n "s/^$2=//p" | head -1; }
 rs_cc_dir_of() { local c; c=$(rs_env_var "$1" CLAUDE_CONFIG_DIR); echo "${c:-$RS_CC_DIR}"; }
 

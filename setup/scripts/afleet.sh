@@ -661,7 +661,7 @@ resolve_project() {
                     echo "Transfer tool not yet installed (setup/scripts/cross-project-transfer.sh)." >&2; exit 1
                 fi ;;
             --model) [[ $# -ge 2 ]] || { echo "Error: --model requires an argument" >&2; exit 1; }; MODEL_ARG="$2"; shift 2 ;;
-            # claude-swap account session (CFG-917): this terminal only, see launch_mclaude.
+            # claude-swap account for this terminal only (CFG-917): the per-session store pinned to it, see launch_mclaude.
             --account) [[ $# -ge 2 ]] || { echo "Error: --account requires an account (alias, number or email)" >&2; exit 1; }; ACCOUNT_ARG="$2"; shift 2 ;;
             --continue) AFLEET_CONTINUE=1; shift ;;
             --hotswap) AFLEET_HOTSWAP=1; shift ;;
@@ -693,6 +693,12 @@ resolve_project() {
 
     if [[ -n "$AFLEET_CONTINUE" && -z "$ACCOUNT_ARG" ]]; then
         echo "Error: --continue is only supported together with --account <alias>" >&2; exit 1
+    fi
+    # CFG-1635: the account rides in the per-session store (CFG-922) and nowhere else — cswap session mode, which put
+    # the session's config dir (and so its sessions/<pid>.json) into the account's claude-swap profile, is gone: such a
+    # session was invisible to ListAgents / SendMessage from the mirror and the other way round. No store, no account.
+    if [[ -n "$ACCOUNT_ARG" && "$AFLEET_HOTSWAP" == "0" ]]; then
+        echo "Error: --account $ACCOUNT_ARG needs the hot-swap account store, which --no-hotswap / AFLEET_HOTSWAP=0 switches off — drop one of the two" >&2; exit 1
     fi
 
     # Lone-token disambiguation: `af gemma4` with no project.
@@ -892,6 +898,18 @@ afleet_release_dry_run_locks() {
 # so the six launch lines below cannot drift apart (test-afleet.sh counts them).
 _afleet_cc_extra_args() {
     [[ "${AFLEET_IDE:-0}" == 1 ]] && printf ' --ide'
+    # CFG-1635: `af --account <acct> --continue` (what `swap <acct>` runs in a plain terminal) continues only a
+    # conversation this directory had in the last 30 min (afleet_continue_arg, afleet-lib.sh) — an older transcript
+    # would reload a stale session. Without the lib nothing is continued, and the launch says so.
+    if [[ -n "${AFLEET_CONTINUE:-}" ]]; then
+        local _cont=""
+        if type afleet_continue_arg &>/dev/null; then
+            _cont=$(afleet_continue_arg "$TARGET_DIR" "${CC_MIRROR_DIR:-$HOME/.cc-mirror/mclaude}/config")
+        else
+            echo "  --continue needs afleet-lib.sh (afleet_continue_arg) — starting a fresh session." >&2
+        fi
+        [[ -n "$_cont" ]] && printf ' %s' "$_cont"
+    fi
     return 0
 }
 # Before `--ide` goes to the CLI, say what it will find (advisory: the launch proceeds either way).
@@ -935,30 +953,32 @@ launch_mclaude() {
         exit 1
     fi
 
-    # Account session (CFG-917): this terminal runs on another claude-swap account through cswap's
-    # session mode; every other session keeps the default account. Everything above (sync, lock,
-    # project resolution) has run as usual — only the final launcher differs.
+    # `af --account <acct>` (CFG-917, reshaped by CFG-1635): the SAME launch as any other — the mirror is the config
+    # dir, so this session records itself in the one sessions/ registry every fleet session reads (ListAgents,
+    # SendMessage, the caretaker's RESTART protocol) — with the per-session store pinned to <acct> before Claude Code
+    # starts (cc-account-store.sh init --account: profile leased, link retargeted; the default account needs no pin).
+    # Until 2026-12-21 this ran cswap session mode (CLAUDE_CONFIG_DIR = the account's claude-swap profile, its own
+    # sessions/), which is why cross-account sessions could not see or message each other.
     if [[ -n "${ACCOUNT_ARG:-}" ]]; then
         if [[ -n "${MODEL_ARG:-}" ]]; then
             echo "Error: --account cannot be combined with a local model" >&2; exit 1
         fi
-        if [[ ! -x "$_AFLEET_DIR/cswap-launch.sh" ]]; then
-            echo "Error: --account needs claude-swap set up (setup/scripts/cswap-launch.sh)" >&2; exit 1
-        fi
         export AFLEET_ACCOUNT="$ACCOUNT_ARG" AFLEET_CONTINUE="${AFLEET_CONTINUE:-}"
-        MCLAUDE="$_AFLEET_DIR/cswap-launch.sh"
     fi
 
     # Per-session credential store (CFG-922, setup/scripts/cc-account-store.sh), on for every launch since CFG-926a
     # (the owner 2026-12-20), off with --no-hotswap / AFLEET_HOTSWAP=0: `! swap <acct>` inside this session then moves only this
     # session. Owner = this shell ($$), alive as long as the session (CC runs under script(1)); released in
-    # post_session_cleanup. A default store that cannot be set up never blocks the launch (afleet_hotswap_store, rc 2).
+    # post_session_cleanup. A default store that cannot be set up never blocks the launch (afleet_hotswap_store, rc 2) —
+    # except with --account, where the store IS the account: strict, like --hotswap (resolve_project refused --no-hotswap).
     if [[ "$AFLEET_HOTSWAP" != "0" ]]; then
-        local _store _hs_rc=0
-        _store=$(afleet_hotswap_store "$([[ "$AFLEET_HOTSWAP" == 1 ]] && echo explicit || echo default)" \
-            "$_AFLEET_DIR/cc-account-store.sh" "$AFLEET_SESSION_ID" $$ "$ACCOUNT_ARG") || _hs_rc=$?
+        local _store _hs_rc=0 _hs_mode=default
+        [[ "$AFLEET_HOTSWAP" == 1 || -n "${ACCOUNT_ARG:-}" ]] && _hs_mode=explicit
+        _store=$(afleet_hotswap_store "$_hs_mode" "$_AFLEET_DIR/cc-account-store.sh" "$AFLEET_SESSION_ID" $$ "$ACCOUNT_ARG") || _hs_rc=$?
         if [[ $_hs_rc -eq 0 ]]; then
             export AFLEET_ACCOUNT_STORE="$_store" CLAUDE_SECURESTORAGE_CONFIG_DIR="$_store"
+        elif [[ $_hs_rc -eq 1 && -n "${ACCOUNT_ARG:-}" ]]; then
+            echo "Error: --account $ACCOUNT_ARG: this session's account store could not be pinned to it (cc-account-store.sh init --account, its reason is above) — is claude-swap set up (afx cswap-setup) and the account registered (swap)?" >&2; exit 1
         elif [[ $_hs_rc -eq 1 ]]; then
             echo "Error: could not prepare the hot-swap account store (cc-account-store.sh init)" >&2; exit 1
         fi

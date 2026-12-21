@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """cswap-approvals.py — carry the mclaude mirror's per-project APPROVALS into a claude-swap profile (CFG-1022).
 
-`af --account <acct>` (cswap session mode) runs Claude Code with the account's PROFILE dir as CLAUDE_CONFIG_DIR, and
+cswap session mode (`cswap run <acct>`; until CFG-1635, 2026-12-21, also what `af --account <acct>` ran — af now pins
+the per-session store and stays on the mirror) runs Claude Code with the account's PROFILE dir as CLAUDE_CONFIG_DIR, and
 that profile's .claude.json has a `projects` map of its own. On 2026-11-14 the max profile knew 2 projects, the mirror
 51, so `remote-session.sh start life --account max` stopped at the folder-trust dialog, then at the CLAUDE.md
 external-imports dialog — answers long since given on the mirror. The bin/claude shim (cswap-fleet.sh build_shim)
