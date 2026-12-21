@@ -55,24 +55,34 @@ fi
 # Markers per session (base + .cls50/.ckpt60/.ckpt80; CHECKPOINT_MARKER overrides the base); all reset below 50 %
 # (compaction keeps the session id).
 ONESHOT_BASE="${CHECKPOINT_MARKER:-$HOME/.claude/.ctx-oneshot-${_session_id:-nosid}}"
+_CARE_T="" _CARE_PROJECT=""
 _under_care() {   # pure bash: the care state file is "<state> <epoch> <owner> <project> <sid> <threshold> [scope…]"
     local f="${CARE_FILE:-$HOME/.afd-care}" s e o p sid t scope label
     [[ -f "$f" ]] || return 1
     read -r s e o p sid t scope < "$f" 2>/dev/null || [[ -n "$s" ]] || return 1
     [[ "$s" == active ]] || return 1
     [[ -n "$_session_id" && "$sid" == "$_session_id" ]] && return 1   # the caretaker itself
+    _CARE_T="$t" _CARE_PROJECT="$p"                                     # CFG-1638: for the CARETAKER_LIMIT line
     [[ -z "$scope" ]] && return 0                                       # no scope = every live session
     label="${CLAUDE_PROJECT_DIR:-$PWD}"; label="${label%/}"; label="${label##*/}"
     [[ " $scope " == *" $label "* ]]
 }
+_uc=0; [[ -n "$PCT" ]] && _under_care && _uc=1
 # CFG-1257: a LOOPING session (lib-loop.sh, state ~/.afd-loop.d/<claude pid>) gets LOOP_CLS_DUE once per round at
 # its own threshold instead of CLS_DUE — or LOOP_END when its restart count or the account's tokens are used up;
 # under an active care shift the caretaker gives the limit (no LOOP_CLS_DUE). No loop state: pure bash, nothing said.
 _LOOPING=0
 if [[ -n "$PCT" ]] && source "$(dirname "${BASH_SOURCE[0]}")/lib-loop.sh" 2>/dev/null && declare -F loop_ctx_check >/dev/null; then
-    _uc=0; _under_care && _uc=1
     loop_ctx_check "$_session_id" "$PCT" "$_uc"; _LOOPING="${LOOP_LOOPING:-0}"
     [[ -n "${LOOP_CTX_LINE:-}" ]] && OUTPUT="${OUTPUT:+$OUTPUT | }$LOOP_CTX_LINE"
+fi
+# CFG-1638: under an active care shift the caretaker briefs nobody — this hook gives the session its limit (Q-1242-CARENUM:
+# care "lets the session under care know … what the limit is"), once per session id at the care threshold: finish, push the
+# handover, go idle; the caretaker's watch restarts it by cls after CARE_RESTART_IDLE_MIN idle minutes, or at its next idle
+# moment after `afx care ask restart`. A new session id (after the cls) starts clean.
+if (( _uc )) && [[ "$_CARE_T" =~ ^[0-9]+$ && "$PCT" -ge "$_CARE_T" && ! -f "$ONESHOT_BASE.carelimit" ]]; then
+    OUTPUT="${OUTPUT:+$OUTPUT | }CARETAKER_LIMIT: context at ${PCT}% — the care threshold is ${_CARE_T} %: finish the step in flight, commit and push your handover, then go idle; the caretaker's (${_CARE_PROJECT}) watch restarts you by cls after ${CARE_RESTART_IDLE_MIN:-15} idle minutes — afx care ask restart for your next idle moment"
+    touch "$ONESHOT_BASE.carelimit"
 fi
 # CFG-1242 S2: AFOS's automatic cls reaches the session through its own hooks (lib-autocls.sh, flag ~/.afd-autocls.d/<claude
 # pid>): a due flag → AUTO_CLS_DUE once (the model runs the full cls itself), a postponed one → AUTO_CLS_POSTPONED and the
@@ -83,7 +93,7 @@ if source "$(dirname "${BASH_SOURCE[0]}")/lib-autocls.sh" 2>/dev/null && declare
 fi
 if [[ -n "$PCT" ]]; then
     if [[ "$PCT" -ge 50 ]]; then
-        if [[ ! -f "$ONESHOT_BASE.cls50" ]] && ! _under_care && (( ! _LOOPING )); then
+        if [[ ! -f "$ONESHOT_BASE.cls50" ]] && (( ! _uc )) && (( ! _LOOPING )); then
             OUTPUT="${OUTPUT:+$OUTPUT | }CLS_DUE: context at ${PCT}%, tell the user once, at your next natural stop, that cls is due"
             touch "$ONESHOT_BASE.cls50"
             # once per session: sweep other sessions' markers older than 7 days
@@ -94,7 +104,7 @@ if [[ -n "$PCT" ]]; then
         if [[ "$PCT" -ge 80 && ! -f "$ONESHOT_BASE.ckpt80" ]]; then _ckpt=1; touch "$ONESHOT_BASE.ckpt80"; fi
         [[ -n "$_ckpt" ]] && OUTPUT="${OUTPUT:+$OUTPUT | }CHECKPOINT_NEEDED: context at ${PCT}%, update session-context.md"
     else
-        rm -f "$ONESHOT_BASE.cls50" "$ONESHOT_BASE.ckpt60" "$ONESHOT_BASE.ckpt80"
+        rm -f "$ONESHOT_BASE.cls50" "$ONESHOT_BASE.ckpt60" "$ONESHOT_BASE.ckpt80" "$ONESHOT_BASE.carelimit"
     fi
 fi
 

@@ -112,12 +112,13 @@ fi
 
 # --- 1b. CFG-1021: a typed `care` / `care off` (the whole message) arms or ends caretaking ---
 # lib-care.sh holds the state machine; a harness-delivered turn never arms or disarms (the same
-# strict test as §1). On any turn it reminds the caretaker when its watch stopped beating. No
-# care file and no care command: pure bash, nothing spawned. A partial deploy without the lib,
-# or a bash older than 4.2, skips this step and changes nothing else. (SID was read above.)
+# strict test as §1). On any turn it reminds the caretaker when its watch stopped beating, and tells a
+# session an active shift covers ONCE what caretaking does for it (CARETAKER_NOTICE, CFG-1638; the cwd names
+# the session's label). No care file and no care command: pure bash, nothing spawned. A partial deploy
+# without the lib, or a bash older than 4.2, skips this step and changes nothing else. (SID was read above.)
 if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2) )) \
    && source "$(dirname "${BASH_SOURCE[0]}")/lib-care.sh" 2>/dev/null; then
-  care_on_prompt "$PROMPT" "$ME" "$SID" _afk_turn_synthetic
+  care_on_prompt "$PROMPT" "$ME" "$SID" _afk_turn_synthetic "$CWD"
 fi
 
 # --- 1c. CFG-1035 / CFG-1257: a typed `dnd` / `dnd off` (the whole message) switches DND; DND's AFK, its end

@@ -232,6 +232,37 @@ test_no_cls_due_under_care() {
 }
 run_test "no CLS_DUE for a session under an active care shift (Q-1242-CARENUM)" test_no_cls_due_under_care
 
+# CFG-1638: the caretaker briefs nobody any more, so the hook gives a session under care its limit (Q-1242-CARENUM: care
+# "lets the session under care know … what the limit is") — CARETAKER_LIMIT once per session id at the care threshold, naming
+# the caretaker project and the idle minutes after which its watch restarts the session; never for the caretaker, out of
+# scope, or while care is only armed.
+test_care_limit_line_under_care() {
+    local b="$TMPDIR_CB/os-carelimit" cf="$TMPDIR_CB/care-file" o74 o75 o76 o_out o_owner o_armed
+    printf 'active 1796000000 123 coord caretaker-sid 75 alpha beta\n' > "$cf"
+    rm -f "$b".*
+    o74=$(cb_run 74 "$b" CARE_FILE="$cf" CLAUDE_PROJECT_DIR=/x/alpha)
+    o75=$(cb_run 75 "$b" CARE_FILE="$cf" CLAUDE_PROJECT_DIR=/x/alpha)
+    o76=$(cb_run 76 "$b" CARE_FILE="$cf" CLAUDE_PROJECT_DIR=/x/alpha)
+    rm -f "$b".*; o_out=$(cb_run 80 "$b" CARE_FILE="$cf" CLAUDE_PROJECT_DIR=/x/gamma)
+    rm -f "$b".*; o_owner=$(printf '{"session_id":"caretaker-sid"}' | cb_run 80 "$b" CARE_FILE="$cf" CLAUDE_PROJECT_DIR=/x/alpha)
+    printf 'armed 1796000000 123 coord caretaker-sid 75\n' > "$cf"
+    rm -f "$b".*; o_armed=$(cb_run 80 "$b" CARE_FILE="$cf" CLAUDE_PROJECT_DIR=/x/alpha)
+    echo "    74%: $(has "$o74" CARETAKER_LIMIT) | 75%: $(has "$o75" CARETAKER_LIMIT) | 76%: $(has "$o76" CARETAKER_LIMIT) | out of scope: $(has "$o_out" CARETAKER_LIMIT) | the caretaker: $(has "$o_owner" CARETAKER_LIMIT) | armed: $(has "$o_armed" CARETAKER_LIMIT)"
+    assert_not_contains "$o74" "CARETAKER_LIMIT" "below the care threshold: nothing" &&
+    assert_contains "$o75" "CARETAKER_LIMIT: context at 75% — the care threshold is 75 %" "at the threshold: the limit line with both figures (out: $o75)" &&
+    assert_contains "$o75" "after 15 idle minutes" "the default idle wait, 15 min (the owner's choice) (out: $o75)" &&
+    assert_contains "$o75" "coord" "naming the caretaker project (out: $o75)" &&
+    assert_contains "$o75" "handover" "telling it to push its handover and go idle (out: $o75)" &&
+    assert_contains "$o75" "5 idle minutes" "and after how long idle the watch restarts it (out: $o75)" &&
+    assert_contains "$o75" "afx care ask restart" "or how to ask for it at once (out: $o75)" &&
+    assert_not_contains "$o75" "CLS_DUE" "no CLS_DUE with it (out: $o75)" &&
+    assert_not_contains "$o76" "CARETAKER_LIMIT" "once per session id (out: $o76)" &&
+    assert_not_contains "$o_out" "CARETAKER_LIMIT" "a session outside the scope gets none" &&
+    assert_not_contains "$o_owner" "CARETAKER_LIMIT" "the caretaker gets none" &&
+    assert_not_contains "$o_armed" "CARETAKER_LIMIT" "armed (not yet active) care gives no limit"
+}
+run_test "CARETAKER_LIMIT once at the care threshold for a session under an active shift (CFG-1638)" test_care_limit_line_under_care
+
 test_old_session_markers_are_swept() {
     local h="$TMPDIR_CB/home-sweep" old new
     mkdir -p "$h/.claude"; old="$h/.claude/.ctx-oneshot-oldsid.cls50"; new="$h/.claude/.ctx-oneshot-recent.ckpt60"

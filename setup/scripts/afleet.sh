@@ -955,7 +955,7 @@ launch_mclaude() {
 
     # `af --account <acct>` (CFG-917, reshaped by CFG-1635): the SAME launch as any other — the mirror is the config
     # dir, so this session records itself in the one sessions/ registry every fleet session reads (ListAgents,
-    # SendMessage, the caretaker's RESTART protocol) — with the per-session store pinned to <acct> before Claude Code
+    # SendMessage, the caretaker's watch and `afx care ask`) — with the per-session store pinned to <acct> before Claude Code
     # starts (cc-account-store.sh init --account: profile leased, link retargeted; the default account needs no pin).
     # Until 2026-12-21 this ran cswap session mode (CLAUDE_CONFIG_DIR = the account's claude-swap profile, its own
     # sessions/), which is why cross-account sessions could not see or message each other.

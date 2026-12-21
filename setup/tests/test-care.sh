@@ -329,7 +329,8 @@ test_recare_keeps_epoch_and_state() {
     run_prompt "care 85"
     assert_eq "active 1700000000 85" "$(field 1) $(field 2) $(field 6)" "an active shift stays active; a new threshold is taken (file: $(cat "$CARE_F"))"
     assert_contains "$OUT" "CARE_ACTIVE:" "the active line (out: $OUT)"
-    assert_contains "$OUT" "new since CARE_START" "brief only new sessions"
+    assert_contains "$OUT" "CARETAKER_NOTICE" "the sessions need no brief: their hook tells each once (CFG-1638) (out: $OUT)"
+    assert_not_contains "$OUT" "brief" "no briefing step is left (out: $OUT)"
 }
 run_test "5/7: re-'care' by the owner keeps epoch and state; same pid new session id = owner" test_recare_keeps_epoch_and_state
 
@@ -700,5 +701,60 @@ test_afk_never_suppresses_questions() {
     assert_contains "$(cat "$sc")" "only DND parks them" "item 17 says AFK asks, only DND parks"
 }
 run_test "24: the care texts never suppress questions under AFK (CFG-1498)" test_afk_never_suppresses_questions
+
+# ── CFG-1638: the one-line notice each cared session gets, once per session id and shift ──────────────────────────
+# The owner 2026-12-21: "If caretaking start would just inject the info that an early restart can be requested somehow
+# that would restore the only thing you called lost. Also it would be better if sessions know that they have a
+# caretaker that can help them communicate with other remote sessions, restarts, machine boots and whatever caretaking
+# offers now or will offer in the future. Keep it tiny." The caretaker briefs nobody: the prompt hook of a session an
+# active shift covers prints CARETAKER_NOTICE once (marker ~/.afd-care.d/noticed/<sid>, gone with the next arming).
+test_notice_once_per_session_and_shift() {
+    setup_env
+    printf 'claude\0--hotswap\0' > "$CARE_PROC/2002/cmdline"
+    set_state "active $(now) 2002 coord sess-c 80 cfg-agent-fleet alpha"
+    run_prompt "go on"
+    assert_eq "1" "$(grep -c 'CARETAKER_NOTICE' <<< "$OUT")" "the first turn under the shift gets one CARETAKER_NOTICE line (out: $OUT)"
+    assert_contains "$OUT" "CARETAKER_NOTICE: caretaking is on (coord)" "naming the caretaker project (out: $OUT)"
+    assert_contains "$OUT" "80 %" "and the threshold (out: $OUT)"
+    assert_contains "$OUT" "idle 15 min" "and the default idle wait, 15 min (the owner's choice) (out: $OUT)"
+    assert_contains "$OUT" "afx care ask restart" "and how to ask for an early restart (out: $OUT)"
+    assert_contains "$OUT" 'afx care ask "<what you need>"' "and for anything else caretaking offers (out: $OUT)"
+    assert_contains "$OUT" "another session or machine" "naming what that is (out: $OUT)"
+    assert_not_contains "$OUT" "RESTART" "no RESTART protocol, no caretaker address (out: $OUT)"
+    assert_not_contains "$OUT" "SendMessage" "nothing to send (out: $OUT)"
+    assert_eq "1" "$(( ${#OUT} < 520 ))" "tiny: under 520 characters (${#OUT}: $OUT)"
+    assert_file_exists "$CARE_DIR/noticed/sess-t" "the marker, per session id, in the care state dir"
+    run_prompt "next"
+    assert_not_contains "$OUT" "CARETAKER_NOTICE" "the next turn gets nothing (out: $OUT)"
+    run_prompt "hello" "$PROJ" "" sess-u
+    assert_contains "$OUT" "CARETAKER_NOTICE" "a new session id (after its cls) is told again (out: $OUT)"
+    bash -c 'source "$1"; care_paths; care_clear_dir' _ "$LIB"   # a new arming clears the care state dir
+    run_prompt "hello"
+    assert_contains "$OUT" "CARETAKER_NOTICE" "a new shift tells it again (out: $OUT)"
+    assert_eq "active $(field 2) 2002 coord sess-c 80 cfg-agent-fleet alpha" "$(cat "$CARE_F")" "the care file is untouched"
+}
+run_test "25 (CFG-1638): CARETAKER_NOTICE once per session id and shift — caretaker, threshold, afx care ask; tiny" test_notice_once_per_session_and_shift
+
+test_notice_not_for_owner_armed_unscoped_or_dead() {
+    setup_env
+    printf 'claude\0--hotswap\0' > "$CARE_PROC/2002/cmdline"
+    set_state "armed $(now) 2002 coord sess-c 80"
+    run_prompt "go on"
+    assert_not_contains "$OUT" "CARETAKER_NOTICE" "armed only — the shift has not started (out: $OUT)"
+    set_state "active $(now) 2002 coord sess-c 80 alpha bravo"
+    run_prompt "go on"
+    assert_not_contains "$OUT" "CARETAKER_NOTICE" "a scope that leaves this session out (out: $OUT)"
+    set_state "active $(now) 1001 cfg-agent-fleet sess-old 80"
+    run_prompt "go on"
+    assert_not_contains "$OUT" "CARETAKER_NOTICE" "the caretaker itself, by its claude pid, whatever its session id (out: $OUT)"
+    set_state "active $(now) 3003 coord sess-c 80"
+    run_prompt "go on"
+    assert_not_contains "$OUT" "CARETAKER_NOTICE" "a caretaker whose pid is gone cares for nobody (out: $OUT)"
+    assert_file_not_exists "$CARE_DIR/noticed" "no marker was written for any of these"
+    rm -f "$CARE_F"
+    run_prompt "go on"
+    assert_not_contains "$OUT" "CARE_" "no care file: nothing (out: $OUT)"
+}
+run_test "25b (CFG-1638): no CARETAKER_NOTICE while armed, outside the scope, for the caretaker, or for a dead caretaker" test_notice_not_for_owner_armed_unscoped_or_dead
 
 suite_summary

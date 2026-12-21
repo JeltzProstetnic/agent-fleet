@@ -279,8 +279,21 @@ test_no_claude_ancestor_exit_3() {
 _probe_dir=$(mktemp -d "${TMPDIR:-/tmp}/carecmd-probe.XXXXXX")
 if command -v setsid >/dev/null 2>&1 && _orphan_run "$_probe_dir" true && ! grep -q '^claude' "$_probe_dir/chain" 2>/dev/null; then
     run_test "no Claude Code ancestor: exit 3, nothing armed" test_no_claude_ancestor_exit_3
+    test_ask_without_claude_ancestor_exit_3() {   # CFG-1638: `care ask` from a plain shell has no session to ask for
+        setup_env
+        unset CARE_CLAUDE_PID
+        printf 'claude\0--hotswap\0' > "$CARE_PROC/2002/cmdline"
+        set_state "active $(now) 2002 coord sess-x 50"
+        mkdir -p "$TEST_TMPDIR/orphan"
+        assert_success _orphan_run "$TEST_TMPDIR/orphan" bash "$CMD" ask "boot the Z8"
+        assert_eq "3" "$(cat "$TEST_TMPDIR/orphan/rc" 2>/dev/null)" "care.sh ask with no claude ancestor exits 3 (out: $(cat "$TEST_TMPDIR/orphan/out" 2>/dev/null))"
+        assert_contains "$(cat "$TEST_TMPDIR/orphan/out" 2>/dev/null)" "no Claude Code process" "and says why"
+        assert_file_not_exists "$CARE_STATE_DIR/ask" "and queues nothing"
+    }
+    run_test "ask with no Claude Code ancestor: exit 3, nothing queued (CFG-1638)" test_ask_without_claude_ancestor_exit_3
 else
     skip_test "no Claude Code ancestor: exit 3, nothing armed" "no setsid, or an orphan here still has a claude ancestor"
+    skip_test "ask with no Claude Code ancestor: exit 3, nothing queued (CFG-1638)" "no setsid, or an orphan here still has a claude ancestor"
 fi
 rm -rf "$_probe_dir"
 
@@ -469,5 +482,81 @@ test_takeover_moves_the_running_shift() {
     assert_eq "0 armed" "$RC $(awk '{print $1}' "$CARE_FILE")" "an armed (not yet started) caretaking is taken over too, still armed (out: $OUT)"
 }
 run_test "takeover: a running (or armed) shift moves here unchanged, old heartbeat dropped, marks kept (CFG-1634)" test_takeover_moves_the_running_shift
+
+# ── ask (CFG-1638): a cared session's request to its caretaker ─────────────────────────────────────────────────
+# The owner 2026-12-21: "If caretaking start would just inject the info that an early restart can be requested somehow
+# that would restore the only thing you called lost. Also it would be better if sessions know that they have a
+# caretaker that can help them communicate with other remote sessions, restarts, machine boots and whatever caretaking
+# offers now or will offer in the future. Keep it tiny." `care ask "<request>"` queues the request in the care state
+# dir with this session's pid, project, session id and context %; the caretaker's watch prints CARE_ASK to it, and a
+# request that is only "restart" / "early restart" is this session's restart at its next idle moment, by the watch.
+ask_file() { ls "$CARE_STATE_DIR/ask/"* 2>/dev/null | tail -1; }
+ask_field() { sed -n "s/^$1=//p" "$(ask_file)" 2>/dev/null; }
+
+test_ask_queues_a_request() {
+    setup_env
+    export CONTEXT_BUDGET_DIR="$TEST_TMPDIR/sidecars"; mkdir -p "$CONTEXT_BUDGET_DIR"
+    printf '{"pct": 42, "remaining": 58, "size": 1000000, "used_k": 420}' > "$CONTEXT_BUDGET_DIR/.context-budget-sess-rec.json"
+    run_cmd ask "please boot the Z8"
+    assert_eq "1" "$RC" "no care file: exit 1 (measured $RC; out: $OUT; err: $ERR)"
+    assert_contains "$OUT" "CARE_NONE" "and says there is no caretaker (out: $OUT)"
+    set_state "armed $(now) 2002 coord sess-x 50"
+    run_cmd ask "please boot the Z8"
+    assert_eq "1" "$RC" "armed only: exit 1 (measured $RC; out: $OUT)"
+    assert_contains "$OUT" "CARE_NOT_ACTIVE armed" "no shift yet (out: $OUT)"
+    set_state "active $(now) 3003 coord sess-x 50"
+    run_cmd ask "please boot the Z8"
+    assert_eq "1" "$RC" "a caretaker whose pid is gone: exit 1 (measured $RC; out: $OUT)"
+    assert_contains "$OUT" "CARE_DEAD pid 3003" "CARE_DEAD (out: $OUT)"
+    assert_not_contains "$OUT" "RESTART" "and no word of the retired RESTART protocol (out: $OUT)"
+    assert_file_not_exists "$CARE_STATE_DIR/ask" "nothing queued so far"
+    printf 'claude\0--hotswap\0' > "$CARE_PROC/2002/cmdline"
+    set_state "active $(now) 2002 coord sess-x 50 alpha"
+    run_cmd ask "please boot the Z8"
+    assert_eq "1" "$RC" "a shift whose scope leaves this session out: exit 1 (measured $RC; out: $OUT)"
+    assert_contains "$OUT" "CARE_NOT_COVERED" "CARE_NOT_COVERED (out: $OUT)"
+    assert_contains "$OUT" "alpha" "naming the scope (out: $OUT)"
+    assert_file_not_exists "$CARE_STATE_DIR/ask" "and queues nothing"
+    local before
+    set_state "active $(now) 2002 coord sess-x 50 alpha cfg-agent-fleet"; before=$(cat "$CARE_FILE")
+    run_cmd ask "please boot the Z8"
+    assert_eq "0" "$RC" "an active, live caretaker whose scope covers this session: exit 0 (measured $RC; out: $OUT; err: $ERR)"
+    assert_eq "1" "$(ls "$CARE_STATE_DIR/ask" | wc -l)" "one request file (dir: $(ls "$CARE_STATE_DIR/ask" 2>/dev/null))"
+    assert_eq "1001|cfg-agent-fleet|sess-rec|42|other|please boot the Z8" "$(ask_field pid)|$(ask_field project)|$(ask_field sid)|$(ask_field pct)|$(ask_field kind)|$(ask_field text)" "with this session's pid, project, session id, context % and the text (file: $(cat "$(ask_file)"))"
+    assert_eq "$(basename "$(ask_file)")" "$(ask_field id)" "the file is named by the request's id"
+    assert_contains "$OUT" "CARE_ASKED $(ask_field id)" "the line carries the id (out: $OUT)"
+    assert_contains "$OUT" "coord" "and names the caretaker (out: $OUT)"
+    assert_eq "$before" "$(cat "$CARE_FILE")" "the care file is untouched"
+    run_cmd ask "tell the infra session" "the Z8 is booted"
+    assert_eq "0" "$RC" "words in several arguments are one request (measured $RC; err: $ERR)"
+    assert_eq "tell the infra session the Z8 is booted" "$(ask_field text)" "joined (file: $(cat "$(ask_file)"))"
+    rm -f "$CONTEXT_BUDGET_DIR/.context-budget-sess-rec.json"
+    run_cmd ask "x"
+    assert_eq "-" "$(ask_field pct)" "no sidecar: the context % is '-' (file: $(cat "$(ask_file)"))"
+    run_cmd ask
+    assert_eq "2" "$RC" "ask without a request: usage, exit 2 (measured $RC; out: $OUT)"
+    run_cmd ask "   "
+    assert_eq "2" "$RC" "a blank request: exit 2 (measured $RC)"
+    assert_eq "3" "$(ls "$CARE_STATE_DIR/ask" | wc -l)" "and nothing more queued"
+}
+run_test "ask: exit 1 (CARE_NONE / CARE_NOT_ACTIVE / CARE_DEAD / CARE_NOT_COVERED) without a live caretaker for this session; else one request file (CFG-1638)" test_ask_queues_a_request
+
+test_ask_restart_kind() {
+    setup_env
+    printf 'claude\0--hotswap\0' > "$CARE_PROC/2002/cmdline"
+    set_state "active $(now) 2002 coord sess-x 50"
+    local t
+    for t in restart Restart "early restart" "restart me" "restart now, please" "an early restart please" "RESTART!"; do
+        run_cmd ask "$t"
+        assert_eq "0 restart" "$RC $(ask_field kind)" "'$t' is a restart request (out: $OUT; file: $(cat "$(ask_file)" 2>/dev/null))"
+        assert_contains "$OUT" "next idle moment" "and the line says the watch restarts this session at its next idle moment (out: $OUT)"
+    done
+    for t in "restart the NUC's voice assistant" "do not restart me" "boot the Z8" "a restart of the infra session"; do
+        run_cmd ask "$t"
+        assert_eq "0 other" "$RC $(ask_field kind)" "'$t' is for the caretaker (file: $(cat "$(ask_file)" 2>/dev/null))"
+        assert_not_contains "$OUT" "next idle moment" "and no restart is announced (out: $OUT)"
+    done
+}
+run_test "ask: a request that is only 'restart' / 'early restart' is kind restart; one that mentions a restart is not (CFG-1638)" test_ask_restart_kind
 
 suite_summary

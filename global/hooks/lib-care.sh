@@ -200,7 +200,7 @@ _care_takeover_locked() {
         || { echo "CARE_TAKEOVER: FAILED — $CARE_F could not be written; nothing changed."; return 1; }
     rm -f "$CARE_D/beat" 2>/dev/null || true
     care_log "care-takeover by=hook project=$me pid=${CARE_MY_PID:--} from=$CARE_PROJECT/$CARE_OWNER state=$CARE_STATE"
-    echo "CARE_TAKEOVER: this session ($me, pid ${CARE_MY_PID:--}) holds the running shift from $prev — $CARE_STATE; $(_care_scope_text "$CARE_SCOPE" "$CARE_THRESHOLD"). Load $CARE_DOC: arm the watch (§Watch), re-brief the watched sessions with your address (§Run 1), take over the ledger from the old caretaker's care file."
+    echo "CARE_TAKEOVER: this session ($me, pid ${CARE_MY_PID:--}) holds the running shift from $prev — $CARE_STATE; $(_care_scope_text "$CARE_SCOPE" "$CARE_THRESHOLD"). Load $CARE_DOC: arm the watch (§Watch) and take over the ledger from the old caretaker's care file; the sessions need nothing — their hook and afx care ask read the care file, which names you now."
 }
 
 # _care_at_afk_mark — after an arming's words were resolved: the AFK gate (`care … afk`) set, or lifted when the words lack it
@@ -231,7 +231,7 @@ _care_rearm() {
         [[ -n "${CARE_NEW_AT_AFK:-}" && -f "$CARE_AFK" ]] && note=" AFK is already on: the shift starts at once — CARE_START comes from the watch's first poll (§Prepare step 6)."
         echo "CARE_ARMED: you are already the caretaker (armed $since; $text). Re-run §Prepare of $CARE_DOC once the work in flight is done; $(_care_start_text); type care off to stop.$note"
     else
-        echo "CARE_ACTIVE: the shift is running (armed $since; $text). Re-run the inventory of $CARE_DOC §Prepare and brief only the sessions that are new since CARE_START."
+        echo "CARE_ACTIVE: the shift is running (armed $since; $text). Re-run the inventory of $CARE_DOC §Prepare; the sessions need nothing from you — each one's prompt hook tells it once (CARETAKER_NOTICE)."
     fi
 }
 
@@ -326,11 +326,30 @@ care_stale_check() {
     return 0
 }
 
-# care_on_prompt <prompt> <me> <sid> <synthetic-test-fn> — afk-deactivate.sh §1b. A care command
-# from a harness-delivered turn (the fn returns 0) arms or ends nothing; the tombstone and the stale
-# reminder run on every turn except the one that armed or disarmed.
+# care_notice_check <sid> <label> — CFG-1638 (the owner 2026-12-21: "If caretaking start would just inject the info that an
+# early restart can be requested … sessions know that they have a caretaker … Keep it tiny."): a session an ACTIVE shift
+# covers (<label> in the scope, or no scope; not the caretaker, by pid; its caretaker pid alive) is told ONCE per session
+# id and shift what caretaking does for it and how to ask for more — the marker $CARE_D/noticed/<sid> goes with the next
+# arming (care_clear_dir). The caretaker briefs nobody. After care_read. Pure bash, plus one mkdir on the turn that tells.
+care_notice_check() {
+    local sid="${1-}" label="${2-}" m
+    [[ "$CARE_STATE" == active && -n "$sid" ]] || return 0
+    care_my_pid
+    care_is_owner "$sid" && return 0
+    [[ -z "$CARE_SCOPE" || " $CARE_SCOPE " == *" $label "* ]] || return 0
+    [[ "$CARE_OWNER" == - ]] || care_alive "$CARE_OWNER" || return 0
+    m="$CARE_D/noticed/${sid//[^A-Za-z0-9_-]/_}"
+    [[ -e "$m" ]] && return 0
+    { mkdir -p "$CARE_D/noticed" && : > "$m"; } 2>/dev/null || true
+    echo "CARETAKER_NOTICE: caretaking is on ($CARE_PROJECT): past $CARE_THRESHOLD % context it restarts you by cls once you have been idle ${CARE_RESTART_IDLE_MIN:-15} min (a CARETAKER_LIMIT line comes at the threshold). For an early restart: afx care ask restart. For anything else it offers — reaching another session or machine, a boot, … — afx care ask \"<what you need>\"."
+}
+
+# care_on_prompt <prompt> <me> <sid> <synthetic-test-fn> [cwd] — afk-deactivate.sh §1b. A care command
+# from a harness-delivered turn (the fn returns 0) arms or ends nothing; the tombstone, the stale
+# reminder and the one-time notice (CFG-1638; <cwd> gives the session's label, else <me>) run on every
+# turn except the one that armed or disarmed.
 care_on_prompt() {
-    local prompt="${1-}" me="${2-}" sid="${3-}" synth="${4-}" rc=0
+    local prompt="${1-}" me="${2-}" sid="${3-}" synth="${4-}" cwd="${5-}" rc=0 label
     care_paths
     care_match "$prompt"
     if [[ "$CARE_MATCH" == arm ]]; then
@@ -344,7 +363,11 @@ care_on_prompt() {
         arm) care_locked _care_arm_locked "$me" "$sid" || rc=$?
              (( rc != CARE_LOCK_BUSY )) || echo "CARE_ARMED: FAILED — the care lock is busy (or flock is missing); nothing changed. Type care again." ;;
         *)   compgen -G "$CARE_F.off.*" >/dev/null && care_tombstone_check "$sid"
-             [[ -f "$CARE_F" ]] && care_stale_check "$sid" ;;
+             if [[ -f "$CARE_F" ]] && care_read; then
+                 care_stale_check "$sid"
+                 label="${cwd:-$me}"; label="${label%/}"; label="${label%%/.claude/worktrees/*}"; label="${label##*/}"
+                 care_notice_check "$sid" "${label:-$me}"
+             fi ;;
     esac
     return 0
 }

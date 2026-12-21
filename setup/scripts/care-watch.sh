@@ -31,10 +31,25 @@
 #                         CARE_LEDGER_OPEN <n> <ids>  while items are open: at the first poll and every
 #                                                  CARE_LEDGER_REMIND s (30 min) after, so a caretaker that lost the
 #                                                  thread is reminded; free-text items are listed here, never DUE
+#                         CARE_RESTARTING_<label>_<pid>   CFG-1638: the watch itself restarts a watched session — past the
+#                                                  stored threshold once its record has said idle for CARE_RESTART_IDLE_MIN
+#                                                  minutes (15), or at its next idle moment after its `afx care ask restart`
+#                                                  — through `remote-session.sh <pid> cls-restart --caretaker <owner>` as a
+#                                                  detached tmux-launch.sh job (lib-care-restart.sh); once per session id,
+#                                                  never two at once for one session
+#                         CARE_RESTARTED_<label>_<pid>    that job ended with exit 0
+#                         CARE_RESTART_FAILED_<label>_<pid> rc <rc>: <reason>   it did not: rc 3 (refused before a key was
+#                                                  typed — a dialog, a held question, CFG-1595) is said once and retried every
+#                                                  CARE_RESTART_RETRY s (600) while the session is idle; any other rc, or
+#                                                  "launch: …", is final for that session id — read the log it names
+#                         CARE_ASK <label> <id> (pid <pid>, <pct> %): <text>   a watched session ran `afx care ask "<text>"`
+#                                                  (once per request); a restart request reads "… restart — auto: …" and is
+#                                                  the watch's own: nothing to do
 #   always                CARE_OFF                 the arming this watch started under ended (`care off`, or a
 #                                                  new arming replaced it); exit 0
 #   refusals              CARE_WATCH_FOREIGN (exit 3: run in a session that is not the caretaker),
-#                         CARE_WATCH_BROKEN (exit 2: lib-care.sh or lib-care-ledger.sh not found, or flock missing)
+#                         CARE_WATCH_BROKEN (exit 2: lib-care.sh, lib-care-ledger.sh or lib-care-restart.sh not found, or
+#                         flock missing)
 # <label> = the session's project directory basename (a worktree counts as its project), the name
 # remote-session.sh resolves. Sessions by discovery, never a list: every live process whose argv0 is
 # claude or claude.exe (Claude Code's ugrep helpers share its comm, not its argv0) with an interactive
@@ -60,13 +75,18 @@
 # docs/pending-care-*.md with Action: present in the caretaker project's dir — CARE_LEDGER_DIR, else its registry
 # row — or CARE_LEDGER_FILE outright); a fired item is "ledger due <id>", the reminder "ledger open <epoch>", both
 # pruned when no such item is open any more. A job trigger reads tmux-launch's record in CARE_JOBS_DIR.
+# Restarts (CFG-1638) are decided under the lock in emit (lib-care-restart.sh care_restart_events: the record
+# restart.<sid> is written state=queued there, so two watches never launch one session twice) and launched after it
+# (care_restart_launch, in scan), because tmux-launch.sh takes a moment; `afx care ask` requests live in ask/<id>.
 #
 # Env (every path overridable, so tests run in a temp HOME): CARE_POLL (s, default 120), CARE_ONCE (one
 # loop, then exit), CARE_CC_DIR, CARE_PROC, CARE_SIDECAR_DIR, CARE_STATUS_FILE (absent dir = no account
 # watching), CARE_ACCOUNT (alias or number; default the active account), CARE_ACCOUNT_PCT (95), CARE_5H_PCT
 # (95), CARE_5H_GRACE (s, 60), CARE_7D_PCT (95), CARE_7D_GRACE (s, 60), CARE_CTX_WINDOW (1000000), CARE_IDLE_MIN
 # (min, 30), CARE_LEDGER_FILE, CARE_LEDGER_DIR, CARE_LEDGER_REMIND (s, 1800), CARE_JOBS_DIR (tmux-launch's
-# TMUX_LAUNCH_JOBS_DIR), CARE_LIB (lib-care-ledger.sh is read beside it), CARE_TEST_HOLD (tests only: seconds to
+# TMUX_LAUNCH_JOBS_DIR), CARE_RESTART_IDLE_MIN (min, 15), CARE_RESTART_RETRY (s, 600), CARE_RESTART_LAUNCH (the job
+# launcher, default tmux-launch.sh beside this script; tests pass a stand-in), CARE_RS_CMD (remote-session.sh beside
+# this script), CARE_LIB (lib-care-ledger.sh and lib-care-restart.sh are read beside it), CARE_TEST_HOLD (tests only: seconds to
 # hold the lock between reading armed and writing active), CARE_NOW (tests only: the epoch the 5-hour, 7-day, idle
 # and ledger checks take as now), plus lib-care.sh's CARE_FILE, CARE_STATE_DIR, CARE_AFK_FILE, CARE_LOG,
 # CARE_CLAUDE_PID, CARE_LOCK_WAIT, CARE_FLOCK.
@@ -85,6 +105,11 @@ if ! source "$LIB_DIR/lib-care-ledger.sh" 2>/dev/null; then
     echo "CARE_WATCH_BROKEN: lib-care-ledger.sh not found beside $LIB_DIR/lib-care.sh (redeploy: sync.sh deploy); the watch cannot run"
     exit 2
 fi
+if ! source "$LIB_DIR/lib-care-restart.sh" 2>/dev/null; then
+    echo "CARE_WATCH_BROKEN: lib-care-restart.sh not found beside $LIB_DIR/lib-care.sh (redeploy: sync.sh deploy); the watch cannot run"
+    exit 2
+fi
+CARE_SCRIPTS="$SCRIPT_DIR"   # CFG-1638: the restart jobs run tmux-launch.sh and remote-session.sh from beside this script
 if ! command -v "${CARE_FLOCK:-flock}" >/dev/null 2>&1; then
     echo "CARE_WATCH_BROKEN: flock missing"
     exit 2
@@ -390,6 +415,7 @@ emit() {
     done
     for label in $CARE_SCOPE; do gone_once "$label"; done
     idle_events
+    care_restart_events   # CFG-1638: asks, finished restart jobs, and the restarts to launch after the lock (RESTART_QUEUE)
     case "$1" in
         UNREADABLE) [[ -n "${S[unreadable]+x}" ]] || { echo CARE_STATUS_UNREADABLE; S[unreadable]=1; } ;;
         OK\ *) unset 'S[unreadable]'; read -r _ who pct _ <<< "$1"; k="acct $who"
@@ -472,7 +498,9 @@ scan() {
     collect
     acct=$(account)
     d7=$(seven_day_lines)
+    RESTART_QUEUE=()
     care_locked emit "$acct" "$d7" || true
+    care_restart_launch   # CFG-1638: the restarts emit queued, launched outside the lock (tmux-launch.sh takes a moment)
 }
 
 main() {

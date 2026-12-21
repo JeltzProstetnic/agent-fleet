@@ -501,7 +501,7 @@ run_test "--no-hotswap / AFLEET_HOTSWAP=0 opt out of the default store" test_no_
 # ── CFG-1635: `af --account` is an af session on the MIRROR config dir with its store pinned to the account ──
 # Measured 2026-12-21: sessions started through cswap session mode (CLAUDE_CONFIG_DIR = the account's claude-swap
 # profile) keep their `sessions/<pid>.json` in that profile, so ListAgents / SendMessage could not see them from the
-# mirror and the other way round, and the caretaker's RESTART protocol broke across stores. Since CFG-1635 every af
+# mirror and the other way round, and the caretaker's session discovery broke across stores. Since CFG-1635 every af
 # launch — `--account` included — runs on the mirror; the account travels in the per-session store (CFG-922) only.
 test_account_is_a_store_session_on_the_mirror() {
     local env_dir; env_dir=$(create_mock_env)

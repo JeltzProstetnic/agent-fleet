@@ -280,7 +280,9 @@ test_care_interplay_note() {
     printf 'active %s 2002 cfg-agent-fleet sess-c 80\n' "$(now)" > "$HOME/.afd-care"
     run_prompt "loop"
     assert_eq "active" "$(sval state)" "a loop arms inside a care shift"
-    assert_contains "$OUT" "RESTART" "the line says restarts are care's: send RESTART (out: $OUT)"
+    assert_contains "$OUT" "watch restarts you" "the line says restarts are care's: its watch restarts the session (CFG-1638) (out: $OUT)"
+    assert_contains "$OUT" "afx care ask restart" "and how to ask for an earlier one (out: $OUT)"
+    assert_not_contains "$OUT" "RESTART" "the retired protocol (send RESTART) is gone (out: $OUT)"
     assert_contains "$OUT" "own limits still end it" "and that the loop's limits still apply"
 }
 run_test "14: inside an active care shift the line leaves restarts to care" test_care_interplay_note

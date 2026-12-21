@@ -842,8 +842,13 @@ test_missing_lib_is_reported() {
     RC=0; OUT=$(CARE_ONCE=1 CARE_LIB="$TEST_TMPDIR/libs/lib-care.sh" bash "$WATCH" 2>&1) || RC=$?
     assert_eq "2" "$RC" "lib-care.sh without lib-care-ledger.sh beside it: exit 2 (out: $OUT)"
     assert_contains "$OUT" "CARE_WATCH_BROKEN: lib-care-ledger.sh" "naming the missing lib"
+    # CFG-1638: lib-care-restart.sh (the caretaker-driven restarts and `afx care ask`) is deployed beside them too
+    cp "$REPO_ROOT/global/hooks/lib-care-ledger.sh" "$TEST_TMPDIR/libs/"
+    RC=0; OUT=$(CARE_ONCE=1 CARE_LIB="$TEST_TMPDIR/libs/lib-care.sh" bash "$WATCH" 2>&1) || RC=$?
+    assert_eq "2" "$RC" "lib-care.sh without lib-care-restart.sh beside it: exit 2 (out: $OUT)"
+    assert_contains "$OUT" "CARE_WATCH_BROKEN: lib-care-restart.sh" "naming the missing lib"
 }
-run_test "a missing lib-care.sh (or lib-care-ledger.sh) is an event, not silence" test_missing_lib_is_reported
+run_test "a missing lib-care.sh (or lib-care-ledger.sh, lib-care-restart.sh) is an event, not silence" test_missing_lib_is_reported
 
 # ── active: the ledger (CFG-1467) ────────────────────────────────────────────────
 # The owner 2026-12-12: "keep a caretaking ledger that tracks caretaking jobs, like a scratchpad that you check with
@@ -979,5 +984,170 @@ test_ledger_standby_and_absent() {
     assert_eq "$(printf 'CARE_LEDGER_DUE L-1 at 19:00 2026-12-12\nCARE_LEDGER_OPEN 1 L-1')" "$(sort <<< "$OUT")" "CARE_LEDGER_FILE names the ledger file outright (out: $OUT)"
 }
 run_test "the ledger: silent in standby, without a care pending file, or with a demoted one; CARE_LEDGER_FILE overrides" test_ledger_standby_and_absent
+
+# ── active: caretaker-driven restarts and `afx care ask` (CFG-1638) ─────────────
+# The owner 2026-12-21: "i would prefer a solution with less token use on each single session. The caretaking project
+# should carry the main cognitive load for caretaking mechanics. Also automation would be better than rules as always"
+# … "Keep it tiny." No session sends RESTART any more: the watch restarts a watched session itself once it is past the
+# stored threshold and its own record has said idle (not busy, not shell, not waiting) for CARE_RESTART_IDLE_MIN
+# minutes (15), by the existing route — remote-session.sh <pid> cls-restart --caretaker <caretaker pid> — launched as a
+# detached tmux-launch.sh job (CARE_RESTART_LAUNCH stands in for it here), so a cls-restart that runs for minutes never
+# blocks the poll. `afx care ask restart` from a session restarts it at its next idle moment; any other ask is one
+# CARE_ASK line for the caretaker. Once per session id, never two restarts of one session at once, nothing in standby.
+RESTART_LIB="$REPO_ROOT/global/hooks/lib-care-restart.sh"
+launcher() {   # the stand-in for tmux-launch.sh: records "<name> <label> --log <log> <command>", writes the log's head, starts no job
+    export CARE_RESTART_LAUNCH="$TEST_TMPDIR/launch.sh" LAUNCH_REC="$TEST_TMPDIR/launches"
+    cat > "$CARE_RESTART_LAUNCH" << 'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$LAUNCH_REC"
+[[ -f "$LAUNCH_REC.fail" ]] && { echo "tmux-launch: no tmux server here" >&2; exit 1; }
+name=$1; shift 2; log=""
+while [[ $# -gt 1 ]]; do case "$1" in --log) log=$2; shift 2 ;; *) shift ;; esac; done
+[[ -n "$log" ]] && printf 'launched %s: %s\n' "$name" "$1" > "$log"
+exit 0
+EOF
+    chmod +x "$CARE_RESTART_LAUNCH"
+}
+launches() { cat "$LAUNCH_REC" 2>/dev/null; }
+nlaunch() { count "$(launches)" 'cls-restart'; }
+last_log() { grep -o -- '--log [^ ]*' "$LAUNCH_REC" 2>/dev/null | tail -1 | cut -d' ' -f2; }
+job_end() {   # <log> <rc> [last line] — the job ended as tmux-launch records it: the log's EXIT_CODE line and <log>.exit
+    [[ -n "${1:-}" ]] || { echo "job_end: no log was launched (launches: $(launches))" >&2; return 1; }   # never a stray .exit in the cwd
+    [[ -n "${3:-}" ]] && printf '%s\n' "$3" >> "$1"
+    printf 'EXIT_CODE: %s\n' "$2" >> "$1"; printf 'exit %s\n' "$2" > "$1.exit"
+}
+ask_add() {   # <pid> <project> <sid> <pct> <text> — a request as `afx care ask` queues it (the lib's care_ask_add); prints its id
+    bash -c 'source "$1" && source "$2" && care_paths && care_ask_add "${@:3}" && echo "$ASK_ID"' _ "$REPO_ROOT/global/hooks/lib-care.sh" "$RESTART_LIB" "$@"
+}
+
+test_restart_past_threshold_once_idle() {
+    setup_env; launcher
+    arm active 1700000000 75
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" idle $(( TI - 1200 )) $(( TI - 1200 )); sidecar sess-a 80   # idle 20 min at 80 %
+    CARE_NOW=$TI watch_once
+    assert_eq "$(printf 'CARE_CTX_alpha_80\nCARE_RESTARTING_alpha_2001')" "$(sort <<< "$OUT")" "past the threshold and idle 20 min: the CTX line and the restart's launch (rc $RC; err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "1" "$(nlaunch)" "one job launched (launches: $(launches))"
+    assert_contains "$(launches)" "care-restart-alpha-2001 care restart alpha --log $CARE_DIR/care-restart-alpha-2001.log " "named after the session, its log in the care state dir (launches: $(launches))"
+    assert_contains "$(launches)" "/remote-session.sh 2001 cls-restart --caretaker 1001" "the existing route — by pid (two sessions of one project would be ambiguous), with the caretaker's pid for the typing gate (launches: $(launches))"
+    assert_file_exists "$CARE_DIR/restart.sess-a" "the restart is recorded per session id"
+    assert_file_contains "$CARE_DIR/restart.sess-a" "^state=launched$" "as launched (record: $(cat "$CARE_DIR/restart.sess-a"))"
+    local log; log=$(last_log)
+    CARE_NOW=$(( TI + 120 )) watch_once
+    assert_eq "|1" "$OUT|$(nlaunch)" "while the job runs: nothing, and no second launch for the same session (out: $OUT)"
+    job_end "$log" 0 "cls-restart done: pid 2001 cleared; startup submitted (confirmed in its transcript)"
+    CARE_NOW=$(( TI + 240 )) watch_once
+    assert_eq "CARE_RESTARTED_alpha_2001" "$OUT" "the job's exit 0: one CARE_RESTARTED line (out: $OUT)"
+    CARE_NOW=$(( TI + 360 )) watch_once
+    assert_eq "|1" "$OUT|$(nlaunch)" "once per session id: the same session id is never restarted again (out: $OUT)"
+    # after the cls the pid runs on with a new session id: a fresh session, restarted again only at the threshold
+    rec 2001 sess-a2 "$TEST_TMPDIR/alpha" idle $(( TI - 360 )) $(( TI - 360 )); sidecar sess-a2 10
+    CARE_NOW=$(( TI + 480 )) watch_once
+    assert_eq "|1" "$OUT|$(nlaunch)" "the new session id at 10 %: nothing (out: $OUT)"
+    sidecar sess-a2 90
+    CARE_NOW=$(( TI + 600 )) watch_once
+    assert_eq "$(printf 'CARE_CTX_alpha_90\nCARE_RESTARTING_alpha_2001')|2" "$(sort <<< "$OUT")|$(nlaunch)" "the new session id at 90 %, idle: restarted again (out: $OUT)"
+}
+run_test "CFG-1638: past the threshold + idle CARE_RESTART_IDLE_MIN → one cls-restart job per session id; CARE_RESTARTING / CARE_RESTARTED" test_restart_past_threshold_once_idle
+
+test_restart_needs_idle_minutes_and_an_idle_record() {
+    setup_env; launcher
+    arm active 1700000000 75
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" idle $(( TI - 120 )) $(( TI - 120 )); sidecar sess-a 80   # idle 2 min
+    rec 2002 sess-b "$TEST_TMPDIR/bravo" busy none; sidecar sess-b 90                            # working
+    rec 2003 sess-c "$TEST_TMPDIR/charlie" waiting $(( TI - 7200 )) $(( TI - 7200 )); sidecar sess-c 90   # at a dialog
+    rec 2004 sess-d "$TEST_TMPDIR/delta" shell $(( TI - 7200 )) $(( TI - 7200 )); sidecar sess-d 90       # a background Bash/Monitor runs
+    rec 2005 sess-e "$TEST_TMPDIR/echo" idle $(( TI - 600 )) $(( TI - 600 )); sidecar sess-e 74           # below the threshold
+    CARE_NOW=$TI watch_once
+    assert_eq "$(printf 'CARE_CTX_alpha_80\nCARE_CTX_bravo_90\nCARE_CTX_charlie_90\nCARE_CTX_delta_90')" "$(sort <<< "$OUT")" "CTX lines only: idle 2 min is under 15, busy / waiting / shell are not idle, 74 % is under the threshold (out: $OUT)"
+    assert_eq "0" "$(nlaunch)" "nothing launched (launches: $(launches))"
+    CARE_NOW=$(( TI + 770 )) watch_once
+    assert_eq "|0" "$OUT|$(nlaunch)" "idle 14 min 50 s: still nothing — the default is 15 min (the owner's choice) (out: $OUT)"
+    CARE_NOW=$(( TI + 780 )) watch_once
+    assert_eq "CARE_RESTARTING_alpha_2001|1" "$OUT|$(nlaunch)" "idle 15 min: the restart (out: $OUT)"
+    assert_contains "$(launches)" " 2001 cls-restart" "of that session alone (launches: $(launches))"
+    rec 2006 sess-f "$TEST_TMPDIR/foxtrot" idle $(( TI - 90 )) $(( TI - 90 )); sidecar sess-f 85          # idle 1.5 min at 85 %
+    CARE_RESTART_IDLE_MIN=1 CARE_NOW=$TI watch_once
+    assert_eq "$(printf 'CARE_CTX_foxtrot_85\nCARE_RESTARTING_foxtrot_2006')|2" "$(sort <<< "$OUT")|$(nlaunch)" "CARE_RESTART_IDLE_MIN=1 restarts after one idle minute (out: $OUT)"
+}
+run_test "CFG-1638: no restart under CARE_RESTART_IDLE_MIN idle minutes, for busy / waiting / shell records, or below the threshold" test_restart_needs_idle_minutes_and_an_idle_record
+
+test_restart_failed_final_and_refused_retried() {
+    setup_env; launcher
+    export CARE_IDLE_MIN=120   # the sessions here sit idle past 30 min: no CARE_IDLE lines among the restart events
+    arm active 1700000000 75
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" idle $(( TI - 1200 )) $(( TI - 1200 )); sidecar sess-a 80
+    CARE_NOW=$TI watch_once
+    assert_eq "$(printf 'CARE_CTX_alpha_80\nCARE_RESTARTING_alpha_2001')" "$(sort <<< "$OUT")" "launched (out: $OUT)"
+    job_end "$(last_log)" 4 "remote-session: cls-restart step 'cls': NOT typing /clear: the shutdown has not reported done ('Shutdown complete') within 1200s"
+    CARE_NOW=$(( TI + 120 )) watch_once
+    assert_contains "$OUT" "CARE_RESTART_FAILED_alpha_2001 rc 4: remote-session: cls-restart step 'cls': NOT typing /clear" "exit 4: one FAILED line with the rc and the log's last line (out: $OUT)"
+    assert_contains "$OUT" "$CARE_DIR/care-restart-alpha-2001.log" "naming the log (out: $OUT)"
+    assert_eq "1" "$(count "$OUT" CARE_RESTART_FAILED)" "once (out: $OUT)"
+    CARE_NOW=$(( TI + 240 )) watch_once
+    assert_eq "|1" "$OUT|$(nlaunch)" "a session the job touched (rc 4) is never retried by the watch: the caretaker reads the log (out: $OUT)"
+    rec 2002 sess-b "$TEST_TMPDIR/bravo" idle $(( TI - 1200 )) $(( TI - 1200 )); sidecar sess-b 85
+    CARE_NOW=$(( TI + 360 )) watch_once
+    assert_eq "$(printf 'CARE_CTX_bravo_85\nCARE_RESTARTING_bravo_2002')|2" "$(sort <<< "$OUT")|$(nlaunch)" "a second session: launched (out: $OUT)"
+    job_end "$(last_log)" 3 "remote-session: refused: the question its hook holds for AFOS is open — nothing typed"
+    CARE_NOW=$(( TI + 480 )) watch_once
+    assert_contains "$OUT" "CARE_RESTART_FAILED_bravo_2002 rc 3 (refused, nothing typed): remote-session: refused: the question its hook holds" "exit 3 (nothing typed, CFG-1595): one FAILED line (out: $OUT)"
+    assert_contains "$OUT" "retried" "saying it is retried (out: $OUT)"
+    CARE_NOW=$(( TI + 600 )) watch_once
+    assert_eq "|2" "$OUT|$(nlaunch)" "2 min later: not yet (out: $OUT)"
+    CARE_NOW=$(( TI + 480 + 600 )) watch_once
+    assert_eq "CARE_RESTARTING_bravo_2002|3" "$OUT|$(nlaunch)" "CARE_RESTART_RETRY (600 s) after the refusal, still idle: launched again, no second FAILED (out: $OUT)"
+    job_end "$(last_log)" 0
+    CARE_NOW=$(( TI + 1200 )) watch_once
+    assert_eq "CARE_RESTARTED_bravo_2002" "$OUT" "and this time it went through (out: $OUT)"
+    rec 2003 sess-c "$TEST_TMPDIR/charlie" idle $(( TI - 1200 )) $(( TI - 1200 )); sidecar sess-c 80
+    touch "$LAUNCH_REC.fail"
+    CARE_NOW=$(( TI + 1320 )) watch_once
+    assert_eq "$(printf 'CARE_CTX_charlie_80\nCARE_RESTART_FAILED_charlie_2003 launch: tmux-launch: no tmux server here')" "$(sort <<< "$OUT")" "a launcher that fails: FAILED launch, no RESTARTING (out: $OUT)"
+    CARE_NOW=$(( TI + 1440 )) watch_once
+    assert_eq "|4" "$OUT|$(nlaunch)" "and not tried again for that session id (out: $OUT; launches: $(launches))"
+}
+run_test "CFG-1638: exit 4 / a failed launch are final per session id; exit 3 (refused, nothing typed) is retried after CARE_RESTART_RETRY" test_restart_failed_final_and_refused_retried
+
+test_ask_lines_and_restart_asks() {
+    setup_env; launcher
+    arm active 1700000000 75 alpha bravo
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" idle $(( TI - 60 )) $(( TI - 60 )); sidecar sess-a 20
+    rec 2002 sess-b "$TEST_TMPDIR/bravo" busy none; sidecar sess-b 30
+    local id1 id2
+    id1=$(CARE_NOW=$(( TI - 100 )) ask_add 2002 bravo sess-b 30 "please boot the Z8 and tell the infra session")
+    id2=$(CARE_NOW=$(( TI - 50 )) ask_add 2001 alpha sess-a 20 "early restart")
+    assert_eq "1" "$([[ -n "$id1" && -n "$id2" && "$id1" != "$id2" ]] && echo 1 || echo 0)" "two requests, two ids ($id1, $id2)"
+    CARE_NOW=$TI watch_once
+    assert_eq "$(printf 'CARE_ASK alpha %s (pid 2001, 20 %%) restart — auto: cls-restart at its next idle moment\nCARE_ASK bravo %s (pid 2002, 30 %%): please boot the Z8 and tell the infra session\nCARE_RESTARTING_alpha_2001' "$id2" "$id1")" "$(sort <<< "$OUT")" "one CARE_ASK per request with pid, context and text; the restart request of an idle session is launched at once, under the threshold and without the idle minutes (rc $RC; out: $OUT; err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "1" "$(nlaunch)" "one job (launches: $(launches))"
+    CARE_NOW=$(( TI + 120 )) watch_once
+    assert_eq "|1" "$OUT|$(nlaunch)" "the asks are told once; the job runs (out: $OUT)"
+    job_end "$(last_log)" 0
+    CARE_NOW=$(( TI + 240 )) watch_once
+    assert_eq "CARE_RESTARTED_alpha_2001" "$OUT" "the asked restart went through (out: $OUT)"
+    rec 2002 sess-b "$TEST_TMPDIR/bravo" idle $(( TI - 600 )) $(( TI - 600 ))
+    CARE_NOW=$(( TI + 360 )) watch_once
+    assert_eq "|1" "$OUT|$(nlaunch)" "an ask that is not a restart never restarts its session, idle or not (out: $OUT)"
+    local id3; id3=$(CARE_NOW=$(( TI + 400 )) ask_add 2002 bravo sess-b 30 "restart the NUC's voice assistant")
+    CARE_NOW=$(( TI + 480 )) watch_once
+    assert_eq "CARE_ASK bravo $id3 (pid 2002, 30 %): restart the NUC's voice assistant|1" "$OUT|$(nlaunch)" "a request that only mentions a restart is for the caretaker, not an auto-restart (out: $OUT)"
+}
+run_test "CFG-1638: CARE_ASK <label> <id> once per request; a request that is only 'restart' / 'early restart' is restarted at its next idle moment" test_ask_lines_and_restart_asks
+
+test_restart_standby_and_scope() {
+    setup_env; launcher
+    arm armed; gate_afk
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" idle $(( TI - 600 )) $(( TI - 600 )); sidecar sess-a 90
+    ask_add 2001 alpha sess-a 90 restart >/dev/null
+    CARE_NOW=$TI watch_once
+    assert_eq "|armed|0" "$OUT|$(field 1)|$(nlaunch)" "standby: no restart, no CARE_ASK, no launch (out: $OUT)"
+    arm active 1700000000 75 bravo
+    CARE_NOW=$TI watch_once
+    assert_eq "CARE_GONE_bravo|0" "$OUT|$(nlaunch)" "a session outside the scope is never restarted, asked or not (out: $OUT)"
+    arm active 1700000000 75
+    CARE_NOW=$TI watch_once
+    assert_eq "2|1" "$(count "$OUT" 'CARE_RESTARTING_alpha_2001\|CARE_ASK alpha')|$(nlaunch)" "in scope: the ask is told and the restart launched (out: $OUT)"
+}
+run_test "CFG-1638: nothing in standby or outside the scope" test_restart_standby_and_scope
 
 suite_summary

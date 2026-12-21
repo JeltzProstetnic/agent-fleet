@@ -122,7 +122,7 @@ _loop_care_note() {
     [[ "$CARE_STATE" == active && "$CARE_OWNER" != "$CARE_MY_PID" ]] || return 0
     label="${LOOP_CWD%/}"; label="${label##*/}"
     [[ -z "$CARE_SCOPE" || " $CARE_SCOPE " == *" $label "* ]] || return 0
-    echo " Care is active and covers this session: leave the restarts to the caretaker (commit and push the handover at the threshold, then send it RESTART, as its brief says); the loop's own limits still end it."
+    echo " Care is active and covers this session: its watch restarts you by cls past the care threshold once you are idle (CARETAKER_LIMIT tells you when; afx care ask restart for an earlier one) — no LOOP_CLS_DUE; the loop's own limits still end it."
 }
 
 # _loop_arm_locked <me> <sid> <cwd> <transcript> — a typed `loop …` (LOOP_NEW_* resolved), under the lock
@@ -285,7 +285,7 @@ _loop_ctx_locked() {
     [[ "$LOOP_CLS_SID" != "$1" ]] || return 0
     if [[ "$LOOP_MAX" != - ]] && (( LOOP_RESTARTS >= LOOP_MAX )); then loop_end "$CARE_MY_PID" count "the $LOOP_MAX restarts are used up (context at $2 %)" hook; LOOP_CTX_LINE="$LOOP_END_LINE"; return 0; fi
     if loop_tokens_out; then loop_end "$CARE_MY_PID" tokens "the active account is at its switch line (tokens; never switch accounts yourself)" hook; LOOP_CTX_LINE="$LOOP_END_LINE"; return 0; fi
-    (( $3 )) && return 0      # under care the caretaker gives the limit and restarts (its brief: send RESTART)
+    (( $3 )) && return 0      # under care the hook's CARETAKER_LIMIT gives the limit and the caretaker's watch restarts (CFG-1638)
     LOOP_CLS_SID="$1"; loop_write "$CARE_MY_PID" || true
     LOOP_CTX_LINE="LOOP_CLS_DUE: context at $2 % (loop threshold $LOOP_THRESHOLD %, round $LOOP_ROUND; $(_loop_left_text)). Finish the step in flight, run afx loop-check and judge from its evidence whether this loop is stuck — continue, change approach, or end (loop.sh verdict continue|end \"<reasoning>\", the reasoning into the handover) — then run the FULL cls checklist with a resume: line in the handover and end on the completion line alone, with no summary; the watcher types /clear and startup, and round $(( LOOP_ROUND + 1 )) carries on. $LOOP_DOC."
 }
