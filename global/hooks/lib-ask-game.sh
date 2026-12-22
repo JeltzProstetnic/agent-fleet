@@ -11,6 +11,10 @@
 # check within RS_GAME_RECENT s. Any doubt fails OPEN: a false block costs one re-ask, a false pass only what is there today.
 # Seam: ASK_GAME_LIB — the game lib (default: the fleet repo's copy; absent = no check).
 
+# _python3 (lib-portable.sh, CFG-1087); fallback for a hooks dir without the lib.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-portable.sh" 2>/dev/null || true
+type _python3 >/dev/null 2>&1 || _python3() { python3 "$@"; }
+
 _ask_game_count() {   # the number of questions in the hook input (0 when it cannot be read)
     printf '%s' "$1" | _python3 -c 'import json,sys
 try: print(len(json.load(sys.stdin).get("tool_input",{}).get("questions") or []))
