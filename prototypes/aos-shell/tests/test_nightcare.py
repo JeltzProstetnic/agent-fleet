@@ -168,6 +168,21 @@ def test_lease_tasks_from_afds_answer():
     assert "s3cr3t" not in json.dumps(t) and nc.lease_tasks(None) == []
 
 
+def test_all_lease_tasks_merges_every_card_and_names_its_resource():
+    # CFG-1679 (the user 2026-12-22 13:45: "the jobs top bar item now shows one job, the cru one on the 4090. still no further jobs
+    # show"): Jobs read one resource only (gpu:wsl-4090); the Z8's cards' leases never showed
+    wsl = {"unit": "MiB", "server_now": 1_796_340_600_000, "queue": [],
+           "active": [{"project": "beta", "job": "sweep", "amount": 12000, "granted_at": 1_796_340_000_000}]}
+    z0 = {"unit": "MiB", "server_now": 1_796_340_600_000, "queue": [{"project": "lab", "job": "train", "amount": 9000, "position": 1}],
+          "active": [{"project": "gamma", "job": "speech", "amount": 11000, "granted_at": 1_796_340_600_000, "secret": "s"}]}  # pragma: allowlist secret (a fake lease secret the test proves is never shown)
+    t = nc.all_lease_tasks({"gpu:wsl-4090": wsl, "gpu:z8-0": z0, "gpu:z8-1": None})
+    print(t)
+    assert [(x["resource"], x["project"], x["queued"]) for x in t] == [
+        ("gpu:wsl-4090", "beta", None), ("gpu:z8-0", "gamma", None), ("gpu:z8-0", "lab", 1)]
+    assert all({k: v for k, v in x.items() if k != "resource"} in nc.lease_tasks(r) for x, r in zip(t, (wsl, z0, z0)))
+    assert "secret" not in json.dumps(t) and nc.all_lease_tasks({}) == [] and nc.all_lease_tasks(None) == []
+
+
 # ---- parked decisions: the `## Parked decisions` block (lib-dnd.sh dnd_end_check) ----
 HANDOVER = """<!-- Action: await-user-decision -->
 # Handover

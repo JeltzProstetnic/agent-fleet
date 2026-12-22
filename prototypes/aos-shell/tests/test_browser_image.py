@@ -51,6 +51,26 @@ def test_chromium_runs_sandboxed_without_bwsi_and_loads_afos_hands():
     assert not re.search(r"^\s*--(no-sandbox|bwsi)\b", whole, re.M), "neither flag on any command line"
 
 
+def test_the_unlock_wrapper_ships_clears_stale_profile_locks_and_execs(tmp_path):
+    # live Z8 2026-12-22: the conf named /usr/bin/chromium-unlock but nothing built it → "can't find command", chromium FATAL.
+    # The profile is a bind mount that outlives the container, so a killed Chromium leaves Singleton* behind (bound to the
+    # dead container's hostname) and the next start refuses the profile; the wrapper drops exactly those three, then execs.
+    cf = _read("Containerfile")
+    assert re.search(r"^COPY chromium-unlock /usr/bin/chromium-unlock$", cf, re.M), cf
+    assert "chmod 755 /usr/bin/chromium-unlock" in cf
+    script = os.path.join(ROOT, "browser", "chromium-unlock")
+    prof = tmp_path / ".config/chromium"
+    prof.mkdir(parents=True)
+    for n in ("SingletonLock", "SingletonSocket", "SingletonCookie", "Local State"):
+        (prof / n).write_text("x")
+    (prof / "Default").mkdir()
+    r = subprocess.run(["sh", script, "sh", "-c", 'echo "ran:$*"', "x", "--flag"], capture_output=True, text=True,
+                       env={"HOME": str(tmp_path), "PATH": os.environ.get("PATH", "")})
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "ran:--flag"
+    assert sorted(p.name for p in prof.iterdir()) == ["Default", "Local State"]
+
+
 def test_the_policies_lift_the_extension_blocklist_and_keep_devtools_and_passwords_off():  # pragma: allowlist secret (a field name / fake test value)
     p = json.loads(_read("policies.json"))
     assert "*" not in p.get("ExtensionInstallBlocklist", []), "neko's blocklist '*' would block afos-hands"
@@ -132,6 +152,7 @@ def test_install_writes_private_files_builds_and_starts_the_unit(box):
     pub = base64.b64encode(b"fake-der-public-key").decode()
     built = json.loads((data / "build/afos-hands/manifest.json").read_text())
     assert built["key"] == pub
+    assert (data / "build/chromium-unlock").is_file(), "the Containerfile COPYs it from the build context"
     with open(os.path.join(ROOT, "extension/afos-hands/manifest.json"), encoding="utf-8") as fh:
         assert "key" not in json.load(fh), "the PC's extension keeps its own id"
     ext_id = hashlib.sha256(b"fake-der-public-key").hexdigest()[:32].translate(str.maketrans("0123456789abcdef", "abcdefghijklmnop"))
@@ -149,6 +170,9 @@ def test_install_writes_private_files_builds_and_starts_the_unit(box):
         assert need in unit, need
     for bad in ("--privileged", "-p ", "--publish", "0.0.0.0", "--cap-add", "seccomp=unconfined"):
         assert bad not in unit, bad
+    # live Z8 2026-12-22: under --userns keep-id podman starts the container as uid 1000 and neko's supervisord dies with
+    # "Can't drop privilege as nonroot user" — it must start as the container's root (a host sub-uid, never host root)
+    assert "--userns keep-id:uid=1000,gid=1000 --user 0:0" in unit
     assert "PASSWORD" not in unit and "z8-pairing-token" not in unit, "secrets stay in the 0600 files"  # pragma: allowlist secret (a field name / fake test value)
     assert (conf / "afos.env").read_text().splitlines() == ["AOS_NEKO_URL=http://127.0.0.1:8090"]
     assert _mode(conf / "afos.env") == 0o600

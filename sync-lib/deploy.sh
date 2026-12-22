@@ -111,6 +111,9 @@ cmd_deploy() {
     # `afx` fleet dispatcher (CFG-1093)
     deploy_afx
 
+    # `gpi`, the job registry tmux-launch.sh writes (CFG-1679)
+    deploy_gpi
+
     # Clear stale sync-failed marker on successful deploy
     rm -f "$SCRIPT_DIR/.sync-failed"
 
@@ -346,6 +349,24 @@ deploy_repro() {
     fi
     _link_file "$src" "$dst"
     log_info "Deployed: repro → reprovision-steamos.sh (~/.local/bin/)"
+}
+
+# deploy_gpi — ~/.local/bin/gpi → setup/scripts/gpi.sh on every machine (CFG-1679): tmux-launch.sh registers each job
+# with `gpi`, and without it on PATH (a new machine: the Z8, 2026-12-22) no job registered and AFOS's Jobs stayed empty.
+# Never replaces an unrelated `gpi`; no outcome stops the deploy.
+deploy_gpi() {
+    local src="$SCRIPT_DIR/setup/scripts/gpi.sh" dst="$HOME/.local/bin/gpi"
+    [ -f "$src" ] || return 0
+    mkdir -p "$HOME/.local/bin"
+    if [ -e "$dst" ] || [ -L "$dst" ]; then
+        if [ "$(readlink -f "$dst" 2>/dev/null)" != "$(readlink -f "$src")" ]; then
+            log_warn "Skipped 'gpi': an unrelated gpi exists at $dst"
+            return 0
+        fi
+        return 0
+    fi
+    _link_file "$src" "$dst"
+    log_info "Deployed: gpi → setup/scripts/gpi.sh (~/.local/bin/)"
 }
 
 # `afx`, the fleet dispatcher (CFG-1093): ~/.local/bin/afx, plus afx.cmd on native Windows, placed by the

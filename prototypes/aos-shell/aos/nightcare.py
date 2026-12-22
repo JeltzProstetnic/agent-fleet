@@ -273,6 +273,12 @@ def lease_tasks(raw):
           "minutes": None, "queued": q["position"]} for q in s["queue"]]
 
 
+def all_lease_tasks(raws):
+    """Every card's leases as jobs (CFG-1679: Jobs read only gpu:wsl-4090, so the Z8's cards' leases never showed — the user 2026-12-22
+    13:45): {resource: AFD's answer or None} → lease_tasks of each, in the order given, each named with its "resource"."""
+    return [dict(t, resource=res) for res, raw in (raws or {}).items() for t in lease_tasks(raw)]
+
+
 def read_leases(afd_env_path, env=None, resource=LEASE_RESOURCE, timeout=4):
     """AFD's answer for the card, with the URL and token from that HOME's .afd-env (env only fills what it lacks, and
     only when given: tests pass none). None when there is no AFD to ask or it does not answer."""

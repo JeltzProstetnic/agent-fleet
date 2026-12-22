@@ -2091,7 +2091,9 @@ class App:
         by, conf = {x["name"]: x for x in fl["projects"]}, fl["screen_hidden"]
         parked = self._cached("parked", 30, self.parked_all)
         sessions, recs, flags = {}, {}, autocls.flag_dir(self.cfg.home, os.environ)
-        names, leases = self.persona_names(), nightcare.lease_tasks(self._cached("leases", 30, self.lease_raw))
+        # every card's leases are jobs (CFG-1679): this machine's card and each remote card, read off this thread as the glance does
+        raws = {infra.LOCAL_RESOURCE: self._cached("leases", 30, self.lease_raw), **self._cached("remote-leases", 30, self.remote_leases)}
+        names, leases = self.persona_names(), nightcare.all_lease_tasks(raws)
         for name in sorted(set(live) | set(parked)):
             lv, s = live.get(name), {"live": False, "loop": None, "care": False, "ctx": None, "parked": parked.get(name, []),
                                      "autocls": None, "idle_s": None, "question": False, "persona": None, "state": "off", "asked_at": None,

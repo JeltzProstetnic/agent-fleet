@@ -218,8 +218,9 @@ def test_gpu_leases_come_from_the_afd_named_in_homes_afd_env(night):
     # every lease read goes to the AFD in HOME's .afd-env with its token: this PC's card, and (CFG-1314) no other machine's
     # cards where the installation names none
     assert seen == [("/api/resources/gpu%3Awsl-4090", "Bearer fixture-token")], seen
-    assert [t for t in s["tasks"] if t["kind"] == "lease"] == [
-        {"kind": "lease", "project": "alpha", "job": "voice-batch", "amount": 8700, "unit": "MiB", "minutes": 20, "queued": None}]
+    assert [t for t in s["tasks"] if t["kind"] == "lease"] == [   # each job names its card (CFG-1679)
+        {"kind": "lease", "project": "alpha", "job": "voice-batch", "amount": 8700, "unit": "MiB", "minutes": 20, "queued": None,
+         "resource": "gpu:wsl-4090"}]
     assert "fixture-token" not in json.dumps(s)
 
 

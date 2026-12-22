@@ -82,8 +82,9 @@ const lit = () => page.evaluate(() => ({ ph: [...document.querySelectorAll("#dnd
   kind: d.classList.contains("col") ? "col" : "row" })), edge: document.querySelector("#edges .edrop.over")?.dataset.edge || null,
   strip: !!document.querySelector(".area.chat .tabs.dnd-over"), onto: document.querySelector(".dnd-onto")?.dataset.col || null }));
 async function drag(fromSel, pick, shot = "") {
-  // pressed near its left end: on a header that is its title, never the tabs or tools further right
-  const from = await page.evaluate((s) => { const n = document.querySelector(s); if (!n) return null; const r = n.getBoundingClientRect(); return { x: r.x + Math.min(10, r.width / 2), y: r.y + r.height / 2 }; }, fromSel);
+  // pressed near its left end: on a header that is its title, never the tabs or tools further right — and on the title's
+  // line: a header with tabs has them on a second line below it (CFG-1680), so its vertical middle would be a tab
+  const from = await page.evaluate((s) => { const n = document.querySelector(s); if (!n) return null; const r = n.getBoundingClientRect(); return { x: r.x + Math.min(10, r.width / 2), y: r.y + Math.min(10, r.height / 2) }; }, fromSel);
   if (!from) return { error: "no " + fromSel };
   await page.mouse.move(from.x, from.y); await page.mouse.down();
   await page.mouse.move(from.x + 14, from.y + 10, { steps: 4 });   // past the 6 px: the drag begins

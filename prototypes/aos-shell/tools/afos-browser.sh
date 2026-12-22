@@ -82,7 +82,7 @@ ext_id() { base64 -d <<<"$1" | sha256sum | cut -c1-32 | tr '0-9a-f' 'a-p'; }
 build_context() {
     local pub="$1" b="$DATA/build"
     rm -rf "$b"; private_dir "$b"
-    cp "$SRC/Containerfile" "$SRC/supervisord.chromium.conf" "$SRC/policies.json" "$b/"
+    cp "$SRC/Containerfile" "$SRC/supervisord.chromium.conf" "$SRC/policies.json" "$SRC/chromium-unlock" "$b/"
     cp -r "$EXT_SRC" "$b/afos-hands"
     python3 -I - "$b/afos-hands/manifest.json" "$pub" <<'PY'
 import json, sys
@@ -117,7 +117,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStartPre=-$PODMAN rm -f afos-browser
-ExecStart=$PODMAN run --rm --name afos-browser --network host --userns keep-id:uid=1000,gid=1000 --shm-size 2g \\
+ExecStart=$PODMAN run --rm --name afos-browser --network host --userns keep-id:uid=1000,gid=1000 --user 0:0 --shm-size 2g \\
   --env-file $CONF/neko.env \\
   -e NEKO_SERVER_BIND=$NEKO_BIND -e NEKO_SESSION_COOKIE_ENABLED=false -e NEKO_MEMBER_PROVIDER=multiuser \\
   -e NEKO_WEBRTC_UDPMUX=$UDP_MUX -e NEKO_WEBRTC_NAT1TO1=$LAN_IP -e NEKO_WEBRTC_ICELITE=true \\

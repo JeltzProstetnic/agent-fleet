@@ -209,6 +209,21 @@ def test_the_glance_rides_on_fleet_state(app, installation):
     assert rows["rows"][0]["id"] == "claude-code"
 
 
+def test_jobs_list_the_leases_of_every_card_not_only_this_machines(app, installation):
+    # CFG-1679 (the user 2026-12-22 13:45: "the jobs top bar item now shows one job, the cru one on the 4090. still no further jobs
+    # show"): the Z8's leases are jobs too, each named with its card
+    a = app["app"]
+    a.lease_raw = lambda: RAW_LEASES
+    a.remote_lease_raw = lambda res: RAW_Z8_0 if res == "gpu:z8-0" else None
+    a.spawn = lambda f: f()
+    tasks = _get(app["base"] + "/api/fleet-state")["tasks"]
+    leases = [(t["project"], t.get("resource")) for t in tasks if t["kind"] == "lease"]
+    print(leases)
+    assert ("notes", "gpu:wsl-4090") in leases and ("lab", "gpu:wsl-4090") in leases
+    assert ("infrastructure", "gpu:z8-0") in leases, "the Z8's lease is a job as well"
+    assert "y" not in [t.get("secret") for t in tasks]
+
+
 def test_the_slow_probe_never_blocks_the_poll_and_runs_once_a_minute(app):
     a = app["app"]
     gate, calls = threading.Event(), []

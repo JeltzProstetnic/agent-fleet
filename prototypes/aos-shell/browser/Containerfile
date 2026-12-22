@@ -21,6 +21,8 @@ RUN apt-get update \
     && apt-get clean && rm -rf /var/lib/apt/lists/* /var/cache/apt/*
 
 COPY supervisord.chromium.conf /etc/neko/supervisord/chromium.conf
+COPY chromium-unlock /usr/bin/chromium-unlock
+RUN chmod 755 /usr/bin/chromium-unlock
 COPY policies.json /etc/chromium/policies/managed/policies.json
 COPY afos-hands/ /opt/afos-hands/
 RUN chmod -R a+rX /opt/afos-hands

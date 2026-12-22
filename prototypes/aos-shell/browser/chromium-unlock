@@ -1,0 +1,9 @@
+#!/bin/sh
+# chromium-unlock <chromium> [args…] — the Z8 browser's Chromium start (CFG-1302 S3; supervisord.chromium.conf).
+# The profile (~/.config/chromium) is a bind mount that outlives the container; a Chromium killed with its container leaves
+# SingletonLock/Socket/Cookie behind, bound to the dead container's hostname, and the next start refuses the profile as
+# "in use by another computer". Only one afos-browser container ever runs (the unit removes any old one first), so these
+# three are always stale here: drop exactly them, then exec Chromium with its arguments unchanged.
+prof="${HOME:-/home/neko}/.config/chromium"
+rm -f "$prof/SingletonLock" "$prof/SingletonSocket" "$prof/SingletonCookie"
+exec "$@"
