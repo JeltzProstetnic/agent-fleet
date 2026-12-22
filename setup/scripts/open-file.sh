@@ -322,7 +322,8 @@ _afos_try() {   # <kind> <abs-path|""> <win|""> <url|""> → 0 when AFOS shows i
 _open_url() {
     local url="$1"
     case "$url" in *"'"*|*[[:space:][:cntrl:]]*) echo "open-file: not a clean http(s) address: $url" >&2; return 1 ;; esac
-    if [ "$_machine" = "headless" ]; then
+    if [ "$_machine" = "headless" ]; then   # CFG-1689: AFOS may run on this server (the Z8) — it shows the address; else the path
+        [ -z "${OPEN_FILE_DRY:-}" ] && _afos_try web "" "" "$url" && return 0
         echo "open-file: path-only on '$_machine' — $(_reason_for "$_machine"):"; echo "  $url"; return 0
     fi
     if [ -n "${OPEN_FILE_DRY:-}" ]; then echo "open-file: [dry] would open with browser: $url"; return 0; fi
@@ -423,7 +424,10 @@ for _path in "$@"; do
     # document in its document dock (LibreOffice is a Windows program: on WSL it gets the staged Windows path). Before the
     # PATH_ONLY row on purpose: office documents have no app of their own here, and AFOS is where they now open.
     _kind="$(_afos_kind "$_ext")"
-    if [ "$_machine" != "headless" ] && { [ "$_kind" = "web" ] || [ "$_kind" = "office" ]; }; then
+    # CFG-1689: a headless server may run AFOS itself (the Z8) — its web files (PDFs, pages, images) go there too; its office
+    # files do not: the docked LibreOffice is the PC's and cannot read a file on this machine
+    if { [ "$_machine" != "headless" ] && { [ "$_kind" = "web" ] || [ "$_kind" = "office" ]; }; } \
+        || { [ "$_machine" = "headless" ] && [ "$_kind" = "web" ]; }; then
         _win=""
         if [ "$_kind" = "office" ] && [ "$_machine" = "wsl" ] && [ -z "${OPEN_FILE_DRY:-}" ]; then
             _staged="$(_win_stage "$_abs")" && _win="$(wslpath -w "$_staged" 2>/dev/null || printf '')"

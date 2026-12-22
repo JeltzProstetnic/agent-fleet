@@ -76,3 +76,6 @@ def test_a_tab_dragged_out_is_a_second_chat_widget_like_the_first_and_a_tab_drop
     assert b["ended"] == ["/api/session/alpha/end"] and b["dialog"] is None, b["ended"]
     assert b["widgets"] == [] and b["stored"]["chatw"] == {} and "alpha" not in b["strip"] and b["active"] != "alpha", b
     assert len(out["empties7"]) >= 1, out["empties7"]
+    # 8. CFG-1673: the Home (Coordinator) tab drags like any other — dragged out, a chat widget holds it
+    h = out["home8"]
+    assert h["error"] is None and any(h["coord"] in x["tabs"] for x in h["widgets"]), h

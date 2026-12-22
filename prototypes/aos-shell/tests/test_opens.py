@@ -115,6 +115,28 @@ def test_the_opens_store_keeps_a_bounded_number_of_records_and_takes_each_once()
     assert o.pending()[0]["href"] == "/open/id1/b%20b.html" and o.pending()[2]["href"] == "https://example.org/x"
 
 
+def test_browser_pane_is_the_desktops_first_browser_widget_never_a_chat_widget_cfg_1689():
+    """CFG-1689, the user 2026-12-22: "make sure you atempt to open pdfs and all review content in the central website/bhrowser
+    widget" — the server names the first browser widget (by its number); the page, which sees their sizes, takes the largest."""
+    assert opens.browser_pane(["pane-6", "pane-4", "chatw-1"]) == "pane-4"
+    assert opens.browser_pane(["pane-10", "pane-9"]) == "pane-9", "by number, not by string order"
+    for none in ([], ["chatw-1", "chatw-2"], None, ["chat", 7, "pane-x"]):
+        assert opens.browser_pane(none) is None, none
+
+
+def test_a_served_file_has_a_loopback_address_for_the_z8_browser_too_cfg_1689():
+    """CFG-1689 B: the page builds a served file's address from its own origin — on the PC that is the forward to the Z8's AFOS
+    (127.0.0.1:8433), which does not exist inside the Z8 browser (Chromium ON the Z8): the record also carries zhref, AFOS's own
+    loopback address, which the Z8 browser reaches (its hands pairing speaks to the same 127.0.0.1:<port>)."""
+    o = opens.Opens(clock=lambda: 1000.0, token=iter(f"id{i}" for i in range(9)).__next__, local=lambda: "http://127.0.0.1:8431")
+    a = o.add("web", "report one.pdf", "pane-4", "beta", path="/tmp/report one.pdf")
+    assert a["href"] == "/open/id0/report%20one.pdf" and a["zhref"] == "http://127.0.0.1:8431/open/id0/report%20one.pdf", a
+    b = o.add("web", "example.org", "pane-4", "beta", url="https://example.org/x")
+    assert "zhref" not in b, "an address is the same address in both browsers"
+    assert o.pending()[0]["zhref"] == a["zhref"]
+    assert "zhref" not in opens.Opens().add("web", "a.pdf", "chat", None, path="/tmp/a.pdf"), "no loopback known: none"
+
+
 # ---- the server's door -------------------------------------------------------------------------------------------------------
 @pytest.fixture
 def afos(tmp_path):
@@ -312,6 +334,55 @@ def test_the_place_is_the_chat_widget_showing_the_opening_session(afos, tmp_path
         assert (st, r["ok"], r["place"]) == (200, True, place), (project, r)
 
 
+def test_web_content_lands_in_the_desktops_browser_widget_office_stays_with_the_chat_cfg_1689(afos, tmp_path):
+    """CFG-1689 (supersedes Q-1474-TAB for web content): a PDF, an HTML file, an image or an address a session opens goes to the
+    active desktop's browser widget — the presentation surface of the Mixed desktop — whichever chat widget shows the session;
+    an office document still docks with the session's chat widget; no browser widget on the desk: today's place."""
+    from aos import dock
+    port, app = afos
+    app.hands.connected = lambda: True
+    _page_polls(port)
+    pdf = tmp_path / "UX-RATIONALE.pdf"
+    pdf.write_bytes(PDF)
+    app.desks.set_tabs(app.desks.active(), ["beta"], "beta")
+    with app.lock:
+        save_json(app._dp("learned.json"), dict(app.learned(), __chatw__={"chatw-1": {"tabs": ["alpha"], "active": "alpha"}},
+                                                __panes__={"pane-6": {"tab": dock.TAB}, "pane-4": {"tab": dock.TAB}}))
+    for body in ({"path": str(pdf)}, {"url": "https://example.org/paper"}):
+        st, r = _post(port, "/api/opens", {"op": "request", "project": "alpha", **body})
+        assert (st, r["ok"], r["kind"], r["place"]) == (200, True, "web", "pane-4"), (body, r)
+    o = _page_polls(port)["opens"][0]
+    assert o["href"].startswith("/open/") and o["zhref"] == f"http://127.0.0.1:{port}{o['href']}", o
+    st, _, raw = _get(port, o["href"])
+    assert (st, raw) == (200, PDF), "the loopback address serves the file as before"
+    # an office document: the session's chat widget, as Q-1474-TAB said
+    drv = FakeDriver()
+    drv.windows = {"0x3c4d": "Angebot.docx - LibreOffice Writer"}
+    app.office = office.Office(drv, launcher=lambda p: True, owner_title=TITLE, spawn=lambda f: f(), sleep=lambda s: None)
+    docx = tmp_path / "Angebot.docx"
+    docx.write_bytes(b"PK")
+    st, r = _post(port, "/api/opens", {"op": "request", "path": str(docx), "win": "C:\\t\\Angebot.docx", "project": "alpha"})
+    assert (st, r["ok"], r["place"]) == (200, True, "chatw-1"), r
+    # no browser widget on the desk: today's place (the chat widget showing the session)
+    with app.lock:
+        save_json(app._dp("learned.json"), dict(app.learned(), __panes__={}))
+    st, r = _post(port, "/api/opens", {"op": "request", "project": "alpha", "path": str(pdf)})
+    assert (st, r["ok"], r["place"]) == (200, True, "chatw-1"), r
+
+
+def test_the_z8_browser_is_sent_the_loopback_address_of_a_served_file_cfg_1689(afos, tmp_path):
+    """The viewer's open relays the loopback address unchanged to the Z8 browser's extension (no search, no rewrite)."""
+    from aos import viewer
+    from test_viewer import FakeHands
+    port, app = afos
+    h = FakeHands([{"ok": True, "created": True, "tab": 30}])
+    app.viewer = viewer.Viewer(h)
+    url = f"http://127.0.0.1:{port}/open/ab12/report%20one.pdf"
+    st, r = _post(port, "/api/dock", {"browser": "z8", "op": "open", "text": url})
+    assert (st, r["ok"], r.get("tab")) == (200, True, 30), r
+    assert h.sent == [("z8", {"cmd": "dock.show", "open": url})], h.sent
+
+
 def test_a_stale_page_counts_as_none(afos, tmp_path):
     port, app = afos
     app.hands.connected = lambda: True
@@ -360,17 +431,19 @@ def test_an_address_whose_origin_a_browser_pane_shows_lands_in_that_pane_reloade
     m = len(h.sent)
     assert _post(port, "/api/opens", {"op": "request", "url": url, "project": "alpha"})[1]["place"] == "pane-4"
     assert h.sent[m:] == [{"cmd": "dock.go", "tab": 41, "url": url}]
-    # an origin only the chat shows, or none: today's way — the opening session's chat place, nothing relayed, no window named
+    # an origin only the chat shows, or none: nothing relayed, no window named — CFG-1689 (superseding Q-1474-TAB for web content):
+    # a new website in the desktop's browser widget, no longer the opening session's chat place
     k = len(h.sent)
     for other in ("https://example.org/paper", "https://elsewhere.example/"):
         st, r = _post(port, "/api/opens", {"op": "request", "url": other, "project": "alpha"})
-        assert (st, r["ok"], r["place"]) == (200, True, "chat"), (other, r)
+        assert (st, r["ok"], r["place"]) == (200, True, "pane-4"), (other, r)
         assert "win" not in _page_polls(port)["opens"][-1]
     assert h.sent[k:] == []
 
 
 def test_a_pane_open_the_browser_refuses_falls_back_to_todays_place_cfg_1563(afos):
-    """The extension refuses the navigation (the tab went meanwhile): the open docks as today, in the session's chat place."""
+    """The extension refuses the navigation (the tab went meanwhile): the open docks as a new website — CFG-1689: in the desktop's
+    browser widget (it was the session's chat place under Q-1474-TAB)."""
     from aos import dock
     from test_dock import GEO, FakeHands
     port, app = afos
@@ -384,5 +457,5 @@ def test_a_pane_open_the_browser_refuses_falls_back_to_todays_place_cfg_1563(afo
         {"id": 4, "tabs": [{"id": 41, "url": "http://127.0.0.1:8472/index.html", "title": "viewer", "active": True}]}]})
     _page_polls(port)
     st, r = _post(port, "/api/opens", {"op": "request", "url": "http://127.0.0.1:8472/avatars.html", "project": "alpha"})
-    assert (st, r["ok"], r["place"]) == (200, True, "chat"), r
+    assert (st, r["ok"], r["place"]) == (200, True, "pane-4"), r
     assert "win" not in _page_polls(port)["opens"][-1]

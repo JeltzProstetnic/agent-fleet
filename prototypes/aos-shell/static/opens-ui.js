@@ -6,7 +6,8 @@
 // docked website there — exactly what "+" › Website does (dock-ui.js dockOpen) — and an office document, already opened in
 // LibreOffice by the server, as its document tab there too: that chat widget's own document dock (CFG-1469, office-ui.js), the
 // main chat's only when the session's chat is open nowhere. A hidden page takes nothing: the docked windows step aside while it
-// is hidden, so the open waits for the page he can see.
+// is hidden, so the open waits for the page he can see. CFG-1689: web content goes to the desktop's central browser widget instead,
+// as a new website shown there, while the desk has one (opensShow).
 // Loads after dock-ui.js and office-ui.js; touches app.js's globals (S, api, openTab, …) and chatw-ui.js's only when called.
 const OPENS_TAKEN = new Set();   // the ids this page took or tried: never asked twice
 
@@ -22,9 +23,14 @@ async function opensTake(o) {
 function opensShow(o) {
   const pane = Opens.paneOf(o, typeof dockPaneKeys === "function" ? dockPaneKeys() : []);
   if (pane) { dockActivate(o.win, pane); setTimeout(dockTabsLoad, 500); return; }   // CFG-1563: that pane's window, reloaded there by the server
-  const place = Opens.placeOn(o.place, ["chat", ...(typeof chatwIds === "function" ? chatwIds() : [])]);
+  // CFG-1689 (the user 2026-12-22: "open pdfs and all review content in the central website/bhrowser widget"; Q-1689-TAB "New
+  // tab, shown"): web content as a new website in the desktop's central browser widget — whatever plays there keeps its own tab;
+  // the chat's tab he is in is never switched. No browser widget: today's place
+  const panes = typeof dockPaneKeys === "function" ? dockPaneKeys() : [];
+  const place = Opens.target(o, { chatws: typeof chatwIds === "function" ? chatwIds() : [], panes, central: panes.length ? dockCentral() : null });
   if (o.kind === "web") {
-    const url = Opens.href(o.href, location.origin);
+    // CFG-1689 B: the Z8 browser cannot reach this page's origin (on the PC the forward to the Z8's AFOS): AFOS's loopback there
+    const url = Opens.hrefFor(o, location.origin, dockOpensZ8(dockPlaceOf(place)) ? "z8" : "pc");
     if (url) dockOpen({ text: url }, place);
   } else if (o.kind === "office" && typeof o.key === "string") opensDoc(o, place);
 }

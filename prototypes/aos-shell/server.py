@@ -586,7 +586,8 @@ class App:
         self.perms = permslot.PermSlots(self.asks.path)   # CFG-1542 S4: the permission slots live in the same dir, their own suffix
         # CFG-1474: what a session opens for the user (open-file.sh → POST /api/opens) waits here until a page takes it; a page is
         # open while one polled within opens.PAGE_WINDOW s (page_at: every copy, so a test copy can take opens too)
-        self.opens, self.page_at = opens.Opens(), 0.0
+        # CFG-1689 B: a served file's loopback address for the Z8 browser (its hands pairing speaks to the same 127.0.0.1:<port>)
+        self.opens, self.page_at = opens.Opens(local=lambda: f"http://127.0.0.1:{self.cfg.port}" if self.cfg.port else None), 0.0
         # a session's own record, read now (its status); no platform (tests): the host's /proc is never read
         self.session_record = transcript.session_record if cfg.platform else (lambda pid: None)
         # reentrant (CFG-1451): signal() builds the state under this lock, and with a live session that reaches fleet_state()
@@ -1118,6 +1119,9 @@ class App:
                 i["weight"] = round(w[i["id"]], 4)
                 i["learned"] = round(float(learned.get(i["id"], 1.0)), 3)
                 i["usage"] = round(i["usage"], 3)
+                # the user 2026-12-22: "people widget keeps reloading every few seconds to minutes" — a WhatsApp contact's importance
+                # decays with the clock; unrounded it differed on every poll and the page redrew the widget each time
+                i["importance"] = round(i["importance"], 3)
                 i["size"] = sc.get(i["id"], "s")
                 i["hidden"] = i["id"] in hidden
                 i["seed"] = self.seeds.get(i["id"])
@@ -3153,7 +3157,8 @@ class App:
     def opens_op(self, body):
         """POST /api/opens (CFG-1474): request — open-file.sh hands a file (path, and win: its Windows path) or an address (url) to
         AFOS for the session named `project`, with the user's words (--ordered); AFOS says ok with where it lands (place: the chat
-        widget showing that session, Q-1474-TAB — a document's too, opens_office) or refuses with why, and open-file.sh then
+        widget showing that session, Q-1474-TAB — a document's too, opens_office; CFG-1689: web content in the desktop's browser
+        widget when it has one) or refuses with why, and open-file.sh then
         launches the app itself — no page polled lately, no paired browser for a website, no LibreOffice helper for a document, a
         text file (the scratchpad's one day, CFG-1214), a kind nobody here shows. take — the page claims a pending open (the first
         page wins)."""
@@ -3179,8 +3184,12 @@ class App:
         if hit:   # CFG-1563: the browser pane already showing that origin has it now, reloaded
             rec = self.opens.add(kind, req["name"], hit["place"], req["project"], url=req["url"], words=req["words"], win=hit["win"])
             return 200, {"ok": True, "id": rec["id"], "kind": kind, "place": hit["place"], "name": rec["name"], "href": rec["href"], "key": None}
-        with self.lock:   # Q-1474-TAB "The opening session's tab" — for a website and a document alike
+        with self.lock:   # Q-1474-TAB "The opening session's tab" — a document's; a website's when no browser widget is on the desk
             place = opens.place_for(req["project"], self.desks.view(), chatwidgets.of(self.learned()), self.coord_key)
+            # CFG-1689 (the user 2026-12-22: "open pdfs and all review content in the central website/bhrowser widget"): web content
+            # goes to the desktop's browser widget, a new website there (Q-1689-TAB "New tab, shown")
+            pane = opens.browser_pane(self.dock_places()["panes"]) if kind == "web" else None
+            place = pane or place
         if kind == "office":
             r = self.opens_office(req["win"], place)
             if not r["ok"]:

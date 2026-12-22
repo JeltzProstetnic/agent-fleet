@@ -172,7 +172,8 @@ document.addEventListener("mousedown", (e) => {
   if (!t || e.target.closest("button")) return;   // its ×, ▾, Resume stay buttons
   const site = t.classList.contains("site-tab"), tab = site ? Dock.TAB : t.dataset.tab;
   const own = t.closest(".area.chatw[data-w]")?.dataset.w || null;   // a chat widget's tab row (CFG-1494)
-  if (tab === S.coordinator && !own) return;   // the Coordinator's tab is the chat's own (opened a second time in a widget, it moves like any)
+  // CFG-1673 (the user 2026-12-22: "make the home tab draggable so ican move ot over to chat 2 widget"): the Coordinator's Home tab
+  // drags like any other — it was pinned to the main chat before
   const g = site ? dockGroupOf(t) : null;   // the website button's own tab (CFG-1401, dock-ui.js)
   const from = site ? t.dataset.place || "chat" : own || "chat";   // CFG-1449: the place it lives in now; CFG-1494: the chat widget it came from
   const label = site ? (g?.label || "Browser") : t.querySelector(".tname, span:not(.dot)")?.textContent || tab;

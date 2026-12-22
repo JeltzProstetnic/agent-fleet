@@ -7,6 +7,7 @@ word, label and calendar)."""
 import json
 import os
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -357,6 +358,21 @@ def test_state_carries_the_migrated_desktop_and_its_facets(live):
     assert next(p for p in st["items"]["people"] if p["id"] == "person:ann-ex")["pinned"] is True
     assert next(p for p in st["items"]["projects"] if p["id"] == "project:alpha")["learned"] == 1.69
     assert "text" not in st["items"]["people"][0]
+
+
+def test_the_items_stay_identical_between_polls_while_nothing_changed(live, monkeypatch):
+    # the user 2026-12-22 22:38: "people widget keeps reloading every few seconds to minutes" — a WhatsApp contact's importance
+    # decays with the clock (whatsapp_importance) and changed in its 6th decimal on every poll, so the page saw new data and redrew
+    # the widget each time; the numbers the page gets are rounded like weight and usage. A clock-driven importance here:
+    monkeypatch.setattr(server, "person_importance", lambda x, now: 0.2 + (now % 1000) * 1e-7)
+    base, _ = live
+    one = _get(base + "/api/state")["items"]
+    time.sleep(2.5)
+    two = _get(base + "/api/state")["items"]
+    for g in ("people", "projects", "team", "topics", "entertainment"):
+        for i in one[g]:
+            assert i["importance"] == round(i["importance"], 3), (g, i["id"], i["importance"])
+    assert one == two
 
 
 def test_the_page_gets_the_work_presets_name_from_the_server(live):

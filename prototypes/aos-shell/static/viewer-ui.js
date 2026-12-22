@@ -5,7 +5,12 @@
 // Z8 tab he looks at — the hands act there). Its tabs are website buttons in the chat's tab row with a "Z8" chip: a click brings
 // that tab to the front there (op show) and the viewer shows; × closes it; "Z8 +" opens his new-tab page there. Another chat tab
 // pauses the video and stops the stream. Where a NEW website opens is the DEV's switch (Q-1302-3), the chip at the end of the row.
-const VIEW = { z8: null, client: null, video: null, screen: null, playing: false, note: "", pendingTab: null };
+// CFG-1678 (Q-1678-WHERE "Into the browser widget": the Z8 controls in the chat's tab row looked like broken tabs) and CFG-1689
+// (the user 2026-12-22: the central browser widget is "the presentation surface of the mixed desktop"): while the desktop has a
+// browser widget, the Z8 browser lives in the central one (viewerHome, Dock.central) — its tabs as website buttons with the Z8 chip
+// in that widget's header beside its own websites, "Z8 +" and the switch there, the video in its body while a Z8 tab is the one it
+// shows (on: that widget's key) — and nothing of it in any chat tab row. No browser widget on the desk: the chat, as before.
+const VIEW = { z8: null, client: null, video: null, screen: null, playing: false, note: "", pendingTab: null, on: null };
 const VIEW_KEY = "afos.websitesOpenIn";   // the switch, per device (this browser's localStorage)
 const viewerSetting = () => { try { return localStorage.getItem(VIEW_KEY) || "pc"; } catch { return "pc"; } };
 const viewerZ8 = () => (S && S.dock && S.dock.z8) || { tabs: [], paired: false, stream: false, stopped: [] };
@@ -25,47 +30,81 @@ async function viewerOpen(what) {
   catch { r = { ok: false, error: "AFOS did not answer" }; }
   if (!r || r.ok !== true) { toast(`The Z8 browser: ${(r && r.error) || "no answer"}`, 6000); return; }
   if (Number.isInteger(r.tab)) VIEW.pendingTab = r.tab;
-  openTab(Viewer.TAB);
+  viewerToFront();
   setTimeout(dockTabsLoad, 400);
+}
+// the viewer to the front where it lives: the central browser widget shows it (the chat's tab stays the one he is in — CFG-1689:
+// never switch his chat tab), else the chat's viewer tab as before
+function viewerToFront() {
+  const home = viewerHome();
+  if (home) { VIEW.on = home; render(); return; }
+  if (!Viewer.isViewer(activeTab)) openTab(Viewer.TAB); else render();
+}
+const viewerHome = () => (typeof dockCentral === "function" ? dockCentral() : null);
+const viewerIn = (place) => !!place && VIEW.on === place && place === viewerHome();   // that browser widget shows the Z8 browser now
+const viewerShowing = () => (viewerHome() ? viewerIn(viewerHome()) : Viewer.isViewer(activeTab));
+function viewerLeave(place) {   // one of that widget's own websites (or a new one) is shown there now: the viewer steps back
+  if (VIEW.on !== place) return false;
+  VIEW.on = null;
+  return true;
 }
 async function viewerShowTab(tab) {
   VIEW.pendingTab = tab;
-  if (!Viewer.isViewer(activeTab)) openTab(Viewer.TAB); else render();
+  viewerToFront();
   let r;
   try { r = await api("/api/dock", { browser: "z8", op: "show", tab }); } catch { r = { ok: false }; }
   if (!r || r.ok !== true) toast(`The Z8 browser: ${(r && r.error) || "that tab is not there any more"}`, 5000);
   setTimeout(dockTabsLoad, 300);
 }
 const viewerClose = (tab) => api("/api/dock", { browser: "z8", op: "close", tabs: [tab] }).then(() => setTimeout(dockTabsLoad, 300), () => {});
-// the chat's tab row: one button per Z8 tab (a "Z8" chip, the hands' stop mark), then the switch while the Z8 browser is paired
-function viewerButtons() {
+// the Z8 controls belong to this place: the central browser widget while the desk has one (CFG-1678), else the chat as before
+const viewerHere = (place) => (viewerHome() ? place === viewerHome() : place === "chat");
+// one button per Z8 tab (a "Z8" chip, the hands' stop mark) — in the chat's tab row, or in the central browser widget's header
+function viewerTabButtons(place = "chat") {
   const z = viewerZ8();
-  if (!z.paired && !(z.tabs || []).length) return [];
-  const shown = Viewer.isViewer(activeTab);
-  const btns = Viewer.buttons(z, shown).map((b) => el("div", { class: "tab site-tab z8-tab" + (b.on ? " on" : "") + (b.stopped ? " stopped" : ""),
-    "data-ztab": String(b.tab), title: `${b.title || b.label} — ${b.url || "new tab"} · in the Z8 browser`,
-    onclick: () => { viewerShowTab(b.tab); focusInput("#chat-in"); } },
+  if (!viewerHere(place) || (!z.paired && !(z.tabs || []).length)) return [];
+  const shown = place === "chat" ? Viewer.isViewer(activeTab) : viewerIn(place);
+  return Viewer.buttons(z, shown).map((b) => el("div", { class: "tab site-tab z8-tab" + (b.on ? " on" : "") + (b.stopped ? " stopped" : ""),
+    "data-ztab": String(b.tab), "data-place": place, title: `${b.title || b.label} — ${b.url || "new tab"} · in the Z8 browser`,
+    onclick: () => { viewerShowTab(b.tab); focusInput(dockInputSel(place)); } },
     el("span", { class: "mchip", text: "Z8" }), el("img", { src: dockIcon(b.url), alt: "" }), el("span", { class: "tname", text: ChatHead.short(b.label, []) }),
     ...(b.stopped ? dockStopMark(b.tab) : []),
     el("button", { class: "x", text: "×", title: "close this tab in the Z8 browser", onclick: (e) => { e.stopPropagation(); viewerClose(b.tab); } })));
-  const sw = Viewer.atPc(location.origin) && z.paired ? [el("button", { class: "tab z8-switch", "data-opens": viewerOpensIn(),
-    text: viewerOpensIn() === "z8" ? "new: Z8" : "new: PC",
-    title: `New websites open in ${viewerOpensIn() === "z8" ? "the Z8 browser" : "this PC's Chrome"} — click to switch`,
-    onclick: (e) => { e.stopPropagation(); viewerToggle(); } })] : [];
-  const add = z.paired ? [el("button", { class: "tab tab-add z8-add", text: "Z8 +", title: "a new tab in the Z8 browser — your new-tab page",
-    onclick: (e) => { e.stopPropagation(); viewerOpen({ blank: true }); } })] : [];
-  return [...btns, ...add, ...sw];
 }
+// "Z8 +" and the switch (Q-1302-3) while the Z8 browser is paired — in a browser widget's header a small chip, no tab look (CFG-1678)
+function viewerControls(place = "chat") {
+  const z = viewerZ8();
+  if (!viewerHere(place) || !z.paired) return [];
+  const pane = place !== "chat", where = viewerOpensIn();
+  const sw = Viewer.atPc(location.origin) ? [el("button", { class: (pane ? "mini" : "tab") + " z8-switch", "data-opens": where,
+    text: where === "z8" ? "new: Z8" : "new: PC", title: `New websites open in ${where === "z8" ? "the Z8 browser" : "this PC's Chrome"} — click to switch`,
+    onclick: (e) => { e.stopPropagation(); viewerToggle(); } })] : [];
+  const add = el("button", { class: "tab tab-add z8-add" + (pane ? " pane-add" : ""), text: "Z8 +", title: "a new tab in the Z8 browser — your new-tab page",
+    onclick: (e) => { e.stopPropagation(); viewerOpen({ blank: true }); } });
+  return [add, ...sw];
+}
+const viewerButtons = (place = "chat") => [...viewerTabButtons(place), ...viewerControls(place)];
 // the chat's body while the viewer is its tab: the video, its note, the Coordinator's input below
 function viewerChat(tabbar) {
-  const z = viewerZ8();
-  const video = el("video", { class: "z8-video", autoplay: true, playsinline: true, tabindex: "0", "data-ztab": String(z.active ?? "") });
-  const note = el("div", { class: "docknote z8-note" });
-  const box = el("div", { class: "z8-view" }, video, note);
+  return el("div", { class: "chat site z8", style: { display: "flex", flexDirection: "column", height: "100%" } }, tabbar, viewerBox("chat"), viewerChatBar());
+}
+// the screen as video and its note; the same video element across redraws of the same place, so the stream's picture stays
+function viewerBox(place) {
+  const z = viewerZ8(), keep = VIEW.video && VIEW.video.dataset.place === place ? VIEW.video : null;
+  const video = keep || el("video", { class: "z8-video", autoplay: true, playsinline: true, tabindex: "0", "data-place": place });
+  video.dataset.ztab = String(z.active ?? "");
+  if (!keep) viewerInput(video);
+  else if (keep.srcObject) requestAnimationFrame(() => keep.play().catch(() => {}));   // back on the page after a redraw: the picture goes on
   VIEW.video = video;
-  viewerInput(video);
   requestAnimationFrame(viewerSync);
-  return el("div", { class: "chat site z8", style: { display: "flex", flexDirection: "column", height: "100%" } }, tabbar, box, viewerChatBar());
+  return el("div", { class: "z8-view" }, video, el("div", { class: "docknote z8-note" }));
+}
+// CFG-1678: the central browser widget's body while it shows the Z8 browser — the video, the Coordinator's input below (a line
+// names the Z8 tab, as below the chat's viewer)
+function viewerPaneBody(key) {
+  const draft = "z8:" + key;   // its own draft: never the chat viewer's, never the widget's own websites' box
+  const input = paneInput(Viewer.TAB, `Tell ${coordName()} what to do on this page in the Z8 browser …`, () => paneSend(input, Viewer.TAB, null), draft);
+  return el("div", { class: "chat site z8" }, viewerBox(key), el("div", { class: "chatbar" }, input, sendButton(draft, () => paneSend(input, Viewer.TAB, null))));
 }
 function viewerChatBar() {   // below the viewer: the Coordinator's input; its line names the Z8 tab he looks at (send → sendFromViewer)
   const tab = Viewer.TAB, go = () => goSend(input, tab);
@@ -74,16 +113,16 @@ function viewerChatBar() {   // below the viewer: the Coordinator's input; its l
   input.value = drafts[tab] || "";
   return el("div", { class: "chatbar" }, input, micButton(), sendButton(tab, go));
 }
-async function sendFromViewer(text, files) {
+async function sendFromViewer(text, files, key = Viewer.TAB, area = "chat") {   // key, area: the browser widget's box (CFG-1678)
   const z = viewerZ8(), t = z.active;
-  return toCoordinator(text, files, { key: Viewer.TAB, chips: Viewer.TAB, page: Number.isInteger(t) ? { ztab: t } : null, area: "chat",
+  return toCoordinator(text, files, { key, chips: Viewer.TAB, page: Number.isInteger(t) ? { ztab: t } : null, area,
     said: `Sent to the Coordinator${Number.isInteger(t) ? " — about the page you are viewing in the Z8 browser" : ""}; its answer comes in its tab` });
 }
 // play or pause by the plan; the stream starts with the first play and stops with the first pause (no picture costs nothing)
 function viewerSync() {
   const z = viewerZ8(), v = VIEW.video && VIEW.video.isConnected ? VIEW.video : null;
   const slot = v ? slotRect(v) : null;
-  const p = Viewer.plan({ active: activeTab, visible: document.visibilityState === "visible", slot, covered: dockCovered(slot), stream: !!z.stream, paired: !!z.paired });
+  const p = Viewer.plan({ active: viewerShowing() ? Viewer.TAB : null, visible: document.visibilityState === "visible", slot, covered: dockCovered(slot), stream: !!z.stream, paired: !!z.paired });
   const n = document.querySelector(".z8-note");
   if (n) { Quiet.text(n, p.note || (VIEW.playing ? "" : p.play ? "Connecting to the Z8 browser …" : "")); n.hidden = !n.textContent; }
   if (p.play && v) {
@@ -103,7 +142,7 @@ function viewerSync() {
       VIEW.client = c;
       c.start();
     }
-  } else if (VIEW.client && !Viewer.isViewer(activeTab)) {   // another chat tab: the video pauses, the stream goes
+  } else if (VIEW.client && !viewerShowing()) {   // another chat tab (or the widget's own website): the video pauses, the stream goes
     viewerStop();
   }
 }
@@ -122,5 +161,5 @@ function viewerInput(video) {
   video.addEventListener("keydown", key(true));
   video.addEventListener("keyup", key(false));
 }
-addEventListener("resize", () => { if (Viewer.isViewer(activeTab)) viewerSync(); });
+addEventListener("resize", () => { if (viewerShowing()) viewerSync(); });
 document.addEventListener("visibilitychange", () => { if (VIEW.client && document.visibilityState !== "visible") viewerStop(); else viewerSync(); });

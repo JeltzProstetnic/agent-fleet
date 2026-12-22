@@ -50,7 +50,9 @@ function paneArea(key) {
       // CFG-1449 (Q-1449-REMOVE "Close them"): a browser widget's ✕ closes its websites — nothing goes back to the chat
       el("button", { class: "mini pback", text: "✕", title: dock ? "close this browser widget and its websites" : "back into the chat's tabs",
         onclick: (e) => { e.stopPropagation(); paneBack(key); } })));
-  const body = el("div", { class: "body" }, dock ? paneDockBody(key) : paneChatBody(tab));
+  // CFG-1678: the central browser widget showing the Z8 browser — its video in the body (viewer-ui.js)
+  const z8 = dock && typeof viewerIn === "function" && viewerIn(key);
+  const body = el("div", { class: "body" }, z8 ? viewerPaneBody(key) : dock ? paneDockBody(key) : paneChatBody(tab));
   return el("section", { class: "area pane" + (dock ? " site" : ""), "data-w": key, "data-tab": tab, style: { flexGrow: "1", viewTransitionName: vt("area:" + key) } }, head, body);
 }
 function paneInput(tab, place, go, draft = paneDraft(tab)) {   // its own input box: the draft survives redraws as the chat's does
@@ -166,6 +168,7 @@ async function paneSend(input, p, sq) {
   try {
     if (isPersonaTab(p)) await sendPersona(p, t, []);   // out of the box once she took it (sendPersona)
     else if (Dock.isDock(p) || Dock.isDoc(p)) await sendFromDock(t, [], p, area);   // about the page the browser's pane shows (CFG-1440), or the widget's document (CFG-1469)
+    else if (Viewer.isViewer(p)) await sendFromViewer(t, [], key, area);   // below the Z8 browser in the central browser widget (CFG-1678)
     else {
       const q = (SENDQ[p] ||= []), it = SendQ.add(q, t, seenOf(p));   // it waits above the pane's input box until the transcript shows it (CFG-1366)
       it.ui = uiView(area);

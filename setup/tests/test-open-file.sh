@@ -602,6 +602,41 @@ if [ -d /mnt/c ]; then
     fi
 fi
 
+# ── a headless box with AFOS on it (the Z8, CFG-1689): PDFs and addresses go to AFOS first, office files and folders do not ──
+# The user 2026-12-22 20:54: "i need local and remote pdfs opening on the afos browser". AFOS runs on the headless server, so a
+# session there must hand it the file — before, a headless machine printed the path and never asked AFOS.
+_live_headless() {   # <afos-url> <args…> → stdout+stderr of a live headless run
+    OPEN_FILE_MACHINE=headless OPEN_FILE_ORDERED_LOG="$_tmp/afos-ordered.jsonl" OPEN_FILE_AFOS_URL="$1" \
+        OPEN_FILE_SESSION_PROJECT=aiw bash "$HELPER" "${@:2}" 2>&1
+}
+printf '{"ok": true, "kind": "web", "place": "chat"}' > "$_afos_answer"
+_hpdf="$(_mk 'headless paper.pdf')"
+_out="$(_live_headless "$_AFOS" --ordered "open the pdf" "$_hpdf")"
+if printf '%s' "$_out" | grep -q "AFOS shows $_hpdf (web in chat)" && [ "$(_last_req | _req_field '["body"]["path"]')" = "$_hpdf" ]; then
+    pass "CFG-1689: on a headless box a PDF is handed to AFOS"
+else
+    fail "CFG-1689: headless PDF should go to AFOS, got: $_out / $(_last_req)"
+fi
+_out="$(_live_headless "$_AFOS" "https://example.org/remote.pdf")"
+if printf '%s' "$_out" | grep -q "AFOS shows https://example.org/remote.pdf (web in chat)"; then
+    pass "CFG-1689: on a headless box an address (a remote PDF) is handed to AFOS"
+else
+    fail "CFG-1689: headless address should go to AFOS, got: $_out"
+fi
+_n="$(wc -l < "$_afos_log")"
+_out="$(_live_headless "$_AFOS" "$(_mk 'headless letter.docx')")"
+if [ "$(wc -l < "$_afos_log")" -eq "$_n" ] && printf '%s' "$_out" | grep -q "path-only"; then
+    pass "CFG-1689: an office file on a headless box is not offered to AFOS (its LibreOffice is the PC's) — path-only"
+else
+    fail "CFG-1689: headless office file wrong: $_out"
+fi
+_out="$(_live_headless "http://127.0.0.1:$_closed" "$(_mk 'no afos.pdf')")"
+if printf '%s' "$_out" | grep -q "path-only" && printf '%s' "$_out" | grep -qF "no afos.pdf"; then
+    pass "CFG-1689: a headless box without AFOS still prints the path and the reason"
+else
+    fail "CFG-1689: headless without AFOS wrong: $_out"
+fi
+
 # ── the opening session: the claude process above this shell, its project from its own session record ───────────────────
 _proc="$_tmp/proc"; _cc="$_tmp/cc"
 mkdir -p "$_proc/100" "$_proc/200" "$_proc/300" "$_proc/400" "$_cc/sessions"

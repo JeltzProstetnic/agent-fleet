@@ -126,6 +126,11 @@ try {
   await wait(1500);
   out.closed7b = { ...(await snap()), dialog: await dialog(), ended: [...ended] };
   out.empties7 = (await state()).layout.empty;
+  // 8. CFG-1673 (the user 2026-12-22: "make the home tab draggable so ican move ot over to chat 2 widget"): the Coordinator's Home tab
+  // drags like any other — out of the chat onto the gap before the last column, a chat widget holding it
+  const coord = await page.evaluate(() => S.coordinator);
+  const d8 = await drag(`.area.chat .tabs > .tab[data-tab='${coord}']`, rightmost);
+  out.home8 = { coord, lit: d8.shown || null, error: d8.error || null, ...(await snap()) };
 } catch (e) {
   out.fatal = String(e.message || e).slice(0, 400);
   out.toast = await page.evaluate(() => document.querySelector("#toast")?.textContent || "").catch(() => "");

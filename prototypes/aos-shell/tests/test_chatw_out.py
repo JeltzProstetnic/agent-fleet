@@ -48,10 +48,13 @@ def test_a_tab_dropped_onto_an_empty_widget_is_a_chat_widget_in_its_place():
     assert ok and out["__mosaic__"]["order"] == ["projects", "people", "chat", "chatw-1", "next", "topics", "entertainment"] and out["__empty__"] == []
 
 
-def test_the_coordinators_tab_a_bad_tab_and_the_cap_refuse_the_whole_drop():
-    for tab in ("coord", "", "  x", None, "web:dock-no", "office:lo-1"):
+def test_a_bad_tab_and_the_cap_refuse_the_whole_drop_the_coordinators_home_tab_is_taken():
+    for tab in ("", "  x", None, "web:dock-no", "office:lo-1"):
         ok, same, wid, why = layout.pane_add({}, {"op": "add", "tab": tab, "edge": "left"}, AREAS, coordinator="coord")
         assert not ok and same == {} and wid is None and why, tab
+    # CFG-1673 (the user 2026-12-22: "make the home tab draggable so ican move ot over to chat 2 widget"): Home is a widget's tab now
+    ok, out, wid, why = layout.pane_add({}, {"op": "add", "tab": "coord", "edge": "left"}, AREAS, coordinator="coord")
+    assert ok and wid and chatwidgets.of(out)[wid]["tabs"] == ["coord"], (ok, wid, why)
     full = {}
     for i in range(chatwidgets.MAX):
         full, cid = chatwidgets.add(full)

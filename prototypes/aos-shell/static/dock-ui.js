@@ -50,7 +50,21 @@ const dockDesk = () => (S && S.desktops && S.desktops.active) || null;
 const dockPaneKeys = () => Object.entries((S && S.panes) || {}).filter(([, r]) => r && Dock.isDock(r.tab)).map(([k]) => k);
 // CFG-1455: each chat widget is a place too — its websites are its own, as the chat's are the chat's
 const dockPlaces = () => ["chat", ...dockPaneKeys(), ...chatwIds()];
-const dockOnBrowser = (place) => (place === "chat" ? Dock.isDock(activeTab) : isChatW(place) ? Dock.isDock(chatwRec(place).active) : true);   // the place shows its website now
+// the place shows its website now — a browser widget unless it shows the Z8 browser (CFG-1678, viewer-ui.js)
+const dockOnBrowser = (place) => (place === "chat" ? Dock.isDock(activeTab) : isChatW(place) ? Dock.isDock(chatwRec(place).active)
+  : !(typeof viewerIn === "function" && viewerIn(place)));
+// CFG-1689: the desktop's central browser widget — the largest on the screen, else the first (Dock.central); null: none on the desk
+function dockCentral() {
+  const keys = dockPaneKeys(), areas = {};
+  for (const k of keys) {
+    const n = document.querySelector(`#desk .area.pane[data-w='${k}']`);
+    const r = n && !n.closest(".epanel:not(.open)") ? slotRect(n) : null;
+    if (r) areas[k] = r.width * r.height;
+  }
+  // nothing measured (the desk is being drawn anew): the last pick while it is still on the desk, so the Z8 browser never hops
+  if (!Object.keys(areas).length && keys.includes(DOCK.central)) return DOCK.central;
+  return (DOCK.central = Dock.central(keys, areas));
+}
 function dockWins() {   // the docked windows: one per website AFOS opened (CFG-1401 part 2) — and those just opened, until the mirror has them
   const ws = Dock.windows(S && S.dock), now = Date.now();
   // one the mirror listed is the mirror's from then on (closed later, it is simply gone); one never listed counts DOCK_FRESH_MS
@@ -369,20 +383,27 @@ function dockArea() {   // the chat's body while the browser is its tab: the slo
 // "chat" (the chat's tab row: from the chat's "+", a bookmark, the YouTube button), or a browser widget's pane key (its "+", its
 // launcher); a widget that is not on the desk: the chat
 function dockOpen(what, where = "chat") {
-  const at = where !== "chat" && (dockPaneKeys().includes(where) || chatwIds().includes(where)) ? where : "chat";
+  const at = dockPlaceOf(where);
   // CFG-1302 S3 (the DEV, Q-1302-3: "a switch so I don't get asked every time I open a site"): the chat's new website goes to the Z8
-  // browser when the switch says so — always away from the PC, where there is no docked Chrome (viewer-ui.js)
-  if (at === "chat" && typeof viewerOpensIn === "function" && viewerOpensIn() === "z8") return viewerOpen(what);
+  // browser when the switch says so — always away from the PC, where there is no docked Chrome (viewer-ui.js); CFG-1678: so does
+  // one opened in the central browser widget, where the Z8 browser and its switch live now
+  if (dockOpensZ8(at)) return viewerOpen(what);
+  if (typeof viewerLeave === "function" && viewerLeave(at)) render();   // the widget showed the Z8 browser: its new website shows now
   DOCK.opening = { ...what, place: at, body: null }; DOCK.error = null; DOCK.focus = at;
   if (isChatW(at) && !dockOnBrowser(at)) chatwSet(at, { ...chatwRec(at), active: Dock.TAB });   // a chat widget shows its website now (CFG-1455)
   else if (at !== "chat" || Dock.isDock(activeTab)) { dockRedraw(); dockSync(); } else openTab(Dock.TAB);
 }
+const dockPlaceOf = (where) => (where !== "chat" && (dockPaneKeys().includes(where) || chatwIds().includes(where)) ? where : "chat");
+// a new website in this place goes to the Z8 browser: the switch says so (or the page is away from the PC) and the place is the chat
+// or the central browser widget (CFG-1678; never another browser widget or a chat widget)
+const dockOpensZ8 = (place) => typeof viewerOpensIn === "function" && viewerOpensIn() === "z8" && (place === "chat" || place === viewerHome());
 const openSite = (text, where) => dockOpen({ text }, where);
 const openBlank = (where) => dockOpen({ blank: true }, where);
 // a website button: its window in its place — the chat's slot (the chat on the browser) or its browser widget's — and the one shown
 // there steps aside; every other place keeps its website (CFG-1449)
 function dockActivate(win, place = "chat") {
   DOCK.focus = place; DOCK.last[place] = win; DOCK.ask = win;
+  if (typeof viewerLeave === "function" && viewerLeave(place)) render();   // CFG-1678: the widget showed the Z8 browser; its website now
   dockSetCurrent(win);
   if (isChatW(place) && !dockOnBrowser(place)) chatwSet(place, { ...chatwRec(place), active: Dock.TAB });   // CFG-1455
   else if (place !== "chat" || Dock.isDock(activeTab)) dockSync(); else openTab(Dock.TAB);
@@ -478,9 +499,11 @@ function dockButtons(place = "chat") {
   return [...live, ...asleep];
 }
 const dockInputSel = (place) => (place === "chat" ? "#chat-in" : isChatW(place) ? chatwInput(place) : `#desk .area.pane[data-w='${place}'] .pane-in`);   // the input box below a place's website
-// a browser widget's header (CFG-1373; CFG-1440; CFG-1449: each its own): its websites' buttons, and its own "+" — a new website there
-const dockPaneButtons = (key) => [...dockButtons(key), el("button", { class: "tab tab-add pane-add", text: "+",
-  title: "a new website in this widget — your new-tab page", onclick: (e) => { e.stopPropagation(); openBlank(key); } })];
+// a browser widget's header (CFG-1373; CFG-1440; CFG-1449: each its own): its websites' buttons, and its own "+" — a new website there;
+// CFG-1678 (Q-1678-WHERE "Into the browser widget"): the central one also carries the Z8 browser's tabs, "Z8 +" and the switch
+const dockPaneButtons = (key) => [...dockButtons(key), ...(typeof viewerTabButtons === "function" ? viewerTabButtons(key) : []),
+  el("button", { class: "tab tab-add pane-add", text: "+", title: "a new website in this widget — your new-tab page", onclick: (e) => { e.stopPropagation(); openBlank(key); } }),
+  ...(typeof viewerControls === "function" ? viewerControls(key) : [])];
 const dockGroupOf = (btn) => dockGroups().find((g) => String(g.key) === btn?.dataset.dtab) || null;   // a website button's AFOS tab
 function dockMenu(head, list, anchor) {   // the buttons that did not fit (id: the website's window): a click shows that website
   let m = $("#webmenu");

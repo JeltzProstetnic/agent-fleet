@@ -270,3 +270,13 @@ test("CFG-1628: the request queue never lets a waiting show overtake a hide queu
   assert.equal(q.length, 3);
   assert.ok(!Object.isFrozen(q) && q !== D.enqueue(q, hide(1)));   // a new array each time; the old one untouched
 });
+
+test("central (CFG-1689): the browser widget that gets review content and the Z8 browser — the largest on the screen, else the first", () => {
+  // the user 2026-12-22: "the central website/bhrowser widget. thats the presentation surface of the mixed desktop"
+  assert.equal(D.central(["pane-4", "pane-6"], { "pane-4": 300 * 400, "pane-6": 900 * 800 }), "pane-6");
+  assert.equal(D.central(["pane-4", "pane-6"], { "pane-4": 500, "pane-6": 500 }), "pane-4");   // a tie: the first
+  assert.equal(D.central(["pane-4", "pane-6"], {}), "pane-4");   // nothing measured yet (the first draw): the first
+  assert.equal(D.central(["pane-4", "pane-6"], { "pane-6": 10 }), "pane-6");   // only one on the screen (the other in a closed edge panel)
+  assert.equal(D.central([], { "pane-4": 1 }), null);
+  assert.equal(D.central(null, null), null);
+});

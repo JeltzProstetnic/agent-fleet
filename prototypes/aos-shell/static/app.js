@@ -191,6 +191,8 @@ async function load(quiet) {   // quiet: the 60-s timer — no redraw when only 
   if (Dock.isDoc(activeTab) && !officeDoc(Dock.docKey(activeTab))) activeTab = S.coordinator;   // its window is gone (CFG-1348)
   if (Msgs.isTab(activeTab) && !MSGV.tabs.includes(activeTab)) activeTab = S.coordinator;   // a message tab closed elsewhere (CFG-1347)
   if (Viewer.isViewer(activeTab) && !(S.dock && S.dock.z8 && (S.dock.z8.paired || S.dock.z8.stream))) activeTab = S.coordinator;   // no Z8 browser here (CFG-1302 S3)
+  // CFG-1678: the Z8 browser lives in the central browser widget now — the chat's viewer tab hands it over there
+  if (Viewer.isViewer(activeTab) && viewerHome()) { VIEW.on = viewerHome(); activeTab = S.coordinator; }
   activeTab ||= S.coordinator;
   const sig = stateSig(S), same = sig === lastSig;
   lastSig = sig;
@@ -1859,7 +1861,7 @@ function tabBar() {   // the chat's tab row: the Coordinator first, then the han
   // the docked browser's websites (CFG-1328, CFG-1401): one button per website AFOS opened — a docked window each — the rest
   // under "+N ▾" (dock-ui.js dockFit);
   // the docked LibreOffice documents (CFG-1348, office-ui.js); the mails and conversations opened from People (CFG-1347, msgs-ui.js)
-  dockButtons("chat"), officeButtons("chat"), msgButtons(), viewerButtons(),   // the Z8 browser's tabs (CFG-1302 S3, viewer-ui.js); the chat's own websites and documents; a chat widget carries its own (CFG-1449, CFG-1469)
+  dockButtons("chat"), officeButtons("chat"), msgButtons(), viewerButtons("chat"),   // the Z8 browser's tabs (CFG-1302 S3, viewer-ui.js) — none here while a browser widget carries them (CFG-1678); the chat's own websites and documents; a chat widget carries its own (CFG-1449, CFG-1469)
   // "+" right of the last tab (UN-090, CFG-1219): a new tab — a website, a project's session; person or mixed chat and
   // scratchpad still placeholders (chathead-ui.js)
   el("button", { class: "tab tab-add", text: "+", title: "a new tab", onclick: (e) => { e.stopPropagation(); newTabMenu(e.currentTarget); } }),

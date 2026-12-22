@@ -512,8 +512,9 @@ def chat_out(learned, tab, coordinator=None):
     chat dragged into it split the widget in two): a session's or a persona chat's tab dragged out of a chat is a
     CHAT WIDGET of its own holding that tab (aos/chatwidgets.py) — the same widget "Chat" in the picker makes, with its title line,
     its tab row and its "+" — never a bare pane. (learned, chat widget id); (learned, None) for a tab that cannot be one (not a
-    tab, the browser's, a document's, the Coordinator's) or at the chat widgets' cap."""
-    if not chatwidgets.tab_ok(tab) or (coordinator and tab == coordinator):
+    tab, the browser's, a document's) or at the chat widgets' cap. CFG-1673 (the user 2026-12-22: "make the home tab draggable so
+    ican move ot over to chat 2 widget"): the Coordinator's Home tab moves like any other — `coordinator` is kept for the callers."""
+    if not chatwidgets.tab_ok(tab):
         return learned, None
     out, cid = chatwidgets.add(learned)
     if cid is None:

@@ -88,6 +88,18 @@ def place_for(project, main, chatws, coordinator=None):
     return CHAT
 
 
+_PANE = re.compile(r"^pane-(\d{1,4})$")
+
+
+def browser_pane(panes):
+    """CFG-1689, the user 2026-12-22: "make sure you atempt to open pdfs and all review content in the central website/bhrowser
+    widget. thats the presentation surface of the mixed desktop" (superseding Q-1474-TAB for web content): the browser widget a
+    web open lands in — the first of the active desktop's (by number); chat widgets never. The page, which sees their sizes, takes
+    the largest (static/dock.js Dock.central). None: no browser widget, today's place."""
+    keys = [p for p in panes or [] if isinstance(p, str) and _PANE.match(p)]
+    return min(keys, key=lambda p: int(_PANE.match(p).group(1))) if keys else None
+
+
 def _origin(url):
     """(scheme, host, port) of an http(s) address — the port filled in from the scheme — or None."""
     try:
@@ -156,16 +168,22 @@ def check(body):
 class Opens:
     """The accepted opens, newest last: pending until a page takes one; a web file's bytes served on by id (KEEP of them)."""
 
-    def __init__(self, clock=time.time, token=lambda: secrets.token_hex(8)):
-        self.clock, self.token, self.keep = clock, token, KEEP
+    def __init__(self, clock=time.time, token=lambda: secrets.token_hex(8), local=None):
+        """local: AFOS's own loopback origin ("http://127.0.0.1:<port>"), asked when a file is added (the port is known once bound)."""
+        self.clock, self.token, self.keep, self.local = clock, token, KEEP, local
         self.items, self.lock = [], threading.Lock()
 
     def add(self, kind, name, place, project, path=None, url=None, key=None, words="", win=None):
         """win (CFG-1563): the browser pane's docked window the server already navigated to the address — the page brings it
-        forward in that pane and docks nothing."""
+        forward in that pane and docks nothing. A served file's href is relative (the page puts its own origin before it, which
+        the PC's Chrome reaches); CFG-1689 B: zhref is the same file at AFOS's own loopback address, for the Z8 browser — Chromium
+        running ON the Z8, where the PC's forward origin (127.0.0.1:8433) does not exist."""
         rec = {"id": self.token(), "kind": kind, "name": name, "place": place, "project": project or None, "ts": int(self.clock()),
                "words": words or "", "key": key, "taken": False, **({"win": win} if isinstance(win, int) else {})}
         rec["href"] = url if url else (f"/open/{rec['id']}/{urllib.parse.quote(name, safe='')}" if path else None)
+        local = self.local() if path and not url and callable(self.local) else None
+        if isinstance(local, str) and local:
+            rec["zhref"] = local + rec["href"]
         with self.lock:
             self.items.append({**rec, "path": path})
             del self.items[:-self.keep]

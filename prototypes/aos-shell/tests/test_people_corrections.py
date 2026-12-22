@@ -184,7 +184,7 @@ def test_state_applies_the_merges_and_groups_from_the_file(tmp_path):
     assert abs(rita["importance"] - server.whatsapp_importance(now - DAY, now)) < 1e-3
     assert rita["importance"] >server.REL_IMPORTANCE["hold"] * server.GROUP_IMPORTANCE["Researchers"]
     assert sim["group"] == "Colleagues"
-    assert sim["importance"] == server.person_importance({"group": "Colleagues", "relationship": ""}, now)
+    assert sim["importance"] == round(server.person_importance({"group": "Colleagues", "relationship": ""}, now), 3)   # rounded for the page
     # the employee-directory match (portraits.directory_matches) now counts him as a work colleague
     users = [{"userId": "u1", "defaultFullName": "Sim Gred", "status": "t", "photo": True}]
     assert portraits.directory_matches(list(ppl.values()), users)["matched"] == {"person:sim-gred": "u1"}

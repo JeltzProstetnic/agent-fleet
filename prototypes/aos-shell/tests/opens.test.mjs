@@ -39,6 +39,34 @@ test("href: a file AFOS serves gets this page's origin; an http(s) address stays
   assert.equal(O.href("/open/ab12/x.pdf", null), null);
 });
 
+test("target (CFG-1689): web content goes to the desktop's browser widget the page picks; office and a desk without one as before", () => {
+  // the user 2026-12-22: "make sure you atempt to open pdfs and all review content in the central website/bhrowser widget"
+  const on = { chatws: ["chatw-1"], panes: ["pane-4", "pane-6"], central: "pane-6" };
+  assert.equal(O.target({ kind: "web", place: "chatw-1" }, on), "pane-6");   // whichever chat widget shows the session
+  assert.equal(O.target({ kind: "web", place: "pane-4" }, on), "pane-6");    // the server named the first: the page's pick wins
+  assert.equal(O.target({ kind: "web", place: "chat" }, on), "pane-6");
+  assert.equal(O.target({ kind: "office", place: "chatw-1", key: "lo-1" }, on), "chatw-1");   // a document: its chat widget
+  const none = { chatws: ["chatw-1"], panes: [], central: null };
+  assert.equal(O.target({ kind: "web", place: "chatw-1" }, none), "chatw-1");   // no browser widget: today's place
+  assert.equal(O.target({ kind: "web", place: "pane-4" }, none), "chat");      // the widget left the desk meanwhile
+  assert.equal(O.target({ kind: "web", place: "chatw-2" }, none), "chat");
+  assert.equal(O.target(null, on), "chat");
+});
+
+test("hrefFor (CFG-1689 B): the PC's Chrome gets this page's origin, the Z8 browser AFOS's own loopback address", () => {
+  const o = { href: "/open/ab12/UX-RATIONALE.pdf", zhref: "http://127.0.0.1:8431/open/ab12/UX-RATIONALE.pdf" };
+  assert.equal(O.hrefFor(o, "http://127.0.0.1:8433", "pc"), "http://127.0.0.1:8433/open/ab12/UX-RATIONALE.pdf");
+  assert.equal(O.hrefFor(o, "http://127.0.0.1:8433", "z8"), "http://127.0.0.1:8431/open/ab12/UX-RATIONALE.pdf");
+  assert.equal(O.hrefFor(o, "https://afos.example.org", "z8"), o.zhref);   // the phone's page: the Z8 browser still gets loopback
+  const url = { href: "https://example.org/paper" };
+  assert.equal(O.hrefFor(url, "http://127.0.0.1:8433", "z8"), "https://example.org/paper");   // an address is the same in both
+  assert.equal(O.hrefFor(url, "http://127.0.0.1:8433", "pc"), "https://example.org/paper");
+  // a zhref that is not AFOS's loopback address of THIS file is nothing — never another host, never another file
+  for (const z of ["https://evil.example/open/ab12/UX-RATIONALE.pdf", "http://127.0.0.1:8431/open/zz/other.pdf", "javascript:1", null])
+    assert.equal(O.hrefFor({ ...o, zhref: z }, "http://127.0.0.1:8433", "z8"), null, String(z));
+  assert.equal(O.hrefFor(null, "http://127.0.0.1:8433", "pc"), null);
+});
+
 test("fresh: the pending opens this page has not taken yet, in the server's order, each id once", () => {
   const taken = new Set(["a"]);
   const list = [{ id: "a", kind: "web" }, { id: "b", kind: "web" }, { id: "b", kind: "web" }, { id: 7 }, null, { kind: "office" }];

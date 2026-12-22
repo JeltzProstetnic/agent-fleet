@@ -27,6 +27,25 @@ const Opens = (() => {
     if (h.startsWith("/open/") && typeof origin === "string" && /^https?:\/\//.test(origin)) return origin + h;
     return null;
   }
+  // CFG-1689 (the user 2026-12-22: "make sure you atempt to open pdfs and all review content in the central website/bhrowser
+  // widget"; supersedes Q-1474-TAB for web content): where an open lands on this page — a web page, PDF, image or HTML file in the
+  // desktop's central browser widget (on: {chatws, panes, central: Dock.central's pick}); an office document, and web content on a
+  // desk with no browser widget, as before (placeOn)
+  function target(o, on) {
+    const { chatws = [], panes = [], central = null } = on || {};
+    if (o && o.kind === "web" && typeof central === "string" && panes.includes(central)) return central;
+    return placeOn(o && o.place, [CHAT, ...chatws]);
+  }
+  // CFG-1689 B: the address for the browser that shows it — "pc" (his docked Chrome): this page's origin, as href; "z8" (Chromium
+  // running ON the Z8): the page's origin is the PC's forward there (127.0.0.1:8433), which does not exist on the Z8, so a file AFOS
+  // serves goes by AFOS's own loopback address (zhref) — only when it is a loopback http address of this very file
+  function hrefFor(o, origin, browser) {
+    if (!o) return null;
+    if (browser !== "z8" || typeof o.href !== "string" || !o.href.startsWith("/open/")) return href(o.href, origin);
+    const z = o.zhref;
+    const ok = typeof z === "string" && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d{1,5}\/open\//.test(z) && new URL(z).pathname === o.href;
+    return ok ? z : null;
+  }
   // the pending opens this page has not taken yet, in the server's order, each id once
   function fresh(list, taken) {
     const out = [], seen = new Set();
@@ -37,6 +56,6 @@ const Opens = (() => {
     }
     return out;
   }
-  return { CHAT, placeOn, paneOf, href, fresh };
+  return { CHAT, placeOn, paneOf, href, target, hrefFor, fresh };
 })();
 if (typeof module !== "undefined") module.exports = Opens;

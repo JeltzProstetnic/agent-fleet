@@ -215,7 +215,8 @@ def test_a_pane_round_trip_over_http_survives_a_reload_and_reset_forgets_it(live
     st = _get(live + "/api/state")
     assert st["panes"] == {"pane-1": {"tab": "web:dock"}}
     assert st["layout"]["cols"] == ["left", "center", "c1", "right"] and st["areas"]["pane-1"]["side"] == "c1"
-    assert _post(live + "/api/panes", {"op": "add", "tab": st["coordinator"]})["ok"] is False   # the Coordinator stays the chat's own
+    # (CFG-1673, the user 2026-12-22: the Coordinator's Home tab moves like any other now — tested in test_chatw_out.py and
+    # test_chatw2_chrome.py; the old "the Coordinator stays the chat's own" refusal is gone)
     assert _post(live + "/api/mosaic", {"cols": [{"id": "m1", "rows": [["chat"]]}, {"id": "m2", "rows": [["pane-1"], ["people"]]}]}) == {"ok": True}
     assert _get(live + "/api/state")["layout"]["mosaic"]["cols"][1] == {"id": "m2", "rows": [["pane-1"], ["people"]]}
     r = _post(live + "/api/panes", {"op": "remove", "id": "pane-1"})

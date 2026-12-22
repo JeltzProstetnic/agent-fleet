@@ -167,7 +167,16 @@ const Dock = (() => {
       q.body.key === b.key && q.body.win === b.win;
     return [...queue.filter((q) => !same(q)), item];
   }
+  // CFG-1689 (the user 2026-12-22: "the central website/bhrowser widget. thats the presentation surface of the mixed desktop"): of
+  // the desktop's browser widgets (keys, in order), the one review content and the Z8 browser go to — the largest on the screen
+  // (areas: {key: px²}, the ones measured), a tie or nothing measured: the first; none: null
+  function central(keys, areas) {
+    const ks = Array.isArray(keys) ? keys : [], a = areas || {};
+    let best = ks.length ? ks[0] : null;
+    for (const k of ks) if ((Number(a[k]) || 0) > (Number(a[best]) || 0)) best = k;
+    return best;
+  }
   return { TAB, isDock, isLegacy, covered, plan, site, buttons, windows, activeOf, maxed, area, fit, isDoc, docKey, planDoc, planDocs, stoppedTab,
-    places, pick, hasRoom, planAll, enqueue };
+    places, pick, hasRoom, planAll, enqueue, central };
 })();
 if (typeof module !== "undefined") module.exports = Dock;
