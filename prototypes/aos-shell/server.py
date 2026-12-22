@@ -62,6 +62,10 @@ LOOPBACK = ("127.0.0.1", "::1", "localhost")
 # (CFG-1230: a Website widget's ↗, and the site that cannot show inside the widget). /api/assistant/hush reaches the user's
 # real voice assistant (CFG-1318), so a test copy must not hush it either.
 HOST_ACTIONS = ("/api/launch", "/api/open", "/api/fs-open", "/api/media", "/api/open-url", "/api/assistant/hush")
+# the PC's own windows and devices — its docked browser and office windows, the opens shown on the PC, the voice assistant's tray
+# devices: they do not exist on the public listener (:8441), GET and POST (the M3(a) review's finding 5, the owner, Q-M3-HOST 2026-12-21:
+# "no there is no use case for this"); on :8431 they answer as before, test copies included
+PC_ONLY = ("/api/dock", "/api/office", "/api/opens", "/api/assistant/devices")
 # A waiting session's question is read (remote-session.sh <pid> dialog: a screen read) at most once per DIALOG_TTL
 # seconds; whether it waits is read fresh on every /api/session answer (CFG-1218). The page polls a tab every 4 s.
 DIALOG_TTL = 3
@@ -86,6 +90,12 @@ NIGHT_SETTLE, NIGHT_POLL, NIGHT_WAIT = 4, 2, 180   # s: the last line's turn sta
 # lib-care.sh reads) and the postpone click write into the real HOME, so a test copy refuses them too; the ticker that
 # writes the sessions' flags runs on the live shell only.
 CONTROL_ACTIONS = ("/api/night", "/api/autocls/settings")   # + POST /api/session/<p>/loop, /api/session/<p>/autocls, /api/session/<p>/end
+# INF-259 M3(c), the owner's Q-M3C "Passkey every 15 min" (the review's finding 1: an allow-list, not a list of the dangerous ones):
+# on the public listener (:8441) only, every POST but these needs a passkey check within auth.REAUTH — typing into a session,
+# starting or stopping one, the PC's windows, every setting. These are the layout and the page's own automatic verbs (a
+# prefix ends in "/"). tests/test_public_hardening.py classifies every POST route; a new one fails it until it is classified.
+PUBLIC_OPEN_POSTS = ("/api/afos-alive", "/api/signal", "/api/site", "/api/layout", "/api/mosaic", "/api/edges", "/api/panes",
+                     "/api/chatw", "/api/empty", "/api/widget", "/api/web", "/api/firstrun", "/api/onboarded", "/api/desktops/")
 # CFG-1451: the × on a session tab runs fleet-session.sh stop (remote-session.sh end-exit: `end`, up to END_WAIT 1200 s for
 # "Shutdown complete", /exit, MAX_WAIT 90 + EXIT_GRACE 120 s for the pid) in its own thread — this is how long AFOS waits for
 # its verdict before it calls the job failed; an interrupt (remote-session.sh interrupt) is bounded by its own waits
@@ -538,7 +548,10 @@ class App:
         # origin and RP ID, the doors that do not exist there (the hands, the caller API, the host actions). None = no public
         # listener, the default — make_server checked the configuration before building this
         self.public = authroutes.Public(publicsrv.origin_of(cfg.public_origin), publicsrv.rp_id_of(publicsrv.origin_of(cfg.public_origin), cfg.rp_id),
-                                        auth.Auth(cfg.state_dir), HOST_ACTIONS, STATIC) if cfg.public_origin else None
+                                        auth.Auth(cfg.state_dir), HOST_ACTIONS + PC_ONLY, STATIC, open_posts=PUBLIC_OPEN_POSTS,
+                                        body_caps={"/api/attach": attachments.UPLOAD_MAX, "/api/logo/upload": logo.UPLOAD_MAX,
+                                                   "/api/voice": VOICE_MAX, "/api/photo/": PHOTO_MAX,
+                                                   "/browser/api/": browserproxy.MAX_BODY}) if cfg.public_origin else None
         # docked websites (CFG-1328 Q-1328-9): a website tab in the chat is a Chrome window the hands extension places over
         # the chat; on the live Windows shell the owner helper makes the AFOS window its owner — a test copy never runs it;
         # on the Z8 (remote-windows, CFG-1302 S1) the same helpers run on the PC over the key

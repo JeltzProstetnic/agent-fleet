@@ -134,9 +134,24 @@ def test_a_flood_from_elsewhere_does_not_invalidate_a_victim_s_challenge(store):
     fresh one, mid-login. Other cookies and other addresses can no longer touch it, however many they send."""
     a, _ = store
     victim = a.challenge("login", "victim-cookie", "203.0.113.5")
+    # INF-259 M3(a) #3: the bucket is the address's /24 (IPv4) or /64 (IPv6), so one network fills only its own bucket
     flood = [a.challenge("login", f"cookie-{i}", f"198.51.100.{i % 250}") for i in range(3 * auth.MAX_CHALLENGES)]
-    assert sum(1 for c in flood if c) >= auth.MAX_CHALLENGES - 1, "the table filled up …"
+    flood += [a.challenge("login", f"cookie6-{i}", f"2001:db8:1:2:{i:x}::1") for i in range(3 * auth.MAX_CHALLENGES)]
+    assert sum(1 for c in flood if c) == 2 * auth.PER_IP, "one /24 and one /64: their buckets, nothing more"
     assert a.take_challenge(victim, "login", "victim-cookie") is True, "… and the victim's challenge is still there"
+
+
+def test_a_full_table_evicts_the_oldest_instead_of_refusing_everybody(store):
+    """INF-259 M3(a) #3: a flood from many networks (an IPv6 /48 holds 65536 /64s) filled the table and then every login got
+    429. Now the table makes room — a challenge that is not its cookie's newest first, else the globally oldest — so a login
+    always gets a challenge."""
+    a, _ = store
+    for i in range(auth.MAX_CHALLENGES + 50):
+        a.challenge("login", f"cookie-{i}", f"2001:db8:{i // 65536:x}:{i % 65536:x}::1")
+    late = a.challenge("login", "late-victim", "203.0.113.5")
+    assert late is not None, "the table was full: room was made, no 429 for a newcomer"
+    assert a.take_challenge(late, "login", "late-victim") is True
+    assert len(a._challenges) <= auth.MAX_CHALLENGES
 
 
 def test_one_address_is_refused_beyond_its_bucket_and_nobody_else_loses_anything(store):
@@ -144,7 +159,8 @@ def test_one_address_is_refused_beyond_its_bucket_and_nobody_else_loses_anything
     victim = a.challenge("login", "victim", "203.0.113.5")
     flood = [a.challenge("login", f"c{i}", "198.51.100.9") for i in range(auth.PER_IP + 5)]
     assert all(flood[:auth.PER_IP]) and not any(flood[auth.PER_IP:]), "PER_IP outstanding per client address, then None"
-    assert a.challenge("login", "c-other", "198.51.100.10") is not None, "another address is not affected"
+    assert a.challenge("login", "c-other", "198.51.100.10") is None, "the same /24 is the same bucket (INF-259 M3(a) #3)"
+    assert a.challenge("login", "c-other", "198.51.101.10") is not None, "another network is not affected"
     assert a.take_challenge(victim, "login", "victim") is True
     assert all(a.take_challenge(c, "login", f"c{i}") for i, c in enumerate(flood[:auth.PER_IP])), "nothing of the flood's own was dropped either"
     for c in [a.challenge("login", f"d{i}", "198.51.100.9") for i in range(auth.PER_IP)]:
@@ -164,10 +180,13 @@ def test_the_global_cap_never_drops_a_cookie_s_newest_challenge(store, monkeypat
     assert all(a.challenge("login", f"c{i}", f"ip{i}") for i in range(5)), "the table is full now: 1 + 2 + 5"
     late = a.challenge("login", "late", "ip-l")
     assert late is not None, "room was made …"
-    assert a.challenge("login", "later", "ip-l2") is None, "full again, and every cookie has exactly one: refused, nothing dropped"
     assert a.take_challenge(doubled[0], "register", "double") is False and a.take_challenge(doubled[1], "register", "double") is True, \
-        "… by dropping the one challenge that was not its cookie's newest"
-    assert a.take_challenge(victim, "login", "victim") is True and a.take_challenge(late, "login", "late") is True
+        "… by dropping the one challenge that was not its cookie's newest, first"
+    assert a.challenge("login", "refill", "ip-r") is not None
+    # INF-259 M3(a) #3: full again and every cookie has exactly one — the globally oldest goes, never a refusal for all
+    later = a.challenge("login", "later", "ip-l2")
+    assert later is not None and a.take_challenge(victim, "login", "victim") is False, "the oldest (the victim's) made room"
+    assert a.take_challenge(late, "login", "late") is True and a.take_challenge(later, "login", "later") is True
 
 
 # ---- credentials ------------------------------------------------------------------------------------------------------
@@ -202,10 +221,14 @@ def test_a_phone_session_lasts_thirty_days_and_locks_behind_another_app(store):
     assert len(tok) >= 43, "32 random bytes"
     rec = a.session(tok)
     assert rec and rec["kind"] == "phone" and rec["cred"] == "c1" and rec["locked"] is False
-    clock.tick(29 * DAY)
-    assert a.session(tok) is not None, "a phone is not idle-checked"
+    for _ in range(29 * 2):   # used twice a day: 29 days
+        clock.tick(12 * HOUR)
+        assert a.session(tok) is not None, "a phone used within 12 h stays signed in"
     clock.tick(2 * DAY)
     assert a.session(tok) is None, "30 days"
+    tok = a.new_session("c1", "phone")
+    clock.tick(auth.DESKTOP_IDLE + 60)
+    assert a.session(tok) is None, "INF-259 M3(a) #1: a phone idle longer than 12 h asks for the passkey again, as a desktop does"
     tok = a.new_session("c1", "phone")
     assert a.lock(tok) is True and a.session(tok) is None, "locked: the next request is refused until a fresh assertion"
     assert a.lock(tok) is True, "locking twice is fine"
@@ -326,7 +349,9 @@ def test_sessions_are_listed_by_a_short_id_and_revoked_by_it(store):
 
 def test_the_policy_alone(store):
     now = 1000.0
-    assert auth.valid({"kind": "phone", "created": now - DAY, "seen": now - DAY, "locked": False}, now)
+    assert auth.valid({"kind": "phone", "created": now - DAY, "seen": now - 11 * HOUR, "locked": False}, now)
+    assert not auth.valid({"kind": "phone", "created": now - DAY, "seen": now - 13 * HOUR, "locked": False}, now), \
+        "INF-259 M3(a) #1: a phone idles out after 12 h too"
     assert not auth.valid({"kind": "phone", "created": now - 31 * DAY, "seen": now, "locked": False}, now)
     assert not auth.valid({"kind": "phone", "created": now, "seen": now, "locked": True}, now)
     assert auth.valid({"kind": "desktop", "created": now - DAY, "seen": now - 11 * HOUR, "locked": False}, now)

@@ -26,6 +26,12 @@
 #   care.sh ledger add|done|list …   the caretaker's ledger of conditional orders (CFG-1467): handed to
 #                                    care-ledger.sh beside this script, its exit code and output through; it
 #                                    never arms or ends anything (`afx care ledger …`)
+#   care.sh peer <machine> <kind> [text…] [--ordered <words>] [--sessions <json>]
+#                                    CFG-1634 slice 2: one message to another machine's caretaker over the forced-command
+#                                    key (`afx care peer z8 note "the GPU is free"`): handed to care-peer.sh beside this
+#                                    script as `out <machine> <kind> --text "<the words>" …`, its exit code and JSON answer
+#                                    through; `peer retry` resends its outbox. Nothing is typed anywhere; never arms or ends
+#                                    anything; a going-down needs --ordered "<the user's words>"
 # It does exactly what that typed message does in the calling session: "care <words>" goes through
 # lib-care.sh's own care_on_prompt, as a turn that is never harness-delivered — the same match, care
 # lock, state file, owner and CARE_ARMED / CARE_ACTIVE / CARE_HELD / CARE_OFF / FAILED line on
@@ -46,7 +52,7 @@
 # Tests: setup/tests/test-care-cmd.sh
 
 usage() {
-    echo "usage: care.sh [off | <project>... [<50-90>] | status | address | ask \"<request>\" | takeover | ledger add|done|list …] — the words after a typed care: registry projects (a unique prefix works) and one restart threshold 50-90 (default: the machine's care default, else 75); off ends caretaking; status / address are read-only (the caretaker's state / its current SendMessage name); ask queues a request for the caretaker (\"restart\" = this session's restart at its next idle moment); ledger … keeps the caretaker's ledger (care-ledger.sh)" >&2
+    echo "usage: care.sh [off | <project>... [<50-90>] | status | address | ask \"<request>\" | takeover | ledger add|done|list … | peer <machine> <kind> [text…] [--ordered <words>] [--sessions <json>] | peer retry] — the words after a typed care: registry projects (a unique prefix works) and one restart threshold 50-90 (default: the machine's care default, else 75); off ends caretaking; status / address are read-only (the caretaker's state / its current SendMessage name); ask queues a request for the caretaker (\"restart\" = this session's restart at its next idle moment); ledger … keeps the caretaker's ledger (care-ledger.sh); peer … sends one message to another machine's caretaker (care-peer.sh)" >&2
     exit 2
 }
 
@@ -187,10 +193,29 @@ takeover() {
     care_takeover "$me" "$REC_SID"
 }
 
+# peer <machine> <kind> [text…] [--ordered <words>] [--sessions <json>] | peer retry — CFG-1634 S2: the words that are not
+# options are the message text; handed to care-peer.sh out (or retry) beside this script, which does the rest
+peer() {
+    local cp text="" to kind args=()
+    cp="$(dirname "${BASH_SOURCE[0]}")/care-peer.sh"
+    if [[ "${1-}" == retry && $# -eq 1 ]]; then exec "${BASH:-bash}" "$cp" retry; fi
+    (( $# >= 2 )) || usage
+    to="$1" kind="$2"; shift 2
+    while (( $# )); do
+        case "$1" in
+            --text|--ordered|--sessions) (( $# >= 2 )) || usage; args+=("$1" "$2"); shift 2 ;;
+            *) text="${text:+$text }$1"; shift ;;
+        esac
+    done
+    [[ -z "$text" ]] || args+=(--text "$text")
+    exec "${BASH:-bash}" "$cp" out "$to" "$kind" ${args[@]+"${args[@]}"}
+}
+
 main() {
     local prompt="care" w cwd me
     # CFG-1467: `care ledger …` is the ledger command, never a care word; its exit code is ours
     if [[ "${1-}" == ledger ]]; then shift; exec "${BASH:-bash}" "$(dirname "${BASH_SOURCE[0]}")/care-ledger.sh" "$@"; fi
+    if [[ "${1-}" == peer ]]; then shift; peer "$@"; fi   # CFG-1634 S2: execs care-peer.sh, or usage (exit 2)
     if [[ "${1-}" == status && $# -eq 1 ]]; then status; exit $?; fi
     if [[ "${1-}" == address && $# -eq 1 ]]; then address; exit $?; fi
     if [[ "${1-}" == ask ]]; then shift; ask "$*"; exit $?; fi   # CFG-1638: the words after ask are the request

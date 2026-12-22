@@ -7,6 +7,7 @@ a TLS ClientHello without the line, a line with a bad address, port or field cou
 known") is accepted and gives no address. The VPS's relay is the only thing that may speak to this listener; the line is
 information for the log and the session table, never authentication."""
 import ipaddress
+import time
 from dataclasses import dataclass
 
 MAX_LINE = 107   # the specification's longest v1 line (TCP6 with full addresses and ports), CRLF included
@@ -61,11 +62,18 @@ def parse(line):
     return Peer(parts[1], _ip(parts[2], v), _port(parts[4]), _ip(parts[3], v), _port(parts[5]))
 
 
-def read_line(sock):
+def read_line(sock, deadline=None):
     """The first line of a connection, read one byte at a time up to MAX_LINE so the TLS bytes behind it stay in the socket.
-    ValueError when the client closes first or sends MAX_LINE bytes without a line end; the socket's own timeout raises OSError."""
-    buf = bytearray()
+    ValueError when the client closes first or sends MAX_LINE bytes without a line end; the socket's own timeout raises OSError.
+    With a `deadline` (time.monotonic()), every read waits at most what is left of it — a client dribbling the line one byte
+    at a time is cut at the deadline, not after a full timeout per byte (INF-259 M3); a passed deadline is TimeoutError."""
+    buf, step = bytearray(), sock.gettimeout()   # the socket's timeout on entry (HANDSHAKE_TIMEOUT) is one read's longest wait
     while len(buf) < MAX_LINE:
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("the PROXY line's deadline passed")
+            sock.settimeout(left if step is None else min(step, left))   # INF-259 M3(a) #6
         b = sock.recv(1)
         if not b:
             raise ValueError("closed before a PROXY line")
@@ -75,6 +83,6 @@ def read_line(sock):
     raise ValueError("no PROXY line within %d bytes" % MAX_LINE)
 
 
-def read_peer(sock):
+def read_peer(sock, deadline=None):
     """read_line + parse: the Peer, or ValueError / OSError for the caller to close the connection on."""
-    return parse(read_line(sock))
+    return parse(read_line(sock, deadline))

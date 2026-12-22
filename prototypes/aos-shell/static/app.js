@@ -252,7 +252,10 @@ const titleOf = (k) => (isEmptyW(k) ? "Empty" : isWebW(k) ? webTitle(k) : isDrop
 const colOf = (c) => (typeof c === "string" ? colEl(c) : c);   // a column by key, or any stack of widgets (the mosaic's chat cell)
 const widgetsIn = (c) => [...colOf(c).querySelectorAll(":scope > .area[data-w]")];
 const movableIn = (c) => widgetsIn(c).filter((s) => s.dataset.w !== "stage");   // the stage resizes but never moves
-const stacks = () => (mosaicMode() ? [...document.querySelectorAll("#mosaic .mstack")] : colKeys().map(colEl).filter(Boolean));   // where heights are shared
+// where heights are shared — on the Columns desk a column folded onto its edge too (CFG-1660: its panel ignored the heights and had
+// no Ctrl handle; the owner 2026-12-22, "it got way too much vertical height for the documents now, so i cant see the tasks")
+const stacks = () => (mosaicMode() ? [...document.querySelectorAll("#mosaic .mstack")]
+  : [...colKeys().map(colEl).filter(Boolean), ...document.querySelectorAll("#edges .epanel.ecol")]);
 function sideOf(k) {   // left, right, the chat's column or a spawned one (UN-073, CFG-1373); the team's "side" is its strip inside the chat
   const s = S.areas[k]?.side;
   return colKeys().includes(s) ? s : (SIDE_DEFAULT.find(([x]) => x === k) || [k, "right"])[1];
@@ -302,6 +305,7 @@ function render() {
   else if (mosaic) { COLKEYS.forEach((c) => { colEl(c).hidden = true; }); renderMosaic(); }
   else { $("#mosaic").hidden = true; $("#mosaic").replaceChildren(); $("#hovers").replaceChildren(); renderColumns(); }
   renderEdges(phone || first);   // the auto-collapse panels on the desk's edges, in either mode (CFG-1346, edges-ui.js)
+  sizeRows();   // CFG-1660: a folded column's panel is drawn just now — its widgets take the heights the user gave them
   webAdopt();   // … and go back into their widgets
   labAdopt();
   imgReuse(imgs);

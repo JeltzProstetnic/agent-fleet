@@ -45,11 +45,17 @@
 #                         CARE_ASK <label> <id> (pid <pid>, <pct> %): <text>   a watched session ran `afx care ask "<text>"`
 #                                                  (once per request); a restart request reads "… restart — auto: …" and is
 #                                                  the watch's own: nothing to do
+#                         CARE_PEER_<kind>_<from> <id> <text> [sessions: <labels>] (ordered: <words>)
+#                                                  CFG-1634 S2: another machine's caretaker sent this over the key (afos-remote.sh
+#                                                  care.peer → care-peer.sh in → ~/.afd-care.peer.d/in/<id>, outside the care
+#                                                  state dir so no arming wipes it); once per message — told= is written into
+#                                                  the message itself (lib-care-peer.sh), so a new shift repeats nothing.
+#                                                  Information: nothing types, nothing restarts (slices B/C give kinds actions)
 #   always                CARE_OFF                 the arming this watch started under ended (`care off`, or a
 #                                                  new arming replaced it); exit 0
 #   refusals              CARE_WATCH_FOREIGN (exit 3: run in a session that is not the caretaker),
-#                         CARE_WATCH_BROKEN (exit 2: lib-care.sh, lib-care-ledger.sh or lib-care-restart.sh not found, or
-#                         flock missing)
+#                         CARE_WATCH_BROKEN (exit 2: lib-care.sh, lib-care-ledger.sh, lib-care-restart.sh or lib-care-peer.sh not
+#                         found, or flock missing)
 # <label> = the session's project directory basename (a worktree counts as its project), the name
 # remote-session.sh resolves. Sessions by discovery, never a list: every live process whose argv0 is
 # claude or claude.exe (Claude Code's ugrep helpers share its comm, not its argv0) with an interactive
@@ -78,6 +84,9 @@
 # Restarts (CFG-1638) are decided under the lock in emit (lib-care-restart.sh care_restart_events: the record
 # restart.<sid> is written state=queued there, so two watches never launch one session twice) and launched after it
 # (care_restart_launch, in scan), because tmux-launch.sh takes a moment; `afx care ask` requests live in ask/<id>.
+# The channel's outbox (CFG-1634 S2, ~/.afd-care.peer.d/out) is retried once per poll in any state (peer_retry → care-peer.sh
+# retry, quietly); its knobs are lib-care-peer.sh's (CARE_PEER_DIR, CARE_PEER_LOG, CARE_PEER_KEEP) and care-peer.sh's
+# (CARE_PEER_RUNNER — tests pass a stand-in for the hop —, CARE_PEER_THIS, CARE_PEER_MACHINES).
 #
 # Env (every path overridable, so tests run in a temp HOME): CARE_POLL (s, default 120), CARE_ONCE (one
 # loop, then exit), CARE_CC_DIR, CARE_PROC, CARE_SIDECAR_DIR, CARE_STATUS_FILE (absent dir = no account
@@ -107,6 +116,10 @@ if ! source "$LIB_DIR/lib-care-ledger.sh" 2>/dev/null; then
 fi
 if ! source "$LIB_DIR/lib-care-restart.sh" 2>/dev/null; then
     echo "CARE_WATCH_BROKEN: lib-care-restart.sh not found beside $LIB_DIR/lib-care.sh (redeploy: sync.sh deploy); the watch cannot run"
+    exit 2
+fi
+if ! source "$LIB_DIR/lib-care-peer.sh" 2>/dev/null; then
+    echo "CARE_WATCH_BROKEN: lib-care-peer.sh not found beside $LIB_DIR/lib-care.sh (redeploy: sync.sh deploy); the watch cannot run"
     exit 2
 fi
 CARE_SCRIPTS="$SCRIPT_DIR"   # CFG-1638: the restart jobs run tmux-launch.sh and remote-session.sh from beside this script
@@ -416,6 +429,7 @@ emit() {
     for label in $CARE_SCOPE; do gone_once "$label"; done
     idle_events
     care_restart_events   # CFG-1638: asks, finished restart jobs, and the restarts to launch after the lock (RESTART_QUEUE)
+    care_peer_events      # CFG-1634 S2: another machine's caretaker's messages, once each (told= in the message, lib-care-peer.sh)
     case "$1" in
         UNREADABLE) [[ -n "${S[unreadable]+x}" ]] || { echo CARE_STATUS_UNREADABLE; S[unreadable]=1; } ;;
         OK\ *) unset 'S[unreadable]'; read -r _ who pct _ <<< "$1"; k="acct $who"
@@ -503,6 +517,15 @@ scan() {
     care_restart_launch   # CFG-1638: the restarts emit queued, launched outside the lock (tmux-launch.sh takes a moment)
 }
 
+# peer_retry — CFG-1634 S2: resend what this machine's caretaker could not deliver to another machine (care-peer.sh retry,
+# beside this script), once per poll in any state, silently — its answers are not events; a hop is ssh with a 3 s connect
+# timeout and a 20 s cap, so an unreachable machine delays a poll, never blocks it. Nothing to send: no process spawned.
+peer_retry() {
+    care_peer_paths
+    compgen -G "$CARE_PEER_OUT/*" >/dev/null 2>&1 || return 0
+    bash "$SCRIPT_DIR/care-peer.sh" retry >/dev/null 2>&1 </dev/null || true
+}
+
 main() {
     care_paths
     care_read || { echo CARE_OFF; exit 0; }
@@ -524,6 +547,7 @@ main() {
             exit 0
         fi
         beat
+        peer_retry
         [[ "$CARE_STATE" == armed ]] && { care_locked try_start || true; }
         [[ "$CARE_STATE" == active ]] && scan
         [[ -n "${CARE_ONCE:-}" ]] && exit 0

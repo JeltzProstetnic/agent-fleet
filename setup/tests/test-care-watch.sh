@@ -847,8 +847,13 @@ test_missing_lib_is_reported() {
     RC=0; OUT=$(CARE_ONCE=1 CARE_LIB="$TEST_TMPDIR/libs/lib-care.sh" bash "$WATCH" 2>&1) || RC=$?
     assert_eq "2" "$RC" "lib-care.sh without lib-care-restart.sh beside it: exit 2 (out: $OUT)"
     assert_contains "$OUT" "CARE_WATCH_BROKEN: lib-care-restart.sh" "naming the missing lib"
+    # CFG-1634 S2: lib-care-peer.sh (the fleet-care-to-fleet-care channel) is deployed beside them too
+    cp "$REPO_ROOT/global/hooks/lib-care-restart.sh" "$TEST_TMPDIR/libs/"
+    RC=0; OUT=$(CARE_ONCE=1 CARE_LIB="$TEST_TMPDIR/libs/lib-care.sh" bash "$WATCH" 2>&1) || RC=$?
+    assert_eq "2" "$RC" "lib-care.sh without lib-care-peer.sh beside it: exit 2 (out: $OUT)"
+    assert_contains "$OUT" "CARE_WATCH_BROKEN: lib-care-peer.sh" "naming the missing lib"
 }
-run_test "a missing lib-care.sh (or lib-care-ledger.sh, lib-care-restart.sh) is an event, not silence" test_missing_lib_is_reported
+run_test "a missing lib-care.sh (or lib-care-ledger.sh, lib-care-restart.sh, lib-care-peer.sh) is an event, not silence" test_missing_lib_is_reported
 
 # ── active: the ledger (CFG-1467) ────────────────────────────────────────────────
 # The owner 2026-12-12: "keep a caretaking ledger that tracks caretaking jobs, like a scratchpad that you check with
@@ -1149,5 +1154,64 @@ test_restart_standby_and_scope() {
     assert_eq "2|1" "$(count "$OUT" 'CARE_RESTARTING_alpha_2001\|CARE_ASK alpha')|$(nlaunch)" "in scope: the ask is told and the restart launched (out: $OUT)"
 }
 run_test "CFG-1638: nothing in standby or outside the scope" test_restart_standby_and_scope
+
+# ── active: the fleet-care-to-fleet-care channel (CFG-1634 slice 2 A) ────────────
+# Another machine's caretaker sent a message over the key (afos-remote.sh care.peer → care-peer.sh in → the peer dir, which
+# lives OUTSIDE ~/.afd-care.d so no arming's care_clear_dir wipes it); the watch surfaces each once as
+# CARE_PEER_<kind>_<from> <id> <text…> and marks told= in the file itself, so a re-armed watch (new seen file) repeats
+# nothing. Each poll also runs `care-peer.sh retry` for what this machine could not deliver.
+PEER_CMD="$REPO_ROOT/setup/scripts/care-peer.sh"
+peer_env() {   # the channel's dirs and the hop stand-in in the temp HOME (never ssh)
+    export CARE_PEER_DIR="$HOME/.afd-care.peer.d" CARE_PEER_LOG="$HOME/.claude/logs/care-peer.log" CARE_PEER_THIS=wsl
+    export CARE_PEER_RUNNER="$TEST_TMPDIR/hop" HOP_REC="$TEST_TMPDIR/hop.calls"
+    printf '#!/usr/bin/env bash\nprintf "%%s %%s\\n" "$1" "$2" >> "$HOP_REC"; cat > /dev/null\n[[ -f "$CARE_PEER_RUNNER.down" ]] && exit 255\necho %s\n' \
+        "'"'{"ok": true, "rc": 0, "out": "{\"ok\": true}", "err": ""}'"'" > "$CARE_PEER_RUNNER"
+    chmod +x "$CARE_PEER_RUNNER"
+}
+peer_in() { bash "$PEER_CMD" in "$@" >/dev/null 2>&1; }   # a message as the dispatcher delivers it
+hops() { local n; n=$(grep -c . "$HOP_REC" 2>/dev/null); echo "${n:-0}"; }
+
+test_peer_message_once_across_armings() {
+    setup_env; peer_env
+    arm active 1700000000
+    peer_in --kind note --id z8-1797000000-7 --from z8 --text "hello from the Z8"
+    peer_in --kind going-down --id z8-1797000000-8 --from z8 --text "kernel update" --sessions "alpha bravo" --ordered "reboot the z8 tonight"
+    CARE_NOW=$TI watch_once
+    assert_eq "$(printf 'CARE_PEER_going-down_z8 z8-1797000000-8 kernel update [sessions: alpha bravo] (ordered: reboot the z8 tonight)\nCARE_PEER_note_z8 z8-1797000000-7 hello from the Z8')" "$(sort <<< "$OUT")" "one line per received message (rc $RC; err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "told=$TI" "$(grep '^told=' "$CARE_PEER_DIR/in/z8-1797000000-7")" "marked told in the message file"
+    CARE_NOW=$(( TI + 120 )) watch_once
+    assert_eq "" "$OUT" "the next poll repeats nothing (out: $OUT)"
+    arm active 1700000500; rm -f "$CARE_DIR/seen"   # a new arming: care_clear_dir forgot every seen mark
+    CARE_NOW=$(( TI + 240 )) watch_once
+    assert_eq "" "$OUT" "a new shift's watch repeats nothing either: the mark lives with the message (out: $OUT)"
+    assert_file_exists "$CARE_PEER_DIR/in/z8-1797000000-7" "the message survives the re-arming (outside ~/.afd-care.d)"
+    peer_in --kind lead-offer --id z8-1797000000-9 --from z8
+    CARE_NOW=$(( TI + 360 )) watch_once
+    assert_eq "CARE_PEER_lead-offer_z8 z8-1797000000-9" "$OUT" "a message without text is its kind, from and id alone (out: $OUT)"
+    assert_eq "0" "$(hops)" "the watch sent nothing: an empty outbox means no hop (hops: $(hops))"
+}
+run_test "CFG-1634 S2: CARE_PEER_<kind>_<from> <id> <text> once per received message, across re-armings; nothing typed, no hop" test_peer_message_once_across_armings
+
+test_peer_standby_and_retry() {
+    setup_env; peer_env
+    arm armed; gate_afk
+    peer_in --kind note --id z8-1-1 --from z8 --text "early"
+    CARE_NOW=$TI watch_once
+    assert_eq "|armed" "$OUT|$(field 1)" "standby: the message waits, nothing printed (out: $OUT)"
+    assert_eq "" "$(grep '^told=' "$CARE_PEER_DIR/in/z8-1-1")" "and is not marked"
+    : > "$CARE_PEER_RUNNER.down"
+    RC=0; OUT=$(bash "$PEER_CMD" out z8 note --text "to the Z8" 2>/dev/null) || RC=$?
+    assert_eq "5|1" "$RC|$(ls "$CARE_PEER_DIR/out" | wc -l)" "a message this machine could not deliver waits in the outbox (out: $OUT)"
+    CARE_NOW=$(( TI + 120 )) watch_once
+    assert_eq "|2" "$OUT|$(hops)" "standby: the watch still retries the outbox once per poll, silently (out: $OUT; hops: $(hops))"
+    assert_eq "1" "$(ls "$CARE_PEER_DIR/out" | wc -l)" "kept while the machine is down"
+    rm -f "$CARE_PEER_RUNNER.down"
+    arm active 1700000000
+    CARE_NOW=$(( TI + 240 )) watch_once
+    assert_eq "CARE_PEER_note_z8 z8-1-1 early|3|0" "$OUT|$(hops)|$(ls "$CARE_PEER_DIR/out" | wc -l)" "the shift starts: the waiting message is told, the outbox delivered by the retry and emptied (out: $OUT)"
+    CARE_NOW=$(( TI + 360 )) watch_once
+    assert_eq "|3" "$OUT|$(hops)" "an empty outbox: no hop (hops: $(hops))"
+}
+run_test "CFG-1634 S2: standby prints no peer line; the watch runs care-peer.sh retry once per poll until the outbox is delivered" test_peer_standby_and_retry
 
 suite_summary

@@ -56,6 +56,18 @@ out.status.stickyVisible = await page.evaluate(() => {   // the reader at the to
   const r = st.getBoundingClientRect(), l = log.getBoundingClientRect();
   return { top: Math.round(log.scrollTop), visible: r.top >= l.top - 1 && r.bottom <= l.bottom + 1 && r.height > 0 };
 });
+out.narrow = await page.evaluate(() => {   // CFG-1659: the console squeezed to 900 px, as a narrow pane on his desk
+  const log = document.querySelector("#chat-log"), con = log.querySelector(".console"), st = con.querySelector(".cl.status");
+  con.style.width = "900px";
+  const g = st.querySelector(".ss[data-seg='gpi']"), f = st.querySelector(".ss[data-seg='five']");
+  const probe = document.createElement("span"); probe.textContent = "0"; probe.style.cssText = "position:absolute;visibility:hidden"; st.appendChild(probe);
+  const ch = probe.getBoundingClientRect().width; probe.remove();
+  const w = st.querySelector(".ss[data-seg='week']");
+  const out = { ch, gpiWidth: g ? g.getBoundingClientRect().width : 0, weekWidth: w ? w.getBoundingClientRect().width : 0,
+    fiveVisible: !!f && f.getBoundingClientRect().width > 0 };
+  con.style.width = "";
+  return out;
+});
 if (shotPath) {   // the picture: the diffs at the top of the log and the status line sticky at the console's bottom
   await page.waitForTimeout(150);
   const r = await page.$eval(".area.chat", (n) => { const b = n.getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height }; });

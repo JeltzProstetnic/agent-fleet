@@ -81,6 +81,17 @@ test("Q-1302-8: a phone locks when hidden and verifies when it comes back; a des
   assert.equal(Pubauth.needsVerify(200), false);
 });
 
+test("INF-259 M3(c), Q-M3C: a 401 with reverify is one passkey touch and the request once more; any other 401 is not", async () => {
+  const res = (status, body) => ({ status, clone() { return { json: async () => { if (body === undefined) throw new Error("no json"); return body; } }; } });
+  assert.equal(await Pubauth.isReverify(res(401, { error: "x", reverify: true })), true);
+  assert.equal(await Pubauth.isReverify(res(401, { error: "sign in" })), false, "the session is gone: the lock screen, as before");
+  assert.equal(await Pubauth.isReverify(res(401, { reverify: "yes" })), false);
+  assert.equal(await Pubauth.isReverify(res(401)), false, "not JSON");
+  assert.equal(await Pubauth.isReverify(res(403, { reverify: true })), false);
+  assert.equal(await Pubauth.isReverify(res(200, { reverify: true })), false);
+  assert.equal(await Pubauth.isReverify(null), false);
+});
+
 test("the enrol link's token and the page's mode", () => {
   assert.equal(Pubauth.enrolToken("#t=abcdefghijklmnop_-0123456789"), "abcdefghijklmnop_-0123456789");
   assert.equal(Pubauth.enrolToken("#x=1&t=abcdefghijklmnopq"), "abcdefghijklmnopq");

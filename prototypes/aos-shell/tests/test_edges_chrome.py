@@ -102,3 +102,19 @@ def test_a_side_column_dragged_below_its_minimum_folds_onto_its_edge_and_its_str
     assert abs(a["fill"]) <= 2, a
     t = out["takenEdge"]
     assert t["edgecols"] == {} and not t["right"]["hidden"] and 215 <= t["right"]["w"] <= 230, t
+
+
+def test_a_folded_column_keeps_its_widgets_heights_and_has_its_ctrl_handle(desk):  # noqa: F811
+    """CFG-1660 (the owner 2026-12-22: in the right panel Documents took the height and Ctrl showed no handle above it),
+    measured by tests/edgeheights.check.mjs."""
+    r = subprocess.run(["node", os.path.join(HERE, "edgeheights.check.mjs"), desk["base"]], capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr[-3000:]
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    print(json.dumps(out, indent=1)[:4000])
+    assert out["errors"] == [], out["errors"]
+    assert all(v.get("ok") for v in out["setup"].values()), out["setup"]
+    p = out["panel"]
+    assert out["strip"] and p["open"] and set(p["holds"]) >= {"next", "topics"}, p
+    assert p["next"] > 3 * p["topics"], f"What's next keeps its share over Documents (2.33 : 0.017): {p}"
+    pair = {tuple(h) for h in out["handles"]}
+    assert ("next", "topics") in pair or ("topics", "next") in pair, f"under Ctrl the handle between them: {out['handles']}"

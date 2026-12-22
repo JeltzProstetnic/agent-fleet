@@ -5,21 +5,23 @@ of a session.
   the register route consumes it. Only its hash is stored, so the file is read fresh on every check (the CLI is another process).
 - Challenges: 32 random bytes, CHALLENGE_TTL (2 min), single use, bound to the pre-login cookie's hash and the flow; kept in
   memory only (one server process issues and consumes them). Caps (review 2026-12-18 #2): PER_COOKIE outstanding per pre-login
-  cookie, its own oldest going first; PER_IP per client address (the PROXY line's), beyond which that address is refused;
-  MAX_CHALLENGES in all, a backstop that drops only a challenge that is not its cookie's newest and refuses otherwise — so no
-  flood of anonymous requests can push a victim's live challenge out.
+  cookie, its own oldest going first; PER_IP per client network (the PROXY line's address, its /24 or /64 — INF-259 M3(a)
+  #3), beyond which that network is refused; MAX_CHALLENGES in all, a backstop that drops first a challenge that is not its
+  cookie's newest and else the globally oldest — a full table never refuses everybody.
 - Credentials: {id, spki, alg, counter, label, created, last_used}; one user handle for the whole installation.
 - Sessions: a 32-byte token in the `__Host-afos` cookie (Secure, HttpOnly, SameSite=Strict), its hash the key of the table.
-  Lifetimes (Q-1302-8): MAX_AGE 30 days for every kind; a desktop session is refused after DESKTOP_IDLE (12 h) without a
-  request, so the passkey is asked again; a phone session is locked by the page when AFOS goes behind another app and a fresh
+  Lifetimes (Q-1302-8): MAX_AGE 30 days for every kind; every session (a phone's too since INF-259 M3(a) #1) is refused
+  after DESKTOP_IDLE (12 h) without a request, so the passkey is asked again; a phone session is also locked by the page when AFOS goes behind another app and a fresh
   assertion makes a new one. `seen` is written at most once a minute. `verified` is when its passkey was checked: adding a
-  passkey or a device link needs that within FRESH (5 min) — review 2026-12-18 #3.
+  passkey or a device link needs that within FRESH (5 min) — review 2026-12-18 #3; typing into a session, starting or stopping
+  one, the PC's windows (authroutes.Public.door) need it within REAUTH (15 min) — INF-259 M3, the owner's Q-M3C.
 - The files are changed under state/auth/.lock (fcntl.flock) as well as this process's lock, so the CLI and the server never
   write over each other's read (review 2026-12-18 #4: a `logout --all` undone by a concurrent `seen` touch)."""
 import contextlib
 import fcntl
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import secrets
@@ -29,6 +31,7 @@ import time
 SESSION_COOKIE, PRE_COOKIE = "__Host-afos", "__Host-afos-pre"
 MAX_AGE, DESKTOP_IDLE, CHALLENGE_TTL, ENROL_TTL, PRE_TTL = 30 * 86400, 12 * 3600, 120, 600, 600
 MAX_CHALLENGES, PER_COOKIE, PER_IP, SEEN_EVERY, FRESH = 1024, 4, 16, 60, 300
+REAUTH = 15 * 60   # s: the owner's Q-M3C "Passkey every 15 min" — the high-impact verbs on :8441 need a passkey check this recent
 KINDS = ("phone", "desktop")
 ALG_NAMES = {-7: "ES256", -8: "EdDSA", -257: "RS256"}
 
@@ -68,7 +71,21 @@ def valid(rec, now):
         return False
     if created > now + 1 or seen > now + 1 or now - created > MAX_AGE:
         return False
-    return rec["kind"] != "desktop" or now - seen <= DESKTOP_IDLE
+    # every kind: 12 h idle asks for the passkey again — the phone too since the review INF-259 M3(a) #1 (Q-1302-8's option
+    # (a) is "30 days, re-check after 12 h idle"; the phone's lock behind another app is a client beacon the server cannot rely on)
+    return now - seen <= DESKTOP_IDLE
+
+
+def bucket(ip):
+    """The challenge table's bucket for a client address (INF-259 M3(a) #3): its /24 (IPv4) or /64 (IPv6) — one network is
+    one bucket, so an IPv6 /64's 2^64 addresses are not 2^64 buckets. Anything that is no address (PROXY UNKNOWN) is itself."""
+    try:
+        a = ipaddress.ip_address(str(ip))
+    except ValueError:
+        return str(ip or "unknown")
+    if a.version == 6 and a.ipv4_mapped:
+        a = a.ipv4_mapped
+    return str(ipaddress.ip_network(f"{a}/{24 if a.version == 4 else 64}", strict=False))
 
 
 class Auth:
@@ -164,14 +181,15 @@ class Auth:
         with self._lock:
             now = self.now()
             self._challenges = {c: r for c, r in self._challenges.items() if r["expires"] > now}
-            pre_h, ip = _hash(str(pre)), str(ip or "unknown")
+            pre_h, ip = _hash(str(pre)), bucket(ip or "unknown")
             mine = [c for c, r in self._challenges.items() if r["pre"] == pre_h]
             for c in mine[:max(0, len(mine) + 1 - PER_COOKIE)]:
                 del self._challenges[c]
             if sum(1 for r in self._challenges.values() if r["ip"] == ip) >= PER_IP:
                 return None
-            if len(self._challenges) >= MAX_CHALLENGES and not self._drop_one():
-                return None
+            while len(self._challenges) >= MAX_CHALLENGES:   # full: room is made, never a refusal for all (INF-259 M3(a) #3)
+                if not self._drop_one():
+                    del self._challenges[next(iter(self._challenges))]   # every cookie has one: the globally oldest goes
             ch = secrets.token_urlsafe(32)
             self._challenges[ch] = {"flow": flow, "pre": pre_h, "ip": ip, "expires": now + CHALLENGE_TTL}
             return ch
@@ -271,13 +289,13 @@ class Auth:
             self._save("sessions.json", d)
             return tok
 
-    def fresh(self, rec):
-        """True while the session's passkey check (`verified`; its creation for a record without one) is within FRESH —
-        what adding a passkey or a device link needs beyond the session itself."""
+    def fresh(self, rec, window=FRESH):
+        """True while the session's passkey check (`verified`; its creation for a record without one) is within `window` —
+        FRESH for adding a passkey or a device link, REAUTH for the high-impact verbs on :8441 (INF-259 M3, Q-M3C)."""
         if not isinstance(rec, dict):
             return False
         try:
-            return self.now() - float(rec.get("verified", rec.get("created"))) <= FRESH
+            return self.now() - float(rec.get("verified", rec.get("created"))) <= window
         except (TypeError, ValueError):
             return False
 

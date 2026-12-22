@@ -224,8 +224,8 @@ def weekly(status):
 def gpi_entries(state, now, live=None):
     """GPI's jobs as the console's statusline shows them, each with its op — whose tmux session and log say which project's
     tab it belongs in and how it ended (CFG-1270): no service (CFG-1100), none finished over 60 s ago, none whose tmux
-    session is gone (10 s grace after the start; live None = not checked). The statusline's rank: progress first, then the
-    oldest. [(job, op)]."""
+    session is gone (10 s grace after the start; live None = not checked). The statusline's rank: a running job before a
+    finished one (CFG-1659), then progress, then the oldest. [(job, op)]."""
     ops = (state or {}).get("ops") if isinstance(state, dict) else None
     out = []
     for o in (ops or {}).values():
@@ -240,7 +240,7 @@ def gpi_entries(state, now, live=None):
         out.append((-(o.get("pct") or 0), o.get("started") or 0, {
             "kind": "job", "label": str(o.get("label") or "?")[:80], "pct": o.get("pct") if isinstance(o.get("pct"), int) else None,
             "detail": str(o["detail"])[:40] if o.get("detail") else None, "seq": f"{si}/{st}" if si and st else None, "done": bool(done)}, o))
-    return [(j, o) for _, _, j, o in sorted(out, key=lambda x: (x[0], x[1]))]
+    return [(j, o) for _, _, j, o in sorted(out, key=lambda x: (x[2]["done"], x[0], x[1]))]
 
 
 def gpi_jobs(state, now, live=None):

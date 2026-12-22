@@ -30,13 +30,13 @@ def _run(argv, stdin=None):
 class Authenticator:
     """One passkey of one algorithm; `counter` is what it will report next (0 = a synced passkey that never counts)."""
 
-    def __init__(self, alg="ES256", workdir=None):
+    def __init__(self, alg="ES256", workdir=None, rsa_bits=2048):
         self.alg, self.counter = alg, 0
         self.dir = workdir or tempfile.mkdtemp(prefix="afos-authn-")
         self.key = os.path.join(self.dir, f"{alg}-{secrets.token_hex(4)}.pem")
         gen = {"ES256": ["openssl", "ecparam", "-genkey", "-name", "prime256v1", "-noout", "-out", self.key],
                "EdDSA": ["openssl", "genpkey", "-algorithm", "ed25519", "-out", self.key],
-               "RS256": ["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", self.key]}[alg]
+               "RS256": ["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", f"rsa_keygen_bits:{int(rsa_bits)}", "-out", self.key]}[alg]
         _run(gen)
         self.spki = _run(["openssl", "pkey", "-in", self.key, "-pubout", "-outform", "DER"])
         self.cred_id = secrets.token_bytes(16)

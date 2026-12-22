@@ -52,6 +52,8 @@ def test_the_page_loads_pubauth_first_and_the_login_page_is_wired():
     assert 'document.addEventListener("visibilitychange"' in js and 'navigator.sendBeacon("/auth/lock"' in js, "the phone locks behind another app (Q-1302-8)"
     assert "Pubauth.needsVerify(r.status)" in js and 'rawFetch("/auth/me")' in js, "a 401 is the lock screen; /auth/me says whether this page is public"
     assert 'location.replace("/login")' in js
+    # INF-259 M3(c), Q-M3C: a 401 with reverify — the high-impact verb after 15 min — is one passkey touch and the same request once more
+    assert "if (await Pubauth.isReverify(r)) return (await verify()) ? rawFetch(...args) : r;" in js
     lg = _read("login.js")
     assert "navigator.credentials.create({ publicKey: Pubauth.createOptions(ch) })" in lg and "navigator.credentials.get({ publicKey: Pubauth.getOptions(ch) })" in lg
     assert '"/auth/register" : "/auth/login"' in lg and "Pubauth.enrolToken(location.hash)" in lg

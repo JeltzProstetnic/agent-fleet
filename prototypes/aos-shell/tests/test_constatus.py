@@ -98,3 +98,15 @@ def test_the_session_view_carries_the_status_line(night):
     night["app"]._cache.pop("sessions", None)
     v = _get(night["base"] + "/api/session/alpha?view=console")
     assert v["statusline"]["context"]["pct"] == 55 and v["statusline"]["model"] is None, "no record (no session id): the list's figure"
+
+
+def test_a_running_job_ranks_before_a_finished_one():
+    """CFG-1659 (2026-12-22: the job was not visible): a finished job at 100 % was shown ahead of the one still running —
+    '[AFOS jobs test (5 min) DONE step 10/10 +2]' while test 2 ran. The running one leads; a finished one only when nothing runs."""
+    now = time.time()
+    state = {"ops": {"a": {"label": "old job", "pct": 100, "detail": "DONE", "started": now - 400, "completed_at": now - 20},
+                     "b": {"label": "new job", "pct": 10, "detail": "step 1/10", "started": now - 30}}}
+    g = constatus._gpi(state, now, None)
+    assert g["text"].startswith("[new job 10% step 1/10 +1]") and g["done"] is False, g
+    only_done = {"ops": {"a": state["ops"]["a"]}}
+    assert constatus._gpi(only_done, now, None)["text"].startswith("[old job DONE"), "nothing runs: the finished one shows"

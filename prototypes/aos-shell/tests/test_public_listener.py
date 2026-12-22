@@ -547,7 +547,7 @@ def test_a_phone_locks_behind_another_app_and_a_desktop_idles_out(pub):
         assert pc.get("/api/afos-alive")[0] == 200, "the hidden page's beat still answers …"
         store.now = lambda: real() + 13 * 3600
         assert pc.get("/api/state")[0] == 401, "… but did not count as activity: a desktop after 12 idle hours asks for the passkey again"
-        assert c.get("/api/state")[0] == 200, "the phone is not idle-checked"
+        assert c.get("/api/state")[0] == 401, "INF-259 M3(a) #1: a phone idle 12 h too"
     finally:
         store.now = real
     pc2 = Client(pub["port"], pub["crt"])
@@ -572,9 +572,9 @@ def test_other_people_s_login_attempts_do_not_invalidate_a_fresh_challenge(pub):
     c.j("POST", "/auth/logout")
     st, ch = c.j("POST", "/auth/challenge", body={"flow": "login"})
     assert st == 200
-    for i in range(70):   # a flood: fresh cookies, distinct addresses
+    for i in range(70):   # a flood: fresh cookies, distinct networks (the bucket is the /24, INF-259 M3(a) #3)
         other = Client(pub["port"], pub["crt"])
-        assert other.j("POST", "/auth/challenge", body={"flow": "login"}, proxy=b"PROXY TCP4 198.51.100.%d 10.0.0.1 5 8441\r\n" % (i + 1))[0] == 200
+        assert other.j("POST", "/auth/challenge", body={"flow": "login"}, proxy=b"PROXY TCP4 198.51.%d.7 10.0.0.1 5 8441\r\n" % (i + 1))[0] == 200
     codes = [Client(pub["port"], pub["crt"]).j("POST", "/auth/challenge", body={"flow": "login"},
                                                 proxy=b"PROXY TCP4 198.51.100.250 10.0.0.1 5 8441\r\n")[0] for _ in range(authmod.PER_IP + 3)]
     assert codes == [200] * authmod.PER_IP + [429] * 3, "one address, fresh cookies each time: its bucket, then 429"

@@ -912,7 +912,9 @@ h2.favhead:hover .bmbar, h2.favhead.bm-open .bmbar { display: flex; }
    core, the GPI job gives way first, then AFOS's own state word (the real line has none), then the account; project, model,
    context, persona, [AFK] and the 5-h window do not */
 .cl.status .ss.week, .cl.status .ss.gpi, .cl.status .ss.status { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.cl.status .ss.gpi { flex-shrink: 100; } .cl.status .ss.status { flex-shrink: 50; }
+/* CFG-1659: what gives way first on a narrow console — the state, then the weekly window, the job last (it went to 0 px
+   first while the weekly window kept its width, so a running job was invisible in his panes) */
+.cl.status .ss.status { flex-shrink: 200; } .cl.status .ss.week { flex-shrink: 100; } .cl.status .ss.gpi { flex-shrink: 1; }
 /* the gear beside chat | console, its popover, and the controls it shares with Settings › Console (CFG-1324, Q-1324-WHERE) */
 .congear, .chatgear { flex: none; align-self: center; margin-left: 4px; width: 24px; height: 24px; display: grid; place-items: center; padding: 0;
   background: none; border: 1px solid transparent; border-radius: 8px; color: var(--ink3); }   /* .chatgear: the chat view's (CFG-1357) */
@@ -1275,6 +1277,7 @@ body.ctrl .hhandle { cursor: grab; outline: 1px dashed #1b1406; }
 .drawer.epanel.bottom { top: auto; transform: translateY(calc(100% + 16px)); box-shadow: 0 -20px 60px #0009; }
 .drawer.epanel.open { visibility: visible; opacity: 1; transform: none; transition: transform .22s ease, opacity .22s ease, visibility 0s; }
 .epanel > .area { flex: 1 1 auto; min-height: 0; max-height: none !important; background: none; border: 0; border-radius: 0; padding: 0; }
+.epanel > .area.sized { flex: var(--f) 1 0px !important; }   /* CFG-1660: a folded column keeps the heights the user gave its widgets */
 /* in a panel the widget has no desk place to move in: the columns' verbs and Ctrl's × go; the pin is always shown */
 .epanel .area > h2 .wx, .epanel .area > h2 .tools button[title='up'], .epanel .area > h2 .tools button[title='down'],
 .epanel .area > h2 .tools button[title='to the other column'] { display: none !important; }

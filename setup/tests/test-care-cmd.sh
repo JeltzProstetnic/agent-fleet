@@ -559,4 +559,31 @@ test_ask_restart_kind() {
 }
 run_test "ask: a request that is only 'restart' / 'early restart' is kind restart; one that mentions a restart is not (CFG-1638)" test_ask_restart_kind
 
+# ── peer: the fleet-care-to-fleet-care channel (CFG-1634 slice 2 A) — `afx care peer <machine> <kind> [text]` ──
+test_peer_hands_off_to_care_peer() {
+    setup_env
+    export CARE_PEER_DIR="$TEST_TMPDIR/peer.d" CARE_PEER_LOG="$TEST_TMPDIR/peer.log" CARE_PEER_THIS=wsl
+    export CARE_PEER_RUNNER="$TEST_TMPDIR/hop" HOP_BODY="$TEST_TMPDIR/hop.body" HOP_REC="$TEST_TMPDIR/hop.calls"
+    printf '#!/usr/bin/env bash\nprintf "%%s %%s\\n" "$1" "$2" >> "$HOP_REC"; cat > "$HOP_BODY"\necho %s\n' \
+        "'"'{"ok": true, "rc": 0, "out": "{\"ok\": true}", "err": ""}'"'" > "$CARE_PEER_RUNNER"
+    chmod +x "$CARE_PEER_RUNNER"
+    body() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$HOP_BODY" "$1" 2>/dev/null; }
+    run_cmd peer z8 note hello there Z8
+    assert_eq "0" "$RC" "care.sh peer z8 note <words>: exit 0 (out: $OUT; err: $ERR)"
+    assert_eq "z8 care.peer" "$(cat "$HOP_REC")" "one hop to z8 with care.peer (calls: $(cat "$HOP_REC" 2>/dev/null))"
+    assert_eq "note|wsl|hello there Z8" "$(body 'd["kind"]')|$(body 'd["from"]')|$(body 'd["text"]')" "the words after the kind are the text (body: $(cat "$HOP_BODY" 2>/dev/null))"
+    assert_contains "$OUT" '"ok": true' "care-peer.sh's own answer is the output (out: $OUT)"
+    run_cmd peer z8 going-down kernel update --ordered "reboot the z8 tonight"
+    assert_eq "0|kernel update|reboot the z8 tonight" "$RC|$(body 'd["text"]')|$(body 'd["ordered"]')" "--ordered passes through beside the text (out: $OUT; err: $ERR)"
+    run_cmd peer z8 going-down kernel update
+    assert_eq "2" "$RC" "a going-down without --ordered is refused by care-peer.sh: exit 2 (out: $OUT)"
+    assert_eq "2" "$(grep -c . "$HOP_REC")" "no hop for it"
+    run_cmd peer z8
+    assert_eq "2" "$RC" "peer without a kind: usage, exit 2 (out: $OUT)"
+    run_cmd peer retry
+    assert_eq "0|2" "$RC|$(grep -c . "$HOP_REC")" "peer retry runs care-peer.sh retry: an empty outbox, no hop (out: $OUT; err: $ERR)"
+    assert_file_not_exists "$CARE_FILE" "peer never arms or ends caretaking"
+}
+run_test "peer <machine> <kind> [text…] [--ordered <words>] hands off to care-peer.sh out; peer retry to its retry (CFG-1634 S2)" test_peer_hands_off_to_care_peer
+
 suite_summary

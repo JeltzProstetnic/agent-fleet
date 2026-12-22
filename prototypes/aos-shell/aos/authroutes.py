@@ -7,7 +7,13 @@ Every request on the public listener passes `Public.gate` before the Handler's o
 - the login assets (`/login`, `/enrol`, their scripts) and the login routes (`/auth/challenge`, `/auth/register`,
   `/auth/login`) need no session;
 - everything else needs a valid `__Host-afos` session (aos/auth.py): 401 — the login page for a navigation, JSON otherwise;
-- with a session, `/auth/me|logout|lock|enrol-link|credentials|revoke|revoke-session` are answered here.
+- with a session, `/auth/me|logout|lock|enrol-link|credentials|revoke|revoke-session` are answered here;
+- a POST names its length (no Transfer-Encoding) within its route's cap — 411 / 413 before a byte is read (INF-259 M3);
+- every POST outside the allow-list server.PUBLIC_OPEN_POSTS (`door` → "reauth": typing into a session, starting or
+  stopping one, the PC's windows, the settings) needs the session's passkey check within auth.REAUTH, 15 min (the owner's Q-M3C)
+  — later 401 with `reverify`, which the page answers with one passkey touch and the request once more (static/pubauth.js);
+- every refusal, every session issued and every connection closed unanswered is one journal line (publicsrv.journal:
+  address, method, path without its query, status, reason — never a cookie, token or challenge). :8431 never passes here.
 
 Registration: a one-time token (afos-enrol, or a logged-in page's `/auth/enrol-link`) or a session whose passkey check is
 within auth.FRESH (5 min; later it is 401 with `reverify`, as is `/auth/enrol-link` — review 2026-12-18 #3: a left-open
@@ -18,7 +24,7 @@ desktop (Q-1302-8) — is what the page says it is; anything else is a desktop, 
 import mimetypes
 import os
 
-from aos import auth, webauthn
+from aos import auth, publicsrv, webauthn
 
 LOGIN_GETS = {"/login": "login.html", "/enrol": "login.html", "/login.js": "login.js", "/pubauth.js": "pubauth.js", "/phone.js": "phone.js"}
 LOGIN_POSTS = ("/auth/challenge", "/auth/register", "/auth/login")
@@ -26,6 +32,11 @@ BODY_MAX = 65536
 HSTS = ("Strict-Transport-Security", "max-age=31536000")
 REVERIFY = {"error": "unlock AFOS with your passkey again first: adding a device needs a passkey check within the last five minutes",
             "reverify": True}
+# INF-259 M3(c), the owner's Q-M3C "Passkey every 15 min" (the review's finding 1): every POST outside server.PUBLIC_OPEN_POSTS —
+# typing into a session, starting or stopping one, the PC's windows, every setting — needs a passkey check within
+# auth.REAUTH. Same 401 + `reverify` as REVERIFY: one mechanism, and the page (static/pubauth.js) answers it with one
+# passkey touch and the request once more.
+REAUTH_BODY = {"error": "touch your passkey again: this needs a passkey check within the last 15 minutes", "reverify": True}
 
 
 class Body(Exception):
@@ -37,23 +48,52 @@ class Body(Exception):
 
 
 class Public:
-    def __init__(self, origin, rp_id, store, hidden=(), static=None):
+    def __init__(self, origin, rp_id, store, hidden=(), static=None, open_posts=(), body_caps=None):
         self.origin, self.rp_id, self.auth, self.hidden, self.static = origin, rp_id, store, tuple(hidden), static
+        self.open_posts = tuple(open_posts)   # the POSTs a session alone may make (a prefix ends in "/"); the rest: auth.REAUTH
+        self.body_caps = dict(body_caps or {})   # path (or prefix ending in "/") → its largest body; every other POST: BODY_MAX
         self.port = None   # the bound port, set by server.make_public
 
     # ---- the gate ----
     def hidden_path(self, path):
         return path in self.hidden or path == "/api/hands" or path.startswith("/api/hands/")
 
+    def door(self, method, path):
+        """What the public listener does with a route (INF-259 M3(c), M3(d)): "hidden" — it answers only on :8431 (the hands
+        doors, the caller API, the Windows host actions); "open" — a GET, or a POST on the allow-list: the session is enough;
+        "reauth" — every other POST, which needs a passkey check within auth.REAUTH (the login and /auth/ routes are judged
+        before this)."""
+        if self.hidden_path(path):
+            return "hidden"
+        if method != "POST" or any(path == p or (p.endswith("/") and path.startswith(p)) for p in self.open_posts):
+            return "open"
+        return "reauth"
+
+    def _length_refusal(self, h, path):
+        """A POST's body on :8441 (INF-259 M3): a Content-Length that is a number, no Transfer-Encoding, and no more than its
+        route takes — else (status, reason) before any route reads a byte. None when it is fine."""
+        if h.headers.get("Transfer-Encoding") is not None:
+            return 411, "a Content-Length, please (no Transfer-Encoding)"
+        raw = (h.headers.get("Content-Length") or "0").strip()
+        if not raw.isdigit() or not raw.isascii():
+            return 411, "length required"
+        cap = next((c for p, c in self.body_caps.items() if path == p or (p.endswith("/") and path.startswith(p))), BODY_MAX)
+        return (413, "too large") if int(raw) > cap else None
+
     def gate(self, h):
         """True: the Handler goes on with a valid session. False: this answered (an asset, a login route, a refusal).
         `h.route` is the path decoded once by the Handler's guard — the very string do_GET and do_POST route on, so no
         spelling of a hidden door (/api/%68ands, /api/hands%2Fext) passes here and opens there (review 2026-12-18 #1)."""
         path = h.route
-        if self.hidden_path(path):
+        door = self.door(h.command, path)
+        if door == "hidden":
             return self._refuse(h, 404, {"error": "not found"})
         if h.command == "POST" and h.headers.get("Origin") != self.origin:
             return self._refuse(h, 403, {"error": "the public origin is required on a POST"})
+        if h.command == "POST":
+            why = self._length_refusal(h, path)
+            if why:
+                return self._refuse(h, why[0], {"error": why[1]})
         if h.command == "GET" and path in LOGIN_GETS:
             return self._asset(h, LOGIN_GETS[path])
         if h.command == "POST" and path in LOGIN_POSTS:
@@ -64,16 +104,20 @@ class Public:
             return self._unauthorized(h)
         if path.startswith("/auth/"):
             return self._session_route(h, path, session)
+        if door == "reauth" and not self.auth.fresh(session, auth.REAUTH):   # Q-M3C: the session alone is not enough here
+            return self._refuse(h, 401, REAUTH_BODY)
         return True
 
     def _refuse(self, h, code, body, extra=()):
         h.close_connection = True   # a POST body may be unread
+        publicsrv.journal(h.client_address[0], h.command, getattr(h, "route", "?"), code, body.get("error") if isinstance(body, dict) else "")
         h._send(code, body, extra=extra)
         return False
 
     def _unauthorized(self, h):
         wants_page = h.command == "GET" and (h.headers.get("Sec-Fetch-Mode") == "navigate" or "text/html" in (h.headers.get("Accept") or ""))
         if wants_page and self.static:
+            publicsrv.journal(h.client_address[0], h.command, h.route, 401, "sign in (the login page)")
             return self._asset(h, "login.html", code=401)
         return self._refuse(h, 401, {"error": "sign in"})
 
@@ -202,6 +246,7 @@ class Public:
         if old:
             self.auth.logout(old)
         tok = self.auth.new_session(cred_id, kind, label)
+        publicsrv.journal(h.client_address[0], h.command, h.route, 200, f"session issued ({kind})")
         h._send(200, dict(answer, kind=kind), extra=(("Set-Cookie", auth.set_cookie(auth.SESSION_COOKIE, tok, auth.MAX_AGE)),
                                                       ("Set-Cookie", auth.clear_cookie(auth.PRE_COOKIE))))
         return False

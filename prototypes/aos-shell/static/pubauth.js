@@ -49,9 +49,15 @@ const Pubauth = (() => {
     return wasHidden ? "verify" : null;
   }
   const needsVerify = (status) => status === 401;
+  // INF-259 M3(c), Q-M3C: a high-impact verb on :8441 after 15 min answers 401 {reverify: true} — the session is fine, the
+  // passkey is asked once and the request goes again; any other 401 (no session) is the lock screen
+  async function isReverify(r) {
+    if (!r || r.status !== 401) return false;
+    try { return (await r.clone().json())?.reverify === true; } catch { return false; }
+  }
   function enrolToken(hash) { const m = /(?:^#|[#&?])t=([A-Za-z0-9_-]{16,})(?:&|$)/.exec(hash || ""); return m ? m[1] : null; }
   const mode = (pathname) => (/^\/enrol\/?$/.test(pathname || "") ? "enrol" : "login");
-  return { ALGS, b64, b64u, unb64u, kind, createOptions, getOptions, registration, assertion, onVisibility, needsVerify, enrolToken, mode };
+  return { ALGS, b64, b64u, unb64u, kind, createOptions, getOptions, registration, assertion, onVisibility, needsVerify, isReverify, enrolToken, mode };
 })();
 if (typeof module !== "undefined") module.exports = Pubauth;
 
@@ -89,8 +95,10 @@ if (typeof document !== "undefined" && document.getElementById("bar")) (() => {
         if (!r.ok) throw new Error((await r.json()).error || "refused");
         wasHidden = false;
         unlockScreen();
+        return true;
       } catch (e) {
         lockScreen(`Locked — ${e && e.message ? e.message : e}`, true);
+        return false;
       } finally { verifying = null; }
     })();
     return verifying;
@@ -103,7 +111,9 @@ if (typeof document !== "undefined" && document.getElementById("bar")) (() => {
   });
   window.fetch = async (...args) => {   // a 401 from any read or send: the session is gone (locked, idle, 30 days) — the lock screen
     const r = await rawFetch(...args);
-    if (ME && Pubauth.needsVerify(r.status) && !String(args[0]).startsWith("/auth/")) { lockScreen("Unlock AFOS with your passkey", true); verify(); }
+    if (!ME || !Pubauth.needsVerify(r.status) || String(args[0]).startsWith("/auth/")) return r;
+    if (await Pubauth.isReverify(r)) return (await verify()) ? rawFetch(...args) : r;   // Q-M3C: one touch, then the same request once more
+    lockScreen("Unlock AFOS with your passkey", true); verify();
     return r;
   };
   rawFetch("/auth/me").then((r) => (r.ok ? r.json() : r.status === 401 ? { gone: true } : null)).then((me) => {

@@ -27,6 +27,7 @@ ES256, EDDSA, RS256 = -7, -8, -257
 ALGS = {ES256: "ES256", EDDSA: "EdDSA", RS256: "RS256"}
 UP, UV, AT, ED = 0x01, 0x04, 0x40, 0x80
 SPKI_MAX = 2048                          # bytes: RSA-4096 is 550; anything larger is not a key we take
+RSA_MIN_BITS = 2048                      # an RSA passkey's smallest modulus at registration (INF-259 M3(a) #8)
 # the AlgorithmIdentifier's whole content, as DER puts it: id-ecPublicKey with prime256v1 as its parameters; id-Ed25519 with
 # none; rsaEncryption with NULL parameters (the one form every encoder writes)
 _ALG_IDS = {b"\x06\x07\x2a\x86\x48\xce\x3d\x02\x01\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07": ES256,
@@ -105,6 +106,24 @@ def key_alg(spki):
     return alg
 
 
+def rsa_bits(spki):
+    """The modulus size of an RSA SubjectPublicKeyInfo — BIT STRING { 0 unused bits, RSAPublicKey SEQUENCE { INTEGER n,
+    INTEGER e } } — by the same minimal DER walk; Refused for any other shape."""
+    spki = bytes(spki)
+    _, start, end = _tlv(spki, 0)
+    _, _, alg_end = _tlv(spki, start)
+    tag, bits_start, bits_end = _tlv(spki, alg_end)
+    if tag != 0x03 or bits_start >= bits_end or spki[bits_start] != 0:
+        raise Refused("unsupported key type")
+    tag, seq_start, _ = _tlv(spki, bits_start + 1)
+    if tag != 0x30:
+        raise Refused("unsupported key type")
+    tag, n_start, n_end = _tlv(spki, seq_start)
+    if tag != 0x02:
+        raise Refused("unsupported key type")
+    return int.from_bytes(spki[n_start:n_end], "big").bit_length()
+
+
 @dataclass(frozen=True)
 class AuthData:
     raw: bytes
@@ -172,7 +191,8 @@ def _check_rp_and_flags(ad, rp_id):
 def _check_client(cd, take_challenge, origin, typ):
     if not take_challenge(cd["challenge"]):
         raise Refused("challenge unknown, used or expired")
-    if cd["origin"] != origin:
+    # crossOrigin / topOrigin: the ceremony ran in a frame another site embedded — the origin field alone would match (INF-259 M3)
+    if cd["origin"] != origin or cd.get("crossOrigin") not in (None, False) or cd.get("topOrigin") not in (None, origin):
         raise Refused("wrong origin")
     if cd["type"] != typ:
         raise Refused("wrong type")
@@ -194,6 +214,8 @@ def check_registration(body, take_challenge, origin, rp_id):
     alg = key_alg(spki)
     if body.get("alg") not in (None, alg):
         raise Refused("key type and algorithm disagree")
+    if alg == RS256 and rsa_bits(spki) < RSA_MIN_BITS:   # INF-259 M3(a) #8
+        raise Refused("RSA key too small")
     return {"id": b64u(cred_id), "spki": base64.b64encode(spki).decode(), "alg": alg, "counter": ad.counter}
 
 

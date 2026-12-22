@@ -9,6 +9,7 @@ reset, and the 5-h window's bar, number and reset; it stays visible while the re
 set under the gear (CFG-1324) colours the diff's unchanged lines too. One screenshot per layout lands where the caller says
 (CFG1271_SHOTS, default /tmp/claude-1000)."""
 import json
+import time
 import os
 import subprocess
 import threading
@@ -71,6 +72,9 @@ def desk(tmp_path, monkeypatch):
     st = tmp_path / ".local" / "state" / "cswap-fleet"
     st.mkdir(parents=True)
     (st / "status.json").write_text(json.dumps(CSWAP))
+    # CFG-1659: a running background job — its segment must stay readable in a narrow console
+    (tmp_path / ".claude" / ".gpi-state.json").write_text(json.dumps({"ops": {"j": {
+        "label": "Z8 run.sh gate", "pct": 40, "detail": "suite 7", "started": time.time()}}, "updated": time.time()}))
     tr = tmp_path / "waity.jsonl"
     write_console_log(tr)
     cfg = server.Config(fleet_root=str(fleet), home=str(tmp_path), state_dir=str(tmp_path / "state"), port=0, brain="fleet",
@@ -113,7 +117,13 @@ def test_coloured_diffs_and_the_full_status_line_in_chrome(desk, layout):
     s = out["status"]
     assert s["inConsole"] and s["atBottom"], s
     segs = {x["key"]: x for x in s["segs"]}
-    assert list(segs) == ["project", "model", "context", "status", "week", "five"], list(segs)
+    assert list(segs) == ["project", "model", "context", "status", "week", "gpi", "five"], list(segs)
+    assert segs["gpi"]["text"] == "[Z8 run.sh gate 40% suite 7]", segs["gpi"]
+    # CFG-1659 (2026-12-22: the job was not visible — the panes were narrower): on a narrow console the state and the weekly
+    # window give way before the job; the 5-h segment stays
+    n = out["narrow"]
+    assert n["gpiWidth"] >= 8 * n["ch"] and n["gpiWidth"] >= n["weekWidth"], n
+    assert n["fiveVisible"], n
     assert segs["project"]["text"] == "waity" and segs["model"]["text"] == "[Opus 4.7 (1M context)]", segs
     assert segs["context"]["text"] == "▓▓▓░░░░░░░ 299k/1000k (29%)" and segs["context"]["band"] == "green", segs["context"]
     assert "299,123 tokens" in segs["context"]["title"], segs["context"]

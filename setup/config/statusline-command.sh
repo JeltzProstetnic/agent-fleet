@@ -468,11 +468,12 @@ try:
                         gpi_str = ' ' + dp + done_c + '[' + lbl + ' ' + p + dtl + ']' + r
                 elif count > 1:
                     # Show only the single largest/slowest op with +N suffix
-                    # Rank by pct (highest first), tie-break by started (oldest first = longest running)
+                    # Rank: a running op before a finished one (CFG-1659), then pct (highest first),
+                    # tie-break by started (oldest first = longest running)
                     def _sort_key(o):
                         p = o.get('pct') if o.get('pct') is not None else 0
                         s = o.get('started') or 0
-                        return (-p, s)
+                        return (o.get('completed_at') is not None, -p, s)
                     ranked = sorted(active, key=_sort_key)
                     op = ranked[0]
                     others = count - 1

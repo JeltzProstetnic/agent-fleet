@@ -828,6 +828,19 @@ test_five_hour_survives_long_left() {
 }
 run_test "5h segment survives a long tail (tail is shortened, core kept, line fits the width)" test_five_hour_survives_long_left
 
+test_gpi_running_job_ranks_before_a_finished_one() {
+    # CFG-1659 (2026-12-22): with two jobs, a finished one at 100 % was shown ahead of the one still running
+    # ('[AFOS jobs test (5 min) DONE step 10/10 +2]' while test 2 ran at 10 %). The running one leads.
+    local h="$TEST_TMPDIR/gpirank"; mkdir -p "$h/.claude"
+    local now; now=$(date +%s)
+    printf '{"ops": {"a": {"label": "old job", "pct": 100, "detail": "DONE", "started": %s, "completed_at": %s}, "b": {"label": "new job", "pct": 10, "detail": "step 1/10", "started": %s}}, "updated": %s}' \
+        $((now - 400)) $((now - 20)) $((now - 30)) "$now" > "$h/.claude/.gpi-state.json"
+    local out; out=$(make_json "TestModel" 30 | HOME="$h" COLUMNS=200 bash "$SCRIPT_PATH")
+    assert_contains "$out" "[new job 10%" "the running job leads the GPI segment (out: $out)" || return 1
+    assert_not_contains "$out" "[old job" "the finished one is only counted in +N"
+}
+run_test "GPI: a running job ranks before a finished one (CFG-1659)" test_gpi_running_job_ranks_before_a_finished_one
+
 test_cswap_segment_hotswap_store() {
     # 2026-11-08: a session pinned via its per-session store (CLAUDE_SECURESTORAGE_CONFIG_DIR -> claude-swap
     # profile <n>-...) still showed the default account.
