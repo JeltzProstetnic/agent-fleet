@@ -152,7 +152,7 @@ _afd_live_waiters() {
     return 0
 }
 
-# _afd_afk_switch <on|off> — set or clear the AFK flag from Telegram, logged. A switch-off leaves
+# _afd_afk_switch <on|off> [afd cli] — set or clear the AFK flag from Telegram, logged, confirmed by the CLI (CFG-1662). A switch-off leaves
 # its time in ~/.afd-afk.off, which the other sessions' AFK_CHANGED line shows (CFG-1036).
 _afd_afk_switch() {
     if [[ "$1" == on ]]; then
@@ -162,8 +162,12 @@ _afd_afk_switch() {
         date '+%Y-%m-%dT%H:%M:%S%z' > "$HOME/.afd-afk.off" 2>/dev/null
         _afd_parked_lib && parked_user_back afk-off   # CFG-1430: the user's return asks the parked decisions
     fi
+    # CFG-1662: confirm on Telegram, naming the host (the CLI posts past the DND hold); _AFD_AFK_TOKEN = afk:<on|off>, :noack
+    # when that failed — the consuming session is then told to confirm itself
+    _AFD_AFK_TOKEN="afk:$1"
+    [[ -x "${2:-}" ]] && { timeout -k 2 45 "$2" afk "$1" --ack >/dev/null 2>&1 || _AFD_AFK_TOKEN="afk:$1:noack"; }
     mkdir -p "$HOME/.claude/logs" 2>/dev/null
-    echo "$(date +%Y-%m-%dT%H:%M:%S%z) afk-$1 by=telegram" >> "$HOME/.claude/logs/afk.log" 2>/dev/null
+    echo "$(date +%Y-%m-%dT%H:%M:%S%z) afk-$1 by=telegram${_AFD_AFK_TOKEN#afk:$1}" >> "$HOME/.claude/logs/afk.log" 2>/dev/null
 }
 
 # _afd_dnd_switch <cli> <on|off> — a Telegram-only `dnd` / `dnd off` (CFG-1035): the CLI sets or
@@ -342,8 +346,8 @@ afd_route_messages() {
         text=$(printf '%s' "$line" | _python3 -I -c "import sys,json; print(json.load(sys.stdin).get('message',''))" 2>/dev/null)
         cmd=$(printf '%s' "$text" | sed -E 's/^@[A-Za-z0-9_.-]+[[:space:]]*//; s/^[[:space:]]+//; s/[[:space:]!.]+$//' | tr '[:upper:]' '[:lower:]')
         case "$cmd" in
-            afk|"afk on") _afd_afk_switch on;  status="afk:on";  continue ;;
-            "afk off")    _afd_afk_switch off; status="afk:off"; continue ;;
+            afk|"afk on") _afd_afk_switch on "$cli";  status="$_AFD_AFK_TOKEN"; continue ;;
+            "afk off")    _afd_afk_switch off "$cli"; status="$_AFD_AFK_TOKEN"; continue ;;
             dnd|"dnd on") later="$later dnd:on";  continue ;;   # slow: after the loop (_afd_run_later)
             "dnd off")    later="$later dnd:off"; continue ;;
         esac

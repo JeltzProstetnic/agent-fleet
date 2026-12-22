@@ -182,8 +182,10 @@ if [[ -x "$AFD_CLI" ]]; then
     afd_question_waiting "$ME" || MESSAGES=$(afd_take_messages "$ME")
     for t in $FOREIGN; do
       case "$t" in
-        afk:on)  _mode_seen afk; echo "AFK switched ON from Telegram. Confirm it there: afd notify all \"[$ME] AFK is on\" --channel telegram" ;;
-        afk:off) _mode_seen afk; echo "AFK switched OFF from Telegram. Confirm it there: afd notify all \"[$ME] AFK is off\" --channel telegram" ;;
+        afk:on)  _mode_seen afk; echo "AFK switched ON from Telegram; the CLI already confirmed it there, naming the host (CFG-1662), so send no confirmation." ;;
+        afk:off) _mode_seen afk; echo "AFK switched OFF from Telegram; the CLI already confirmed it there, naming the host (CFG-1662), so send no confirmation." ;;
+        afk:on:noack)  _mode_seen afk; echo "AFK switched ON from Telegram, but the confirmation could not be sent. Confirm it there: afd notify all \"[$ME] AFK is on\" --channel telegram" ;;
+        afk:off:noack) _mode_seen afk; echo "AFK switched OFF from Telegram, but the confirmation could not be sent. Confirm it there: afd notify all \"[$ME] AFK is off\" --channel telegram" ;;
         dnd:on)  _mode_seen dnd; echo "DND switched ON from Telegram (CFG-1035) on this machine; the CLI already told the user so, naming the host, so send no confirmation. afd notify now holds every message for one digest at dnd off; only afd notify --critical gets through. Do not ask the user: write each question into your handover with a stable ID and keep working." ;;
         dnd:off) _mode_seen dnd; echo "DND switched OFF from Telegram (CFG-1035); the digest of held messages went out. Messages and questions reach the user again." ;;
         dnd:on:noack) _mode_seen dnd; echo "DND switched ON from Telegram (CFG-1035) on this machine, but the acknowledgement could not be sent: the user does not know it took effect here. Do not message the user now; afd notify holds every message for one digest at dnd off. Do not ask: write each question into your handover with a stable ID and keep working." ;;

@@ -395,6 +395,24 @@ test_telegram_afk_on() {
 }
 run_test "Telegram 'afk' switches AFK on" test_telegram_afk_on
 
+# CFG-1662: the switch confirms on Telegram itself (`afd afk on|off --ack`, naming the host) — before, only a prompt hook's
+# model was asked to confirm, and a switch consumed by an idle watcher or the question hook went unanswered (01:51 twice).
+test_telegram_afk_acks() {
+    setup_env
+    printf '#!/usr/bin/env bash\n[[ "$1" == afk ]] && { echo "$*" >> "$HOME/afk.calls"; [[ -f "$HOME/ack.fail" ]] && exit 3; }\nif [[ "$1" == messages && -f "$HOME/pending.jsonl" ]]; then cat "$HOME/pending.jsonl"; rm -f "$HOME/pending.jsonl"; fi\nexit 0\n' > "$MOCK_AFD"
+    pending '{"id":21,"message":"@cfg afk","timestamp":"t","persona":"Bot"}'
+    local out; out=$(afd_route_messages "config-repo")
+    assert_eq "afk on --ack" "$(cat "$HOME/afk.calls" 2>/dev/null)" "the CLI confirms on Telegram"
+    assert_contains "$out" "afk:on" "routing reports it (got: $out)"
+    assert_not_contains "$out" "noack" "confirmed (got: $out)"
+    : > "$HOME/ack.fail"
+    pending '{"id":22,"message":"afk off","timestamp":"t","persona":"Bot"}'
+    out=$(afd_route_messages "config-repo")
+    assert_file_not_exists "$HOME/.afd-afk" "AFK off although the ack failed"
+    assert_contains "$out" "afk:off:noack" "a failed confirmation is reported, so the session confirms instead (got: $out)"
+}
+run_test "Telegram 'afk' / 'afk off' are confirmed by the CLI; a failed ack is reported as :noack (CFG-1662)" test_telegram_afk_acks
+
 test_telegram_afk_off() {
     setup_env
     touch "$HOME/.afd-afk"

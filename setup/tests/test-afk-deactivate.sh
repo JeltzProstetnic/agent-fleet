@@ -343,7 +343,8 @@ test_telegram_afk_on_confirmed() {
     printf '%s\n' '{"id":32,"message":"afk on","timestamp":"2026-10-19T09:42","persona":"Bot"}' > "$HOME/pending.jsonl"
     run_prompt "<task-notification><status>completed</status></task-notification>"
     assert_file_exists "$HOME/.afd-afk" "AFK on from Telegram"
-    assert_contains "$OUT" "AFK switched ON from Telegram" "the model is told, to confirm on Telegram (out: $OUT)"
+    assert_contains "$OUT" "AFK switched ON from Telegram" "the model is told (out: $OUT)"
+    assert_contains "$OUT" "send no confirmation" "the CLI confirmed it, so the model sends none (CFG-1662; out: $OUT)"
 }
 run_test "AFK switched on from Telegram is reported to the model" test_telegram_afk_on_confirmed
 
