@@ -76,7 +76,8 @@ care_peer_line() {
 }
 
 # care_peer_events — (the watch's emit: under the care lock, in the active shift) each received message not yet told, once:
-# its line, then told=<now> written into the file; a told message older than CARE_PEER_KEEP is removed. Nothing types,
+# its line (a restart-request first goes through care_peer_restart), then told=<now> written into the file; a told message
+# older than CARE_PEER_KEEP is removed. Nothing types,
 # nothing starts, nothing is sent (the outbox is care-peer.sh retry's, which the watch runs once per poll, outside the lock).
 care_peer_events() {
     local f now
@@ -89,8 +90,30 @@ care_peer_events() {
             [[ "$P_told" =~ ^[0-9]+$ ]] && (( now - P_told > CARE_PEER_KEEP )) && rm -f "$f" 2>/dev/null
             continue
         fi
-        care_peer_line
+        if [[ "$P_kind" == restart-request ]]; then echo "$(care_peer_line) — $(care_peer_restart)"; else care_peer_line; fi
         P_told="$now"; care_peer_write "$f" || true
     done
     return 0
+}
+
+# care_peer_restart — (P_* loaded; LIVE = the watch's "pid sid label idle pct" per watched live session) slice 2 B, design
+# §3: a restart-request's text "<pid> <project>" names one of THIS machine's sessions; when a live watched session matches
+# both, it is queued as its own `afx care ask restart` would be (lib-care-restart.sh care_ask_add, kind restart) and the
+# watch's restart path decides when, under this machine's gate. Prints what happened, for the CARE_PEER line.
+care_peer_restart() {
+    local want_pid want_proj l pid sid label idle pct
+    if ! [[ "$P_text" =~ ^([0-9]+)[[:space:]]+([A-Za-z0-9._-]+)$ ]]; then echo "not '<pid> <project>'; nothing queued"; return 0; fi
+    want_pid="${BASH_REMATCH[1]}" want_proj="${BASH_REMATCH[2]}"
+    for l in ${LIVE[@]+"${LIVE[@]}"}; do
+        read -r pid sid label idle pct <<< "$l"
+        [[ "$pid" == "$want_pid" && "$label" == "$want_proj" ]] || continue
+        if declare -F care_ask_add >/dev/null && care_ask_add "$pid" "$label" "$sid" "$pct" restart \
+           && [[ "$ASK_KIND" == restart ]]; then
+            echo "queued as restart ask $ASK_ID"
+        else
+            echo "could not queue the restart here (lib-care-restart.sh missing or the ask dir unwritable)"
+        fi
+        return 0
+    done
+    echo "no live watched session $want_proj with pid $want_pid here; nothing queued"
 }

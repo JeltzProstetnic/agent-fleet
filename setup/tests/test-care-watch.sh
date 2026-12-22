@@ -1214,4 +1214,43 @@ test_peer_standby_and_retry() {
 }
 run_test "CFG-1634 S2: standby prints no peer line; the watch runs care-peer.sh retry once per poll until the outbox is delivered" test_peer_standby_and_retry
 
+# CFG-1634 slice 2 B (design §3): another machine's caretaker asks for a restart of one of THIS machine's sessions —
+# `afx care peer <here> restart-request <pid> <project>`. This watch queues it exactly as the session's own
+# `afx care ask restart` would (care_ask_add, kind restart): A decides whether, B (this watch, its own gate) decides when.
+# Only a live, watched session whose pid AND project match is queued; anything else is told and queues nothing.
+test_peer_restart_request_queues_a_restart() {
+    setup_env; peer_env; launcher
+    arm active 1700000000 75 alpha bravo
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" idle $(( TI - 60 )) $(( TI - 60 )); sidecar sess-a 20
+    peer_in --kind restart-request --id z8-1797000000-11 --from z8 --text "2001 alpha"
+    CARE_NOW=$TI watch_once
+    local ask; ask=$(ls "$CARE_DIR/ask" 2>/dev/null | head -1)
+    assert_eq "1" "$([[ -n "$ask" ]] && echo 1 || echo 0)" "one restart request queued in the care ask dir (ls: $(ls "$CARE_DIR/ask" 2>/dev/null); err: $(cat "$TEST_TMPDIR/err"))"
+    assert_file_contains "$CARE_DIR/ask/$ask" "kind=restart" "as a restart"
+    assert_file_contains "$CARE_DIR/ask/$ask" "sid=sess-a" "for alpha's session id"
+    assert_contains "$OUT" "CARE_PEER_restart-request_z8 z8-1797000000-11 2001 alpha — queued as restart ask $ask" "told once, naming the queued ask (out: $OUT)"
+    assert_contains "$OUT" "CARE_RESTARTING_alpha_2001" "and the idle session's restart launched in the same poll (out: $OUT)"
+    assert_eq "1" "$(nlaunch)" "one job (launches: $(launches))"
+    CARE_NOW=$(( TI + 120 )) watch_once
+    assert_eq "1" "$(nlaunch)" "the next poll neither re-queues nor relaunches (out: $OUT; launches: $(launches))"
+    assert_eq "1" "$(ls "$CARE_DIR/ask" | wc -l)" "still one ask"
+}
+run_test "CFG-1634 S2 B: a peer's restart-request '<pid> <project>' of a live watched session queues one restart ask" test_peer_restart_request_queues_a_restart
+
+test_peer_restart_request_refused_cases() {
+    setup_env; peer_env; launcher
+    arm active 1700000000 75 alpha bravo
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" idle $(( TI - 60 )) $(( TI - 60 )); sidecar sess-a 20
+    peer_in --kind restart-request --id z8-1-21 --from z8 --text "2001 bravo"      # pid alive, but another project
+    peer_in --kind restart-request --id z8-1-22 --from z8 --text "2999 alpha"      # no such pid here
+    peer_in --kind restart-request --id z8-1-23 --from z8 --text "restart alpha"   # not '<pid> <project>'
+    CARE_NOW=$TI watch_once
+    assert_file_not_exists "$CARE_DIR/ask" "nothing queued (ls: $(ls "$CARE_DIR/ask" 2>/dev/null))"
+    assert_eq "0" "$(nlaunch)" "nothing launched (launches: $(launches))"
+    assert_contains "$OUT" "CARE_PEER_restart-request_z8 z8-1-21 2001 bravo — no live watched session bravo with pid 2001 here; nothing queued" "pid/project mismatch (out: $OUT)"
+    assert_contains "$OUT" "CARE_PEER_restart-request_z8 z8-1-22 2999 alpha — no live watched session alpha with pid 2999 here; nothing queued" "unknown pid"
+    assert_contains "$OUT" "CARE_PEER_restart-request_z8 z8-1-23 restart alpha — not '<pid> <project>'; nothing queued" "malformed text"
+}
+run_test "CFG-1634 S2 B: a restart-request whose pid and project do not match one live watched session queues nothing and says why" test_peer_restart_request_refused_cases
+
 suite_summary

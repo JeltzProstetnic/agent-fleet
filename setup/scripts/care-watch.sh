@@ -428,8 +428,8 @@ emit() {
     done
     for label in $CARE_SCOPE; do gone_once "$label"; done
     idle_events
+    care_peer_events      # CFG-1634 S2: another machine's caretaker's messages, once each (told= in the message, lib-care-peer.sh); first, so a peer's restart-request is queued for this poll's restarts
     care_restart_events   # CFG-1638: asks, finished restart jobs, and the restarts to launch after the lock (RESTART_QUEUE)
-    care_peer_events      # CFG-1634 S2: another machine's caretaker's messages, once each (told= in the message, lib-care-peer.sh)
     case "$1" in
         UNREADABLE) [[ -n "${S[unreadable]+x}" ]] || { echo CARE_STATUS_UNREADABLE; S[unreadable]=1; } ;;
         OK\ *) unset 'S[unreadable]'; read -r _ who pct _ <<< "$1"; k="acct $who"
