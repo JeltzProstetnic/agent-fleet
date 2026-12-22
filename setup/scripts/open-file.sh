@@ -238,17 +238,67 @@ else:
     body["path"] = path
     if win:
         body["win"] = win
-req = urllib.request.Request(os.environ["AFOS_URL"].rstrip("/") + "/api/opens", data=json.dumps(body).encode(),
-                             headers={"Content-Type": "application/json"})
-try:
-    with urllib.request.urlopen(req, timeout=3) as r:
-        a = json.loads(r.read() or b"{}")
-except Exception:   # noqa: BLE001 — not running, refused connection, slow, not JSON: today's behaviour, no words
-    sys.exit(2)
-if isinstance(a, dict) and a.get("ok"):
-    print(f"{a.get('kind') or 'web'} {a.get('place') or 'chat'}")
+import base64, subprocess, urllib.error
+BASE = os.environ["AFOS_URL"].rstrip("/")
+def ask(b):   # one POST /api/opens; a 4xx/5xx answer with a JSON body is AFOS refusing (CFG-1648: say it), anything else: silence
+    req = urllib.request.Request(BASE + "/api/opens", data=json.dumps(b).encode(), headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=3) as r:
+            return json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return json.loads(e.read() or b"{}")
+        except Exception:   # noqa: BLE001
+            return {"ok": False, "error": f"HTTP {e.status}"}
+    except Exception:   # noqa: BLE001 — not running, refused connection, slow, not JSON: today's behaviour, no words
+        sys.exit(2)
+def copy_over(path):   # CFG-1648: AFOS runs on another machine (GET /api/here) → the file goes there with the AFOS put verb
+    try:
+        with urllib.request.urlopen(BASE + "/api/here", timeout=3) as r:
+            mid = json.loads(r.read() or b"{}").get("machine")
+        cfg = json.load(open(os.path.expanduser(os.environ.get("OPEN_FILE_AFOS_MACHINES") or "~/.config/afos/machines.json")))
+    except Exception:   # noqa: BLE001
+        return None, None, "no other machine named"
+    m = next((x for x in cfg.get("machines", []) if isinstance(x, dict) and x.get("id") == mid), None)
+    if not mid or mid == cfg.get("this") or not m or not m.get("host"):
+        return None, None, "no other machine named"
+    size = os.path.getsize(path)
+    if size > 50 * 1024 * 1024:
+        return mid, None, f"larger than 50 MiB, not copied to {mid}"
+    payload = json.dumps({"name": os.path.basename(path), "data": base64.b64encode(open(path, "rb").read()).decode("ascii")})
+    hop = os.environ.get("OPEN_FILE_AFOS_HOP")
+    if hop:
+        argv = [hop, mid, "put"]
+    else:
+        argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-o", "IdentitiesOnly=yes"]
+        argv += ["-i", os.path.expanduser(m["key"])] if m.get("key") else []
+        argv += [f"{m['user']}@{m['host']}" if m.get("user") else m["host"], "put"]
+    try:
+        r = subprocess.run(argv, input=payload, capture_output=True, text=True, timeout=max(20, size // 200_000 + 10))
+        j = json.loads((r.stdout.strip().splitlines() or ["{}"])[-1])
+    except Exception:   # noqa: BLE001 — unreachable, timed out, no JSON
+        return mid, None, f"could not be copied to {mid}"
+    if isinstance(j, dict) and j.get("ok") and isinstance(j.get("path"), str):
+        return mid, j["path"], None
+    return mid, None, f"could not be copied to {mid}: {(j.get('error') if isinstance(j, dict) else None) or 'no path given'}"
+a = ask(body)
+if not isinstance(a, dict):
+    a = {}
+note = ""
+if not a.get("ok") and a.get("error") == "no such file" and path and os.path.isfile(path):
+    mid, there, why = copy_over(path)
+    if there:
+        body["path"] = there
+        body.pop("win", None)
+        a, note = ask(body), f" {mid} {there}"
+        if not isinstance(a, dict):
+            a = {}
+    elif why != "no other machine named":
+        a = {"ok": False, "error": f"no such file; {why}"}
+if a.get("ok"):
+    print(f"{a.get('kind') or 'web'} {a.get('place') or 'chat'}{note}")
     sys.exit(0)
-print((a.get("error") if isinstance(a, dict) else None) or "refused")
+print(a.get("error") or "refused")
 sys.exit(1)
 PY
 }
@@ -258,7 +308,9 @@ _afos_try() {   # <kind> <abs-path|""> <win|""> <url|""> → 0 when AFOS shows i
     local out rc
     out="$(_afos_ask "$2" "$3" "$4")"; rc=$?
     case "$rc" in
-        0) printf 'open-file: AFOS shows %s (%s in %s)\n' "${4:-$2}" "${out%% *}" "${out#* }"; return 0 ;;
+        0) local kind place rest; read -r kind place rest <<< "$out"
+           [ -n "$rest" ] && printf 'open-file: copied to %s for AFOS (%s)\n' "${rest%% *}" "${rest#* }"   # CFG-1648
+           printf 'open-file: AFOS shows %s (%s in %s)\n' "${4:-$2}" "$kind" "$place"; return 0 ;;
         1) printf 'open-file: AFOS declined (%s) — opening here\n' "$out"; return 1 ;;
         *) return 1 ;;
     esac

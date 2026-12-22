@@ -635,6 +635,84 @@ else
     fail "CFG-1474: a plain shell should name no project, got: $(_project 300)"
 fi
 
+# ══════════════════════════════════════════════════════════════════════════════
+# CFG-1648: AFOS on another machine (S1: :8431 is the forward to the Z8's AFOS)
+# ══════════════════════════════════════════════════════════════════════════════
+# The Z8's AFOS checks the path on the Z8: a WSL file is "no such file" there (HTTP 400). open-file.sh then copies the file to
+# the machine AFOS names (GET /api/here) with the AFOS `put` verb over that machine's key (~/.config/afos/machines.json), asks
+# again with the path there, and says so; every refusal — a 400 included — gets its "AFOS declined" line.
+echo "=== open-file.sh: AFOS on another machine (CFG-1648) ==="
+_r_log="$_tmp/remote-afos.jsonl"; : > "$_r_log"
+_r_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+python3 - "$_r_port" "$_r_log" <<'PY' &
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+port, log = int(sys.argv[1]), sys.argv[2]
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def _send(self, code, d):
+        data = json.dumps(d).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(data)))
+        self.end_headers(); self.wfile.write(data)
+    def do_GET(self):
+        self._send(200, {"machine": "z8"} if self.path == "/api/here" else {"error": "not found"})
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        with open(log, "a") as fh: fh.write(json.dumps(body) + "\n")
+        if str(body.get("path", "")).startswith("/z8/inbox/"):
+            self._send(200, {"ok": True, "kind": "web", "place": "chatw-2"})
+        else:
+            self._send(400, {"ok": False, "error": "no such file"})
+HTTPServer(("127.0.0.1", port), H).serve_forever()
+PY
+_r_pid=$!
+trap 'kill "$_afos_pid" "$_r_pid" 2>/dev/null; rm -rf "$_tmp"' EXIT
+for _i in 1 2 3 4 5 6 7 8 9 10; do python3 -c "import socket; socket.create_connection(('127.0.0.1', $_r_port), 1).close()" 2>/dev/null && break; sleep 0.3; done
+_RAFOS="http://127.0.0.1:$_r_port"
+# the machines config and the hop stand-in: records "<machine> <verb>" and the body, answers as afos-remote.sh's put does
+_mcfg="$_tmp/machines.json"; _hop="$_tmp/hop.sh"; _hop_log="$_tmp/hop.log"
+printf '{"this": "wsl", "machines": [{"id": "wsl", "label": "WSL", "pc": true}, {"id": "z8", "label": "Z8", "host": "z8-afos", "user": "jeltz"}]}' > "$_mcfg"
+cat > "$_hop" <<EOF
+#!/usr/bin/env bash
+body=\$(cat); printf '%s %s %s\n' "\$1" "\$2" "\$(printf '%s' "\$body" | python3 -c 'import json,sys,base64; d=json.load(sys.stdin); print(d["name"], len(base64.b64decode(d["data"])))')" >> "$_hop_log"
+[[ -f "$_hop.down" ]] && { echo "ssh: connect to host z8-afos: No route to host" >&2; exit 255; }
+printf '{"ok": true, "path": "/z8/inbox/2026-12-22/ab12-%s", "size": 3}\n' "\$(printf '%s' "\$body" | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')"
+EOF
+chmod +x "$_hop"
+_rlive() { OPEN_FILE_AFOS_MACHINES="$_mcfg" OPEN_FILE_AFOS_HOP="$_hop" _live "$@"; }
+
+: > "$_ps_log"; : > "$_hop_log"
+_rpdf="$(_mk 'remote paper.pdf')"
+_out="$(_rlive "$_RAFOS" "$_rpdf")"
+if printf '%s' "$_out" | grep -q "copied to z8 for AFOS" && printf '%s' "$_out" | grep -q "AFOS shows .*(web in chatw-2)"; then
+    pass "CFG-1648: a WSL file the Z8's AFOS cannot see is copied there with put and shown"
+else
+    fail "CFG-1648: copy-and-show wrong: $_out (hop: $(cat "$_hop_log"))"
+fi
+if grep -q "^z8 put remote paper.pdf " "$_hop_log"; then pass "CFG-1648: the hop names the machine, the put verb and the file's name"; else fail "CFG-1648: hop log: $(cat "$_hop_log")"; fi
+if [ ! -s "$_ps_log" ]; then pass "CFG-1648: nothing launched on Windows when the remote AFOS took it"; else fail "CFG-1648: Windows launch happened: $(cat "$_ps_log")"; fi
+if [ "$(tail -1 "$_r_log" | _req_field '["path"]')" = "/z8/inbox/2026-12-22/ab12-remote paper.pdf" ]; then
+    pass "CFG-1648: the second ask names the path on the Z8"
+else
+    fail "CFG-1648: second ask: $(tail -1 "$_r_log")"
+fi
+
+: > "$_hop.down"; : > "$_hop_log"
+_out="$(_rlive "$_RAFOS" "$(_mk unreachable.pdf)")"
+if printf '%s' "$_out" | grep -q "AFOS declined (no such file; .*could not be copied to z8" ; then
+    pass "CFG-1648: the machine unreachable → one AFOS declined line naming both reasons"
+else
+    fail "CFG-1648: unreachable case: $_out"
+fi
+rm -f "$_hop.down"
+
+_out="$(OPEN_FILE_AFOS_MACHINES="$_tmp/none.json" OPEN_FILE_AFOS_HOP="$_hop" _live "$_RAFOS" "$(_mk noconfig.pdf)")"
+if printf '%s' "$_out" | grep -q "AFOS declined (no such file"; then
+    pass "CFG-1648: a 400 refusal is said as AFOS declined, never silently (no machines config: no copy)"
+else
+    fail "CFG-1648: a 400 left no declined line: $_out"
+fi
+
 echo "── Summary ──"
 echo "  Total:   $((PASSED + FAILED))"
 echo "  Passed:  $PASSED"
