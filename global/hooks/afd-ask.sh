@@ -54,6 +54,7 @@ DND_MARKER="$HOME/.afd-dnd"
 DND_ASK="DND is on: do not ask now and take no default. Write this question into your handover under '## Parked decisions' as one bullet starting with a stable ID (Q-<PROJECT>-<n>; the whole ID is the AskUserQuestion header when asked), park the work that depends on it and go on with your next item; the user's first message that is not a quick command ends DND."
 source "$HD/lib-dnd.sh" 2>/dev/null && declare -F dnd_park_text >/dev/null && { dnd_park_text; DND_ASK="$DND_PARK_TEXT"; }
 if [[ -f "$DND_MARKER" ]]; then echo "$DND_ASK" >&2; exit 2; fi
+source "$HD/lib-ask-game.sh" 2>/dev/null && declare -F ask_game_refuse >/dev/null && ask_game_refuse "$INPUT" && { echo "$ASK_GAME_TEXT" >&2; exit 2; }  # CFG-1663 game gate
 
 # CFG-1573: run parked-header-check.sh BEFORE any relay/slot/notification. The two hooks ran in
 # parallel (one settings.json entry), so the relay showed the question while the check refused it
