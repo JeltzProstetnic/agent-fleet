@@ -95,6 +95,30 @@
   (Q-1580-RESTORE: "Drag the strip inward") it brings the column back at 220 px, the other columns giving that width in
   proportion. Kept per desktop in `learned.json` `__edgecols__`; "Reset layout" forgets it.
 
+### CFG-1214 slice 1 — scratchpads: a text file a session opens is a live tab (2026-12-23; the user, UN-087: "a chat tab on the same level as session chat, person chat, mixed chat … named like the markdown or txt or whatever text file is their persistence layer, but live")
+- A text file `open-file.sh` hands to AFOS (the Notepad row: .md, .txt, .log, source and config files) is no longer refused: it
+  is a **scratchpad** — a button named after the file in the tab row of the chat widget showing the session that opened it (else
+  the chat), its tab an editor on the file's text. Edits are written to the file 600 ms after the last keystroke (and on blur,
+  on the way out of the page); the file stays the persistence layer. Too large (2 MiB) or not UTF-8: refused, Notepad as before.
+- A save made outside (Notepad, the session) reaches the tab within the fleet-state poll (Q-087-NOTEPAD "Sync yes"): with
+  nothing unsaved here the tab takes the disk text ("updated from disk"); with unsaved edits here too it is a **conflict** —
+  nothing overwritten, his text stays above, the disk version below, and **Merge** (slice 2: the opening session's LLM — says
+  so for now) / **Fork** (his text beside the file as `<name>.fork-<n><ext>`, a scratchpad of its own, shown) / **Overwrite**.
+- The records live in `state/scratchpads.json` (which session opened the file, its words, the tab's place) and come back
+  after a restart; files are read and written by the pad's id only (`/api/scratchpad/<id>`), never by a path from the page;
+  nothing is sent to a session yet (slice 2's co-editing and chunking).
+- Versions (Q-1214-SAVE, the user: "autosaves as minor versions, user saves create major versions … minor since previous major, as
+  well as major versions"): every autosave is a minor version, **Ctrl+S** in the editor or the **Save** control in its status
+  line a major one (the status then says "saved — version n"); majors are kept, minors only since the last major, the text as
+  opened is the baseline. The store is `state/scratchpads/<id>/`, never beside the file; read-only at
+  `GET /api/scratchpad/<id>/versions`. A pad is temporary (the default — its history goes with its tab) or lasting (the opener
+  sends `keep: true` to `/api/opens` — a system prompt edited together: its record and history stay when the tab closes and
+  the same file opens as the same pad again).
+- The session's edits are never a conflict (Q-1214-CONFLICT, the user: "you should type into it not edit it in background. if you
+  type above the user, it must scroll up accordingly"): the conflict bar is for another program's save only, and the page has
+  the primitive slice 2 types through — `padTypeIn(id, pos, text)`: text typed above his caret leaves his caret on the same
+  text and scrolls the editor by exactly what grew, so his caret stays where it is on screen and he types on.
+
 ### CFG-1591 — a delivered line no longer sticks in the queue as "not confirmed" (2026-12-18; the user: "alrady sent messages get stuck in the queue showing as not confirmed even after a turn between happened")
 - A line typed while the session works gets its transcript row only when the turn takes it in, minutes later. If the
   queue marked it "not confirmed" meanwhile, it now leaves once the transcript shows it, as a sent line does. A line the

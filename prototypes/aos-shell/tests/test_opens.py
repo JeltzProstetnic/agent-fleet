@@ -29,7 +29,7 @@ def test_kind_of_follows_open_file_shs_table_web_office_text_or_nothing():
         assert opens.kind_of(n) == "web", n
     for n in ("Angebot.docx", "x.odt", "y.xlsx", "z.ods", "s.pptx", "t.odp", "old.doc", "old.xls", "old.ppt", "r.rtf"):
         assert opens.kind_of(n) == "office", n
-    for n in ("notes.md", "log.txt", "run.log", "data.csv", "conf.yaml", "a.py", "b.sh", "c.json"):   # the Notepad row stays (CFG-1214)
+    for n in ("notes.md", "log.txt", "run.log", "data.csv", "conf.yaml", "a.py", "b.sh", "c.json"):   # the Notepad row: a scratchpad (CFG-1214)
         assert opens.kind_of(n) == "text", n
     for n in ("Makefile", "archive.zip", "tool.exe", "x.bin", "", None):
         assert opens.kind_of(n) is None, repr(n)
@@ -301,14 +301,13 @@ def test_an_address_is_opened_as_it_is_and_bad_requests_are_refused(afos, tmp_pa
         assert st == (200 if body.get("op") == "take" else 400), (body, st)
 
 
-def test_what_afos_cannot_show_yet_is_refused_so_open_file_sh_falls_back(afos, tmp_path):
+def test_what_afos_cannot_show_is_refused_so_open_file_sh_falls_back(afos, tmp_path):
     port, app = afos
     _page_polls(port)
-    for name, why in (("notes.md", "CFG-1214"), ("archive.zip", "cannot show")):   # the scratchpad plugs in at the text kind
-        f = tmp_path / name
-        f.write_bytes(b"x")
-        st, r = _post(port, "/api/opens", {"op": "request", "path": str(f)})
-        assert (st, r["ok"]) == (200, False) and why in r["error"], r
+    f = tmp_path / "archive.zip"   # a text file is a scratchpad since CFG-1214 (tests/test_scratchpad.py); what no app of ours shows is refused
+    f.write_bytes(b"x")
+    st, r = _post(port, "/api/opens", {"op": "request", "path": str(f)})
+    assert (st, r["ok"]) == (200, False) and "cannot show" in r["error"], r
     pdf = tmp_path / "a.pdf"
     pdf.write_bytes(PDF)
     assert app.hands.connected() is False

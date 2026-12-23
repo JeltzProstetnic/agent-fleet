@@ -9,9 +9,10 @@ here until a page takes it (POST /api/opens {op: take, id}, on its fleet-state p
 page, PDF, image or HTML file becomes a docked website in that place (the page does what "+" › Website does, aos/dock.py) — the
 file served by AFOS itself under /open/<id>/<name>, so the docked Chrome window gets an http address and never a file:// one; an
 office document is opened at once in that place's own document dock (aos/office.py, CFG-1469: a document's place is the chat or
-a chat widget) and the page opens its tab there; one docked already stays where its button is. Text files (the Notepad row)
-stay with open-file.sh until the scratchpad (CFG-1214, UN-087) takes them: kind_of() names them `text`, and the server refuses
-them with that reason — the one place the scratchpad plugs in on this side.
+a chat widget) and the page opens its tab there; one docked already stays where its button is. A text file (the Notepad row) is
+a scratchpad (CFG-1214, UN-087): kind_of() names it `text`, the server records it in aos/scratchpad.py (the file stays the
+persistence layer, read and written by the pad's id — nothing of it is served under /open/) and the page shows it as a
+scratchpad tab in the session's chat widget; too large or not UTF-8, it is refused and open-file.sh opens it as before.
 
 A served HTML or SVG file runs in a sandbox (no allow-same-origin): a script in a produced report must not reach AFOS's own
 loopback API as AFOS itself."""
@@ -27,7 +28,7 @@ from . import office, websites
 from .seeds import save_json
 
 # open-file.sh's table (setup/scripts/open-file.sh): what Chrome shows there is a docked website here; what LibreOffice shows is the
-# document dock's; the Notepad row is the scratchpad's one day (CFG-1214). .csv is a Notepad file there, so it is `text` here too.
+# document dock's; the Notepad row is the scratchpad's (CFG-1214). .csv is a Notepad file there, so it is `text` here too.
 WEB_EXT = (".pdf", ".html", ".htm", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
 TEXT_EXT = (".txt", ".md", ".log", ".csv", ".tsv", ".json", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".env", ".xml", ".sql",
             ".py", ".sh", ".bash", ".zsh", ".ts", ".js", ".tsx", ".jsx", ".rb", ".go", ".rs", ".c", ".h", ".cpp", ".hpp", ".java", ".php",
@@ -43,7 +44,6 @@ NO_PAGE = "no AFOS page is open"
 NO_BROWSER = "no paired browser (the AFOS hands extension): no docked website"
 NO_OFFICE = "no LibreOffice helper here (the live Windows shell only)"
 NO_WIN = "an office document needs its Windows path (win) for LibreOffice"
-TEXT_LATER = "text files stay in Notepad until the scratchpad (CFG-1214)"
 CANNOT = "AFOS cannot show this kind of file"
 _ID = re.compile(r"^[0-9A-Za-z_-]{1,40}$")   # an id as issued (token_hex), or a test's
 _CLEAN = re.compile(r"[\x00-\x1f\x7f]")
@@ -51,7 +51,7 @@ _CLEAN = re.compile(r"[\x00-\x1f\x7f]")
 
 def kind_of(name):
     """open-file.sh's row for a file name: web (Chrome there, a docked website here), office (the document dock), text (Notepad
-    there — the scratchpad's one day, CFG-1214), or None for what no app of ours shows."""
+    there — a scratchpad here, CFG-1214), or None for what no app of ours shows."""
     if not isinstance(name, str) or not name:
         return None
     ext = os.path.splitext(name)[1].lower()
@@ -148,12 +148,13 @@ def clean(v, n):
 
 
 def check(body):
-    """What open-file.sh asked for, validated → ({kind, name, path, url, win, project, words}, None) or (None, why): a web address
+    """What open-file.sh asked for, validated → ({kind, name, path, url, win, project, words, keep}, None) or (None, why): a web address
     (http(s) with a host), or an absolute path to a regular file (any kind: the server says which it can show)."""
     if not isinstance(body, dict):
         return None, "a path or url, please"
     url, path = body.get("url"), body.get("path")
-    out = {"project": clean(body.get("project"), 80), "words": clean(body.get("words"), 500), "win": clean(body.get("win"), 1024) or None}
+    out = {"project": clean(body.get("project"), 80), "words": clean(body.get("words"), 500), "win": clean(body.get("win"), 1024) or None,
+           "keep": body.get("keep") is True}   # CFG-1214 (Q-1214-SAVE): a text file opened as a LASTING scratchpad — its history is kept
     if isinstance(url, str) and url:
         if not websites.valid_url(url):
             return None, "not an http(s) address"

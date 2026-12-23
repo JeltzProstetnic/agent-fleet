@@ -7,7 +7,7 @@
 // LibreOffice by the server, as its document tab there too: that chat widget's own document dock (CFG-1469, office-ui.js), the
 // main chat's only when the session's chat is open nowhere. A hidden page takes nothing: the docked windows step aside while it
 // is hidden, so the open waits for the page he can see. CFG-1689: web content goes to the desktop's central browser widget instead,
-// as a new website shown there, while the desk has one (opensShow).
+// as a new website shown there, while the desk has one (opensShow). CFG-1214: a text file is a scratchpad tab in that place (pad-ui.js).
 // Loads after dock-ui.js and office-ui.js; touches app.js's globals (S, api, openTab, …) and chatw-ui.js's only when called.
 const OPENS_TAKEN = new Set();   // the ids this page took or tried: never asked twice
 
@@ -33,6 +33,7 @@ function opensShow(o) {
     const url = Opens.hrefFor(o, location.origin, dockOpensZ8(dockPlaceOf(place)) ? "z8" : "pc");
     if (url) dockOpen({ text: url }, place);
   } else if (o.kind === "office" && typeof o.key === "string") opensDoc(o, place);
+  else if (o.kind === "text" && typeof o.key === "string") padOpened(o, place);   // CFG-1214: a scratchpad tab in the session's chat widget (pad-ui.js)
 }
 function opensDoc(o, place) {   // LibreOffice already has it: its button in that place's tab row and its tab there (as "+" › Office document)
   if (place !== o.place) {   // the chat widget chosen for it closed before this page took it: the chat shows it, its button with it

@@ -689,6 +689,30 @@ h2.favhead:hover .bmbar, h2.favhead.bm-open .bmbar { display: flex; }
 /* the docked browser (CFG-1328 Q-1328-9): the slot its Chrome window covers exactly (dock-ui.js) — seen only while the window
    opens, or with the one line that says why it cannot */
 .tab.site-tab img { object-fit: contain; }
+/* scratchpads (CFG-1214, UN-087): a text file a session opened, as a tab of the chat area — its button carries the file's name, its
+   body is an editor on the file; in a conflict (both sides changed) the disk version is shown below his text with the three ways out */
+.tab.pad-tab .padicon { display: inline-grid; place-items: center; color: var(--acc); }
+.tab.pad-tab .tname { max-width: 18ch; overflow: hidden; text-overflow: ellipsis; }
+.pad-body { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 6px; margin-bottom: 6px; }
+.pad-head { display: flex; align-items: baseline; gap: 10px; font-size: 12px; color: var(--ink3); padding: 0 2px; }
+.pad-head .pad-name { color: var(--ink2); font-weight: 600; white-space: nowrap; }
+.pad-head .pad-who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pad-head .pad-status { white-space: nowrap; }
+.pad-head .pad-save { font-size: 11px; padding: 1px 8px; border-radius: 999px; }
+.pad-head .pad-status[data-state='dirty'], .pad-head .pad-status[data-state='saving'] { color: var(--acc); }
+.pad-head .pad-status[data-state='conflict'], .pad-head .pad-status[data-state='error'] { color: var(--warn); }
+.pad-head .pad-status[data-state='outside'] { color: var(--acc2); }
+textarea.pad-editor, textarea.pad-theirs { flex: 1; min-height: 0; width: 100%; box-sizing: border-box; resize: none; padding: 10px 12px; border-radius: 10px;
+  background: #0b0e13; color: var(--ink); border: 1px solid #ffffff14; font: 13px/1.5 "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace; outline: none; tab-size: 4; }
+textarea.pad-editor:focus { border-color: var(--acc); }
+.pad-conflict { display: flex; flex-direction: column; gap: 6px; flex: 1; min-height: 0; }
+.pad-conflict[hidden] { display: none; }
+.pad-cline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--warn); font-size: 12.5px; color: var(--ink2); }
+.pad-cline span { flex: 1; min-width: 16ch; }
+.pad-cline .soft { padding: 4px 11px; font-size: 12px; }
+.pad-note { font-size: 12px; color: var(--warn); padding: 0 2px; }
+.pad-note[hidden] { display: none; }
+textarea.pad-theirs { opacity: .75; }
 /* the DEV 2026-12-09: "the lower border is without any distance to the inputbox and send button … should be the same distance than
    the background jobs panel" — the background-work panel's 6 px (.chat .bgwork) */
 .chat.site .dockslot { flex: 1; min-height: 0; position: relative; display: grid; place-items: center; border-radius: 10px;

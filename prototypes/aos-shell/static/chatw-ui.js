@@ -39,7 +39,7 @@ function chatwSetView(k, m) {
 }
 function chatwViewInit(k) { if (S?.chatw?.[k] && !S.chatw[k].view) chatwSetView(k, placeView("chat")); }
 function chatwShow(k, t, focus) {   // a tab of the widget shown — his click puts the caret into its input box (as CFG-1450 in the chat)
-  const r = chatwRec(k), docked = Dock.isDock(t) || Dock.isDoc(t);   // its websites, its documents (CFG-1469): no hand tabs, shown all the same
+  const r = chatwRec(k), docked = Dock.isDock(t) || Dock.isDoc(t) || Pad.isTab(t);   // its websites, its documents (CFG-1469), its scratchpads (CFG-1214): no hand tabs, shown all the same
   if (!r.tabs.includes(t) && !docked) return;
   if (!docked) touch(isPersonaTab(t) ? PChat.personaOf(t) : "project:" + Machines.project(t));
   chatwSet(k, { ...r, active: t });
@@ -132,8 +132,10 @@ function chatwArea(key) {
   return el("section", { class: "area chatw", "data-w": key, style: { flexGrow: "1", viewTransitionName: vt("area:" + key) } }, head, body);
 }
 function chatwContent(key) {
-  const a = chatwRec(key).active;
+  const shown = chatwRec(key).active;
+  const a = Pad.isTab(shown) && !padRec(Pad.keyOf(shown)) ? chatwRec(key).tabs[0] || null : shown;   // a scratchpad closed meanwhile: its first tab (as the server settles it)
   if (Dock.isDock(a) || Dock.isDoc(a)) return paneDockBody(key);   // one of its websites or documents (CFG-1469): the slot its window covers, the Coordinator's input below
+  if (Pad.isTab(a)) return padBody(a, key);   // one of its scratchpads (CFG-1214, pad-ui.js): the editor on the file
   if (a && (!isPersonaTab(a) || byId(PChat.personaOf(a)))) return paneChatBody(a, key);   // the tab's log and input box, as a pane's
   const live = S.items.projects.filter((p) => p.live && !p.hidden).slice(0, 16);
   return el("div", { class: "chatw-none" },
@@ -147,6 +149,7 @@ function chatwTabs(key) {   // its tab row: its tabs, its websites, "+", its own
   return el("div", { class: "tabs chatw-tabs", "data-w": key }, r.tabs.map((t) => chatwTab(key, t, t === r.active, shorts)),
     dockButtons(key),   // its websites: one button each, its own as the chat's are the chat's (CFG-1449)
     officeButtons(key),   // its documents: "+" › Office document opened here (CFG-1469)
+    padButtons(key),   // its scratchpads: text files the sessions shown here opened (CFG-1214)
     el("button", { class: "tab tab-add", text: "+", title: "a new tab in this chat widget — a project's session, a website",
       onclick: (e) => { e.stopPropagation(); newTabMenu(e.currentTarget, key); } }),
     expertSeg(key), viewGear(key));

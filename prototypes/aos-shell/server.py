@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-from aos import agents, art, attachments, auth, authroutes, autocls, baskets, board, brains, browserproxy, build, chatcolours, confidential, console, constatus, corrections, deps, desktops, dock, edges, ending, endpoint, extcheck, facets, firstrun, hands, handspolicy, here, infra, machines, office, insight, layout, learner, lmstudio, logo, messages, msgmail, nightcare, opens, origins, overlay, personachat, places, pstate, publicsrv, sends, sources, transcript, viewer, voices, websites, weights, wsock  # noqa: F401
+from aos import agents, art, attachments, auth, authroutes, autocls, baskets, board, brains, browserproxy, build, chatcolours, confidential, console, constatus, corrections, deps, desktops, dock, edges, ending, endpoint, extcheck, facets, firstrun, hands, handspolicy, here, infra, machines, office, insight, layout, learner, lmstudio, logo, messages, msgmail, nightcare, opens, origins, overlay, personachat, places, pstate, publicsrv, scratchpad, sends, sources, transcript, viewer, voices, websites, weights, wsock  # noqa: F401
 # Owner modules (CFG-1327 S1, Q-1327-13): imported only where present — the public template has none. The remote-windows
 # seam (AFOS on another machine driving the PC's helpers over a key, CFG-1302 S1); the owner's voice assistant arrives
 # through the overlay (voice_assistant below).
@@ -551,6 +551,7 @@ class App:
                                         auth.Auth(cfg.state_dir), HOST_ACTIONS + PC_ONLY, STATIC, open_posts=PUBLIC_OPEN_POSTS,
                                         body_caps={"/api/attach": attachments.UPLOAD_MAX, "/api/logo/upload": logo.UPLOAD_MAX,
                                                    "/api/voice": VOICE_MAX, "/api/photo/": PHOTO_MAX,
+                                                   "/api/scratchpad/": scratchpad.MAX_BYTES,   # a scratchpad's text (CFG-1214)
                                                    "/browser/api/": browserproxy.MAX_BODY}) if cfg.public_origin else None
         # docked websites (CFG-1328 Q-1328-9): a website tab in the chat is a Chrome window the hands extension places over
         # the chat; on the live Windows shell the owner helper makes the AFOS window its owner — a test copy never runs it;
@@ -590,6 +591,9 @@ class App:
         # CFG-1689: the served files are kept in <state>/opens.json, so a docked PDF still shows after an AFOS restart
         self.opens, self.page_at = opens.Opens(local=lambda: f"http://127.0.0.1:{self.cfg.port}" if self.cfg.port else None,
                                                path=os.path.join(cfg.state_dir, "opens.json")), 0.0
+        # CFG-1214 (UN-087): the text files sessions opened as scratchpads — the file is the persistence layer, the record (which
+        # session, its words, the tab's place) lives here across restarts; served and written by id only
+        self.pads = scratchpad.Pads(os.path.join(cfg.state_dir, "scratchpads.json"))
         # a session's own record, read now (its status); no platform (tests): the host's /proc is never read
         self.session_record = transcript.session_record if cfg.platform else (lambda pid: None)
         # reentrant (CFG-1451): signal() builds the state under this lock, and with a live session that reaches fleet_state()
@@ -1206,6 +1210,7 @@ class App:
             "chatw": chatw,   # the chat widgets beside the chat, {id: {tabs, active}} (CFG-1455)
             "web": self.web_state(learned),   # this desktop's website widgets, the start page, the search, the presets (CFG-1230)
             "dock": self.dock_view(),   # the docked browser's tabs (CFG-1328) and the docked LibreOffice documents (CFG-1348)
+            "pads": self.pads.view(live=False),   # the open scratchpads — their tabs after a reload (CFG-1214); the fleet-state poll carries their versions
             # this desktop's baskets and the Drop area showing each (CFG-1273): Documents › baskets, the 📎's ▾, the Drop areas
             "baskets": baskets.view(self.basket_data(), drops), "drops": drops,
             # the lab widgets on this desktop, their names, the proxy's secret path and — only while one is here — the wall's state (CFG-1313)
@@ -2163,6 +2168,7 @@ class App:
                 "parked": [dict(d, project=n) for n in sorted(parked) for d in parked[n]],
                 "parked_total": sum(len(v) for v in parked.values()), "coordinator": self.coord_key,
                 "opens": self.opens.pending(),   # what a session opened for him, waiting for a page to show it (CFG-1474)
+                "pads": self.pads.view(),   # the open scratchpads with their files' versions: an outside save reaches the tab (CFG-1214)
                 "sending": self.night_job(), "background": bg, "glance": self.glance(),
                 "ending": self.ending_view(now),   # AFOS's own end / interrupt jobs: running, interrupting, done, failed, interrupted (CFG-1451)
                 # each persona's dots (CFG-1289) and the order the page sorts and collapses them in (Q-1289-ONEDOT)
@@ -3160,10 +3166,10 @@ class App:
         """POST /api/opens (CFG-1474): request — open-file.sh hands a file (path, and win: its Windows path) or an address (url) to
         AFOS for the session named `project`, with the user's words (--ordered); AFOS says ok with where it lands (place: the chat
         widget showing that session, Q-1474-TAB — a document's too, opens_office; CFG-1689: web content in the desktop's browser
-        widget when it has one) or refuses with why, and open-file.sh then
-        launches the app itself — no page polled lately, no paired browser for a website, no LibreOffice helper for a document, a
-        text file (the scratchpad's one day, CFG-1214), a kind nobody here shows. take — the page claims a pending open (the first
-        page wins)."""
+        widget when it has one; a text file as a scratchpad tab in the session's chat widget, CFG-1214) or refuses with why, and
+        open-file.sh then launches the app itself — no page polled lately, no paired browser for a website, no LibreOffice helper
+        for a document, a text file too large or not UTF-8 for a scratchpad, a kind nobody here shows. take — the page claims a
+        pending open (the first page wins)."""
         op = body.get("op") if isinstance(body, dict) else None
         if op == "take":
             rec = self.opens.take(body.get("id") if isinstance(body, dict) else None)
@@ -3176,8 +3182,6 @@ class App:
         if time.monotonic() - self.page_at > opens.PAGE_WINDOW:
             return 200, {"ok": False, "error": opens.NO_PAGE}
         kind, key = req["kind"], None
-        if kind == "text":
-            return 200, {"ok": False, "error": opens.TEXT_LATER}
         if kind is None:
             return 200, {"ok": False, "error": opens.CANNOT}
         if kind == "web" and not self.hands.connected():
@@ -3197,8 +3201,39 @@ class App:
             if not r["ok"]:
                 return 200, r
             key, place = r["key"], r["place"]
-        rec = self.opens.add(kind, req["name"], place, req["project"], path=req["path"], url=req["url"], key=key, words=req["words"])
+        if kind == "text":   # CFG-1214 (UN-087): a scratchpad — its record here, its tab on the page; the same file again is the same pad, in its place
+            r = self.pads.open(req["path"], req["project"], req["words"], place, keep=req.get("keep", False))
+            if not r["ok"]:
+                return 200, r
+            key, place = r["id"], r["place"]
+        # a scratchpad's file is never served under /open/: the tab reads and writes it by its pad id (/api/scratchpad/<id>)
+        rec = self.opens.add(kind, req["name"], place, req["project"], path=None if kind == "text" else req["path"], url=req["url"], key=key, words=req["words"])
         return 200, {"ok": True, "id": rec["id"], "kind": kind, "place": place, "name": rec["name"], "href": rec["href"], "key": key}
+
+    def pad_place(self, place):
+        """A scratchpad's place (CFG-1214): a chat widget of the active desktop, else the chat — as office_place."""
+        return place if chatwidgets.is_id(place) and place in chatwidgets.of(self.learned()) else scratchpad.CHAT
+
+    def pad_op(self, pid, op, text, q):
+        """POST /api/scratchpad/<id>?op=… (CFG-1214), the text as the body: save — the tab's text to the file while the file is still
+        the version the tab loaded (base), else a conflict with the disk version — an autosave, a minor version; major — the same,
+        his save (Ctrl+S, Save): a major version (Q-1214-SAVE); overwrite — the tab's text wins (a major); fork — the tab's text
+        beside the file as <name>.fork-<n><ext>, a scratchpad of its own; merge — slice 2's (the opening session's LLM): said so;
+        place — the tab's place as the page shows it; close — the tab goes, the file stays (a lasting pad keeps its history)."""
+        if op in ("save", "major"):
+            return self.pads.save(pid, text, q.get("base"), major=op == "major")
+        if op == "overwrite":
+            return self.pads.overwrite(pid, text)
+        if op == "fork":
+            return self.pads.fork(pid, text)
+        if op == "merge":
+            return (200, {"ok": False, "error": scratchpad.MERGE_LATER}) if self.pads.get(pid)[0] == 200 else (404, {"ok": False, "error": scratchpad.NO_PAD})
+        if op == "place":
+            place = self.pad_place(q.get("place"))
+            return (200, {"ok": True, "place": place}) if self.pads.set_place(pid, place) else (404, {"ok": False, "error": scratchpad.NO_PAD})
+        if op == "close":
+            return (200, {"ok": True}) if self.pads.close(pid) else (404, {"ok": False, "error": scratchpad.NO_PAD})
+        return 400, {"ok": False, "error": "unknown action"}
 
     def opens_pane(self, url):
         """CFG-1563, the owner 2026-12-17: "your renders open in the left tab on top of the console, they should go to the middle
@@ -3779,6 +3814,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"opens": self.app.opens.pending()})
         if path.startswith("/open/"):   # a file a session opened for him, served to its docked Chrome window (CFG-1474): by id only
             return self._open_file(path.split("/")[2] if path.count("/") >= 2 else "")
+        if path.startswith("/api/scratchpad/"):   # a scratchpad's text and version, or /versions — its history, read-only — by its pad id only (CFG-1214)
+            pid, *sub = path[len("/api/scratchpad/"):].split("/")
+            if not scratchpad.is_tab(scratchpad.PREFIX + pid) or sub not in ([], ["versions"]):
+                return self._send(404, {"ok": False, "error": scratchpad.NO_PAD})
+            return self._send(*(self.app.pads.versions(pid) if sub else self.app.pads.get(pid)))
         if path == "/api/dock":   # the docked browser's tabs and the docked documents, every 2 s (CFG-1328, CFG-1348; dock-ui.js)
             return self._send(200, self.app.dock_view())
         if path == "/api/infra":
@@ -3901,6 +3941,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._post_attach()
         if path == "/api/logo/upload":   # the user's own AFOS logo (CFG-1289, Q-1289-LOGO): raw, not JSON
             return self._post_logo()
+        if path.startswith("/api/scratchpad/"):   # a scratchpad's text to its file, by its pad id (CFG-1214): text/plain, not JSON
+            return self._post_pad(path[len("/api/scratchpad/"):])
         if path == "/api/afos-alive":   # CFG-1392 / CFG-1395: the page's pagehide beacon {"gone": true} — sendBeacon sends it as
             # text/plain, so it is read before the JSON gate; the heartbeat goes at once (live shell only), and a hook holding a
             # question for the card releases it to the built-in box within one poll
@@ -4250,6 +4292,36 @@ def _post_attach(self):
 
 
 Handler._post_attach = _post_attach
+
+
+def _post_pad(self, pid):
+    """POST /api/scratchpad/<id>?op=save|overwrite|fork|merge|place|close[&base=<etag>][&place=<k>] (CFG-1214): the tab's text as a
+    text/plain body (sendBeacon's shape too, for the save on the way out), at most scratchpad.MAX_BYTES, UTF-8; the page names
+    the pad by its id, never a path. A foreign Origin never writes a file of his (text/plain needs no preflight)."""
+    port = self.server.server_address[1]
+    if not self.app.origins_for(port).origin_ok(self.headers.get("Origin")):
+        return self._send(403, {"error": "foreign origin"})
+    if not scratchpad.is_tab(scratchpad.PREFIX + pid):
+        return self._send(404, {"ok": False, "error": scratchpad.NO_PAD})
+    if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "text/plain":
+        return self._send(415, {"error": "text/plain only"})
+    try:
+        n = int(self.headers.get("Content-Length") or "")
+    except ValueError:
+        n = -1
+    if n < 0:
+        return self._send(411, {"error": "length required"})
+    if n > scratchpad.MAX_BYTES:
+        return self._send(413, {"error": scratchpad.TOO_LARGE})
+    try:
+        text = self.rfile.read(n).decode("utf-8")
+    except UnicodeDecodeError:
+        return self._send(400, {"ok": False, "error": scratchpad.NOT_TEXT})
+    q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+    return self._send(*self.app.pad_op(pid, q.get("op"), text, q))
+
+
+Handler._post_pad = _post_pad
 
 
 def _post_logo(self):

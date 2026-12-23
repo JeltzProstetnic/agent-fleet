@@ -147,7 +147,9 @@ echo "=== safety: the three WSL traps are encoded ==="
 # Strip comments before asserting — the script documents the trap in prose, and a
 # grep over the whole file would flag the warning as if it were the defect.
 _code_only() { grep -vE '^[[:space:]]*#' "$HELPER"; }
-if _code_only | grep -q 'Start-Process' && ! _code_only | grep -qE 'cmd\.exe[[:space:]]+/c[[:space:]]+start'; then
+# grep -c reads the whole pipe: with `grep -q` under pipefail the upstream grep died of SIGPIPE as often as not (measured 37 of 40
+# runs against main's own script, 2026-12-23 while building CFG-1214), and this trap failed by chance
+if _code_only | grep -c 'Start-Process' >/dev/null && ! _code_only | grep -cE 'cmd\.exe[[:space:]]+/c[[:space:]]+start' >/dev/null; then
     pass "uses powershell Start-Process, never 'cmd.exe /c start'"
 else
     fail "must use Start-Process and must not use 'cmd.exe /c start' (it blocks the tool call)"
@@ -500,14 +502,45 @@ else
     fail "CFG-1474: a dead AFOS port took $((_t1 - _t0)) s or left words: $_out"
 fi
 
-# ── text stays with Notepad (the scratchpad, CFG-1214, plugs in later): AFOS is not even asked ─────────────────────────────
-printf '{"ok": true, "kind": "web", "place": "chat"}' > "$_afos_answer"
-_n="$(wc -l < "$_afos_log")"
-_out="$(_live "$_AFOS" "$(_mk notes.md)")"
-if [ "$(wc -l < "$_afos_log")" -eq "$_n" ] && ! printf '%s' "$_out" | grep -qi "afos"; then
-    pass "CFG-1474: a text file never asks AFOS (Notepad as today, until CFG-1214)"
+# ── a text file is a scratchpad (CFG-1214, UN-087): AFOS first, as the web rows; it says where the tab landed, Notepad stays shut ──
+printf '{"ok": true, "kind": "text", "place": "chatw-1"}' > "$_afos_answer"
+: > "$_ps_log"
+_md="$(_mk notes.md)"
+_out="$(_live "$_AFOS" --ordered "have a look at the plan" "$_md")"
+_r="$(_last_req)"
+if printf '%s' "$_out" | grep -q "AFOS shows $_md (text in chatw-1)" && [ ! -s "$_ps_log" ] \
+   && [ "$(printf '%s' "$_r" | _req_field '["body"]["path"]')" = "$_md" ] && [ "$(printf '%s' "$_r" | _req_field '["body"]["project"]')" = "aiw" ] \
+   && [ "$(printf '%s' "$_r" | _req_field '["body"]["words"]')" = "have a look at the plan" ]; then
+    pass "CFG-1214: a text file is handed to AFOS as a scratchpad — the line names its place, nothing launched on Windows"
 else
-    fail "CFG-1474: a text file reached AFOS or claimed to: $_out"
+    fail "CFG-1214: a text file should land in AFOS as a scratchpad — out: $_out ps: $(cat "$_ps_log") req: $_r"
+fi
+# AFOS refuses it (too large, not UTF-8, no page open): Notepad as today, and the reason is said. The PowerShell stub logs the
+# launch only where `env -C /mnt/c` can run (WSL); elsewhere the script's own launch line is the proof, as the chrome fallback above.
+_notepad_launched() { { [ ! -d /mnt/c ] || grep -q "Start-Process 'notepad.exe'" "$_ps_log"; } && printf '%s' "$1" | grep -q "launched notepad.exe"; }
+printf '{"ok": false, "error": "larger than 2 MiB: too large for a scratchpad"}' > "$_afos_answer"
+: > "$_ps_log"
+_out="$(_live "$_AFOS" "$_md")"
+if _notepad_launched "$_out" && printf '%s' "$_out" | grep -q "AFOS declined (larger than 2 MiB"; then
+    pass "CFG-1214: AFOS declining a text file falls back to Notepad and says why"
+else
+    fail "CFG-1214: a refused text file should open in Notepad with the reason — out: $_out ps: $(cat "$_ps_log")"
+fi
+# AFOS not running: Notepad as today, no AFOS line
+: > "$_ps_log"
+_out="$(_live "http://127.0.0.1:1" "$_md")"
+if _notepad_launched "$_out" && ! printf '%s' "$_out" | grep -qi "afos"; then
+    pass "CFG-1214: a text file with no AFOS answering opens in Notepad, no AFOS line"
+else
+    fail "CFG-1214: a dead AFOS should leave the Notepad row as it was — out: $_out ps: $(cat "$_ps_log")"
+fi
+# a dry run asks no AFOS and still names Notepad for the text row (the DRY checks above rely on it)
+_n="$(wc -l < "$_afos_log")"
+_out="$(OPEN_FILE_DRY=1 OPEN_FILE_MACHINE=wsl OPEN_FILE_AFOS_URL="$_AFOS" bash "$HELPER" "$_md" 2>&1)"
+if [ "$(wc -l < "$_afos_log")" -eq "$_n" ] && printf '%s' "$_out" | grep -q "would open with notepad"; then
+    pass "CFG-1214: a dry run never asks AFOS about a text file"
+else
+    fail "CFG-1214: a dry run asked AFOS or lost the Notepad row: $_out"
 fi
 
 # ── an office document is asked with its Windows path; a refusal leaves today's path-only answer ─────────────────────────
@@ -630,6 +663,16 @@ if [ "$(wc -l < "$_afos_log")" -eq "$_n" ] && printf '%s' "$_out" | grep -q "pat
 else
     fail "CFG-1689: headless office file wrong: $_out"
 fi
+# CFG-1214 on a headless box: a text file is a scratchpad there too — the AFOS server on this machine reads and writes it
+printf '{"ok": true, "kind": "text", "place": "chat"}' > "$_afos_answer"
+_htxt="$(_mk 'headless notes.md')"
+_out="$(_live_headless "$_AFOS" "$_htxt")"
+if printf '%s' "$_out" | grep -q "AFOS shows $_htxt (text in chat)" && [ "$(_last_req | _req_field '["body"]["path"]')" = "$_htxt" ]; then
+    pass "CFG-1214: on a headless box a text file is handed to AFOS (a scratchpad)"
+else
+    fail "CFG-1214: headless text file should go to AFOS, got: $_out / $(_last_req)"
+fi
+printf '{"ok": true, "kind": "web", "place": "chat"}' > "$_afos_answer"
 _out="$(_live_headless "http://127.0.0.1:$_closed" "$(_mk 'no afos.pdf')")"
 if printf '%s' "$_out" | grep -q "path-only" && printf '%s' "$_out" | grep -qF "no afos.pdf"; then
     pass "CFG-1689: a headless box without AFOS still prints the path and the reason"

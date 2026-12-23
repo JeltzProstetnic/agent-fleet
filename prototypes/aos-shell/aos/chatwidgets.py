@@ -24,6 +24,7 @@ BROWSER = "web:dock"   # the docked browser's tab (aos/dock.py TAB): never a han
 VIEWS = ("chat", "console")
 _ID = re.compile(r"^chatw-\d{1,4}$")
 _DOC = re.compile(r"^office:lo-\d{1,6}$")   # a docked document's tab (aos/office.py, CFG-1469): like the browser, active but never a hand tab
+_PAD = re.compile(r"^pad:[0-9A-Za-z_-]{1,40}$")   # a scratchpad's tab (aos/scratchpad.py, CFG-1214): the same way
 
 
 def is_id(k):
@@ -34,8 +35,12 @@ def is_doc(k):
     return isinstance(k, str) and bool(_DOC.match(k))
 
 
+def is_pad(k):
+    return isinstance(k, str) and bool(_PAD.match(k))
+
+
 def _tab_ok(t):
-    return isinstance(t, str) and 0 < len(t) <= TAB_MAX and t == t.strip() and t != BROWSER and not t.startswith(("web:", "office:"))
+    return isinstance(t, str) and 0 < len(t) <= TAB_MAX and t == t.strip() and t != BROWSER and not t.startswith(("web:", "office:", "pad:"))
 
 
 def tab_ok(t):
@@ -50,7 +55,7 @@ def _clean(rec):
         if _tab_ok(t) and t not in tabs and len(tabs) < TABS_MAX:
             tabs.append(t)
     act = rec.get("active") if isinstance(rec, dict) else None
-    active = act if act in tabs or act == BROWSER or is_doc(act) else (tabs[0] if tabs else None)
+    active = act if act in tabs or act == BROWSER or is_doc(act) or is_pad(act) else (tabs[0] if tabs else None)
     view = rec.get("view") if isinstance(rec, dict) else None
     return {"tabs": tabs, "active": active, **({"view": view} if view in VIEWS else {})}
 

@@ -378,7 +378,8 @@ POST_TABLE = {
                              "/api/console", "/api/logo", "/api/logo/upload", "/api/people/email", "/api/people/group", "/api/people/merge",
                              "/api/permission", "/api/persona", "/api/persona-brain", "/api/photo-remove", "/api/pplx-model", "/api/reseed",
                              "/api/reset-layout", "/api/seed-reset", "/api/social", "/api/traits", "/api/voice", "/api/voice/settings",
-                             "/api/web/settings", "/api/photo/x", "/api/persona-chat/p/send", "/api/persona-chat/p/new", "/browser/api/x")},
+                             "/api/web/settings", "/api/photo/x", "/api/persona-chat/p/send", "/api/persona-chat/p/new", "/browser/api/x",
+                             "/api/scratchpad/x")},   # a scratchpad's text to his file (CFG-1214): a passkey check within 15 min on :8441
 }
 GET_HIDDEN = {"/api/hands", "/api/hands/ext", "/api/hands/status", "/api/dock", "/api/opens", "/api/assistant/devices"}
 

@@ -12,8 +12,8 @@
 # port, a web page, PDF, image, HTML file or office document is handed to it (POST /api/opens) and
 # lands in the chat widget showing the session that ran this script — else the primary chat widget
 # (Q-1474-TAB) — and nothing is launched here. AFOS refusing (no page open, no paired browser, a
-# kind it cannot show) or not answering within a few seconds: exactly the behaviour below. Text
-# files keep the Notepad row until the scratchpad (CFG-1214) takes them over — see _afos_kind.
+# kind it cannot show) or not answering within a few seconds: exactly the behaviour below. A text
+# file (the Notepad row) lands in AFOS as a scratchpad tab (CFG-1214, UN-087) — see _afos_kind.
 #
 # Env:
 #   OPEN_FILE_DRY=1        resolve and print the decision, launch nothing, ask no AFOS (tests)
@@ -189,13 +189,13 @@ _launch_wsl() {
 
 # ── AFOS first (CFG-1474) ───────────────────────────────────────────────────
 # What AFOS can show: the Chrome row as a docked website, these as a docked LibreOffice document
-# (aos/office.py); the Notepad rows stay here as `text` until the scratchpad (CFG-1214) plugs in.
+# (aos/office.py), the Notepad rows as a scratchpad tab (`text`, aos/scratchpad.py, CFG-1214).
 _OFFICE_EXT="docx xlsx pptx odt ods odp odg doc xls ppt rtf"   # odg: Draw, docked like the others (AFOS "+" › Office document has it)
 _AFOS_URL="${OPEN_FILE_AFOS_URL-http://127.0.0.1:8431}"   # an explicit empty value disables the ask
 
 _afos_kind() {   # <ext> → web | office | text | "" (the row's kind, by the kind of app that shows it)
     if printf '%s ' $_VIEWER_EXT | grep -qw -- "$1"; then printf 'web'
-    elif printf '%s ' $_TEXT_EXT $_SOURCE_EXT | grep -qw -- "$1"; then printf 'text'   # CFG-1214: the scratchpad takes this row over
+    elif printf '%s ' $_TEXT_EXT $_SOURCE_EXT | grep -qw -- "$1"; then printf 'text'   # CFG-1214: a scratchpad tab in AFOS, Notepad when it declines
     elif printf '%s ' $_OFFICE_EXT | grep -qw -- "$1"; then printf 'office'
     fi
 }
@@ -425,9 +425,11 @@ for _path in "$@"; do
     # PATH_ONLY row on purpose: office documents have no app of their own here, and AFOS is where they now open.
     _kind="$(_afos_kind "$_ext")"
     # CFG-1689: a headless server may run AFOS itself (the Z8) — its web files (PDFs, pages, images) go there too; its office
-    # files do not: the docked LibreOffice is the PC's and cannot read a file on this machine
-    if { [ "$_machine" != "headless" ] && { [ "$_kind" = "web" ] || [ "$_kind" = "office" ]; }; } \
-        || { [ "$_machine" = "headless" ] && [ "$_kind" = "web" ]; }; then
+    # files do not: the docked LibreOffice is the PC's and cannot read a file on this machine. CFG-1214 (UN-087): the Notepad
+    # rows (text) ask AFOS too, on both — a scratchpad tab in the session's chat widget, read and written by the AFOS server on
+    # this machine; refused (too large, not UTF-8, no page), Notepad (or the path, headless) as before.
+    if { [ "$_machine" != "headless" ] && { [ "$_kind" = "web" ] || [ "$_kind" = "office" ] || [ "$_kind" = "text" ]; }; } \
+        || { [ "$_machine" = "headless" ] && { [ "$_kind" = "web" ] || [ "$_kind" = "text" ]; }; }; then
         _win=""
         if [ "$_kind" = "office" ] && [ "$_machine" = "wsl" ] && [ -z "${OPEN_FILE_DRY:-}" ]; then
             _staged="$(_win_stage "$_abs")" && _win="$(wslpath -w "$_staged" 2>/dev/null || printf '')"
