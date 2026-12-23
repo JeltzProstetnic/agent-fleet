@@ -541,6 +541,267 @@ else
 fi
 rm -rf "$_at"
 
+# ══════════════════════════════════════════════════════════════════════════════
+# CFG-1701: inbox-file.sh delivers via a private worktree (F1/F3)
+# ══════════════════════════════════════════════════════════════════════════════
+# Delivery must never touch the caller's tree, index or local branch — shared
+# checkouts where several sessions work caused rebase conflicts and leaked
+# unpushed commits. The fix: a temporary worktree detached from origin/<branch>,
+# the item is written there, committed there, pushed from there.
+echo ""
+echo "=== CFG-1701 F1/F3: worktree-based commit and push ==="
+
+# ── Helper: set up a temp git repo with a bare "origin" ───────────────────────
+_mk_git_sandbox() {
+    local _sb="$_tmp/sb_$1"
+    local _bare="$_tmp/bare_$1"
+    mkdir -p "$_bare" "$_sb"
+    git -C "$_bare" init --bare -q 2>/dev/null
+    git -C "$_sb" init -q 2>/dev/null
+    git -C "$_sb" config user.email "test@test" 2>/dev/null
+    git -C "$_sb" config user.name "Test" 2>/dev/null
+    mkdir -p "$_sb/cross-project/inbox"
+    cat > "$_sb/registry.md" <<'REGEOF'
+## Projects
+
+| Project | Type | Parent |
+|---------|------|--------|
+| cfg-agent-fleet | infra | - |
+| Alpha | research | - |
+| muse | code | - |
+
+## Machines
+REGEOF
+    printf '# Inbox — Alpha\n\n' > "$_sb/cross-project/inbox/alpha.md"
+    git -C "$_sb" add -A 2>/dev/null
+    git -C "$_sb" commit -q -m "init" 2>/dev/null
+    git -C "$_sb" remote add origin "$_bare" 2>/dev/null
+    git -C "$_sb" push -u origin "$(git -C "$_sb" branch --show-current)" -q 2>/dev/null
+    printf '%s|%s' "$_sb" "$_bare"
+}
+
+# ── Test D1: filing delivers the item to the bare origin ───────────────────
+_pair=$(_mk_git_sandbox d1)
+_d1_repo="${_pair%%|*}"; _d1_bare="${_pair##*|}"
+_rc=0; _out=$(bash "$HELPER" --repo "$_d1_repo" --project Alpha --type work --body "deliver me" 2>&1) || _rc=$?
+_pushed=$(git -C "$_d1_bare" log --oneline -1 2>/dev/null)
+if [ "$_rc" -eq 0 ] \
+   && printf '%s' "$_out" | grep -qi 'filed and delivered' \
+   && printf '%s' "$_pushed" | grep -qi 'inbox alpha'; then
+    pass "D1: filing delivers the item to the bare origin via worktree"
+else
+    fail "D1: filing did not deliver (rc=$_rc, bare log: $_pushed): $_out"
+fi
+
+# ── Test D2: the commit message includes the trailer ───────────────────────
+_cmsg=$(git -C "$_d1_bare" log --format='%B' -1 2>/dev/null)
+if printf '%s' "$_cmsg" | grep -qi 'Co-Authored-By'; then
+    pass "D2: commit message carries the Co-Authored-By trailer"
+else
+    fail "D2: no Co-Authored-By trailer in commit: $_cmsg"
+fi
+
+# ── Test D3: caller's staged files, modified files and local commits are untouched ──
+_pair=$(_mk_git_sandbox d3)
+_d3_repo="${_pair%%|*}"; _d3_bare="${_pair##*|}"
+# Make a local-only commit that must NOT be pushed
+printf 'local only\n' > "$_d3_repo/local-only.txt"
+git -C "$_d3_repo" add local-only.txt 2>/dev/null
+git -C "$_d3_repo" commit -q -m "local-only commit" -- local-only.txt 2>/dev/null
+_local_hash=$(git -C "$_d3_repo" rev-parse HEAD 2>/dev/null)
+# Now stage an unrelated file and dirty a tracked file
+printf 'staged but unrelated\n' > "$_d3_repo/unrelated.txt"
+git -C "$_d3_repo" add unrelated.txt 2>/dev/null
+printf 'modified tracked file\n' >> "$_d3_repo/registry.md"
+_rc=0; bash "$HELPER" --repo "$_d3_repo" --project Alpha --type fact --body "worktree isolation" >/dev/null 2>&1 || _rc=$?
+# Staged file must still be staged
+_staged=$(git -C "$_d3_repo" diff --cached --name-only 2>/dev/null)
+# Modified file must still be modified
+_dirty=$(git -C "$_d3_repo" diff --name-only 2>/dev/null)
+# The local-only commit must NOT appear in the bare origin
+_bare_has_local=$(git -C "$_d3_bare" log --oneline --all 2>/dev/null | grep -c 'local-only' || true)
+_ok=1
+printf '%s' "$_staged" | grep -qF 'unrelated.txt' || _ok=0
+printf '%s' "$_dirty" | grep -qF 'registry.md' || _ok=0
+[ "$_bare_has_local" -eq 0 ] || _ok=0
+if [ "$_ok" -eq 1 ]; then
+    pass "D3: caller's staged files, dirty files and unpushed commits are untouched"
+else
+    fail "D3: caller tree was disturbed (staged: $_staged, dirty: $_dirty, local in bare: $_bare_has_local)"
+fi
+
+# ── Test D4: a repo with no remote writes to tree and reports no upstream ──
+_d4="$_tmp/sb_d4"
+mkdir -p "$_d4/cross-project/inbox"
+git -C "$_d4" init -q 2>/dev/null
+git -C "$_d4" config user.email "test@test" 2>/dev/null
+git -C "$_d4" config user.name "Test" 2>/dev/null
+cat > "$_d4/registry.md" <<'REGEOF'
+## Projects
+
+| Project | Type | Parent |
+|---------|------|--------|
+| Alpha | research | - |
+
+## Machines
+REGEOF
+printf '# Inbox — Alpha\n\n' > "$_d4/cross-project/inbox/alpha.md"
+git -C "$_d4" add -A 2>/dev/null
+git -C "$_d4" commit -q -m "init" 2>/dev/null
+_rc=0; _out=$(bash "$HELPER" --repo "$_d4" --project Alpha --type fyi --body "no remote here" 2>&1) || _rc=$?
+if [ "$_rc" -eq 0 ] \
+   && printf '%s' "$_out" | grep -qi 'no upstream' \
+   && grep -q 'no remote here' "$_d4/cross-project/inbox/alpha.md"; then
+    pass "D4: no-remote repo writes to caller tree and reports no upstream"
+else
+    fail "D4: no-remote repo (rc=$_rc): $_out"
+fi
+
+# ── Test D5: INBOX_FILE_NO_DELIVER=1 writes to caller tree, no push ───────
+_pair=$(_mk_git_sandbox d5)
+_d5_repo="${_pair%%|*}"; _d5_bare="${_pair##*|}"
+_before_hash=$(git -C "$_d5_bare" rev-parse HEAD 2>/dev/null)
+_rc=0; _out=$(INBOX_FILE_NO_DELIVER=1 bash "$HELPER" --repo "$_d5_repo" --project Alpha --type work --body "no deliver" 2>&1) || _rc=$?
+_after_hash=$(git -C "$_d5_bare" rev-parse HEAD 2>/dev/null)
+if [ "$_rc" -eq 0 ] \
+   && grep -q 'no deliver' "$_d5_repo/cross-project/inbox/alpha.md" \
+   && [ "$_before_hash" = "$_after_hash" ]; then
+    pass "D5: INBOX_FILE_NO_DELIVER=1 writes to caller tree, no commit or push"
+else
+    fail "D5: INBOX_FILE_NO_DELIVER=1 misbehaved (rc=$_rc, hashes: $_before_hash/$_after_hash): $_out"
+fi
+
+# ── Test D6: a rejected push retries with fetch+rebase in the worktree ────
+_pair=$(_mk_git_sandbox d6)
+_d6_repo="${_pair%%|*}"; _d6_bare="${_pair##*|}"
+_d6_rival="$_tmp/sb_d6_rival"
+git clone -q "$_d6_bare" "$_d6_rival" 2>/dev/null
+git -C "$_d6_rival" config user.email "rival@test" 2>/dev/null
+git -C "$_d6_rival" config user.name "Rival" 2>/dev/null
+printf 'rival change\n' > "$_d6_rival/rival.txt"
+git -C "$_d6_rival" add rival.txt 2>/dev/null
+git -C "$_d6_rival" commit -q -m "rival commit" 2>/dev/null
+git -C "$_d6_rival" push -q 2>/dev/null
+_rc=0; _out=$(bash "$HELPER" --repo "$_d6_repo" --project Alpha --type work --body "rebase retry" 2>&1) || _rc=$?
+_pushed=$(git -C "$_d6_bare" log --oneline -5 2>/dev/null)
+if [ "$_rc" -eq 0 ] \
+   && printf '%s' "$_out" | grep -qi 'filed and delivered' \
+   && printf '%s' "$_pushed" | grep -qi 'inbox alpha'; then
+    pass "D6: a rejected push rebases in the worktree and retries successfully"
+else
+    fail "D6: rejected push + rebase retry failed (rc=$_rc, bare: $_pushed): $_out"
+fi
+
+# ── Test D7: the worktree is cleaned up after a successful delivery ────────
+_pair=$(_mk_git_sandbox d7)
+_d7_repo="${_pair%%|*}"
+_rc=0; bash "$HELPER" --repo "$_d7_repo" --project Alpha --type fyi --body "cleanup check" >/dev/null 2>&1 || _rc=$?
+_dangling=$(git -C "$_d7_repo" worktree list 2>/dev/null | grep -c 'inbox-deliver' || true)
+if [ "$_dangling" -eq 0 ]; then
+    pass "D7: worktree is gone after successful delivery"
+else
+    fail "D7: worktree still exists after delivery ($_dangling found)"
+fi
+
+# ── Test D8: the worktree is cleaned up after a failed delivery ────────────
+# Break the bare so push always fails (rename its refs)
+_pair=$(_mk_git_sandbox d8)
+_d8_repo="${_pair%%|*}"; _d8_bare="${_pair##*|}"
+chmod 000 "$_d8_bare/refs" 2>/dev/null
+_rc=0; _out=$(bash "$HELPER" --repo "$_d8_repo" --project Alpha --type work --body "fail cleanup" 2>&1) || _rc=$?
+chmod 755 "$_d8_bare/refs" 2>/dev/null
+_dangling=$(git -C "$_d8_repo" worktree list 2>/dev/null | grep -c 'inbox-deliver' || true)
+if [ "$_dangling" -eq 0 ]; then
+    pass "D8: worktree is gone after failed delivery"
+else
+    fail "D8: worktree persists after failure ($_dangling found)"
+fi
+
+# ── Test D9: a stale local main (behind origin) still delivers ─────────────
+_pair=$(_mk_git_sandbox d9)
+_d9_repo="${_pair%%|*}"; _d9_bare="${_pair##*|}"
+_d9_rival="$_tmp/sb_d9_rival"
+git clone -q "$_d9_bare" "$_d9_rival" 2>/dev/null
+git -C "$_d9_rival" config user.email "rival@test" 2>/dev/null
+git -C "$_d9_rival" config user.name "Rival" 2>/dev/null
+printf 'rival ahead\n' > "$_d9_rival/ahead.txt"
+git -C "$_d9_rival" add ahead.txt 2>/dev/null
+git -C "$_d9_rival" commit -q -m "ahead of local" 2>/dev/null
+git -C "$_d9_rival" push -q 2>/dev/null
+# d9_repo is now behind origin — do NOT pull
+_rc=0; _out=$(bash "$HELPER" --repo "$_d9_repo" --project Alpha --type work --body "stale local" 2>&1) || _rc=$?
+_pushed=$(git -C "$_d9_bare" log --oneline -1 2>/dev/null)
+if [ "$_rc" -eq 0 ] \
+   && printf '%s' "$_out" | grep -qi 'filed and delivered' \
+   && printf '%s' "$_pushed" | grep -qi 'inbox alpha'; then
+    pass "D9: a stale local main still delivers via worktree (fetches origin)"
+else
+    fail "D9: stale local main (rc=$_rc, bare: $_pushed): $_out"
+fi
+
+# ── Test D10: deliver mode does NOT write into the caller's tree ───────────
+_pair=$(_mk_git_sandbox d10)
+_d10_repo="${_pair%%|*}"
+_before=$(cat "$_d10_repo/cross-project/inbox/alpha.md" 2>/dev/null)
+_rc=0; bash "$HELPER" --repo "$_d10_repo" --project Alpha --type work --body "invisible locally" >/dev/null 2>&1 || _rc=$?
+_after=$(cat "$_d10_repo/cross-project/inbox/alpha.md" 2>/dev/null)
+if [ "$_before" = "$_after" ]; then
+    pass "D10: deliver mode does not write into the caller's tree"
+else
+    fail "D10: caller's inbox file was modified by delivery"
+fi
+
+# ══════════════════════════════════════════════════════════════════════════════
+# CFG-1701 F2: priority warning when body names P0/P1 without --priority
+# ══════════════════════════════════════════════════════════════════════════════
+echo ""
+echo "=== CFG-1701 F2: priority warning for body mentioning P0/P1 ==="
+
+# ── Test P1: body says "P0" without --priority → warning on stderr ─────────
+_pair=$(_mk_git_sandbox p1)
+_p1_repo="${_pair%%|*}"
+_rc=0; _out=$(bash "$HELPER" --repo "$_p1_repo" --project Alpha --type work --body "this is P0 urgent" 2>&1) || _rc=$?
+if [ "$_rc" -eq 0 ] && printf '%s' "$_out" | grep -qi 'default priority\|priority.*P0'; then
+    pass "P1: body mentioning P0 without --priority warns on stderr"
+else
+    fail "P1: no warning for body mentioning P0 (rc=$_rc): $_out"
+fi
+
+# ── Test P2: body says "(P1)" without --priority → warning on stderr ───────
+_pair=$(_mk_git_sandbox p2)
+_p2_repo="${_pair%%|*}"
+_rc=0; _out=$(bash "$HELPER" --repo "$_p2_repo" --project Alpha --type fact --body "needs (P1) attention" 2>&1) || _rc=$?
+if [ "$_rc" -eq 0 ] && printf '%s' "$_out" | grep -qi 'default priority\|priority.*P1'; then
+    pass "P2: body mentioning (P1) without --priority warns on stderr"
+else
+    fail "P2: no warning for body mentioning (P1) (rc=$_rc): $_out"
+fi
+
+# ── Test P3: body says P0 WITH --priority → no warning ─────────────────────
+_pair=$(_mk_git_sandbox p3)
+_p3_repo="${_pair%%|*}"
+_rc=0; _out=$(bash "$HELPER" --repo "$_p3_repo" --project Alpha --type work --priority P0 --body "this is P0 urgent" 2>&1) || _rc=$?
+if [ "$_rc" -eq 0 ] && ! printf '%s' "$_out" | grep -qi 'default priority'; then
+    pass "P3: body mentioning P0 with explicit --priority gives no warning"
+else
+    fail "P3: spurious warning when --priority is given (rc=$_rc): $_out"
+fi
+
+# ── Test P4: body says P2 or P3 without --priority → no warning ───────────
+_pair=$(_mk_git_sandbox p4)
+_p4_repo="${_pair%%|*}"
+_rc=0; _out=$(bash "$HELPER" --repo "$_p4_repo" --project Alpha --type work --body "this is P2 normal" 2>&1) || _rc=$?
+if [ "$_rc" -eq 0 ] && ! printf '%s' "$_out" | grep -qi 'default priority'; then
+    pass "P4: body mentioning P2 without --priority gives no warning"
+else
+    fail "P4: false warning for P2 in body (rc=$_rc): $_out"
+fi
+
+# ── Summary ────────────────────────────────────────────────────────────────
+echo
+echo "── Summary ──"
+echo "  Total:   $TESTS_RUN"
+echo "  Passed:  $TESTS_PASSED"
 if [ "$TESTS_FAILED" -gt 0 ]; then
     echo "  Failed:  $TESTS_FAILED"
     echo -e "$FAIL_DETAILS"

@@ -34,6 +34,7 @@ PROJECT=""; TYPE=""; BODY=""; PRIORITY="P2"; SUMMARY=""; SOURCE=""; FORCE=0
 INBOX=""
 REGISTRY=""
 ATTACH=()
+_PRIORITY_EXPLICIT=0
 
 die() { echo "inbox-file: $*" >&2; exit 2; }
 
@@ -42,7 +43,7 @@ while [ $# -gt 0 ]; do
         --project)  PROJECT="${2:-}"; shift 2 ;;
         --type)     TYPE="${2:-}"; shift 2 ;;
         --body)     BODY="${2:-}"; shift 2 ;;
-        --priority) PRIORITY="${2:-}"; shift 2 ;;
+        --priority) PRIORITY="${2:-}"; _PRIORITY_EXPLICIT=1; shift 2 ;;
         --summary)  SUMMARY="${2:-}"; shift 2 ;;
         --source)   SOURCE="${2:-}"; shift 2 ;;
         --repo)     REPO_ROOT="${2:-}"; shift 2 ;;
@@ -84,6 +85,14 @@ case "$PRIORITY" in
     P0|P1|P2|P3) : ;;
     *) die "invalid --priority '$PRIORITY' (expected P0..P3)" ;;
 esac
+
+# CFG-1701 F2: warn when body names P0/P1 but --priority was not given.
+if [ "$_PRIORITY_EXPLICIT" -eq 0 ]; then
+    case " $BODY " in
+        *" P0 "*|*" P0)"*|*"(P0"*|*" P1 "*|*" P1)"*|*"(P1"*)
+            echo "inbox-file: WARNING — body mentions P0 or P1 but item goes out at default priority $PRIORITY. Pass --priority P0 or P1 to override." >&2 ;;
+    esac
+fi
 
 # CFG-1112: check every attachment BEFORE anything is filed — an item pointing at a file
 # that never arrived is worse than a refusal the filer can fix on the spot.
@@ -238,80 +247,129 @@ if [ "$_ceiling" -gt 0 ] 2>/dev/null && [ "$_open" -ge "$_ceiling" ]; then
     _over=1
 fi
 
-# CFG-798: a target whose last line has no newline (seen: a trailing <!-- comment -->) would
-# get the item glued onto that line, hidden from every sweep. Terminate it first.
-if [ -s "$INBOX" ] && [ -n "$(tail -c 1 "$INBOX")" ]; then
-    printf '\n' >> "$INBOX" || die "could not append to $INBOX"
-fi
-printf '%s: %s\n' "$_head" "$BODY" >> "$INBOX" || die "could not append to $INBOX"
-
-# ── Verify what was actually written (lrn 2026-09-23, owner-approved) ────────────────────
-# An item filed that day read "⇒ ** ist tracked und jetzt modified.**" — the filename was
-# gone, because backticks in --body were run as COMMAND SUBSTITUTION by the CALLER's shell
-# before this script ever saw them. Empty string, error to the caller's stderr, item filed
-# anyway, nobody the wiser. Backtick identifiers are house style in inbox bodies, so this
-# is structural rather than a one-off: four such items came out of a single session.
-#
-# Two checks, because the damage has two different origins:
-#   (1) the write itself — read the line back and compare. A body carrying a newline
-#       silently becomes SEVERAL lines, and the continuation lines have no `- [ ]` prefix,
-#       so every sweep that counts open items misses them.
-#   (2) the caller's shell — this script cannot see the pre-substitution text, so the only
-#       available evidence is the scar: an emphasis or code span left empty where an
-#       identifier used to be. Warn and name the cause; never refuse, because a report that
-#       cannot be filed dies.
-_written=$(tail -1 "$INBOX")
-if [ "$_written" != "$_head: $BODY" ]; then
-    cat >&2 <<EOF
-
-inbox-file: WARNING — what was written does not match what was passed.
-
-  passed : $(printf '%s' "$BODY" | head -c 160)
-  written: $(printf '%s' "$_written" | head -c 160)
-
-The item IS filed. If the body contained a newline it is now several lines, and the
-continuation lines carry no '- [ ]' prefix — every sweep that counts open items will miss
-them. Re-file it as a single line.
-EOF
+# ── CFG-1701: determine delivery mode ─────────────────────────────────────
+# Deliver mode: private worktree, never touches caller's tree/index/branch.
+# Non-deliver (INBOX_FILE_NO_DELIVER=1, no git, no remote): writes caller tree.
+_inbox_rel="${INBOX#"$REPO_ROOT"/}"
+_deliver=0
+if [ "${INBOX_FILE_NO_DELIVER:-0}" != "1" ] \
+   && [ -z "${INBOX_EXPLICIT:-}" ] \
+   && git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+    _remote_count=$(git -C "$REPO_ROOT" remote 2>/dev/null | wc -l)
+    [ "$_remote_count" -gt 0 ] && _deliver=1
 fi
 
-case "$BODY" in
-    *'**  **'*|*'** **'*|*'****'*|*'``'*|*'** ist'*)
-        cat >&2 <<'EOF'
+# CFG-798 + append: ensure trailing newline, then write the item line
+_inbox_append() {
+    local _t="$1"
+    if [ -s "$_t" ] && [ -n "$(tail -c 1 "$_t")" ]; then printf '\n' >> "$_t" || return 1; fi
+    printf '%s: %s\n' "$_head" "$BODY" >> "$_t" || return 1
+}
 
-inbox-file: WARNING — this body carries the signature of command substitution.
+# lrn 2026-09-23: verify the write round-tripped, warn on command-substitution scars
+_inbox_verify() {
+    local _w; _w=$(tail -1 "$1")
+    if [ "$_w" != "$_head: $BODY" ]; then
+        echo "inbox-file: WARNING — written line does not match passed body (newline in body?). Re-file as a single line." >&2
+        echo "  passed : $(printf '%s' "$BODY" | head -c 120)" >&2
+        echo "  written: $(printf '%s' "$_w" | head -c 120)" >&2
+    fi
+    case "$BODY" in *'**  **'*|*'** **'*|*'****'*|*'``'*|*'** ist'*)
+        echo "inbox-file: WARNING — body carries command-substitution damage (empty emphasis/code span). Check backtick quoting." >&2 ;;
+    esac
+}
 
-An empty emphasis or code span usually means BACKTICKS in the --body argument were
-executed by your shell before this script saw them, and the identifier between them is
-gone. Quote the body with single quotes, or escape the backticks:
-
-  --body 'the file `foo.sh` is tracked'      # single quotes: safe
-  --body "the file \`foo.sh\` is tracked"     # double quotes: escape them
-
-The item IS filed — check it and re-file if the text lost something.
-EOF
-        ;;
-esac
-
-echo "filed [$TYPE] $PRIORITY item for $PROJECT"
-for _a in ${_attached[@]+"${_attached[@]}"}; do echo "  attached: $_a"; done
-# --force is retained so existing callers keep working, but it no longer gates anything.
-[ "$FORCE" -eq 1 ] && echo "  (--force is no longer needed: no filing is ever refused)"
-
-if [ "$_over" -eq 1 ]; then
-    cat >&2 <<EOF
+_inbox_status() {
+    echo "filed [$TYPE] $PRIORITY item for $PROJECT"
+    for _a in ${_attached[@]+"${_attached[@]}"}; do echo "  attached: $_a"; done
+    [ "$FORCE" -eq 1 ] && echo "  (--force is no longer needed: no filing is ever refused)"
+    if [ "$_over" -eq 1 ]; then
+        cat >&2 <<CEOF
 
 inbox-file: WARNING — '$PROJECT' now holds $((_open + 1)) open item(s), over its ceiling of $_ceiling.
+Draining is '$PROJECT''s job: dispatch [fact]/[fyi] (delete-on-read), promote [work] to backlog,
+[rule] needs owner consent. Ceiling tunable with INBOX_PROJECT_CEILING.
+CEOF
+    fi
+}
 
-The item was filed. Nothing is ever refused: a report that cannot be filed dies with
-the session holding it, while a queued one can still be drained.
+if [ "$_deliver" -eq 0 ]; then
+    # ── Non-deliver mode: write the caller's tree ──────────────────────────
+    _inbox_append "$INBOX" || die "could not append to $INBOX"
+    _inbox_verify "$INBOX"
+    _inbox_status
 
-Draining is '$PROJECT''s job, and only '$PROJECT' can do it:
-  - dispatch its [fact] and [fyi] items at next session start — both are
-    delete-on-read and usually clear most of a queue in minutes
-  - [work] items belong in '$PROJECT''s backlog; [rule] items need the owner's consent
-
-Ceiling is per project and tunable with INBOX_PROJECT_CEILING.
-EOF
+    # In a git repo with no remote, commit to the local tree
+    if [ "${INBOX_FILE_NO_DELIVER:-0}" != "1" ] \
+       && git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+        _first_words=$(printf '%s' "$BODY" | head -c 50)
+        git -C "$REPO_ROOT" add -- "$_inbox_rel" 2>/dev/null
+        git -C "$REPO_ROOT" commit -q \
+            -m "inbox $PROJECT: $_first_words" \
+            -m "Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>" \
+            -- "$_inbox_rel" 2>/dev/null
+        echo "filed and committed, no upstream"
+    fi
+    exit 0
 fi
+
+# ── CFG-1701 F1/F3: deliver via a private worktree ────────────────────────
+# Delivery must never touch the caller's tree, index or local branch. A shared
+# checkout where several sessions work caused rebase conflicts and leaked
+# unpushed commits. The worktree is detached from origin/<upstream>, the item
+# is written there, committed there, pushed from there. The caller's tree gets
+# the item through its own next pull.
+_inbox_status
+
+_upstream_ref=$(git -C "$REPO_ROOT" rev-parse --abbrev-ref '@{upstream}' 2>/dev/null) || true
+_remote="${_upstream_ref%%/*}"
+_rbranch="${_upstream_ref#*/}"
+[ -n "$_remote" ] || _remote="origin"
+[ -n "$_rbranch" ] || _rbranch=$(git -C "$REPO_ROOT" branch --show-current 2>/dev/null)
+[ -n "$_rbranch" ] || _rbranch="main"
+
+_wt=$(mktemp -d)
+_wt_cleanup() { git -C "$REPO_ROOT" worktree remove --force "$_wt" 2>/dev/null; rm -rf "$_wt"; }
+trap _wt_cleanup EXIT
+
+_deliver_msg=""
+if git -C "$REPO_ROOT" fetch "$_remote" "$_rbranch" -q 2>/dev/null \
+   && git -C "$REPO_ROOT" worktree add --detach "$_wt" "$_remote/$_rbranch" -q 2>/dev/null; then
+    git -C "$_wt" config user.email "inbox-file@fleet" 2>/dev/null
+    git -C "$_wt" config user.name "inbox-file" 2>/dev/null
+    _wt_inbox="$_wt/$_inbox_rel"
+    mkdir -p "$(dirname "$_wt_inbox")" 2>/dev/null
+    [ -f "$_wt_inbox" ] || printf '# Inbox — %s\n\n' "$PROJECT" > "$_wt_inbox"
+    _inbox_append "$_wt_inbox" || { _deliver_msg="could not write worktree"; }
+    if [ -z "$_deliver_msg" ]; then
+        _inbox_verify "$_wt_inbox"
+        _first_words=$(printf '%s' "$BODY" | head -c 50)
+        git -C "$_wt" add -- "$_inbox_rel" 2>/dev/null
+        # Copy attachments into the worktree
+        for _a in ${_attached[@]+"${_attached[@]}"}; do
+            mkdir -p "$(dirname "$_wt/$_a")" 2>/dev/null
+            cp -- "$REPO_ROOT/$_a" "$_wt/$_a" 2>/dev/null
+            git -C "$_wt" add -- "$_a" 2>/dev/null
+        done
+        git -C "$_wt" commit -q \
+            -m "inbox $PROJECT: $_first_words" \
+            -m "Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>" 2>/dev/null
+        if git -C "$_wt" push "$_remote" "HEAD:$_rbranch" -q 2>/dev/null; then
+            echo "filed and delivered"
+            exit 0
+        fi
+        # One retry: fetch + rebase in the private worktree (clean, safe)
+        if git -C "$REPO_ROOT" fetch "$_remote" "$_rbranch" -q 2>/dev/null \
+           && git -C "$_wt" rebase "$_remote/$_rbranch" -q 2>/dev/null \
+           && git -C "$_wt" push "$_remote" "HEAD:$_rbranch" -q 2>/dev/null; then
+            echo "filed and delivered"
+            exit 0
+        fi
+        _deliver_msg="push rejected after rebase retry"
+    fi
+else
+    _deliver_msg="could not create worktree from $_remote/$_rbranch"
+fi
+
+echo "filed locally, NOT delivered: ${_deliver_msg:-unknown}" >&2
 exit 0
