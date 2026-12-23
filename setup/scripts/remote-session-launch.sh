@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# remote-session-launch.sh — how remote-session.sh opens a NEW session: which project and dir, window or headless, and
-# the terminal (sourced; moved out of remote-session.sh at its 600-line limit, CFG-171). Needs rs_is_wsl / rs_tmux_pane
+# remote-session-launch.sh — how remote-session.sh opens a NEW session: which project and dir (and whether that dir is a
+# git checkout at all — start_dir_check, CFG-1699), window or headless, and the terminal (sourced; moved out of
+# remote-session.sh at its 600-line limit, CFG-171). Needs rs_is_wsl / rs_tmux_pane
 # (remote-session-lib.sh), parse_registry (afleet-lib.sh) and printf %q.
 #
 # Default (WSL): a Windows Terminal tab (afleet-nav's form), started from a Windows cwd, titled <project> with the
@@ -48,6 +49,49 @@ resolve_project() {
     fi
     PROJ_NAME="${m%%|*}"; PROJ_DIR="${m#*|}"; PROJ_DIR="${PROJ_DIR%/}"
 }
+
+# start_dir_check <project> <dir> [<caller pid> <caretaker marker> <ordered words>] — the dir a start would open must exist
+# AND be a git checkout (.git there: a dir, or a linked worktree's file). Else 1 with RS_REASON the one refusal line: a
+# missing dir as before; a dir without .git — a deployment copy, a plain folder (CFG-1699: a project's live
+# deployment, 2026-12-22 23:24 — AFOS's start opened a session there whose startup ran git-sync-check into it; the session
+# undid that, filed a bug and ended: a whole startup for nothing, "especially not under the caretaker") — names the dir, this
+# machine and where registry.md lists the project (checkout_machines), or says that it names none, never a guess; during an
+# active care shift the caretaker is told (rs_care_tell, the care ask dir) and the line says so.
+start_dir_check() {
+    local core where
+    RS_REASON=""
+    [[ -d "$2" ]] || { RS_REASON="project '$1': directory $2 does not exist on this machine — nothing done"; return 1; }
+    in_checkout "$2" && return 0
+    core="$2 on $(rs_host) is not a git checkout (no .git)"
+    where=$(checkout_machines "$1"); where="${where:+registry.md lists it on: $where}"; where="${where:-registry.md names no machine with a checkout of it}"
+    RS_REASON="project '$1': $core — nothing started; $where"
+    declare -F rs_care_tell >/dev/null 2>&1 && RS_REASON+=$(rs_care_tell "$1" "start of $1 refused: $core; $where${5:+ (ordered: $5)}" "${3:-}" "${4:-}")
+    return 1
+}
+
+# in_checkout <dir> — 0 when <dir> or a parent of it holds .git (a dir, or a linked worktree's file): a nested project inside
+# its parent's checkout counts (registry: fleet-auditor = ~/cfg-agent-fleet/auditor, no .git of its own — review 2026-12-23)
+in_checkout() {
+    local d; d=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+    while :; do
+        [[ -e "$d/.git" ]] && return 0
+        [[ "$d" == / || -z "$d" ]] && return 1
+        d="${d%/*}"; d="${d:-/}"
+    done
+}
+
+# checkout_machines <project> — the Machines column of the project's registry row (RS_REGISTRY), verbatim: the fleet's own
+# record of where it is checked out. setup/config/z8-projects.list is NOT read: it lists what SHOULD be checked out on the
+# Z8 — a project whose Z8 dir is a live deployment included, the very dir this check refuses. Nothing when the row or the column is missing.
+checkout_machines() {
+    local reg="${RS_REGISTRY:-$SCRIPT_DIR/../../registry.md}"
+    [[ -f "$reg" ]] || return 0
+    awk -F'|' -v w="$1" '/^\|/ { n = $2; gsub(/^[ \t]+|[ \t]+$/, "", n)
+        if (tolower(n) == tolower(w)) { m = (NF >= 8) ? $7 : ""; gsub(/^[ \t]+|[ \t]+$/, "", m); print m; exit } }' "$reg"
+}
+
+# rs_host — this machine's name as the fleet names it elsewhere (afleet-lib.sh's chain: `hostname` is not guaranteed, CFG-649)
+rs_host() { hostname 2>/dev/null || uname -n 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || echo "${HOSTNAME:-unknown}"; }
 
 # launch_mode <project> [<pid>] — window or headless for a start (no pid) or the relaunch of <pid> (CFG-1398): --headless
 # (HEADLESS=1) and --window (WINDOW=1) are the caller's and nothing is checked; a relaunched session that runs in its

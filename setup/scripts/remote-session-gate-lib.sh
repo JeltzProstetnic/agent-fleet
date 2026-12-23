@@ -119,6 +119,27 @@ rs_care_caretaker() {
     return 1
 }
 
+# rs_care_tell <project> <text> <caller pid> <caretaker marker> — CFG-1699: during an ACTIVE shift with a live caretaker that
+# is NOT the caller, queue <text> for the caretaker the way `afx care ask` does (care_ask_add, lib-care-restart.sh beside the
+# care lib) — from no session: pid and sid "-", <project> as its label; the caretaker's watch prints `CARE_ASK <project> <id>
+# (pid -, - %): <text>` at its next poll. Echoes the clause for the caller's refusal line ("; the caretaker … is told …", or
+# why it could not be); nothing at all when care is off or only armed, the shift's scope leaves <project> out, or the caller
+# is the caretaker (its own result carries the refusal). Never fails the caller; RS_REASON is left as it was.
+rs_care_tell() {
+    local keep="${RS_REASON:-}" d
+    if rs_care_caretaker "$3" "$4"; then RS_REASON="$keep"; return 0; fi
+    RS_REASON="$keep"
+    [[ "$RS_CARE_STATE" == active && "$RS_CARE_OWNER" =~ ^[0-9]+$ ]] && rs_alive "$RS_CARE_OWNER" || return 0
+    declare -F care_read >/dev/null 2>&1 || { echo "; the caretaker could not be told (no care lib beside this script)"; return 0; }
+    [[ -z "${CARE_SCOPE:-}" || " ${CARE_SCOPE:-} " == *" $1 "* ]] || return 0
+    for d in "$RS_LIB_DIR/../../global/hooks" "$HOME/.claude/hooks"; do
+        [[ -f "$d/lib-care-restart.sh" ]] && { source "$d/lib-care-restart.sh"; break; }
+    done
+    declare -F care_ask_add >/dev/null 2>&1 || { echo "; the caretaker could not be told (lib-care-restart.sh is missing)"; return 0; }
+    if care_ask_add - "$1" - - "$2"; then echo "; the caretaker (${CARE_PROJECT:-?}, pid $RS_CARE_OWNER) is told at its next poll"
+    else echo "; the caretaker could not be told (${CARE_D:-the care state dir}/ask is not writable)"; fi
+}
+
 # rs_typing_allowed <target> <caller pid> <ordered words> <caretaker marker> — the gate for typing into <target>
 # (a label for the log: "pid N", "new session", "other sessions"): 0 when the user's words were passed or the
 # caller is the caretaker of an active shift, logged as "gate passed" (passed, not typed); else 3 with RS_REASON —

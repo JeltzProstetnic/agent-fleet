@@ -71,7 +71,7 @@
 #                  runs in that dir — also one that sits at a Claude Code dialog (below) — unless
 #                  --allow-second, and before launching anything when the project or account is
 #                  unknown, no terminal can be opened (not WSL: prints it), or a --then line is
-#                  given outside care without --ordered (exit 3, nothing launched).
+#                  given outside care without --ordered (exit 3, nothing launched), or the project's dir on this machine is missing or is no git checkout — no .git — (exit 2; CFG-1699: the line names the dir, this machine and where registry.md lists the project; during an active care shift the caretaker is told through the care ask dir, as afx care ask tells it).
 #   dialog         read-only, no gate (CFG-1023): print the Claude Code approval dialog on the pid's screen, its options
 #                  numbered in screen order (a checklist with its boxes) and the answer-dialog line; exit 1 when none.
 #                  A claude at a STARTUP dialog has written no session record, so a project name cannot find it:
@@ -136,7 +136,7 @@
 #                    usage-limit menu excepted). Every use: a KEYSTROKE_ANSWER log line + Telegram under AFK (keystroke lib)
 #   --caretaker <pid>  the caretaker's claude pid (field 3 of ~/.afd-care), for a care job run under
 #                    tmux-launch.sh (no claude above it); must equal field 3 while the shift is active
-# Exit codes: 0 ok, 2 usage/resolution/unknown or ambiguous project or account, 3 nothing typed: the
+# Exit codes: 0 ok, 2 usage/resolution/unknown or ambiguous project or account, a project dir missing or no git checkout (CFG-1699), 3 nothing typed: the
 #             typing gate (outside an active care shift, or not its caretaker, without --ordered) / no
 #             input target / safety refusal / a dialog is up / end-exit, cls-restart, relaunch: no
 #             transcript to read the shutdown from / start: a session already runs there (or sits
@@ -495,7 +495,7 @@ do_start() {
     (( rc == 2 )) && die "$RS_REASON — nothing done" 2
     (( rc == 0 )) || die "no project '$TARGET' in the registry (${RS_REGISTRY:-registry.md}) — nothing done" 2
     dir="$PROJ_DIR"
-    [[ -d "$dir" ]] || die "project '$PROJ_NAME': directory $dir does not exist on this machine — nothing done" 2
+    start_dir_check "$PROJ_NAME" "$dir" "$CALLER" "$CARETAKER" "$ORDERED" || die "$RS_REASON" 2   # a missing dir, or one that is no git checkout (CFG-1699: refused, the caretaker told)
     check_account; start_line
     running=$(sessions_in "$dir")
     if [[ -n "${running// /}" ]] && (( ! ALLOW_SECOND )); then

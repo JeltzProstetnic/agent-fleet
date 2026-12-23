@@ -169,7 +169,7 @@ START_STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$(printf '%s\\x1f' "$@")" >> "$STUB_LOG"
 sleep "${STUB_SLEEP:-0}"
 echo finished >> "$STUB_DONE"
-if [ -n "$STUB_FAIL" ]; then echo "some progress line" >&2; echo "fleet-session: $STUB_FAIL" >&2; exit 3; fi
+if [ -n "$STUB_FAIL" ]; then echo "some progress line" >&2; echo "fleet-session: $STUB_FAIL" >&2; exit "${STUB_EXIT:-3}"; fi
 echo "started $2"
 """
 
@@ -202,6 +202,11 @@ def test_a_start_that_fails_says_why_in_the_scripts_last_line(tmp_path):
     assert c.start("x") is False
     ok = FleetClient(str(_start_stub(tmp_path)), "alpha", timeout=5).start_verdict("x")
     assert ok == {"ok": True, "why": None, "rc": 0, "detail": ""}, ok
+    # CFG-1699: the refusal of a start into a dir that is no git checkout (exit 2) reaches the page word for word
+    line = "project 'demo': /home/u/demo on host-b is not a git checkout (no .git) — nothing started; registry.md lists it on: host-a"
+    r = FleetClient(str(_start_stub(tmp_path, STUB_FAIL=line, STUB_EXIT="2")), "demo", timeout=5).start_verdict("x")
+    assert r["ok"] is False and r["rc"] == 2 and r["detail"] == line, r
+    os.environ.update(STUB_EXIT="")
 
 
 def test_the_start_endpoint_answers_starting_with_a_note_or_the_failure_text(tmp_path, monkeypatch):
@@ -237,7 +242,12 @@ def test_the_start_endpoint_answers_starting_with_a_note_or_the_failure_text(tmp
         os.environ.update(STUB_SLEEP="0", STUB_FAIL="alpha: already running (pid 7)")
         r = post("/api/session/alpha/start")
         assert r["ok"] is False and r["error"] == "alpha was not started: alpha: already running (pid 7)", r
-        os.environ.update(STUB_FAIL="")
+        # CFG-1699: a dir that is no git checkout (exit 2) — the script's line is the error the page shows
+        line = "project 'alpha': /home/x/alpha on host-b is not a git checkout (no .git) — nothing started; registry.md lists it on: host-a"
+        os.environ.update(STUB_FAIL=line, STUB_EXIT="2")
+        r = post("/api/session/alpha/start")
+        assert r["ok"] is False and r["error"] == "alpha was not started: " + line, r
+        os.environ.update(STUB_FAIL="", STUB_EXIT="")
         r = post("/api/session/alpha/start")
         assert r["ok"] is True and "note" not in r, r
     finally:

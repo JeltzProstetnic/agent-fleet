@@ -42,7 +42,8 @@
 #                                                  typed — a dialog, a held question, CFG-1595) is said once and retried every
 #                                                  CARE_RESTART_RETRY s (600) while the session is idle; any other rc, or
 #                                                  "launch: …", is final for that session id — read the log it names
-#                         CARE_ASK <label> <id> (pid <pid>, <pct> %): <text>   a watched session ran `afx care ask "<text>"`
+#                         CARE_ASK <label> <id> (pid <pid>, <pct> %): <text>   a watched session ran `afx care ask "<text>"`; `(pid -, - %)`:
+#                                                                 a note from no session — a start remote-session.sh refused (CFG-1699)
 #                                                  (once per request); a restart request reads "… restart — auto: …" and is
 #                                                  the watch's own: nothing to do
 #                         CARE_PEER_<kind>_<from> <id> <text> [sessions: <labels>] (ordered: <words>)

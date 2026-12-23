@@ -456,8 +456,8 @@ test_relaunch_startup_submitted() {
 run_test "relaunch: startup submitted via rs_submit_line; not confirmed → exit 4 at step 'startup'" test_relaunch_startup_submitted
 
 # ── start <project> (CFG-1004) ────────────────────────────────────────────────
-st_setup() {  # r_setup + a registry project "alpha" whose directory exists
-    r_setup; ST_DIR="$TEST_TMPDIR/alpha"; mkdir -p "$ST_DIR"
+st_setup() {  # r_setup + a registry project "alpha" whose directory exists and is a git checkout (.git there, CFG-1699)
+    r_setup; ST_DIR="$TEST_TMPDIR/alpha"; mkdir -p "$ST_DIR/.git"
     printf '| alpha | P2 | — | `%s` |\n' "$ST_DIR" >> "$RS_REGISTRY"
 }
 
@@ -572,6 +572,81 @@ test_start_refusals_before_launch() {
     r_teardown
 }
 run_test "start: unknown project/account, missing dir, bad options, no launcher → refused before anything starts" test_start_refusals_before_launch
+
+# ── CFG-1699: a project dir that is no git checkout is refused before anything starts ──────────────────────────
+# 2026-12-22 23:24 on the Z8: AFOS's start of a project opened a session in its dir — a live deployment, no .git —
+# whose startup half-cloned into it; the session undid that, filed a bug and ended. The owner: "a session starts and
+# exits again immediately what a waste of tokens … this should not happen, especially not under the caretaker".
+st_host() { hostname 2>/dev/null || uname -n 2>/dev/null || echo "${HOSTNAME:-unknown}"; }
+test_start_refuses_a_dir_without_a_checkout() {
+    st_setup; local copy="$TEST_TMPDIR/copy" out rc; mkdir -p "$copy"
+    printf '| copy | P2 | — | `%s` | `x/copy` | wsl-jeltz, nuc (via ssh) | code | active | a deployment |\n' "$copy" >> "$RS_REGISTRY"
+    out=$(R_SPAWN=1 r_run start copy --then startup --start-wait 10 2>&1); rc=$?
+    assert_eq 2 "$rc" "a registry project whose dir exists without .git → exit 2, nothing done: $out"
+    assert_contains "$out" "project 'copy': $copy on $(st_host) is not a git checkout (no .git) — nothing started" \
+        "the one line names the project, the directory and this machine"
+    assert_contains "$out" "registry.md lists it on: wsl-jeltz, nuc (via ssh)" "and the machines registry.md lists for the project, verbatim"
+    assert_file_not_exists "$R_LOG" "nothing launched"
+    assert_eq "" "$(cat "$R_TYPED")" "nothing typed"
+    out=$(r_run start copy --dry-run 2>&1); rc=$?
+    assert_eq 2 "$rc" "a dry run refuses the same way — no plan for a start that cannot happen: $out"
+    assert_not_contains "$out" "DRY-RUN" "no plan printed"
+    r_teardown; st_setup
+    printf '| plain | P2 | — | `%s` |\n' "$TEST_TMPDIR/plain" >> "$RS_REGISTRY"; mkdir -p "$TEST_TMPDIR/plain"
+    out=$(r_run start plain 2>&1); rc=$?
+    assert_eq 2 "$rc" "refused without a Machines column too: $out"
+    assert_contains "$out" "registry.md names no machine with a checkout of it" "and says so instead of guessing"
+    r_teardown; st_setup
+    rm -rf "$ST_DIR/.git"; echo "gitdir: /somewhere/.git/worktrees/alpha" > "$ST_DIR/.git"   # a linked worktree: .git is a file
+    out=$(R_SPAWN=1 r_run start alpha --then startup --start-wait 10 2>&1); rc=$?
+    assert_eq 0 "$rc" "a worktree (.git a file) is a checkout: the start goes on: $out"
+    r_teardown; st_setup
+    # a nested project inside its parent's checkout (registry: fleet-auditor = ~/cfg-agent-fleet/auditor, no .git of its own)
+    mkdir -p "$ST_DIR/auditor"; printf '| nested | P2 | alpha | `%s` |\n' "$ST_DIR/auditor" >> "$RS_REGISTRY"
+    out=$(R_SPAWN=1 r_run start nested --then startup --start-wait 10 2>&1); rc=$?
+    assert_eq 0 "$rc" "a project dir inside a checkout (a parent has .git) is a checkout: the start goes on: $out"
+    r_teardown
+}
+run_test "CFG-1699 start: a project dir without .git is refused before anything starts, naming dir, machine and where registry.md lists it" test_start_refuses_a_dir_without_a_checkout
+
+st_care() {   # <state> <owner pid> [scope] — the care line as lib-care.sh writes it, in the sandboxed care file
+    ( source "$REPO_ROOT/global/hooks/lib-care.sh" && care_paths && care_write "$1" "$(date +%s)" "$2" cfg-agent-fleet sid-c 80 "${3:-}" )
+}
+test_start_refusal_tells_the_caretaker() {   # under an active shift the caretaker learns of the refused start (the owner: "especially not under the caretaker")
+    st_setup; local copy="$TEST_TMPDIR/copy" ct out rc f; mkdir -p "$copy"
+    printf '| copy | P2 | — | `%s` |\n' "$copy" >> "$RS_REGISTRY"
+    sleep 300 >/dev/null 2>&1 & ct=$!; APIDS+=("$ct")
+    export CARE_FILE="$TEST_TMPDIR/care" CARE_STATE_DIR="$TEST_TMPDIR/care.d" CARE_LOG="$TEST_TMPDIR/afk.log"
+    st_care active "$ct"
+    out=$(r_run start copy --then startup 2>&1); rc=$?
+    assert_eq 2 "$rc" "refused: $out"
+    f=$(ls "$CARE_STATE_DIR/ask/" 2>/dev/null | head -n 1)
+    assert_neq "" "$f" "one request is queued for the caretaker in its care state dir — the way afx care ask queues one"
+    assert_file_contains "$CARE_STATE_DIR/ask/$f" "sid=-" "from no session"
+    assert_file_contains "$CARE_STATE_DIR/ask/$f" "pid=-" "no pid either"
+    assert_file_contains "$CARE_STATE_DIR/ask/$f" "project=copy" "labelled with the project"
+    assert_file_contains "$CARE_STATE_DIR/ask/$f" "kind=other" "never a restart"
+    assert_file_contains "$CARE_STATE_DIR/ask/$f" "text=start of copy refused: $copy on $(st_host) is not a git checkout (no .git); registry.md names no machine with a checkout of it (ordered: fixture: the user's order" \
+        "with the refusal and the user's words"
+    assert_contains "$out" "; the caretaker (cfg-agent-fleet, pid $ct) is told at its next poll" "and the refusal line says so"
+    rm -rf "$CARE_STATE_DIR/ask"
+    out=$(R_GATE=1 r_run start copy --caretaker "$ct" 2>&1); rc=$?
+    assert_eq 2 "$rc" "the caretaker's own start: refused the same: $out"
+    assert_file_not_exists "$CARE_STATE_DIR/ask" "but nothing queued — its own result carries the refusal"
+    assert_not_contains "$out" "is told" "and the line does not claim it"
+    st_care active "$ct" "alpha beta"
+    out=$(r_run start copy 2>&1); rc=$?
+    assert_eq 2 "$rc" "refused under a scoped shift: $out"
+    assert_file_not_exists "$CARE_STATE_DIR/ask" "a shift whose scope leaves the project out: no caretaker for it, nothing queued"
+    st_care armed "$ct"
+    out=$(r_run start copy 2>&1); rc=$?
+    assert_eq 2 "$rc" "refused while care is only armed: $out"
+    assert_file_not_exists "$CARE_STATE_DIR/ask" "armed is no shift: nothing queued"
+    assert_not_contains "$out" "is told" "and the line does not claim it"
+    rm -f "$CARE_FILE"; unset CARE_FILE CARE_STATE_DIR CARE_LOG
+    r_teardown
+}
+run_test "CFG-1699 start: during an active care shift the refusal is queued for the caretaker (care ask dir); not by the caretaker's own start, out of scope, or when only armed" test_start_refusal_tells_the_caretaker
 
 test_start_resolves_like_af() {  # af: an exact name ignoring case, else a unique prefix; a shared prefix is refused
     local out rc dir2

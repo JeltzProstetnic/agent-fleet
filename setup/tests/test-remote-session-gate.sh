@@ -31,7 +31,7 @@ g_care() {
 g_care_off() { ( CARE_CLAUDE_PID=999999999 source "$CARE_LIB" && care_disarm telegram >/dev/null ); }
 g_log() { cat "$HOME/.claude/logs/remote-session.log" 2>/dev/null; }
 g_sleeper() { sleep 300 >/dev/null 2>&1 & APIDS+=("$!"); echo "$!"; }   # a live pid (the caretaker named in the care line)
-g_registry() { ST_DIR="$TEST_TMPDIR/alpha"; mkdir -p "$ST_DIR"; printf '| alpha | P2 | — | `%s` |\n' "$ST_DIR" >> "$RS_REGISTRY"; }
+g_registry() { ST_DIR="$TEST_TMPDIR/alpha"; mkdir -p "$ST_DIR/.git"; printf '| alpha | P2 | — | `%s` |\n' "$ST_DIR" >> "$RS_REGISTRY"; }   # a git checkout (CFG-1699)
 
 # ── the gate itself (sourced lib) ─────────────────────────────────────────────
 test_gate_outside_care_refused_and_logged() {

@@ -162,7 +162,7 @@ t_launch_mode_order() {
 run_test "launch_mode: --headless, --window and a headless relaunch are not checked; else the game check decides" t_launch_mode_order
 
 # ── the driver: start / relaunch (fixture /proc, fake launcher, fake probe) ──
-g_dir() { local dir="$TEST_TMPDIR/delta"; mkdir -p "$dir"; printf '| delta | P1 | — | `%s` |\n' "$dir" >> "$RS_REGISTRY"; echo "$dir"; }
+g_dir() { local dir="$TEST_TMPDIR/delta"; mkdir -p "$dir/.git"; printf '| delta | P1 | — | `%s` |\n' "$dir" >> "$RS_REGISTRY"; echo "$dir"; }   # a git checkout (CFG-1699)
 g_tmux() { mkdir -p "$TEST_TMPDIR/tmux"; env -u TMUX TMUX_TMPDIR="$TEST_TMPDIR/tmux" tmux "$@"; }
 
 t_start_goes_headless() {

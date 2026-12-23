@@ -890,7 +890,7 @@ test_dialog_up_reads_transcript() {
 run_test "CFG-1162: an unanswered AskUserQuestion in the transcript blocks typing even when the record says idle or busy" test_dialog_up_reads_transcript
 
 st_dir() {  # r_setup + registry project "delta" at a directory that exists → its path
-    local dir="$TEST_TMPDIR/delta"; mkdir -p "$dir"; printf '| delta | P1 | — | `%s` |\n' "$dir" >> "$RS_REGISTRY"; echo "$dir"
+    local dir="$TEST_TMPDIR/delta"; mkdir -p "$dir/.git"; printf '| delta | P1 | — | `%s` |\n' "$dir" >> "$RS_REGISTRY"; echo "$dir"   # a git checkout (CFG-1699)
 }
 
 test_start_new_session_stuck_at_dialog() {

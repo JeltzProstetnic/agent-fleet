@@ -14,12 +14,15 @@
 # for the caretaker to answer.
 #
 # State in $CARE_D (lib-care.sh's care state dir; every new arming clears it, so nothing outlives a shift):
-#   ask/<id>        one request — key=value lines id at pid project sid pct kind text (care_ask_add; id <epoch>-<pid>)
+#   ask/<id>        one request — key=value lines id at pid project sid pct kind text (care_ask_add; id <epoch>-<pid>; pid and
+#                   sid `-` from a fleet script with no session, CFG-1699)
 #   restart.<sid>   one restart per session id — state=queued|launched|done|refused, pid, label, name, log, at, rc, told
 #   <name>.log      the job's log (tmux-launch --log), <name>.log.exit its exit file
 # Events (into the watch's stdout, each once):
 #   CARE_ASK <label> <id> (pid <pid>, <pct> %): <text>           a new request of a watched live session; a restart one
-#                                                                 ends "restart — auto: cls-restart at its next idle moment"
+#                                                                 ends "restart — auto: cls-restart at its next idle moment";
+#                                                                 `(pid -, - %)` under a project = a note from no session (sid -:
+#                                                                 a start remote-session.sh refused, CFG-1699), never a restart
 #   CARE_RESTARTING_<label>_<pid>                                 the job was launched
 #   CARE_RESTARTED_<label>_<pid>                                  it ended with exit 0 (the pid runs on with a new session id)
 #   CARE_RESTART_FAILED_<label>_<pid> rc <rc>: <log's last line> (log <path>…)
@@ -135,7 +138,12 @@ care_restart_events() {
     printf -v now '%(%s)T' -1; now="${CARE_NOW:-$now}"
     for l in ${LIVE[@]+"${LIVE[@]}"}; do read -r pid sid label _ <<< "$l"; LBL["$sid"]="$label"; done
     for f in "$CARE_D"/ask/*; do
-        _care_kv "$f" && [[ -n "$K_id" && -n "$K_sid" && -n "${LBL[$K_sid]+x}" ]] || continue   # a request of a live, watched session
+        _care_kv "$f" && [[ -n "$K_id" && -n "$K_sid" ]] || continue
+        if [[ "$K_sid" == - ]]; then   # CFG-1699: a note from no session (a start remote-session.sh refused): told once under its project, never a restart
+            [[ -n "${S["ask $K_id"]+x}" ]] && continue
+            S["ask $K_id"]=1; echo "CARE_ASK ${K_project:--} $K_id (pid -, - %): $K_text"; continue
+        fi
+        [[ -n "${LBL[$K_sid]+x}" ]] || continue   # a request of a live, watched session
         [[ "$K_kind" == restart ]] && want="$want$K_sid "
         [[ -n "${S["ask $K_id"]+x}" ]] && continue
         S["ask $K_id"]=1

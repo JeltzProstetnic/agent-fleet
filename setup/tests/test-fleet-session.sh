@@ -380,6 +380,13 @@ test_start_passthrough_codes() {
     f_stub 4 "" "remote-session: start step 'prompt': new pid 9 is not idle at its prompt (last status: waiting) — NOT typing into it"
     f_run start alpha --ordered "yes"
     assert_eq 4 "$RC" "a failed action → exit 4"; assert_contains "$ERR" "not idle" "message passed through"
+    # CFG-1699: a project dir that is no git checkout — the whole refusal line (dir, machine, where registry.md lists it, the
+    # caretaker told) reaches the caller unchanged: AFOS shows it as the start's error
+    local line="project 'voice': $HOME/voice on z8 is not a git checkout (no .git) — nothing started; registry.md lists it on: wsl-jeltz; the caretaker (fleet-x, pid 77) is told at its next poll"
+    f_stub 2 "" "remote-session: $line"
+    f_run start voice --ordered "start voice on z8 (clicked in aos-shell)"
+    assert_eq 2 "$RC" "no checkout there → exit 2"
+    assert_eq "fleet-session: $line" "$ERR" "the refusal line passes through word for word"
     f_teardown
 }
 run_test "start: remote-session's exit 2/3/4 and reason pass through" test_start_passthrough_codes

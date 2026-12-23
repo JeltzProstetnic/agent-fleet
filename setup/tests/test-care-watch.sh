@@ -1139,6 +1139,22 @@ test_ask_lines_and_restart_asks() {
 }
 run_test "CFG-1638: CARE_ASK <label> <id> once per request; a request that is only 'restart' / 'early restart' is restarted at its next idle moment" test_ask_lines_and_restart_asks
 
+test_ask_from_a_fleet_script_without_a_session() {   # CFG-1699: a start remote-session.sh refused tells the caretaker through the same ask dir
+    setup_env; launcher
+    arm active 1700000000 75
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" idle $(( TI - 60 )) $(( TI - 60 )); sidecar sess-a 20
+    local id1 id2 why="start of demo refused: /home/x/demo on z8 is not a git checkout (no .git); registry.md lists it on: host-a"
+    id1=$(CARE_NOW=$(( TI - 100 )) ask_add - demo - - "$why")
+    id2=$(CARE_NOW=$(( TI - 50 )) ask_add - demo - - "restart")   # a note that reads like a restart request: no session to restart
+    CARE_NOW=$TI watch_once
+    assert_eq "$(printf 'CARE_ASK demo %s (pid -, - %%): %s\nCARE_ASK demo %s (pid -, - %%): restart' "$id1" "$why" "$id2")" "$(sort <<< "$OUT")" \
+        "a note from no session (sid -) is told with its project as the label, pid and context '-' (rc $RC; out: $OUT; err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "0" "$(nlaunch)" "and launches no restart (launches: $(launches))"
+    CARE_NOW=$(( TI + 120 )) watch_once
+    assert_eq "" "$OUT" "told once (out: $OUT)"
+}
+run_test "CFG-1699: a CARE_ASK from no session (sid -) — a refused start — is told once under its project and restarts nothing" test_ask_from_a_fleet_script_without_a_session
+
 test_restart_standby_and_scope() {
     setup_env; launcher
     arm armed; gate_afk
