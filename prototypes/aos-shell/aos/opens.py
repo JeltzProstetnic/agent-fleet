@@ -15,6 +15,7 @@ them with that reason — the one place the scratchpad plugs in on this side.
 
 A served HTML or SVG file runs in a sandbox (no allow-same-origin): a script in a produced report must not reach AFOS's own
 loopback API as AFOS itself."""
+import json
 import os
 import re
 import secrets
@@ -23,6 +24,7 @@ import time
 import urllib.parse
 
 from . import office, websites
+from .seeds import save_json
 
 # open-file.sh's table (setup/scripts/open-file.sh): what Chrome shows there is a docked website here; what LibreOffice shows is the
 # document dock's; the Notepad row is the scratchpad's one day (CFG-1214). .csv is a Notepad file there, so it is `text` here too.
@@ -168,10 +170,34 @@ def check(body):
 class Opens:
     """The accepted opens, newest last: pending until a page takes one; a web file's bytes served on by id (KEEP of them)."""
 
-    def __init__(self, clock=time.time, token=lambda: secrets.token_hex(8), local=None):
-        """local: AFOS's own loopback origin ("http://127.0.0.1:<port>"), asked when a file is added (the port is known once bound)."""
-        self.clock, self.token, self.keep, self.local = clock, token, KEEP, local
-        self.items, self.lock = [], threading.Lock()
+    def __init__(self, clock=time.time, token=lambda: secrets.token_hex(8), local=None, path=None):
+        """local: AFOS's own loopback origin ("http://127.0.0.1:<port>"), asked when a file is added (the port is known once bound).
+        path (CFG-1689): <state>/opens.json — the served files kept across a restart (a docked PDF tab reloads, the PDF viewer
+        asks again, the dock reopens a window's addresses from its home); read back as taken, so nothing pops up again."""
+        self.clock, self.token, self.keep, self.local, self.path = clock, token, KEEP, local, path
+        self.items, self.lock = self._load(), threading.Lock()
+
+    def _load(self):
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                raw = json.load(fh)
+        except (TypeError, OSError, ValueError):
+            return []
+        rows = raw.get("items") if isinstance(raw, dict) else None
+        out = []
+        for r in rows if isinstance(rows, list) else []:
+            if isinstance(r, dict) and isinstance(r.get("id"), str) and _ID.match(r["id"]) and isinstance(r.get("path"), str) \
+                    and os.path.isabs(r["path"]) and kind_of(r["path"]) == "web":
+                out.append({"id": r["id"], "kind": "web", "name": os.path.basename(r["path"]), "path": r["path"], "taken": True})
+        return out[-self.keep:]
+
+    def _save(self):   # under self.lock: the served files only (an address or an office document has nothing to serve)
+        if not self.path:
+            return
+        try:
+            save_json(self.path, {"items": [{"id": r["id"], "path": r["path"]} for r in self.items if r.get("path")]})
+        except OSError:
+            pass   # a full disk costs the restart's reload, never the open itself
 
     def add(self, kind, name, place, project, path=None, url=None, key=None, words="", win=None):
         """win (CFG-1563): the browser pane's docked window the server already navigated to the address — the page brings it
@@ -187,6 +213,7 @@ class Opens:
         with self.lock:
             self.items.append({**rec, "path": path})
             del self.items[:-self.keep]
+            self._save()   # every add: an address or document can push the oldest served file out of the bound
         return self._view(rec)
 
     @staticmethod

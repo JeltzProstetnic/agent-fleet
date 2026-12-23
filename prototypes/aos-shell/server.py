@@ -587,7 +587,9 @@ class App:
         # CFG-1474: what a session opens for the user (open-file.sh → POST /api/opens) waits here until a page takes it; a page is
         # open while one polled within opens.PAGE_WINDOW s (page_at: every copy, so a test copy can take opens too)
         # CFG-1689 B: a served file's loopback address for the Z8 browser (its hands pairing speaks to the same 127.0.0.1:<port>)
-        self.opens, self.page_at = opens.Opens(local=lambda: f"http://127.0.0.1:{self.cfg.port}" if self.cfg.port else None), 0.0
+        # CFG-1689: the served files are kept in <state>/opens.json, so a docked PDF still shows after an AFOS restart
+        self.opens, self.page_at = opens.Opens(local=lambda: f"http://127.0.0.1:{self.cfg.port}" if self.cfg.port else None,
+                                               path=os.path.join(cfg.state_dir, "opens.json")), 0.0
         # a session's own record, read now (its status); no platform (tests): the host's /proc is never read
         self.session_record = transcript.session_record if cfg.platform else (lambda pid: None)
         # reentrant (CFG-1451): signal() builds the state under this lock, and with a live session that reaches fleet_state()

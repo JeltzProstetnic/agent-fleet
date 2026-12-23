@@ -36,14 +36,18 @@
 # submitted"). So after the first Enter into such a session the file is WAITED for (RS_SUBMIT_FIRST_WAIT,
 # default 300 s) — no further Enter, and no clearing keys at the give-up, since the line may already be in.
 #
-# A LONG line goes in as short writes too (CFG-1387). MG's 1,923-character AFOS line (2026-12-08 23:30), typed as ONE
-# write — one read of 64+ bytes, a paste to Claude Code — arrived as 845 characters, his first 141 and then foreign
-# text, the same again on his 'send again'. So a text of RS_TEXT_LONG bytes or more is typed the way a dialog's text
-# field gets its text (rs_send_dialog_text, CFG-1322): tmux / Konsole RS_TEXT_CHUNK_CHARS characters per write, WSL
-# tty-inject.py --chunk RS_TEXT_CHUNK_BYTES, ~0.1 s apart — every read of it is typed characters (rs_type_long).
-# Typing then takes ~3 s per 1,000 characters, and a dialog that comes up meanwhile would take the characters as keys
-# (a digit picks an option): the dialog guard is read again before every RS_TEXT_GUARD_WRITES writes, and a dialog
-# stops the typing there; what was typed is cleared once it closes (rs_submit_type).
+# A LONG line (RS_TEXT_LONG bytes or more) never goes in as ONE unbracketed write (CFG-1387): the user's 1,923-character
+# AFOS line (2026-12-08 23:30), written in one go — one read of 64+ bytes, which Claude Code takes for a paste without
+# the paste markers — arrived as 845 characters, the first 141 and then foreign text, the same again on 'send again'.
+# Konsole and WSL type it the way a dialog's text field gets its text (rs_send_dialog_text, CFG-1322): Konsole
+# RS_TEXT_CHUNK_CHARS characters per write, WSL tty-inject.py --chunk RS_TEXT_CHUNK_BYTES, ~0.1 s apart — every read of
+# it is typed characters (rs_type_long), ~3 s per 1,000 characters, the dialog guard read again before every
+# RS_TEXT_GUARD_WRITES writes (a dialog takes characters as keys: a digit picks an option) and a dialog stops the typing
+# there; what was typed is cleared once it closes (rs_submit_type). tmux PASTES it instead (CFG-1670 / CFG-1692,
+# rs_tmux_paste): ONE bracketed paste from a private tmux buffer. The user's ~2,000-character lines of 2026-12-22 took
+# 15+ s in 15-character writes — with the clear and the Enter waits longer than AFOS's 30-s wait — and one was recorded
+# without its last 19 characters; a bracketed paste reaches the session in one piece within milliseconds, between the
+# markers nothing is a key, and the guard read right before it covers all of it.
 # Overridable for tests: RS_CLEAR_PRESSES, RS_CLEAR_BATCH, RS_CLEAR_GAP, RS_DIALOG_WAIT (seconds a give-up
 # waits for a dialog to close before it may clear the line), RS_SUBMIT_FIRST_WAIT, RS_TEXT_LONG, RS_TEXT_GUARD_WRITES,
 # RS_TEXT_CHUNK_CHARS, RS_TEXT_CHUNK_BYTES, RS_TEXT_CHUNK_GAP.
@@ -53,8 +57,8 @@ RS_CLEAR_BATCH="${RS_CLEAR_BATCH:-8}"   # clearing keys per write (tty-inject.py
 RS_CLEAR_GAP="${RS_CLEAR_GAP:-0.1}"     # seconds between two writes of the clear (tty-inject.py: KEY_GAP)
 RS_DIALOG_WAIT="${RS_DIALOG_WAIT:-60}"
 RS_SUBMIT_FIRST_WAIT="${RS_SUBMIT_FIRST_WAIT:-300}"   # seconds a session with no transcript gets to write one
-RS_TEXT_LONG="${RS_TEXT_LONG:-64}"                    # bytes from which a text is typed in short writes (tty-inject.py TOKEN_BYTES)
-RS_TEXT_GUARD_WRITES="${RS_TEXT_GUARD_WRITES:-8}"     # writes of a long text between two dialog-guard reads
+RS_TEXT_LONG="${RS_TEXT_LONG:-64}"                    # bytes from which a text is long: Konsole / WSL short writes, tmux one paste (tty-inject.py TOKEN_BYTES)
+RS_TEXT_GUARD_WRITES="${RS_TEXT_GUARD_WRITES:-8}"     # writes of a long text between two dialog-guard reads (Konsole, WSL)
 RS_TYPE_STOPPED=""     # set by rs_type_long when a dialog stopped it: "<characters typed> <characters in all>"
 RS_SUBMIT_STATE=""     # set by rs_submit_line / rs_wait_submitted: submitted | queued | merged | altered (CFG-1564)| none
 RS_SUBMIT_TARGET=none  # set by rs_submit_refusal: rs_input_target of the pid being submitted to
@@ -131,12 +135,28 @@ rs_clear_input() {
         tmux|konsole) ;;
         *) return 3 ;;
     esac
+    [[ "$2" == tmux ]] && rs_alive "$1" && rs_tmux_box_empty "$3" && return 0   # Q-1670-FLOOR: nothing to clear, ~1.6 s saved
     while read -r -a keys; do
         (( first )) || sleep "$RS_CLEAR_GAP"; first=0
         rs_alive "$1" || return 3   # a pre-resolved pane/tab outlives its claude
         if [[ "$2" == tmux ]]; then "$RS_TMUX" send-keys -t "$3" "${keys[@]}" || return
         else "$RS_QDBUS" "$3" "$4" org.kde.konsole.Session.sendText "$(rs_key_bytes "${keys[@]}")" >/dev/null || return; fi
     done < <(rs_clear_batches)
+}
+
+# rs_tmux_box_empty <pane> — 0 only when the pane's bottom input box is certainly empty: its last `❯` line has nothing
+# after the prompt (spaces or no-break spaces) and sits alone between two rules (Q-1670-FLOOR, the user 2026-12-22 "Fix + skip
+# empty clear"). Text, a placeholder (capture-pane drops its dim colour), a second line, no box, or a failed capture: 1,
+# and the caller clears as before.
+rs_tmux_box_empty() {
+    "$RS_TMUX" capture-pane -p -t "$1" 2>/dev/null | python3 -I -c 'import sys
+rule = lambda l: len(l.strip()) >= 10 and set(l.strip()) <= set("─━")
+lines = sys.stdin.read().splitlines()
+for i in range(len(lines) - 1, 0, -1):
+    if lines[i].startswith("❯"):
+        ok = i + 1 < len(lines) and rule(lines[i - 1]) and rule(lines[i + 1]) and not lines[i][1:].replace(" ", " ").strip()
+        sys.exit(0 if ok else 1)
+sys.exit(1)'
 }
 
 # rs_clear_batches — the clear's writes, one line each: at most RS_CLEAR_BATCH tmux key names, the
@@ -314,9 +334,24 @@ rs_tmux_literal() {
     "$RS_TMUX" send-keys -t "$1" -H "${hex[@]}"
 }
 
+# rs_tmux_paste <pane> <text> — <text> into a tmux pane as ONE bracketed paste (CFG-1670 / CFG-1692). The text goes into a
+# private tmux buffer from stdin (load-buffer -: never an argument, never a file), and paste-buffer -p writes it to the
+# pane in one go, between the bracketed-paste markers ESC[200~ … ESC[201~ when the pane's application has turned that
+# mode on (Claude Code has: a pasted multi-line text reaches it as text, not as Enters), so no byte of it is a key and
+# tmux's command parser never sees it (no '-', ';' or '\' case, unlike send-keys — rs_tmux_literal). -d deletes the
+# buffer as it is pasted: the text stays in no buffer list another pane could paste from. rc of the failing tmux
+# command; a buffer loaded but not pasted is deleted.
+rs_tmux_paste() {
+    local buf="rs-paste-$$-$RANDOM" rc
+    printf '%s' "$2" | "$RS_TMUX" load-buffer -b "$buf" - || return
+    "$RS_TMUX" paste-buffer -d -p -b "$buf" -t "$1" && return 0
+    rc=$?; "$RS_TMUX" delete-buffer -b "$buf" 2>/dev/null; return "$rc"
+}
+
 # rs_type_long <pid> <text> <kind> <a> [b] — a long <text> into the input box (rs_type_text's dispatch; kind tmux / konsole
-# / wsl) in the dialog path's short writes, ~0.1 s apart: tmux / Konsole RS_TEXT_CHUNK_CHARS characters each (default 15,
-# under 64 bytes for any UTF-8), each after a liveness check (a pre-resolved pane / tab outlives its claude); WSL one
+# / wsl). tmux: ONE bracketed paste (rs_tmux_paste) after a liveness check — the caller's guard read came right before it.
+# Konsole / WSL: the dialog path's short writes, ~0.1 s apart — Konsole RS_TEXT_CHUNK_CHARS characters each (default 15,
+# under 64 bytes for any UTF-8), each after a liveness check (a pre-resolved tab outlives its claude); WSL one
 # tty-inject.py --chunk RS_TEXT_CHUNK_BYTES (default 32) call per segment, which re-verifies the pid before every write.
 # The text goes in segments of RS_TEXT_GUARD_WRITES writes; before each segment after the first the dialog guard is read
 # again (the caller read it right before the first). 0 typed; a dialog → RS_TYPE_STOPPED "<characters typed> <in all>"
@@ -326,7 +361,12 @@ rs_type_long() {
     local i j n="${RS_TEXT_CHUNK_CHARS:-15}" b="${RS_TEXT_CHUNK_BYTES:-32}" gap="${RS_TEXT_CHUNK_GAP:-0.1}" seg s u=$'\xc3\xa4'
     (( ${#u} == 1 )) || { local LC_ALL; { LC_ALL=C.UTF-8; } 2>/dev/null; }   # ä is one character only under UTF-8
     RS_TYPE_STOPPED=""
-    case "$3" in tmux|konsole) seg=$(( RS_TEXT_GUARD_WRITES * n )) ;; wsl) seg=$(( RS_TEXT_GUARD_WRITES * b )) ;; *) return 3 ;; esac
+    case "$3" in
+        tmux)    rs_alive "$1" || return 3; rs_tmux_paste "$4" "$2"; return ;;
+        konsole) seg=$(( RS_TEXT_GUARD_WRITES * n )) ;;
+        wsl)     seg=$(( RS_TEXT_GUARD_WRITES * b )) ;;
+        *)       return 3 ;;
+    esac
     for (( i = 0; i < ${#2}; i += seg )); do
         s="${2:i:seg}"
         if (( i )); then
@@ -337,8 +377,7 @@ rs_type_long() {
         for (( j = 0; j < ${#s}; j += n )); do
             (( j )) && sleep "$gap"
             rs_alive "$1" || return 3
-            if [[ "$3" == tmux ]]; then rs_tmux_literal "$4" "${s:j:n}" || return
-            else "$RS_QDBUS" "$4" "$5" org.kde.konsole.Session.sendText "${s:j:n}" >/dev/null || return; fi
+            "$RS_QDBUS" "$4" "$5" org.kde.konsole.Session.sendText "${s:j:n}" >/dev/null || return
         done
     done
 }

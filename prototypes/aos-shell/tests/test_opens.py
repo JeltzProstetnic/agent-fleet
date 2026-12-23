@@ -115,6 +115,63 @@ def test_the_opens_store_keeps_a_bounded_number_of_records_and_takes_each_once()
     assert o.pending()[0]["href"] == "/open/id1/b%20b.html" and o.pending()[2]["href"] == "https://example.org/x"
 
 
+def test_served_files_outlive_a_restart_and_never_open_again_cfg_1689(tmp_path):
+    """CFG-1689 (the user 2026-12-22 22:5x: PDFs do not show "properly" in AFOS): the served files lived in memory only, so after any AFOS
+    restart (three releases that evening) a docked PDF tab — reloaded, re-requested by the PDF viewer, or reopened from its home by
+    the dock — got {"error": "not found"}. The store keeps them in a 0600 file in the state dir; one written before the restart is
+    served on, never pending again (a restart must not pop old opens up on his screen)."""
+    p = tmp_path / "state" / "opens.json"
+    o = opens.Opens(clock=lambda: 1000.0, token=iter(f"id{i}" for i in range(9)).__next__, path=str(p))
+    o.keep = 2
+    a = o.add("web", "a b.pdf", "pane-4", "beta", path="/tmp/a b.pdf")
+    o.add("web", "b.html", "pane-4", None, path="/tmp/b.html")
+    o.add("web", "https://example.org/x", "pane-4", None, url="https://example.org/x")   # an address: nothing to serve
+    assert oct(p.stat().st_mode & 0o777) == "0o600"
+    o2 = opens.Opens(path=str(p))
+    assert o2.file("id1") == ("/tmp/b.html", "text/html; charset=utf-8"), "kept across the restart"
+    assert o2.file(a["id"]) is None, "the bound holds in the file too"
+    assert o2.pending() == [] and o2.take("id1") is None, "never pending again"
+    o2.add("web", "c.pdf", "pane-4", None, path="/tmp/c.pdf")
+    assert opens.Opens(path=str(p)).file("id1") == ("/tmp/b.html", "text/html; charset=utf-8")
+    for junk in ("", "{", "[1, 2]", '{"items": [{"id": "../x", "path": "/etc/passwd"}, 7, {"id": "ok1", "path": 3}]}'):
+        p.write_text(junk)
+        j = opens.Opens(path=str(p))
+        assert j.file("../x") is None and j.file("ok1") is None and j.pending() == [], junk
+
+
+def test_a_docked_pdf_is_served_after_afos_restarts_cfg_1689(tmp_path):
+    fleet = tmp_path / "fleet"
+    (fleet / "cross-project").mkdir(parents=True)
+    (fleet / "setup" / "config").mkdir(parents=True)
+    (fleet / "registry.md").write_text("## Projects\n\n| Project | Priority | Parent | Path |\n|---|---|---|---|\n")
+    (fleet / "cross-project" / "contacts.md").write_text("## Personal\n")
+    pdf = tmp_path / "FMT v36 changes highlighted.pdf"
+    pdf.write_bytes(PDF)
+
+    def start():
+        cfg = server.Config(fleet_root=str(fleet), home=str(tmp_path), state_dir=str(tmp_path / "state"), port=0,
+                            model_url="http://127.0.0.1:9", brain="openai", fleet_session=str(tmp_path / "nope.sh"))
+        httpd = server.make_server(cfg)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        return httpd, httpd.server_address[1], httpd.RequestHandlerClass.app
+
+    httpd, port, app = start()
+    app.hands.connected = lambda: True
+    _page_polls(port)
+    st, r = _post(port, "/api/opens", {"op": "request", "path": str(pdf), "project": "alpha"})
+    assert st == 200 and r["ok"], r
+    _post(port, "/api/opens", {"op": "take", "id": r["id"]})
+    httpd.shutdown()
+    httpd.server_close()
+    httpd, port, app = start()
+    try:
+        st, h, raw = _get(port, r["href"])
+        assert (st, h.get("Content-Type"), raw) == (200, "application/pdf", PDF), (st, raw[:80])
+        assert _page_polls(port)["opens"] == [], "nothing pops up again after the restart"
+    finally:
+        httpd.shutdown()
+
+
 def test_browser_pane_is_the_desktops_first_browser_widget_never_a_chat_widget_cfg_1689():
     """CFG-1689, the user 2026-12-22: "make sure you atempt to open pdfs and all review content in the central website/bhrowser
     widget" — the server names the first browser widget (by its number); the page, which sees their sizes, takes the largest."""

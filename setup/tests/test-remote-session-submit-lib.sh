@@ -248,12 +248,22 @@ k_bin() {
     cat > "$FB/tmux" << 'EOF'
 #!/usr/bin/env bash
 [[ "$1" == display ]] && { cat "$FAKE_LOG/pane-tty"; exit 0; }
+# Q-1670-FLOOR: capture-pane is a read (no key): the screen from pane-screen, none by default — so the clear runs as before
+[[ "$1" == capture-pane ]] && { cat "$FAKE_LOG/pane-screen" 2>/dev/null; exit 0; }
 # CFG-1564: a -H write is the hex tail (';' / '\') of the chunk just typed — decoded onto that line, no time of its own
 if [[ "$1" == send-keys && "$4" == -H ]]; then
     t=""; for h in "${@:5}"; do t+=$(printf "\\x$h"); done
     printf '%q ' "$@" >> "$FAKE_LOG/tmux.log"; echo >> "$FAKE_LOG/tmux.log"
     if [[ -s "$FAKE_LOG/tmux.text" ]]; then truncate -s -1 "$FAKE_LOG/tmux.text"; printf '%s\n' "$t" >> "$FAKE_LOG/tmux.text"; else printf '%s\n' "$t" >> "$FAKE_LOG/tmux.text"; fi
     exit 0
+fi
+# CFG-1670: a long text comes as ONE paste — load-buffer -b <name> - stores stdin; paste-buffer -d -p -b <name> -t <pane> is
+# logged like a write and its text goes to tmux.text raw as one line; the buffer is gone with -d
+if [[ "$1" == load-buffer ]]; then n=""; while (( $# )); do [[ "$1" == -b ]] && n="$2"; shift; done; cat > "$FAKE_LOG/buf.$n"; exit 0; fi
+if [[ "$1" == paste-buffer ]]; then
+    date +%s.%N >> "$FAKE_LOG/tmux.times"; printf '%q ' "$@" >> "$FAKE_LOG/tmux.log"; echo >> "$FAKE_LOG/tmux.log"
+    n=""; d=0; while (( $# )); do [[ "$1" == -b ]] && n="$2"; [[ "$1" == -d ]] && d=1; shift; done
+    cat "$FAKE_LOG/buf.$n" >> "$FAKE_LOG/tmux.text"; echo >> "$FAKE_LOG/tmux.text"; (( d )) && rm -f "$FAKE_LOG/buf.$n"; exit 0
 fi
 date +%s.%N >> "$FAKE_LOG/tmux.times"
 printf '%q ' "$@" >> "$FAKE_LOG/tmux.log"; echo >> "$FAKE_LOG/tmux.log"
@@ -663,19 +673,21 @@ test_long_line_dialog_midway() {
 }
 run_test "long line: a dialog during the typing stops it, no Enter, the line cleared once it closed, rc 3" test_long_line_dialog_midway
 
-# tmux and Konsole: the dialog path's chunks (RS_TEXT_CHUNK_CHARS characters per write, RS_TEXT_CHUNK_GAP apart)
+# tmux: ONE bracketed paste from a private buffer, deleted as it is pasted (CFG-1670 / CFG-1692); Konsole: the dialog path's
+# chunks (RS_TEXT_CHUNK_CHARS characters per write, RS_TEXT_CHUNK_GAP apart)
 test_long_line_tmux_konsole() {
     a_setup; k_bin
-    local p text tw n max gap; p=$(a_spawn claude /dev/pts/40 /home/user/x claude)
+    local p text tw n max log; p=$(a_spawn claude /dev/pts/40 /home/user/x claude)
     text=$(l_flat "$(l_text)"); text="${text:0:300}"
     printf 'TMUX_PANE=%%7\0' > "$PROC/$p/environ"; echo /dev/pts/40 > "$FAKE_LOG/pane-tty"
     ( PATH="$FB:$PATH"; RS_TMUX=tmux; rs_gate_arm "$p"; rs_type_text "$p" "$text" )
-    n=$(grep -c . "$FAKE_LOG/tmux.text"); max=$(awk '{ if (length($0) > m) m = length($0) } END { print m + 0 }' "$FAKE_LOG/tmux.text")
-    assert_eq 1 "$(( n >= 2 && max <= 15 ))" "tmux: a ${#text}-character text in send-keys -l writes of ≤ 15 characters (measured: $n writes, largest $max)"
-    assert_eq "$text" "$(tr -d '\n' < "$FAKE_LOG/tmux.text")" "tmux: the writes join back to the text"
-    gap=$(k_min_gap "$FAKE_LOG/tmux.times")
-    assert_eq 1 "$(awk -v g="$gap" 'BEGIN { print (g >= 0.09) }')" "tmux: paused apart (measured shortest: $gap s)"
-    assert_not_contains "$(cat "$FAKE_LOG/tmux.log")" "Enter" "tmux: no Enter with the text"
+    log=$(cat "$FAKE_LOG/tmux.log"); n=$(grep -c . "$FAKE_LOG/tmux.text")
+    assert_eq 1 "$n" "tmux: a ${#text}-character text in ONE write (measured: $n write(s))"
+    assert_eq "$text" "$(cat "$FAKE_LOG/tmux.text")" "tmux: that write is the whole text"
+    assert_eq 1 "$(grep -c '^paste-buffer .* -p ' <<<"$log")" "tmux: the write is paste-buffer -p, a bracketed paste (log: $log)"
+    assert_contains "$log" " -d " "tmux: the buffer is deleted as it is pasted (-d)"
+    assert_eq "" "$(ls "$FAKE_LOG"/buf.* 2>/dev/null)" "tmux: no buffer keeps the text"
+    assert_not_contains "$log" "send-keys" "tmux: no send-keys write — no chunk of the text, no Enter"
     rm -f "$PROC/$p/environ"; echo "$p" > "$FAKE_LOG/konsole-pid"   # now a Konsole tab
     ( PATH="$FB:$PATH"; RS_TMUX=tmux RS_QDBUS=qdbus; rs_gate_arm "$p"; rs_type_text "$p" "$text" )
     tw=$(cat "$FAKE_LOG/konsole.text"); n=$(grep -c . <<<"$tw"); max=$(sort -n "$FAKE_LOG/konsole.len" | tail -1)
@@ -683,7 +695,7 @@ test_long_line_tmux_konsole() {
     assert_eq "$text" "$(tr -d '\n' <<<"$tw")" "Konsole: the writes join back to the text, no CR"
     unset FAKE_LOG; a_teardown
 }
-run_test "long line (tmux, Konsole): the text in writes of ≤ 15 characters, paused apart, no Enter" test_long_line_tmux_konsole
+run_test "long line: tmux ONE bracketed paste from a buffer deleted with it; Konsole writes of ≤ 15 characters, paused apart; no Enter" test_long_line_tmux_konsole
 
 # ── D. real ptys + root injector ──────────────────────────────────────────────
 if (( HAVE_ROOT )); then

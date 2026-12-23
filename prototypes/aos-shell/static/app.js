@@ -171,6 +171,10 @@ $("#tb-start").addEventListener("mouseleave", () => { const i = $("#tb-start img
 let lastSig = "";
 const DRIFT = new Set(["now", "usage", "score", "importance"]);
 const stateSig = (s) => JSON.stringify(s, (k, v) => (DRIFT.has(k) ? undefined : typeof v === "number" ? Math.round(v * 100) / 100 : v));
+// CFG-1697: the state without what the quiet look may redraw on its own — the projects (their widget alone) and the echo of the
+// page's own tab switch (nothing)
+const restSig = (s) => stateSig({ ...s, items: { ...(s.items || {}), projects: null }, desktops: s.desktops && { ...s.desktops, active_tab: null } });
+let lastRest = "", lastProj = "";
 async function load(quiet) {   // quiet: the 60-s timer — no redraw when only the drift moved, never the page-wide morph
   const wasPanes = S ? S.panes || {} : null;
   S = await (await fetch("/api/state")).json();
@@ -194,9 +198,13 @@ async function load(quiet) {   // quiet: the 60-s timer — no redraw when only 
   // CFG-1678: the Z8 browser lives in the central browser widget now — the chat's viewer tab hands it over there
   if (Viewer.isViewer(activeTab) && viewerHome()) { VIEW.on = viewerHome(); activeTab = S.coordinator; }
   activeTab ||= S.coordinator;
-  const sig = stateSig(S), same = sig === lastSig;
-  lastSig = sig;
+  const sig = stateSig(S), same = sig === lastSig, rest = restSig(S), restSame = rest === lastRest, proj = stateSig(S.items?.projects);
+  const projSame = proj === lastProj;
+  lastSig = sig; lastRest = rest; lastProj = proj;
   if (quiet && same && !first && !switched) return;
+  // CFG-1697: a quiet look where only the projects' counters moved redraws the Projects widget alone; one where only the echo of
+  // this page's own tab switch moved (desktops.active_tab) redraws nothing — before, either rebuilt the whole desk, People too
+  if (quiet && restSame && !first && !switched) { if (!projSame) renderArea("projects"); return; }
   // under Ctrl the user arranges by hand: redraw at once, no morph that would swallow the next drag (UN-073)
   if (!quiet && document.startViewTransition && !ctrlHeld()) morph(); else if (quiet) pollRender(); else render();
   if (first || switched || !viewIn(activeTab, placeView("chat"))) refreshTab();
@@ -322,6 +330,46 @@ function render() {
     KEEP.el.focus({ preventScroll: true });
     if (KEEP.sel) KEEP.el.setSelectionRange(KEEP.sel[0], KEEP.sel[1], KEEP.sel[2]);
   }
+}
+// CFG-1697 (the user 2026-12-23: "every time i change tab in the main chat widget the people widget rebuilds slowly and
+// visibly"): a tab switch in the chat redraws the chat's own widget, in place — People, Projects and every other widget stay the
+// nodes they are. The same bookkeeping as render() for what lives in the chat: the field he types in, where he reads in the log,
+// its pictures, the team strip, the docked browser. No chat on the desk, a drag or a desk morph in flight: the whole desk.
+function renderChat() {
+  const old = document.querySelector("#desk .area.chat");
+  if (!old || DRAG || morphPending()) return render();
+  const ae = document.activeElement;
+  const KEEP = ae && /^(INPUT|TEXTAREA)$/.test(ae.tagName) && old.contains(ae) ? { el: ae, sel: textSel(ae) } : null;
+  unpeek();
+  const oldLog = $("#chat-log");
+  CHAT_POS = oldLog ? { tab: oldLog.dataset.tab, top: oldLog.scrollTop, stick: oldLog.scrollHeight - oldLog.scrollTop - oldLog.clientHeight < 80,
+    anchor: readerAt(oldLog), el: oldLog } : null;
+  const imgs = imgPool();
+  old.replaceWith(area("chat"));
+  imgReuse(imgs);
+  if (ctrlHeld()) ctrlShow();
+  renderBadge();
+  decorateQuestionTiles();
+  acTickSync();
+  fitTeam();
+  requestAnimationFrame(() => { dockFit(); dockSync(); });
+  if (KEEP && KEEP.el.isConnected && !KEEP.el.disabled && document.activeElement !== KEEP.el) {
+    KEEP.el.focus({ preventScroll: true });
+    if (KEEP.sel) KEEP.el.setSelectionRange(KEEP.sel[0], KEEP.sel[1], KEEP.sel[2]);
+  }
+}
+// CFG-1697: one widget redrawn in place (the quiet look's Projects): its pictures kept, its tiles' marks and family rows fitted
+// again. Not on the desk, under the user's selection, a drag or a desk morph in flight: the whole desk, as before.
+function renderArea(key) {
+  const old = document.querySelector(`#desk .area.${key}`);
+  if (!old || DRAG || morphPending() || selBusy()) return pollRender();
+  unpeek();
+  const imgs = imgPool();
+  old.replaceWith(area(key));
+  imgReuse(imgs);
+  if (ctrlHeld()) ctrlShow();
+  decorateQuestionTiles();
+  requestAnimationFrame(() => { fitFamilies(); });
 }
 function textSel(t) {   // a text field's caret and selection; null for a box without one (a checkbox, a radio)
   try { return t.selectionStart == null ? null : [t.selectionStart, t.selectionEnd, t.selectionDirection || "none"]; } catch { return null; }
@@ -1686,12 +1734,18 @@ function openTab(p, here = false) {   // the docked browser (CFG-1328) and docke
   const cw = here || p === S.coordinator || Dock.isDock(p) || tabs.includes(p) ? null : chatwOf(p);
   if (cw) return chatwFocus(cw, p);
   const docked = Dock.isDock(p) || Dock.isDoc(p) || Msgs.isTab(p) || Viewer.isViewer(p);
+  // CFG-1697: a plain switch between tabs already in the chat's own row redraws the chat alone; anything else — a tab new to the
+  // row, a docked window, a message tab, the viewer, from or to one of those — the whole desk, as before
+  const inRow = [...document.querySelectorAll(".area.chat .tabs .tab[data-tab]")].some((b) => b.dataset.tab === p && !b.closest(".area.chatw"));   // hand or automatic (CFG-1333)
+  const plain = !docked && !here && inRow && activeTab !== p
+    && !(Dock.isDock(activeTab) || Dock.isDoc(activeTab) || Msgs.isTab(activeTab) || Viewer.isViewer(activeTab));
   if (p !== S.coordinator && !docked && !tabs.includes(p)) tabs.push(p);   // an automatic tab clicked becomes a hand tab (CFG-1333)
   delete closed[p];
   scrollToCard = isPersonaTab(p) || docked ? null : p;   // a session that asks: the tab opens scrolled to its question card (Q-1283-SIGNAL)
   activeTab = p; saveTabs();
   if (!docked) touch(isPersonaTab(p) ? PChat.personaOf(p) : "project:" + Machines.project(p));   // a window is no project; a Z8 tab counts for its project (CFG-1321)
-  render(); refreshTab();
+  if (plain) renderChat(); else render();   // CFG-1697: the chat alone — People and the other widgets stay as they are
+  refreshTab();
 }
 // CFG-1450 (the user: "click on a chat tab button or any tab with a llm inputbox should not only bring that tab to the front but also
 // put the cursor (focus) to the inputbox"): his click on a tab — never a tab AFOS switches to by itself, which would take the focus

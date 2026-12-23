@@ -350,9 +350,10 @@ rs_input_target() {
 
 # rs_type_text <pid> <text> [target] — the text WITHOUT Enter, to [target] (rs_input_target; resolved here
 # when absent): tmux send-keys -l / Konsole sendText / WSL tty-inject.py --no-cr, one write — a text of
-# RS_TEXT_LONG (64) bytes or more in short writes instead, the dialog guard read between (rs_type_long,
-# CFG-1387). 3 no input target. The line is stamped first (rs_stamp_typed): a prompt we typed never arms
-# the shutdown-follow watcher; a write that fails takes the stamp back (rs_unstamp).
+# RS_TEXT_LONG (64) bytes or more goes through rs_type_long instead: tmux ONE bracketed paste (CFG-1670),
+# Konsole / WSL short writes with the dialog guard read between (CFG-1387). 3 no input target. The line is
+# stamped first (rs_stamp_typed): a prompt we typed never arms the shutdown-follow watcher; a write that
+# fails takes the stamp back (rs_unstamp).
 rs_type_text() {
     rs_gate_armed "$1" "$2" || return 3   # CFG-1083 F1: the gate's pass (rs_safety_check) is the one way to a key; CFG-1547: never /logout
     local t rc=0; rs_stamp_typed "$1" "$2"; t="${3:-$(rs_input_target "$1")}"; set -- "$1" "$2" $t
