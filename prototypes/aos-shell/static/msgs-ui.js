@@ -74,6 +74,11 @@ function peopleTabs() {   // people | messages (its unread count, "other" left o
 }
 function peopleMode(m) { MSGV.mode = m; msgSave("aos.peopleMode", m); peopleRefresh(); }
 function peopleRefresh() {   // the People widget in place — its tabs and its body, the tiles' dots with it; the desk stays
+  // CFG-1697: the rebuilt body takes the faces back from the picture pool (as render() does) — fresh <img>s blinked on every mail
+  const imgs = typeof imgPool === "function" ? imgPool() : null;
+  try { peopleRebuild(); } finally { if (imgs) imgReuse(imgs); }
+}
+function peopleRebuild() {
   for (const a of document.querySelectorAll(".area.people")) {
     a.querySelector(":scope > h2 > .seg")?.replaceWith(peopleSeg());
     const b = a.querySelector(":scope > .body");

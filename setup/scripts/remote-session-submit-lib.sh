@@ -186,8 +186,13 @@ rs_key_bytes() { local k s=""; for k; do if [[ "$k" == C-k ]]; then s+=$'\x0b'; 
 # confirmed). "none" otherwise, and without a transcript. Lines before <offset> never count.
 rs_prompt_state() {
     [[ -f "$1" ]] || { echo none; return 0; }
-    tail -c +"$(( $2 + 1 ))" "$1" 2>/dev/null | python3 -I -c 'import json,sys,difflib
+    tail -c +"$(( $2 + 1 ))" "$1" 2>/dev/null | python3 -I -c 'import json,sys,difflib,re
 want = sys.argv[1].strip()
+# CC 2.1.348 records a long bracketed paste wrapped: <pasted_content id="X">\n<text>\n</pasted_content id="X"> (2026-12-23)
+WRAP = re.compile(r"\s*<pasted_content id=\"([^\"]*)\">\n(.*)\n</pasted_content id=\"\1\">\s*", re.S)
+def unwrap(t):
+    m = WRAP.fullmatch(t) if isinstance(t, str) else None
+    return m.group(2) if m else t
 cmd = "<command-name>%s</command-name>" % want.split()[0] if want.startswith("/") else None
 def exact(t):
     return isinstance(t, str) and (t.strip() == want or bool(cmd and cmd in t))
@@ -203,18 +208,18 @@ def near(t):   # CFG-1564: the line went out with a character or two lost or cha
 def texts(d):
     if d.get("type") != "user" or d.get("isMeta"): return []
     c = (d.get("message") or {}).get("content")
-    if isinstance(c, str): return [c]
+    if isinstance(c, str): return [unwrap(c)]
     if not isinstance(c, list): return []
     blocks = [b for b in c if isinstance(b, dict)]
     if any(b.get("type") == "tool_result" for b in blocks): return []
-    return [b.get("text") for b in blocks if b.get("type") == "text"]
+    return [unwrap(b.get("text")) for b in blocks if b.get("type") == "text"]
 queued = merged = altered = False
 for line in sys.stdin:
     try: d = json.loads(line)
     except Exception: continue
     if not isinstance(d, dict): continue
     if d.get("type") == "queue-operation":
-        op, c = d.get("operation"), d.get("content")
+        op, c = d.get("operation"), unwrap(d.get("content"))
         if op == "enqueue" and exact(c): queued = True
         elif op == "enqueue" and (a_line(c) or mixed(c)): merged = True
         elif op == "enqueue" and near(c): altered = True

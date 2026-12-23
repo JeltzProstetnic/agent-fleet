@@ -9,6 +9,14 @@ DEFAULT_CC = os.path.expanduser("~/.cc-mirror/mclaude/config")
 _NOISE = ("<command-name>", "<local-command", "<command-message>", "<task-notification>", "[SYSTEM NOTIFICATION",
           "Caveat:", "Stop hook", "[Request interrupted")
 _REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+# CFG-1711: Claude Code 2.1.348 records a long bracketed paste as <pasted_content id="X">\n<his line>\n</pasted_content id="X">;
+# his line alone in one such wrapper IS his line (the chat, the console and the page's queue compare against it)
+_PASTED = re.compile(r"\s*<pasted_content id=\"([^\"]*)\">\n(.*)\n</pasted_content id=\"\1\">\s*", re.S)
+
+
+def unpaste(text):
+    m = _PASTED.fullmatch(text) if isinstance(text, str) else None
+    return m.group(2) if m else text
 TAIL_BYTES = 3_000_000
 
 
@@ -59,6 +67,7 @@ def _user_text(content):
         content = " ".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
     if not isinstance(content, str):
         return None
+    content = unpaste(content)
     if content.lstrip().startswith(_NOISE):
         return None
     text = _REMINDER.sub("", content).strip()

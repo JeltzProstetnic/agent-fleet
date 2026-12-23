@@ -252,3 +252,26 @@ def test_a_question_that_cannot_be_read_still_shows_a_card(shell):
     write_transcript(trs[11], ask=True)                                  # no dialog-11.txt: the screen read fails
     s = _get(base + "/api/session/cfg-agent-fleet")
     assert s["dialog"] and s["dialog"]["kind"] == "console-only", f"dialog={s['dialog']!r}"
+
+
+def test_a_delivered_line_never_releases_lines_held_for_a_question_cfg_1705(tmp_path, monkeypatch):
+    """CFG-1705 (the user 2026-12-23 14:45: "messages pile up in the queue still for a long time, then sudednly get sent mid
+    question.answering and dropping my half written custom answers"): server._after_send released EVERY held line of a project
+    whenever any line to it was delivered — a late 'delivered' verdict of an older timed-out send included — so the lines held for
+    the question (CFG-1471) went in while it was open, and the first one answered it as a console line. A delivery releases only
+    the lines held behind a refused line; the ones held for a question wait for the question (pump_held)."""
+    script = _stub(tmp_path, monkeypatch)
+    fleet = tmp_path / "fleet"
+    (fleet / "cross-project").mkdir(parents=True)
+    (fleet / "registry.md").write_text("## Projects\n\n| Project | Priority | Parent | Path |\n|---|---|---|---|\n")
+    cfg = server.Config(fleet_root=str(fleet), home=str(tmp_path), state_dir=str(tmp_path / "state"), port=0,
+                        brain="fleet", fleet_session=str(script), remote_session=str(script))
+    app = server.make_server(cfg).RequestHandlerClass.app
+    typed = []
+    monkeypatch.setattr(app, "_send_next", lambda project: typed.append(project))
+    held = app.sends.hold_question("waity", "my line for after the question")
+    other = app.sends.open("waity", "an older line, delivered late")
+    app._after_send("waity", {"ok": True}, other)
+    assert app.sends.question_held("waity"), "the line held for the question is still held"
+    assert app.sends.blocker("waity") == "question", app.sends.blocker("waity")
+    assert held and typed == ["waity"], "the queue moves on (the next QUEUED line), the held one stays"

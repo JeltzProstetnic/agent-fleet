@@ -638,7 +638,7 @@ def _user_entries(e, content, ts):
     images = sum(1 for b in blocks if b.get("type") in ("image", "document"))
     if not texts:
         return []
-    i, raw = texts[0][0], "\n".join(t for _, t in texts)
+    i, raw = texts[0][0], T.unpaste("\n".join(t for _, t in texts))   # CFG-1711: his pasted line, not its wrapper
     s = raw.lstrip()
     if s.startswith(("<local-command-caveat", "Caveat:")):
         return []

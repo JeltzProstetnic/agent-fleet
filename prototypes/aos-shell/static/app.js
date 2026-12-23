@@ -2975,6 +2975,25 @@ function panelTicks() {
 // the x button"; the order from the DEV ~21:0x (UN-086): minimize | re-pack (UN-084's refresh icon) | ×. Minimize is native-only,
 // greyed in the browser (UN-086), and still answers; × opens the power menu, whose every entry answers "not yet implemented".
 // The account chip and the moon with its ▾ are real (CFG-1259): night-ui.js wires them.
+// CFG-1728 (the owner 2026-12-23: "afos needs a fullscreen button top right, so i can fullscreen its browser tab and unfullscreen
+// it"): the AFOS tab in and out of the browser's fullscreen; its label follows the state, also when fullscreen ends by Esc
+const fsBtn = document.querySelector("#bar [data-tr='fullscreen']");
+function fsShow() {
+  const on = !!document.fullscreenElement;
+  fsBtn.setAttribute("aria-label", on ? "Leave full screen" : "Full screen");
+  fsBtn.title = fsBtn.getAttribute("aria-label");
+  fsBtn.setAttribute("aria-pressed", String(on));
+  fsBtn.classList.toggle("fs-on", on);
+}
+if (fsBtn) {
+  fsBtn.onclick = (e) => {
+    e.stopPropagation();
+    const p = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+    p?.catch?.((err) => toast(`Full screen refused by the browser (${err.name})`, 4500));
+  };
+  document.addEventListener("fullscreenchange", fsShow);
+  fsShow();
+}
 for (const b of document.querySelectorAll("#bar .bar-right [data-tr]")) {
   const k = b.dataset.tr;
   if (!Nyi.ALL[k]) continue;

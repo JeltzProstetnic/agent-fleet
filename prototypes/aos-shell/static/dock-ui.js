@@ -152,29 +152,69 @@ function dockMaxedOver(byPlace, places) {
   return null;
 }
 
+// CFG-1676 (the user 2026-12-22: "screenshot only the browser, not the page within. the page within becomes a symbol or something
+// on widget background color, the browser controls and title bar etc appear to stay"; Q-1676-FRAME "Drawn frame"): a docked
+// window that steps aside ONLY because an AFOS menu, panel or the Ctrl map covers its place used to leave the place empty — the
+// browser seemed to vanish. Now its place shows a drawn Chrome-like frame in the window's exact place and size: its tabs (a
+// bookmark's icon, else the globe — never a fetch from the site), the active one lit, the address with the host emphasised, the
+// page area in the widget's colour with one quiet symbol. Drawn from the mirror this page already has: no capture, no request,
+// nothing logged. A pseudo-maximized window's frame lies over AFOS's area, where that window lies; while one is, the other
+// places' frames are not drawn (its window covers them). None while a show failed (no window on the screen to stand in for).
+const dockSlotNode = (place) => document.querySelector(place === "chat" ? ".area.chat .dockslot"
+  : isChatW(place) ? `.area.chatw[data-w='${place}'] .dockslot` : `#desk .area.pane[data-w='${place}'] .dockslot`);
+function dockFrames(places, maxed, vis) {
+  for (const p of places) {
+    const f = DOCK.error ? null : Dock.frame({ win: p.pick && p.pick.win, covered: p.cov && (!maxed || p.key === maxed), visible: vis, slot: p.slot });
+    dockFrameDraw(p.slot ? dockSlotNode(p.key) : null, f, f && f.max ? dockAreaRect() : null);
+  }
+}
+function dockFrameDraw(slot, f, area) {   // f: Dock.frame's model, or null (none: the one drawn goes); area: where a maximized one lies
+  const n0 = slot && slot.querySelector(":scope > .dockframe");
+  if (!f) { n0?.remove(); return; }
+  if (!slot) return;
+  const n = n0 || slot.appendChild(el("div", { class: "dockframe", "aria-hidden": "true" }));
+  n.classList.toggle("max", !!area);
+  n.style.cssText = area ? `left:${area.left}px;top:${area.top}px;width:${area.width}px;height:${area.height}px` : "";
+  const sig = JSON.stringify([f, (APPS.favourites || []).length]);
+  if (n._sig === sig) return;
+  n._sig = sig;
+  n.replaceChildren(
+    el("div", { class: "df-strip" }, el("div", { class: "df-tabs" }, f.tabs.map((t) => el("div", { class: "df-tab" + (t.active ? " on" : "") },
+      el("img", { src: dockIcon(t.url), alt: "" }), el("span", { text: t.title })))), el("span", { class: "df-caps", text: "–  □  ✕" })),
+    el("div", { class: "df-bar" }, el("span", { class: "df-nav", text: "←  →  ↻" }),
+      el("div", { class: "df-addr" }, el("span", { class: "df-pre", text: f.pre }), el("span", { class: "df-host", text: f.host }), el("span", { class: "df-rest", text: f.rest }))),
+    el("div", { class: "df-page" }, el("img", { class: "df-sym", src: dockIcon(f.url), alt: "" })));
+}
+
+// a new website where it is being opened (a place not on the screen yet waits for its slot) — out of dockSync for its
+// 50-line limit (CFG-1676)
+function dockOpenPending(places) {
+  const op = places.find((p) => p.opening);
+  if (!op || op.opening.body || !op.room) return;
+  const geo = dockGeo(op.slot);
+  op.opening.body = { op: "open", ...(op.opening.blank ? { blank: true } : { text: op.opening.text }), place: op.key, ...geo, owner: document.title,
+    ...(Array.isArray(op.opening.tabs) && op.opening.tabs.length ? { tabs: op.opening.tabs } : {}) };   // Chrome's further startup pages (CFG-1469)
+  const was = dockShownIn(op.key);   // the server steps it aside; this page counts it as hidden
+  if (was !== null) DOCK.shown.delete(was);
+  dockPost(op.opening.body);
+}
+
 function dockSync() {
   if (typeof S === "undefined" || !S) return;   // app.js (S, activeTab) has not run yet: a resize during the load
   const chatSlot = dockSlot();
+  // TODO CFG-1676: a covered LibreOffice document could leave a drawn frame too (officeSync knows its slot and cover) — out of scope
   if (typeof officeSync === "function") officeSync(chatSlot, dockCovered(chatSlot));   // a docked LibreOffice document (CFG-1348, office-ui.js)
   // CFG-1449: every place on the screen — the chat while it is on the browser, each browser widget — with its slot and its pick
   const vis = document.visibilityState === "visible", by = dockByPlace(), o = DOCK.opening;
   const places = dockPlaces().map((key) => {
     const slot = dockSlotOf(key), opening = o && o.place === key ? o : null, pick = opening ? null : dockPick(key, by);
     const cov = dockCovered(pick && pick.win && pick.win.max === true ? dockAreaRect() || slot : slot);
-    return { key, slot, pick, opening, room: Dock.hasRoom({ slot, visible: vis, covered: cov }) };
+    return { key, slot, pick, opening, cov, room: Dock.hasRoom({ slot, visible: vis, covered: cov }) };
   });
   const maxed = dockMaxedOver(by, places);   // a pseudo-maximized one lies over the others' slots: they step aside
   if (maxed) for (const p of places) if (p.key !== maxed) p.room = false;
-  // a new website where it is being opened (a place not on the screen yet waits for its slot)
-  const op = places.find((p) => p.opening);
-  if (op && !op.opening.body && op.room) {
-    const geo = dockGeo(op.slot);
-    op.opening.body = { op: "open", ...(op.opening.blank ? { blank: true } : { text: op.opening.text }), place: op.key, ...geo, owner: document.title,
-      ...(Array.isArray(op.opening.tabs) && op.opening.tabs.length ? { tabs: op.opening.tabs } : {}) };   // Chrome's further startup pages (CFG-1469)
-    const was = dockShownIn(op.key);   // the server steps it aside; this page counts it as hidden
-    if (was !== null) DOCK.shown.delete(was);
-    dockPost(op.opening.body);
-  }
+  dockFrames(places, maxed, vis);   // CFG-1676: a window that steps aside for a cover leaves its drawn frame in its place
+  dockOpenPending(places);
   const plan = Dock.planAll({ places, shown: [...DOCK.shown.keys()] });
   const before = [...DOCK.shown].map(([w, s]) => `${w}@${s.place}`).sort().join();
   // CFG-1409 reopened: hidden only because this page is (why: hidden) — the extension asks whether AFOS is gone or only covered

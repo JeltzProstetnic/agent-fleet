@@ -37,18 +37,18 @@ test_prompt_state_words() {
 }
 run_test "prompt state: submitted, queued, merged (the text inside a longer line) or none" test_prompt_state_words
 
-# CFG-1564 incident (2026-12-17 16:2x): a 520-character send arrived with ONE ';' missing ('already built; MG looks'
-# → 'already built MG looks') and sat in CC's queue, and the check reported "NOT submitted … our text was cleared".
+# CFG-1564 incident (2026-12-17 16:2x): a 520-character send arrived with ONE ';' missing ('already built; he looks'
+# → 'already built he looks') and sat in CC's queue, and the check reported "NOT submitted … our text was cleared".
 # A prompt or enqueue that nearly equals a long text (≥ 95 % alike, ≥ 20 characters) is "altered": it went out.
 test_prompt_state_altered() {
     a_setup; local d="$TEST_TMPDIR" want got
-    want="The noelle mod is already built; MG looks at it in X4 tonight, then we tune the hips and the normals together."
-    got="The noelle mod is already built MG looks at it in X4 tonight, then we tune the hips and the normals together."
+    want="The noelle mod is already built; he looks at it in X4 tonight, then we tune the hips and the normals together."
+    got="The noelle mod is already built he looks at it in X4 tonight, then we tune the hips and the normals together."
     t_queued "$d/aq.jsonl" "$got"
     assert_eq altered "$(rs_prompt_state "$d/aq.jsonl" 0 "$want")" "the incident: a queued line one ';' short → altered, not none"
     t_user "$d/au.jsonl" "$got"
     assert_eq altered "$(rs_prompt_state "$d/au.jsonl" 0 "$want")" "the same as a user prompt → altered"
-    t_user "$d/far.jsonl" "The noelle mod is not built yet; ask MG tomorrow what the hips should look like, nothing tonight."
+    t_user "$d/far.jsonl" "The noelle mod is not built yet; ask him tomorrow what the hips should look like, nothing tonight."
     assert_eq none "$(rs_prompt_state "$d/far.jsonl" 0 "$want")" "a different line of similar length → none"
     t_user "$d/short.jsonl" "yes, go"
     assert_eq none "$(rs_prompt_state "$d/short.jsonl" 0 "yes go")" "short texts never fuzzy-match (< 20 characters) → none"
@@ -76,6 +76,23 @@ test_prompt_state_draft_lines_are_merged() {
     a_teardown
 }
 run_test "prompt state: our text on one line among others is merged, unless its own enqueue confirms it" test_prompt_state_draft_lines_are_merged
+
+# 2026-12-23 15:08 (a session's owner: "a message i sent and got through sits in the message queue labeled as not delivered"):
+# Claude Code 2.1.348 recorded a long bracketed paste as '\n\n<pasted_content id="45ed">\n<line>\n</pasted_content id="45ed">\n'.
+# Our line, alone inside one such wrapper, IS the prompt: submitted (queued for an enqueue), never merged.
+test_prompt_state_pasted_wrapper() {
+    a_setup; local d="$TEST_TMPDIR"
+    t_user "$d/w.jsonl" $'\n\n<pasted_content id="45ed">\nhello there\n</pasted_content id="45ed">\n'
+    assert_eq submitted "$(rs_prompt_state "$d/w.jsonl" 0 "hello there")" "the incident: our line alone in a pasted_content wrapper → submitted"
+    t_queued "$d/wq.jsonl" $'<pasted_content id="a1">\nhello there\n</pasted_content id="a1">'
+    assert_eq queued "$(rs_prompt_state "$d/wq.jsonl" 0 "hello there")" "the same wrapper in a busy session's enqueue → queued"
+    t_user "$d/wm.jsonl" $'a stale draft\n<pasted_content id="45ed">\nhello there\n</pasted_content id="45ed">'
+    assert_eq merged "$(rs_prompt_state "$d/wm.jsonl" 0 "hello there")" "draft text outside the wrapper → still merged"
+    t_user "$d/wi.jsonl" $'<pasted_content id="45ed">\nx\nhello there\n</pasted_content id="45ed">'
+    assert_eq merged "$(rs_prompt_state "$d/wi.jsonl" 0 "hello there")" "another line inside the wrapper → still merged"
+    a_teardown
+}
+run_test "prompt state: our line alone in Claude Code's pasted_content wrapper is submitted, not merged" test_prompt_state_pasted_wrapper
 
 # ── A. rs_submit_line: the input box before typing and after giving up ────────
 test_submit_preclear_failure_types_nothing() {
@@ -501,7 +518,7 @@ test_injector_reverifies_each_write() {
 run_test "injector: --expect-pid is re-checked before every write; a pid gone part-way stops it (exit 5)" test_injector_reverifies_each_write
 
 # ── E. a long line (CFG-1387) ─────────────────────────────────────────────────
-# MG's 1,923-character AFOS line (2026-12-08 23:30), typed into the session as ONE write, arrived as 845 characters — his
+# The owner's 1,923-character AFOS line (2026-12-08 23:30), typed into the session as ONE write, arrived as 845 characters — his
 # first 141, then foreign text — and the same again on 'send again'. Claude Code 2.1.280 takes a read of 64+ bytes as one
 # text token, not as typed characters (tty-inject.py); a dialog's text already goes in short writes (rs_send_dialog_text,
 # CFG-1322). A prompt line of 64+ bytes goes in the same way, the dialog guard read again between its segments.

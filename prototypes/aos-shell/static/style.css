@@ -734,6 +734,31 @@ textarea.pad-theirs { opacity: .75; }
 .dockidle .di-fav:hover { border-color: var(--acc); }
 .dockidle .di-fav img { width: 16px; height: 16px; border-radius: 3px; flex: none; }
 .dockidle .di-fav span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* CFG-1676 (Q-1676-FRAME "Drawn frame"): a docked window that steps aside for an AFOS menu leaves its drawn frame in its place —
+   the slot's exact box (inset -1px: the window covers the slot's border too), its tab strip and address row, the page area in
+   the widget's own background (.area) with one dimmed symbol; takes no click (dock-ui.js dockFrameDraw) */
+.dockslot { position: relative; }
+.dockslot > .dockframe { position: absolute; inset: -1px; z-index: 2; display: flex; flex-direction: column; overflow: hidden;
+  border-radius: 10px; background: var(--bg0); pointer-events: none; user-select: none; }
+.dockslot > .dockframe.max { position: fixed; inset: auto; border-radius: 0; z-index: 30; }
+.dockframe .df-strip { flex: none; height: 34px; display: flex; align-items: flex-end; gap: 8px; padding: 0 8px 0 8px; background: var(--bg0); }
+.dockframe .df-tabs { flex: 1; min-width: 0; display: flex; gap: 2px; overflow: hidden; }
+.dockframe .df-tab { flex: 0 1 220px; min-width: 40px; height: 28px; display: flex; align-items: center; gap: 7px; padding: 0 10px;
+  border-radius: 8px 8px 0 0; font-size: 12px; color: var(--ink3); box-sizing: border-box; }
+.dockframe .df-tab.on { background: var(--bg2); color: var(--ink); }
+.dockframe .df-tab img { width: 14px; height: 14px; flex: none; object-fit: contain; }
+.dockframe .df-tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dockframe .df-caps { flex: none; align-self: center; font-size: 12px; color: var(--ink3); white-space: pre; }
+.dockframe .df-bar { flex: none; height: 38px; display: flex; align-items: center; gap: 12px; padding: 0 10px; background: var(--bg2);
+  border-bottom: 1px solid var(--line); box-sizing: border-box; }
+.dockframe .df-nav { flex: none; font-size: 13px; color: var(--ink3); white-space: pre; }
+.dockframe .df-addr { flex: 1; min-width: 0; height: 26px; display: flex; align-items: center; padding: 0 12px; border-radius: 13px;
+  background: var(--bg0); font-size: 12.5px; color: var(--ink3); white-space: nowrap; overflow: hidden; font-weight: 400; }
+.dockframe .df-host { color: var(--ink); font-weight: 600; }
+.dockframe .df-rest { overflow: hidden; text-overflow: ellipsis; font-weight: 400; }
+.dockframe .df-page { flex: 1; min-height: 0; display: grid; place-items: center;
+  background: linear-gradient(180deg, #ffffff07, #ffffff03), var(--bg0); }
+.dockframe .df-sym { width: 64px; height: 64px; object-fit: contain; opacity: .28; filter: grayscale(.5); }
 .area.pane > h2 .psites .pane-add { flex: none; }
 .msg .wopen { align-self: center; flex: none; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; font-size: 12px; color: var(--ink3); }
 .msg .wopen:hover { color: var(--ink); border-color: var(--acc); }   /* "Working…": the current step's console excerpt (UN-088) */
@@ -1552,3 +1577,8 @@ html.phone #infra:not([hidden]) + #panel-x { display: grid; place-items: center;
   border: 0; border-radius: 50%; background: var(--acc); color: #1b1406; font-size: 22px; font-weight: 700; box-shadow: 0 10px 30px #000a; }
 html.phone .drawer { top: 52px; left: 0; right: 0; bottom: 0; width: auto; border-radius: 0; padding: 16px; }
 html.phone .toast { bottom: 18px; max-width: 92vw; white-space: normal; text-align: center; }
+
+/* CFG-1728: the fullscreen button shows "enter" corners, or "leave" corners while fullscreen */
+#bar [data-tr="fullscreen"] .fs-leave { display: none; }
+#bar [data-tr="fullscreen"].fs-on .fs-enter { display: none; }
+#bar [data-tr="fullscreen"].fs-on .fs-leave { display: inline; }

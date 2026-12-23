@@ -167,6 +167,26 @@ const Dock = (() => {
       q.body.key === b.key && q.body.win === b.win;
     return [...queue.filter((q) => !same(q)), item];
   }
+  // CFG-1676 (the user 2026-12-22: "screenshot only the browser, not the page within. the page within becomes a symbol or something
+  // on widget background color, the browser controls and title bar etc appear to stay"; Q-1676-FRAME "Drawn frame"): while a
+  // place's live window steps aside ONLY because something of AFOS covers it, AFOS draws its frame there from the mirror — never a
+  // capture. → null (no frame: not covered, the page hidden, no room, no live window) | { win, max, tabs [{id, url, title,
+  // active}], url, pre, host, rest } — the address split as Chrome shows it: the scheme only when not https, the host apart
+  // (emphasised), a bare "/" dropped; a non-web address whole in rest
+  function address(url) {
+    if (!url) return { pre: "", host: "", rest: "" };
+    let u;
+    try { u = new URL(url); } catch { return { pre: "", host: "", rest: url }; }
+    if (!/^https?:$/.test(u.protocol)) return { pre: "", host: "", rest: url };
+    const path = u.pathname === "/" ? "" : u.pathname;
+    return { pre: u.protocol === "https:" ? "" : "http://", host: u.host, rest: path + u.search + u.hash };
+  }
+  function frame({ win, covered: over, visible, slot } = {}) {
+    if (!over || !room(visible, false, slot) || !isWin(win)) return null;
+    const act = win.tabs.find((t) => t && t.active) || win.tabs[0];
+    const tabs = win.tabs.map((t) => ({ id: t.id, url: t.url || "", title: (t.title || "").trim() || site(t.url) || "New Tab", active: t === act }));
+    return { win: win.id, max: win.max === true, tabs, url: act.url || "", ...address(act.url) };
+  }
   // CFG-1689 (the user 2026-12-22: "the central website/bhrowser widget. thats the presentation surface of the mixed desktop"): of
   // the desktop's browser widgets (keys, in order), the one review content and the Z8 browser go to — the largest on the screen
   // (areas: {key: px²}, the ones measured), a tie or nothing measured: the first; none: null
@@ -177,6 +197,6 @@ const Dock = (() => {
     return best;
   }
   return { TAB, isDock, isLegacy, covered, plan, site, buttons, windows, activeOf, maxed, area, fit, isDoc, docKey, planDoc, planDocs, stoppedTab,
-    places, pick, hasRoom, planAll, enqueue, central };
+    places, pick, hasRoom, planAll, enqueue, frame, central };
 })();
 if (typeof module !== "undefined") module.exports = Dock;

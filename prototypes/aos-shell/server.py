@@ -69,6 +69,11 @@ PC_ONLY = ("/api/dock", "/api/office", "/api/opens", "/api/assistant/devices")
 # A waiting session's question is read (remote-session.sh <pid> dialog: a screen read) at most once per DIALOG_TTL
 # seconds; whether it waits is read fresh on every /api/session answer (CFG-1218). The page polls a tab every 4 s.
 DIALOG_TTL = 3
+# CFG-1705 S0 (Q-1705-REDESIGN): a chat line goes out whole — the old silent [:2000] cut lost long lines' tails (CFG-1692);
+# a line longer than this is refused with the reason, never shortened
+MAX_LINE = 100_000
+MAX_JSON_BODY = 1 << 20   # a POST body; a line of MAX_LINE characters fits even at 4 bytes each
+TOO_LONG = f"line too long (over {MAX_LINE:,} characters) — nothing sent; split it or attach it as a file"
 # CFG-1503: the refusal for a question no hook holds — it is Claude Code's own picker in the session's console, and AFOS never
 # types into a question (the owner 2026-12-13 13:19: "AFOS answers through the question's data, never the console screen")
 CONSOLE_ONLY = "this question is not held for AFOS: it is Claude Code's own picker in the session's console — answer it there (nothing is typed from here)"
@@ -1469,7 +1474,9 @@ class App:
         key, _, p = hit
         if "persona:" + key not in self.personas_here():   # UN-107: work matters never reach a private member, private ones never the work one
             return 409, {"ok": False, "error": f"{p['name']} is not on this desktop"}
-        text = str(text or "")[:2000].strip()
+        text = str(text or "").strip()
+        if len(text) > MAX_LINE:
+            return 400, {"ok": False, "error": TOO_LONG}
         if not text and not files:
             return 400, {"ok": False, "error": "empty line"}
         self.chats.add(cid, *self.persona_line(key, p["name"], text, files))
@@ -1881,10 +1888,12 @@ class App:
             # CFG-1471: a line that is exactly an option of the one question the session waits at answers it; any other line to a
             # waiting session — the hook's held slot (CFG-1395: typed, it would become the console answer), the record's `waiting`,
             # an open AskUserQuestion — is held by send_line for the answer, never typed into the dialog
-            hit = self.answer_by_line(project, str(body.get("text", ""))[:2000]) if view["live"] and not files else None
+            if len(str(body.get("text", ""))) > MAX_LINE:
+                return 400, {"ok": False, "error": TOO_LONG}
+            hit = self.answer_by_line(project, str(body.get("text", ""))) if view["live"] and not files else None
             if hit:
                 return 200, hit
-            line = attachments.session_line(str(body.get("text", ""))[:2000].strip(), files)
+            line = attachments.session_line(str(body.get("text", "")).strip(), files)
             line = uictx.attach(line, body.get("ui"), self.desk_name())   # what he is looking at, last (CFG-1441)
             try:
                 r, out = self.send_line(client, project, line, again=again) if line else ({"ok": False, "why": "empty"}, {})
@@ -2025,7 +2034,9 @@ class App:
                 return 400, {"ok": False, "error": str(e)}
             if files is None:
                 return 200, {"ok": False, "why": "unreachable", "error": f"{label} is unreachable — the files were not copied, nothing sent"}
-            line = attachments.session_line(str(body.get("text", ""))[:2000].strip(), files)
+            if len(str(body.get("text", ""))) > MAX_LINE:
+                return 400, {"ok": False, "error": TOO_LONG}
+            line = attachments.session_line(str(body.get("text", "")).strip(), files)
             line = uictx.attach(line, body.get("ui"), self.desk_name())   # what he is looking at, last (CFG-1441)
             r = client.deliver(line) if line else {"ok": False, "why": "empty", "rc": 0, "detail": ""}
             self.log_send(key, "delivered" if r["ok"] else "refused", None if r["ok"] else r.get("why"), line)
@@ -3473,8 +3484,13 @@ class App:
         only the refused line sent again is typed), then the next queued line goes in; refused → the queued ones behind it are
         held, it is the line they wait for (CFG-1457 hold)."""
         if verdict.get("ok"):
-            for h in self.sends.release(project) if self.sends.held(project) else []:
-                self.log_send(project, "released", None, (self._outbox.get(h) or (None, ""))[1], late=True)
+            # CFG-1705 (the user 2026-12-23: messages "suddenly get sent mid question.answering and dropping my half written
+            # custom answers"): a delivery releases only the lines held behind a REFUSED line — never the ones held for a
+            # question (CFG-1471), which wait for the question itself (pump_held); before, any delivery (a late verdict of an
+            # old timed-out send too) let them go while the question was open, and the first answered it as a console line
+            if self.sends.held(project) and self.sends.blocker(project) != sends.QUESTION:
+                for h in self.sends.release(project):
+                    self.log_send(project, "released", None, (self._outbox.get(h) or (None, ""))[1], late=True)
             self._send_next(project)
             return
         for h in self.sends.hold_behind(project, sid):
@@ -3957,8 +3973,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "gone": bool(gone and self.app.cfg.host_actions)})
         if not (self.headers.get("Content-Type") or "").startswith("application/json"):
             return self._send(415, {"error": "json only"})
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > MAX_JSON_BODY:   # CFG-1705 S0: refused whole, never read in part (the old 64 KB read cut a long line into bad JSON)
+            return self._send(413, {"ok": False, "error": f"request too large (over {MAX_JSON_BODY:,} bytes) — nothing done"})
         try:
-            body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 65536)) or b"{}")
+            body = json.loads(self.rfile.read(n) or b"{}")
         except (ValueError, RecursionError):   # deep nesting raises RecursionError, not ValueError
             return self._send(400, {"error": "bad json"})
         app = self.app
@@ -4204,7 +4223,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/firstrun":   # the first run's steps (CFG-1327 S2): skip, read, desk, restart
             return self._send(*app.firstrun_op(body))
         elif path == "/api/chat":
-            text = str(body.get("text", ""))[:2000]
+            text = str(body.get("text", ""))
+            if len(text) > MAX_LINE:
+                app.log_send(app.coord_key, "refused", "too-long", text)
+                return self._send(400, {"ok": False, "error": TOO_LONG, "reply": TOO_LONG})
             files, err = app.resolve_refs(body.get("files"))   # the chips (CFG-1265)
             if err:
                 app.log_send(app.coord_key, "refused", "attachment", text)
