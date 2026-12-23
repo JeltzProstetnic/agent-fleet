@@ -82,6 +82,9 @@ img[src^="/api/art/person"] { object-fit: cover; object-position: 50% 30%; }
 .bar-right .tr:hover { color: var(--ink); background: #ffffff0c; }
 .bar-right .tr.off { opacity: .4; }
 .bar-right .tr[data-tr='power']:hover { color: var(--warn); }
+.bar-right .tr[data-tr='fullscreen'] .fs-leave { display: none; }   /* CFG-1728: 'enter' corners, 'leave' corners while fullscreen */
+.bar-right .tr[data-tr='fullscreen'].fs-on .fs-enter { display: none; }
+.bar-right .tr[data-tr='fullscreen'].fs-on .fs-leave { display: inline; }
 /* CFG-1259 (UN-111, Q-AFOS-NIGHT): the moon is real — pulsing while its lines are typed; its ▾ a narrow second half of the
    same button. CFG-1383: its shape says care (sun / moon / a sun at the horizon, night-ui.js), its colour DND (red, with AFK
    too) or AFK alone (yellow), the disc filled while coloured; the tone wins over the hover's colour */
@@ -202,7 +205,8 @@ img[src^="/api/art/person"] { object-fit: cover; object-position: 50% 30%; }
 .extnote { display: flex; align-items: center; gap: 8px; border-color: #e3b341; white-space: nowrap; }
 .extnote[hidden] { display: none; }
 .extnote::before { content: "⟳"; color: #e3b341; font-weight: 700; }
-html.extnote-on #desk { padding-bottom: 58px; }   /* its band (bottom 62 px, ~38 px tall) stays free: it covers nothing while it stays */
+html.extnote-on #desk { padding-bottom: 102px; }   /* its band (bottom 62 px, ~38 px tall) stays free: it covers nothing while it stays
+   (the desk reaches to 4 px above the window's bottom since the taskbar auto-hides, CFG-1714) */
 html.phone .extnote { white-space: normal; max-width: 92vw; }
 .clstoast .ac-toast { background: none; border: 0; padding: 9px 18px; border-radius: 999px; color: var(--ink); font: inherit; font-size: 13.5px; cursor: pointer;
   animation: acpulse 1s ease-in-out infinite; font-variant-numeric: tabular-nums; }
@@ -249,12 +253,19 @@ html.phone .extnote { white-space: normal; max-width: 92vw; }
 .nyitip { position: fixed; z-index: 95; pointer-events: none; padding: 2px 9px; border-radius: 999px; font-size: 11px; color: var(--ink3);
   background: #0e1116ee; border: 1px solid #ffffff14; white-space: nowrap; }
 
-#desk { display: flex; gap: 16px; padding: 16px 20px 12px; height: calc(100vh - 52px - 48px); position: relative; }
+#desk { display: flex; gap: 16px; padding: 16px 20px 12px; height: calc(100vh - 52px - 4px); position: relative; }   /* 4 px: #tb-reveal (CFG-1714) */
 
 /* taskbar mirror: full width, icons centred, Start menu (UN-062, UN-063). No backdrop blur (CFG-1392): over a 94 %-opaque
    bar it was invisible, but the full-width blur was redone on every repaint beneath it */
 #taskbar { position: fixed; left: 0; right: 0; bottom: 0; height: 48px; display: flex; align-items: center; justify-content: center;
-  background: #0a0d12f0; border-top: 1px solid #ffffff14; z-index: 50; }
+  background: #0a0d12f0; border-top: 1px solid #ffffff14; z-index: 50;
+  transform: translateY(100%); transition: transform .22s ease; }
+/* CFG-1714 (the owner: "the lower taskbar must autohide like the other autohide panel just vetiucally"): below the window at
+   rest, sliding in over the desk like an edge panel (.drawer.epanel's .22 s) while html.tb-shown (edges-ui.js); the desk keeps
+   only #tb-reveal's 4 px band at the bottom edge, a faint line like the bar's own top border, under the bar once it is in */
+html.tb-shown #taskbar { transform: none; box-shadow: 0 -20px 60px #0009; }
+#tb-reveal { position: fixed; left: 0; right: 0; bottom: 0; height: 4px; z-index: 49; border-bottom: 1px solid #ffffff14; }
+@media (prefers-reduced-motion: reduce) { #taskbar { transition: none; } }
 .tb-center, .tb-apps { display: flex; gap: 3px; align-items: center; }
 .tb-app { width: 40px; height: 40px; border-radius: 8px; display: grid; place-items: center; position: relative; background: none; border: 0; cursor: pointer; padding: 0; }
 .tb-app:hover { background: #ffffff14; }
@@ -995,6 +1006,53 @@ textarea.pad-theirs { opacity: .75; }
 .conset .con-reset { font-size: 12.5px; padding: 4px 12px; } .conset .con-reset:disabled { opacity: .45; cursor: default; }
 .msg.working .tx::after { content: " …"; animation: dots 1.2s steps(3) infinite; }
 @keyframes dots { 0% { opacity: .2; } 50% { opacity: 1; } 100% { opacity: .2; } }
+/* CFG-1717: the working / thinking indicator (busy-ui.js). The chat's last line while its session runs a turn: three dots in the
+   working cyan of the session dots (CFG-1289), fading in turn as a messenger's typing dots, and the word, dim — 16 px high with
+   the log's 10-px gap partly taken back, so it adds about one line and nothing above it moves. The console's lines below.
+   Reduced motion: still. */
+.chat .log .busy-dots { align-self: flex-start; display: flex; align-items: center; gap: 4px; height: 16px; margin: -6px 0 0 6px; flex: none;
+  font-size: 12px; line-height: 16px; color: var(--ink3); }
+.busy-dots .bd { width: 6px; height: 6px; border-radius: 50%; background: var(--acc2); animation: busydot 1.2s ease-in-out infinite; }
+.busy-dots .bd:nth-child(2) { animation-delay: .2s; } .busy-dots .bd:nth-child(3) { animation-delay: .4s; }
+.busy-dots .bword { margin-left: 4px; }
+@keyframes busydot { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-2px); } }
+/* The console's line right above the status line, after a blank line as Claude Code leaves one. Working: Claude Code's own
+   working line — its spinner frames · ✢ * ✶ ✻ ✽ and back at 120 ms (busy.js FRAMES, read from its binary), glyph and verb in its
+   "claude" colour rgb(215,119,87), "(12s)" dim; the seconds are a CSS counter animated from the turn's start (--since, set once
+   per turn by busy-ui.js), so nothing on the page is written while it counts. Idle: the prompt's ❯ dim and a blinking green
+   cursor — Claude Code's success green, the console's ✓. Reduced motion: a still ✻, a still cursor (the seconds still count). */
+@property --ccs { syntax: "<integer>"; inherits: true; initial-value: 0; }
+@property --ccm { syntax: "<integer>"; inherits: true; initial-value: 0; }
+@property --ccr { syntax: "<integer>"; inherits: true; initial-value: 0; }
+.cl.busy, .cl.idle { margin-top: 1.45em; }
+.cl.busy .bglyph, .cl.busy .bverb { color: rgb(215, 119, 87); }
+.cl.busy .bglyph { display: inline-block; min-width: 1ch; }
+.cl.busy .bglyph::before { content: "✻"; animation: ccspin 1.44s infinite; }
+@keyframes ccspin {
+  0% { content: "·"; } 8.33% { content: "✢"; } 16.67% { content: "*"; } 25% { content: "✶"; } 33.33% { content: "✻"; } 41.67% { content: "✽"; }
+  50% { content: "✽"; } 58.33% { content: "✻"; } 66.67% { content: "✶"; } 75% { content: "*"; } 83.33% { content: "✢"; } 91.67%, 100% { content: "·"; } }
+.cl.busy .bel { color: rgb(153, 153, 153); --since: 0; animation: ccsec 86400s linear both; animation-delay: calc(var(--since) * -1s);
+  --ccm: calc((var(--ccs) - 30) / 60); --ccr: calc(var(--ccs) - var(--ccm) * 60); counter-reset: ccm var(--ccm) ccr var(--ccr); }
+.cl.busy .bel[hidden] { display: none; }
+@keyframes ccsec { from { --ccs: 0; } to { --ccs: 86400; } }
+.cl.busy .bmin::before { content: counter(ccm) "m"; }
+.cl.busy .bsec::before { content: counter(ccr) "s"; }
+@container style(--ccm: 0) { .cl.busy .bmin, .cl.busy .bsp { display: none; } }
+@container style(--ccr: 0) and (not style(--ccm: 0)) { .cl.busy .bsec, .cl.busy .bsp { display: none; } }
+.cl.idle .iglyph { color: rgb(153, 153, 153); }
+/* the idle blink (the user 2026-12-23 18:06: "the frequency in which a normal dos cursor or any console cursor blinks typically.
+   nothing says more "i am idling" than that frequency"): hard on / off, 530 ms each — Windows' default caret blink, the DOS / VGA
+   text cursor's 16 frames on, 16 off at 60 Hz — for the console's idle cursor and the green dot of an idle session's chat tab;
+   a persona's chat tab keeps a steady dot (the owner's Q-1717-PERSONA-BLINK "Sessions only") */
+.cl.idle .icur { color: rgb(78, 186, 101); animation: ccidle 1.06s step-end infinite; }
+.tab:not(.persona-tab) .dot.idle { animation: ccidle 1.06s step-end infinite; }
+@keyframes ccidle { 0% { opacity: 1; } 50%, 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .busy-dots .bd { animation: none; opacity: 1; transform: none; }
+  .tab:not(.persona-tab) .dot.idle { animation: none; opacity: 1; }
+  .cl.busy .bglyph::before { animation: none; content: "✻"; }
+  .cl.idle .icur { animation: none; opacity: 1; }
+}
 /* CFG-1366: the lines sent from this tab that its console does not show yet — right above the input box; a refused one in red
    with its reason, "send again" and ×. CFG-1405 (the DEV 2026-12-09: "should be same color and size in chat mode as the input box
    itself"): the input box's text colour and size (its font is inherited from here too, the phone's 16 px below); "the queued
@@ -1472,7 +1530,7 @@ body.dnd .area.chat .tabs.dnd-over { outline: 2px dashed var(--acc); outline-off
    the centre column, the first run's card above it (the DON'T PANIC art left of the step, stacked on a phone), no taskbar.
    Every rule here is scoped to html.firstrun (tests/test_firstrun_js.py), so the desk's own rules stay what they were. It
    sits before the phone's block, which runs to the end of the file (tests/test_phone_js.py reads it that way). */
-html.firstrun #taskbar { display: none; }
+html.firstrun #taskbar, html.firstrun #tb-reveal { display: none; }
 html.firstrun #desk { height: calc(100dvh - 52px); justify-content: center; }
 html.firstrun #col-center { flex: 0 1 1180px; }
 html.firstrun #col-center .area.chat { flex: 1 1 auto; min-height: 240px; }
@@ -1524,7 +1582,7 @@ html.phone .acct { height: 44px; padding: 0 8px; margin-right: 2px; }
 html.phone .acct-name { display: none; }
 html.phone .acct-week, html.phone .acct-five { bottom: 5px; }
 /* no bottom bar; the desk is the whole height under the bar (dvh: the browser's own bars and the keyboard come off it) */
-html.phone #taskbar { display: none; }
+html.phone #taskbar, html.phone #tb-reveal { display: none; }
 html.phone #desk { height: calc(100dvh - 52px); padding: 6px 6px 8px; gap: 0; }
 html.phone #desk .area { padding: 6px 8px 8px; border-radius: 12px; }
 html.phone #desk .area.chat > h2 { display: none; }   /* the widget's header row gives its height to the chat: the tabs are the header */
@@ -1577,8 +1635,3 @@ html.phone #infra:not([hidden]) + #panel-x { display: grid; place-items: center;
   border: 0; border-radius: 50%; background: var(--acc); color: #1b1406; font-size: 22px; font-weight: 700; box-shadow: 0 10px 30px #000a; }
 html.phone .drawer { top: 52px; left: 0; right: 0; bottom: 0; width: auto; border-radius: 0; padding: 16px; }
 html.phone .toast { bottom: 18px; max-width: 92vw; white-space: normal; text-align: center; }
-
-/* CFG-1728: the fullscreen button shows "enter" corners, or "leave" corners while fullscreen */
-#bar [data-tr="fullscreen"] .fs-leave { display: none; }
-#bar [data-tr="fullscreen"].fs-on .fs-enter { display: none; }
-#bar [data-tr="fullscreen"].fs-on .fs-leave { display: inline; }

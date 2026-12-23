@@ -27,14 +27,14 @@ INFRA = {"hosts": [{"name": "vps", "host": "203.0.113.7", "port": 22, "up": True
                    {"name": "robot", "host": "robot.local", "port": 22, "up": True, "ms": 9}],
          "afd": True, "afd_at": {"host": "afd.example.org", "ms": 120}}
 # a test installation's own machines: one more machine with two cards (each its own AFD lease), and the often-off devices
-MACHINES = ({"name": "Z8", "host": "z8", "resources": ("gpu:z8-0", "gpu:z8-1")},)
+MACHINES = ({"id": "z8", "name": "Z8", "host": "z8", "resources": ("gpu:z8-0", "gpu:z8-1")},)
 OFTEN_OFF = ("deck", "deck2", "robot")
 
 
 @pytest.fixture
 def installation(monkeypatch):
     """MACHINES and OFTEN_OFF as the module's defaults — what an overlay's "host" would give (the server reads them there)."""
-    monkeypatch.setattr(infra, "REMOTE_GPU_MACHINES", MACHINES)
+    monkeypatch.setattr(infra, "GPU_MACHINES", MACHINES)   # no machines.json in a test server: every entry is another machine
     monkeypatch.setattr(infra, "OFTEN_OFF", OFTEN_OFF)
 
 
@@ -86,8 +86,8 @@ def test_the_vram_line_has_three_parts_the_4090_then_z8_card_0_and_card_1():
     segs = infra.vram_segments(GPU, RAW_LEASES, {"z8": z8}, {"gpu:z8-0": RAW_Z8_0, "gpu:z8-1": None}, machines=MACHINES)
     print(json.dumps(segs))
     assert [(s["machine"], s["label"], s["resource"], s["up"]) for s in segs] == [
-        ("WSL", "RTX 4090", "gpu:wsl-4090", True), ("Z8", "Z8 card 0", "gpu:z8-0", True), ("Z8", "Z8 card 1", "gpu:z8-1", True)]
-    assert segs[0]["used"] == 14746 and segs[0]["leased"] == 8700, "the 4090 as before"
+        ("this PC", "RTX 4090", "gpu:wsl-4090", True), ("Z8", "Z8 card 0", "gpu:z8-0", True), ("Z8", "Z8 card 1", "gpu:z8-1", True)]
+    assert segs[0]["used"] == 14746 and segs[0]["leased"] == 8700, "the 4090 as before (no machines.json: this machine is the default)"
     assert segs[1]["used"] == 21800 and segs[1]["pct"] == 66.8 and segs[1]["leased"] == 21500 and segs[1]["lease_ok"] is True
     assert segs[1]["holders"] == [{"project": "infrastructure", "job": "z8-llm", "amount": 21500}] and "secret" not in json.dumps(segs)
     assert segs[2]["used"] == 30100 and segs[2]["lease_ok"] is False and segs[2]["leased"] is None
@@ -95,7 +95,7 @@ def test_the_vram_line_has_three_parts_the_4090_then_z8_card_0_and_card_1():
     assert [s["up"] for s in down] == [True, False, False], "the Z8 unreachable: its two parts stay, greyed"
     assert down[1] == {"machine": "Z8", "label": "Z8 card 0", "resource": "gpu:z8-0", "up": False}
     nolocal = infra.vram_segments(None, None, {"z8": z8}, {}, machines=MACHINES)
-    assert [s["up"] for s in nolocal] == [False, True, True] and nolocal[0]["label"] == "RTX 4090"
+    assert [s["up"] for s in nolocal] == [False, True, True] and nolocal[0]["label"] == "this PC", "an unread single card: the machine's name"
     assert infra.vram_segments(None, None, {}, {}, machines=MACHINES) is None, "no card anywhere: the bar is hidden"
     # the public core names no other machine: this PC's card alone, whatever was read elsewhere
     alone = infra.vram_segments(GPU, RAW_LEASES, {"z8": z8}, {"gpu:z8-0": RAW_Z8_0})

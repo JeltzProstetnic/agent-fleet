@@ -1,0 +1,92 @@
+// CFG-1717 (the user 2026-12-23: "the afos console is missing a "thinking or Whatchamaliting" blinker / progress indicator and
+// the chat a "working or thinking" blinking dots"): static/busy.js is the pure half — whether a tab's session runs a turn now
+// (the chat's dots, the console's blinker) and the word they carry. A question is never work; the fleet state (every 5 s) wins
+// over the view's own record; a persona's chat works while her answer is pending, unless her engine's own word is shown.
+// node --test prototypes/aos-shell/tests/busy.test.mjs (tests/test_busy_js.py runs it inside the pytest suite).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const B = createRequire(import.meta.url)("../static/busy.js");
+const view = (live, extra = {}) => ({ live, messages: [], ...extra });
+
+test("a session works while the fleet state says working, whatever its record says", () => {
+  assert.equal(B.on({ fs: { live: true, state: "working" }, view: view({ status: "idle" }) }), true);
+  assert.equal(B.on({ fs: { live: true, state: "idle" }, view: view({ status: "busy" }) }), false, "the fleet state is newer: idle");
+  for (const st of ["question", "error", "gpu", "restarting", "idle"]) assert.equal(B.on({ fs: { live: true, state: st }, view: view({ status: "busy" }) }), false, st);
+});
+
+test("without a live fleet entry the view's record decides: its state, else busy / shell", () => {
+  assert.equal(B.on({ fs: null, view: view({ status: "busy" }) }), true);
+  assert.equal(B.on({ fs: { live: false }, view: view({ status: "shell" }) }), true);
+  assert.equal(B.on({ fs: null, view: view({ status: "idle" }) }), false);
+  assert.equal(B.on({ fs: null, view: view({ status: "busy", state: "question" }) }), false, "its state says question");
+  assert.equal(B.on({ fs: null, view: view({ status: "idle", state: "working" }) }), true);
+});
+
+test("a question is never work; nothing live, a confidential session or no view: no indicator", () => {
+  assert.equal(B.on({ fs: { live: true, state: "working" }, view: view({ status: "busy" }, { dialog: { kind: "ask" } }) }), false);
+  assert.equal(B.on({ fs: { live: true, state: "working" }, view: view(null) }), false);
+  assert.equal(B.on({ fs: { live: true, state: "working" }, view: view({ status: "busy" }, { confidential: true }) }), false);
+  assert.equal(B.on({ fs: { live: true, state: "working" }, view: null }), false);
+  assert.equal(B.on({}), false);
+});
+
+test("a persona's chat: while her answer is pending — unless her engine's own word (the GPU, loading) is shown", () => {
+  assert.equal(B.on({ persona: true, view: { pending: true, messages: [] } }), true);
+  assert.equal(B.on({ persona: true, view: { pending: true, status: { state: "ready" }, messages: [] } }), true);
+  assert.equal(B.on({ persona: true, view: { pending: true, status: { state: "queued", detail: "waiting for the GPU" }, messages: [] } }), false);
+  assert.equal(B.on({ persona: true, view: { pending: false, messages: [] } }), false);
+  assert.equal(B.on({ persona: true, fs: { live: true, state: "working" }, view: { messages: [] } }), false, "a persona's tab has no fleet entry of its own");
+});
+
+// The console's line mirrors Claude Code 2.1.280's own working line (the user 2026-12-23 17:5x: "the console usually shows a
+// specific invented claude word like Whatchamalliting and i think one indented line and some ascii animation"): its spinner
+// frames, its verbs and its elapsed-time format, read from its linux-x64 binary (busy.js names where).
+test("the console line's state: working, idle (the user's 'idle indicator'), or none — a question, an error, not live", () => {
+  assert.equal(B.line({ fs: { live: true, state: "working" }, view: view({ status: "busy" }) }), "working");
+  assert.equal(B.line({ fs: { live: true, state: "idle" }, view: view({ status: "busy" }) }), "idle");
+  assert.equal(B.line({ fs: null, view: view({ status: "idle", state: null }) }), "idle");
+  assert.equal(B.line({ fs: null, view: view({ status: "idle", state: "idle" }) }), "idle");
+  for (const st of ["question", "error", "gpu", "restarting"]) assert.equal(B.line({ fs: { live: true, state: st }, view: view({ status: "busy" }) }), null, st);
+  assert.equal(B.line({ fs: { live: true, state: "idle" }, view: view({ status: "idle" }, { dialog: { kind: "ask" } }) }), null, "at a question: the question");
+  assert.equal(B.line({ fs: { live: true, state: "idle" }, view: view(null) }), null);
+  assert.equal(B.line({ fs: { live: true, state: "idle" }, view: view({ status: "idle" }, { confidential: true }) }), null);
+  assert.equal(B.line({}), null);
+});
+
+test("Claude Code's spinner: · ✢ * ✶ ✻ ✽ and back, 120 ms a frame", () => {
+  assert.deepEqual(B.FRAMES, ["·", "✢", "*", "✶", "✻", "✽", "✽", "✻", "✶", "*", "✢", "·"]);
+  assert.equal(B.FRAME_MS, 120);
+});
+
+test("Claude Code's own verbs; one per turn, the same on every poll and every page", () => {
+  assert.equal(B.VERBS.length, 187);
+  assert.equal(B.VERBS[0], "Accomplishing"); assert.equal(B.VERBS.at(-1), "Zigzagging");
+  assert.ok(B.VERBS.includes("Whatchamacalliting") && B.VERBS.includes("Sautéing") && B.VERBS.includes("Beboppin'"));
+  const a = B.verb("user:row-17"), b = B.verb("user:row-18");
+  assert.ok(B.VERBS.includes(a) && B.VERBS.includes(b));
+  assert.equal(B.verb("user:row-17"), a, "stable");
+  assert.ok(new Set(Array.from({ length: 40 }, (_, i) => B.verb("t" + i))).size > 10, "spread over the list");
+});
+
+test("the turn: his last line in the view (console kind or chat role), its id and start", () => {
+  const msgs = [{ kind: "user", id: "u1", ts: "2026-12-23T16:00:00Z" }, { kind: "assistant", id: "a1", ts: "2026-12-23T16:00:05Z" },
+    { kind: "user", id: "u2", ts: "2026-12-23T16:10:00.500Z" }, { kind: "tool", id: "t1", ts: "2026-12-23T16:10:03Z" }];
+  assert.deepEqual(B.turn(msgs), { id: "u2", start: Date.parse("2026-12-23T16:10:00.500Z") });
+  assert.deepEqual(B.turn([{ role: "user", id: "x", ts: "2026-12-23T16:00:00Z" }]), { id: "x", start: Date.parse("2026-12-23T16:00:00Z") });
+  assert.deepEqual(B.turn([{ kind: "user", id: "y" }]), { id: "y", start: null });
+  assert.equal(B.turn([{ kind: "assistant", id: "a" }]), null); assert.equal(B.turn(null), null);
+});
+
+test("Claude Code's elapsed format: 12s, 1m 5s, 1m, 1h 2m 3s; never negative", () => {
+  assert.equal(B.fmt(0), "0s"); assert.equal(B.fmt(12.4), "12s"); assert.equal(B.fmt(65), "1m 5s"); assert.equal(B.fmt(60), "1m");
+  assert.equal(B.fmt(3723), "1h 2m 3s"); assert.equal(B.fmt(-5), "0s");
+  assert.equal(B.since(Date.parse("2026-12-23T16:10:00Z"), Date.parse("2026-12-23T16:10:12.6Z")), 13);
+  assert.equal(B.since(null, 5), null); assert.equal(B.since(Date.parse("2026-12-23T16:10:00Z"), Date.parse("2026-12-23T16:09:00Z")), 0, "clock skew: 0");
+});
+
+test("the word: working for a session, thinking for a persona", () => {
+  assert.equal(B.word(false), "working");
+  assert.equal(B.word(true), "thinking");
+});

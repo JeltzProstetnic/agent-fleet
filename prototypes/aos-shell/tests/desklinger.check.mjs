@@ -29,6 +29,13 @@ const open = async () => {
   return p;
 };
 const onDesk = (p, id) => p.waitForFunction((d) => deskSeen === d, id, { timeout: 15000 });
+// CFG-1714: the taskbar auto-hides — the pointer at the bottom edge brings it in, and then its chips can be clicked
+const chip = async (p, id) => {
+  await p.mouse.move(1000, 1099);
+  await p.waitForFunction(() => document.documentElement.classList.contains("tb-shown"), null, { timeout: 5000 });
+  await p.waitForTimeout(300);   // its slide
+  await p.click(`#tb-desktops .chip[data-desk='${id}']`);
+};
 const row = (p) => p.evaluate(() => ({ desk: deskSeen, hand: [...tabs], linger: [...tabLinger],
   drawn: [...document.querySelectorAll(".area.chat .tabs > .tab[data-tab]")].map((t) => t.dataset.tab),
   auto: [...document.querySelectorAll(".area.chat .tabs > .tab[data-auto]")].map((t) => t.dataset.tab) }));
@@ -36,11 +43,11 @@ const row = (p) => p.evaluate(() => ({ desk: deskSeen, hand: [...tabs], linger: 
 if (mode === "linger") {
   const a = await open();
   out.mixed0 = await row(a);
-  await a.click(`#tb-desktops .chip[data-desk='${second}']`);
+  await chip(a, second);
   await onDesk(a, second);
   await a.waitForTimeout(POLL);
   out.second = await row(a);
-  await a.click("#tb-desktops .chip[data-desk='default']");
+  await chip(a, "default");
   await onDesk(a, "default");
   await a.waitForTimeout(POLL);
   out.mixed1 = await row(a);
@@ -48,7 +55,7 @@ if (mode === "linger") {
   const b = await open(), a = await open();
   await onDesk(b, second); await onDesk(a, second);
   out.pages = [await a.evaluate(() => PAGE_ID), await b.evaluate(() => PAGE_ID)];
-  await a.click("#tb-desktops .chip[data-desk='default']");   // page A: the server's desktop is Mixed now
+  await chip(a, "default");   // page A: the server's desktop is Mixed now
   await onDesk(a, "default");
   out.bBelieves = await b.evaluate(() => deskSeen);   // page B reloads the desk once a minute: it still draws Second
   await b.click(".area.chat .tabs > .tab[data-tab='quiet'] .tname");

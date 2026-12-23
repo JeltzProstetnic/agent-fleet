@@ -1707,6 +1707,16 @@ function keptInput(key, attrs) {
   queueMicrotask(() => { input.__taken = false; });
   return input;
 }
+// a chat tab's dot (CFG-1717: an idle one blinks like a console cursor, style.css): a persona's chat busy while her answer is
+// pending; a session's from the fleet state (every 5 s) while it lists the session live — fresher than the desk's record (every
+// 60 s), so the dot says what the session does now — else the desk's; kept up in place on every fleet-state poll (busySync)
+function tabDotOf(p) {
+  if (isPersonaTab(p)) return views[p]?.pending ? "busy" : "idle";
+  const f = typeof FS !== "undefined" && FS ? FS.sessions?.[p] : null;
+  if (f?.live) return LIVE_DOT[f.state] || (f.state === "idle" ? "idle" : "busy");
+  const lv = liveOf(p);
+  return lv ? liveDot(lv) : "off";
+}
 const liveOf = (p) => S.items.projects.find((x) => x.name === p)?.live || (views[p] && views[p].live) || null;
 // A persona's own chat tab: "persona:<key>" her first, "persona:<key>~<n>" another — any persona, any brain (UN-060, UN-098,
 // UN-102, UN-117; static/pchat.js)
@@ -1882,9 +1892,9 @@ function tabBar() {   // the chat's tab row: the Coordinator first, then the han
   return el("div", { class: "tabs" }, list.map((p) => {
     if (isPersonaTab(p)) {   // one of a persona's own chats (UN-060, UN-098, UN-117): her face, her name, the chat's number past
       // the first, and what it runs on — her brain, or on the fleet the lightweight Claude
-      const who = byId(PChat.personaOf(p)), busy = !!views[p]?.pending, says = `${PChat.tabName(who.name, p)} · ${PChat.brainText(who.own_brain, brainLabel(who))}`;
+      const who = byId(PChat.personaOf(p)), says = `${PChat.tabName(who.name, p)} · ${PChat.brainText(who.own_brain, brainLabel(who))}`;
       return el("div", { class: "tab persona-tab" + (p === activeTab ? " on" : ""), "data-tab": p, title: says,
-        onclick: () => tabClick(p) }, el("span", { class: "dot " + (busy ? "busy" : "idle") }), el("img", { class: "pf", src: art(PChat.personaOf(p)), alt: "" }),
+        onclick: () => tabClick(p) }, el("span", { class: "dot " + tabDotOf(p) }), el("img", { class: "pf", src: art(PChat.personaOf(p)), alt: "" }),
         el("span", { text: says }),
         el("button", { class: "x", text: "×", title: "close tab", onclick: (e) => { e.stopPropagation(); closeTab(p); } }));
     }
@@ -1893,7 +1903,7 @@ function tabBar() {   // the chat's tab row: the Coordinator first, then the han
     const chip = Machines.chip(p, FS), off = Machines.down(p, FS);   // the chip on EVERY session (Q-1321-1); grey while its machine is silent (Q-1321-3)
     // a session the desk has not loaded yet (the fleet state polls every 5 s, the desk every 60): its dot from the fleet state
     const fsLive = !lv && FS?.sessions?.[p]?.live ? FS.sessions[p] : null;
-    const dot = lv ? liveDot(lv) : fsLive ? (LIVE_DOT[fsLive.state] || (fsLive.state === "idle" ? "idle" : "busy")) : "off";
+    const dot = tabDotOf(p);
     const title = liveWhy(p, lv || fsLive) + (lv ? `${p} · ${lv.status} · ${lv.context} %` : fsLive ? `${p} · ${fsLive.state}` : `${p} · not running`) +
       (chip ? ` · on ${chip.label}` : "") + (off ? ` — ${Machines.sinceText(off)}` : "") +
       (auto?.linger ? ` — this tab came by itself; nothing is going there any more, so it goes by itself shortly (CFG-1391)`
@@ -1976,8 +1986,9 @@ function personaLog(p, v, log) {   // a persona's own chat: the lines, the answe
   if (v.light && !v.messages.some((m) => m.role !== "note")) kids.push(el("div", { class: "sys pintro", text: PChat.intro(v.name) }));
   kids.push(...chatMsgs(log, p, v.messages, (m) => personaMsg(m, face, pkey(PChat.personaOf(p))), face));   // kept while unchanged (CFG-1371)
   if (v.pending) {
-    const st = v.status && v.status.state !== "ready" ? v.status.detail : "";   // waiting for the GPU, loading Gemma (Q-1234-START)
-    kids.push(el("div", { class: "msg ai working" + (st ? " status" : "") }, el("img", { src: face, alt: "" }), el("div", { class: "tx", text: st || "thinking" })));
+    // waiting for the GPU, loading Gemma (Q-1234-START): her engine's word; else she thinks — the indicator's dots (CFG-1717, busy-ui.js)
+    const st = v.status && v.status.state !== "ready" ? v.status.detail : "";
+    if (st) kids.push(el("div", { class: "msg ai working status" }, el("img", { src: face, alt: "" }), el("div", { class: "tx", text: st })));
   } else if (v.status && v.status.state !== "ready" && v.status.detail) {
     // his engine's word when it is not ready: LM Studio unreachable or in error, the Z8 not set up / freed for another job / a
     // refused key (CFG-1297, aos/endpoint.py) — plain, in his tab, before the next line is typed
@@ -2085,10 +2096,9 @@ function fillLog(log) {
     // "Working…" gets a small open icon for the current work step as a 4:3 console excerpt (UN-088): not built yet (CFG-1216)
     const workOpen = () => nyi("work-excerpt", { class: "wopen" });
     // every entry kept while unchanged (CFG-1371, chatMsgs) — what he sent from here to another session's round too
+    // while it works, the log ends in the working indicator (CFG-1717, busy-ui.js — below), no longer a "working" reply of its own
     const sent = (sentAnswers[p] || []).map((a, i) => [`sent:${a.id ?? i}`, JSON.stringify(a), () => answersMsg(a, a.project)]);
-    const working = ["busy", "shell"].includes(v.live.status) && !v.messages.at(-1)?.working
-      ? [["working", face, () => el("div", { class: "msg ai working" }, el("img", { src: face, alt: "" }), el("div", { class: "tx", text: "working" }), workOpen())]] : [];
-    const msgs = chatMsgs(log, p, v.messages, (m) => sessionMsg(m, face, workOpen), face, [...sent, ...working]);
+    const msgs = chatMsgs(log, p, v.messages, (m) => sessionMsg(m, face, workOpen), face, sent);
     kids.push(...(stick ? msgs : keepOld(log, msgs)));   // reading further up: what left the window stays (CFG-1323)
   }
   // CFG-1321: a session that cannot be typed into from here — its machine has not answered (Q-1321-3), or it runs outside tmux
@@ -2101,6 +2111,8 @@ function fillLog(log) {
   // the secondary mirror even when the primary is focused"); the other copy says where it is
   const qhome = v && v.dialog ? qHomeOf(p) : null;
   if (v && v.dialog) kids.push(!qhome || qhome === "chat" ? questionCard(p, v.dialog) : qElsewhere(p, qhome));
+  // CFG-1717: while the session runs a turn (a persona thinks), the chat's last line — the same node every time; the console's is in its box
+  if (v && v.view !== "console") kids.push(busyNode(log, p, v));
   // the question card is the same element as before (askCard): a cursor in its text field, and the field's selection, stay
   const ae = document.activeElement, inCard = ae && ae.closest && ae.closest(".qcard.ask") && kids.includes(ae.closest(".qcard.ask"));
   const sel = inCard && ae.tagName === "TEXTAREA" ? [ae.selectionStart, ae.selectionEnd] : null;
@@ -2178,6 +2190,7 @@ function consoleBox(log, p, v, keep = false) {   // keep: he reads away from the
   // the status line in place, only what changed in it (CFG-1392: it was a new line on every 4-s refresh); it has no listeners
   const st = conStatusEl(v.statusline || { project: p, status: v.live.status, model: null, context: { pct: v.live.context }, week: null, five: null });
   const oldSt = box.querySelector(":scope > .cl.status");
+  kids.push(conLine(box, p, v));   // CFG-1717: Claude Code's working line, or the idle line, right above the status line (busy-ui.js)
   kids.push(oldSt ? Quiet.morph(oldSt, st) : st);
   syncChildren(box, keep ? keepOld(box, kids) : kids);
   return box;
@@ -2906,7 +2919,9 @@ const PANELS = {
     }
     if (d.memory) secs.push(el("div", { class: "isec mem" }, el("h4", { text: "Memory" }),
       el("div", { class: "irow" }, el("span", { text: `${d.memory.used_gb} / ${d.memory.total_gb} GB in use (${d.memory.pct} %) · swap ${d.memory.swap_used_gb} GB` }), bar(d.memory.pct, d.memory.pct >= 90 ? "hot" : ""))));
-    if (d.gpu) secs.push(gpuSection(`GPU · ${d.gpu.name}`, d.gpu, d.leases));
+    // CFG-1712: every card of this machine, each with its own lease (the Z8 has two); a server without "gpus" as before
+    if (d.gpus?.length) for (const g of d.gpus) secs.push(gpuSection(d.gpus.length > 1 ? `GPU ${g.index} · ${g.name}` : `GPU · ${g.name}`, g, g.lease));
+    else if (d.gpu && !d.gpus) secs.push(gpuSection(`GPU · ${d.gpu.name}`, d.gpu, d.leases));
     // CFG-1314 (the DEV: "performance needs to show the z8 data as well"): each other machine after this PC — CPU, memory, every
     // card with its own lease; a line when it does not answer (or its first read is still under way)
     for (const m of d.machines || []) {

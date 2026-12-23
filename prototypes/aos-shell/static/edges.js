@@ -19,6 +19,7 @@ const Edges = (() => {
   const pin = (s) => ({ ...s, open: true, pinned: true, due: null });
   const unpin = (s, now) => ({ ...s, pinned: false, due: s.open && !s.over ? now + CLOSE_MS : null });
   const escape = (s) => (s.pinned ? s : { ...s, open: false, due: null });
+  const show = (s) => ({ ...s, open: true, over: true, due: null });   // open at once, unpinned (CFG-1714: keyboard focus on the taskbar)
   const wait = (s, now) => (s.due == null ? null : Math.max(0, s.due - now));
 
   // one panel with its timer; onChange(state) whenever it opens, closes, is pinned or unpinned
@@ -40,6 +41,7 @@ const Edges = (() => {
       click: () => apply(pin(s)),
       togglePin: () => apply(s.pinned ? unpin(s, clock.now()) : pin(s)),
       escape: () => apply(escape(s)),
+      show: () => apply(show(s)),
       stop: () => { if (timer != null) { clock.clear(timer); timer = null; } },   // its widget left the edge: nothing fires later
     };
   }
@@ -81,7 +83,7 @@ const Edges = (() => {
     return out;
   }
 
-  return { EDGES, NAMES, OPEN_MS, CLOSE_MS, idle, enter, leave, tick, pin, unpin, escape, wait, controller, edgeOf, choices,
+  return { EDGES, NAMES, OPEN_MS, CLOSE_MS, idle, enter, leave, tick, pin, unpin, escape, show, wait, controller, edgeOf, choices,
     FOLD_PX, PULL_PX, CLICK_PX, sideFold, stripGesture, restoreWidths };
 })();
 if (typeof module !== "undefined") module.exports = Edges;

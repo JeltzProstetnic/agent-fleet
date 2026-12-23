@@ -45,7 +45,7 @@ def desk(tmp_path, monkeypatch):
               "AFD_URL", "AFD_TOKEN", "CARE_DEFAULT_THRESHOLD"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("STUB", str(tmp_path))
-    monkeypatch.setattr(infra, "REMOTE_GPU_MACHINES", MACHINES)   # what an installation's overlay names ("host")
+    monkeypatch.setattr(infra, "GPU_MACHINES", MACHINES)   # what an installation's overlay names ("host", CFG-1712: gpu_machines)
     monkeypatch.setattr(infra, "OFTEN_OFF", OFTEN_OFF)
     fs = _exe(tmp_path / "fs.sh", FS_STUB)
     (tmp_path / "list.txt").write_text("cfg-agent-fleet: idle, pid 11, context 40 %\n")

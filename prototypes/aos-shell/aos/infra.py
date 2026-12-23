@@ -87,9 +87,9 @@ def parse_accounts(status):
     return out
 
 
-def _run(argv, timeout=8):
+def _run(argv, timeout=8, input=None):
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout).stdout
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, input=input).stdout
     except (OSError, subprocess.TimeoutExpired):
         return ""
 
@@ -135,7 +135,7 @@ def gpu_card(run=None):
 
 def vram_view(gpu, leases):
     """The VRAM bar under Performance (CFG-1284, Q-VRAM-BAR): the fill is the whole card's memory in use (Windows apps
-    included), the tick what the fleet's jobs hold under the AFD lease gpu:wsl-4090; None hides it (no card)."""
+    included), the tick what the fleet's jobs hold under the card's AFD lease; None hides it (no card)."""
     if not gpu or not gpu.get("total"):
         return None
     s, total = lease_summary(leases), gpu["total"]
@@ -159,23 +159,70 @@ def parse_gpus(csv):
     return out
 
 
-# CFG-1314 (UN-127): the other machine with cards — the Z8 — read in ONE ssh call: /proc/stat twice (CPU per core), meminfo,
-# nvidia-smi for both cards. Its AFD leases are one resource per card (CFG-1293), in nvidia-smi's index order.
-REMOTE_GPU_MACHINES = ()   # [{"name", "host", "resources": (AFD resource per card, in index order)}]: the overlay's
+def gpu_cards(run=None):
+    """Every card nvidia-smi lists, each with its index ([] without a card): this machine's cards (CFG-1712)."""
+    return parse_gpus((run or _run)(GPU_QUERY, timeout=4))
 
 
-def remote_gpu_machines():
-    return tuple(_host("remote_gpu_machines", REMOTE_GPU_MACHINES))
+# CFG-1314 (UN-127), CFG-1712: the machines with cards, keyed by their machines.json id — each its name, its ssh host and its
+# AFD leases, one resource per card in nvidia-smi's index order (CFG-1293). The one AFOS runs on (machines.json "this") is THIS
+# machine, read here; every other one is read in ONE ssh call: /proc/stat twice (CPU per core), meminfo, nvidia-smi. The owner
+# 2026-12-23 after the move to the Z8: "the performance dropdown shows "this pc" 80 cpu cores and then below again the z8. the
+# 4090 is no longer reported on" — this machine was hard-coded as WSL and the remote list as the Z8.
+GPU_MACHINES = ()   # [{"id": machines.json id, "name", "host", "resources": (AFD resource per card)}]: the overlay's "gpu_machines"
+DEFAULT_RESOURCE = "gpu:wsl-4090"   # this machine's card lease in single-machine mode (no machines.json "this"), as before
+DEFAULT_NAME = "this PC"
 
 
-LOCAL_RESOURCE = "gpu:wsl-4090"
+def gpu_machines():
+    return tuple(_host("gpu_machines", GPU_MACHINES))
+
+
+def local_machine(this=None, label=None):
+    """The machine AFOS runs on: the entry whose id is machines.json's "this"; one the table does not list keeps its label and
+    no lease (never another machine's); without "this" (single-machine mode) the public default."""
+    for m in gpu_machines():
+        if this and m.get("id") == this:
+            return dict(m, resources=tuple(m.get("resources") or ()))
+    if this:
+        return {"id": this, "name": label or this, "host": None, "resources": ()}
+    return {"id": None, "name": DEFAULT_NAME, "host": None, "resources": (DEFAULT_RESOURCE,)}
+
+
+def remote_gpu_machines(this=None):
+    """Every machine with cards but the one AFOS runs on."""
+    return tuple(m for m in gpu_machines() if not this or m.get("id") != this)
+
+
+def hop_of(m, cfg):
+    """machines.json's entry for a machine with cards that is reached through AFOS's forced-command key (it names a key), else
+    None — that key runs no shell, only afos-remote.sh's verbs."""
+    return next((x for x in (cfg or {}).get("machines", []) if m.get("id") and x["id"] == m["id"] and x.get("key")
+                 and x["id"] != cfg.get("this")), None)
+
+
 _REMOTE_READ = ("cat /proc/stat; echo @@; sleep 0.25; cat /proc/stat; echo @@; cat /proc/meminfo; echo @@; "
                 + " ".join(GPU_QUERY))
 
 
-def remote_load(host, run=None):
-    """{"cpu", "memory", "gpus"} of a fleet machine over ssh (BatchMode, the fleet key), None when it does not answer."""
-    out = (run or _run)(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", host, _REMOTE_READ], timeout=6)
+def _hop_read(hop, run):
+    """The same read through afos-remote.sh's `load` verb (CFG-1712): its JSON answer's "out", None when refused or unread."""
+    from . import machines
+    try:
+        d = json.loads((run or _run)(machines.ssh_argv(hop, "load"), timeout=10, input="{}") or "")
+    except ValueError:
+        return None
+    out = d.get("out") if isinstance(d, dict) and d.get("ok") is True else None
+    return out if isinstance(out, str) else None
+
+
+def remote_load(host, run=None, hop=None):
+    """{"cpu", "memory", "gpus"} of a fleet machine over ssh (BatchMode; the fleet key, or with hop — its machines.json entry —
+    AFOS's own key and the `load` verb), None when it does not answer."""
+    if hop:
+        out = _hop_read(hop, run)
+    else:
+        out = (run or _run)(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", host, _REMOTE_READ], timeout=6)
     parts = (out or "").split("@@\n")
     if len(parts) != 4:
         return None
@@ -189,21 +236,39 @@ def _short(name):
     return (name or "").replace("NVIDIA GeForce ", "").replace("NVIDIA ", "") or "GPU"
 
 
-def vram_segments(local_gpu, local_leases, loads, remote_leases, machines=None):
-    """The VRAM line's parts (the DEV 2026-12-05: "3 parts, 1st is the 4090, second and third the z8"): this PC's card, then
-    every remote card in index order (loads: {host: remote_load()}), each a vram_view with its machine, label and lease
-    resource; a card that cannot be read stays as a greyed part ({"up": False}) so the line keeps its shape. None when no
-    card answers anywhere."""
-    lv = vram_view(local_gpu, local_leases)
-    base = {"machine": "WSL", "label": _short(local_gpu.get("name")) if local_gpu else "RTX 4090", "resource": LOCAL_RESOURCE}
-    segs = [dict(lv, **base, up=True) if lv else dict(base, up=False)]
+def _machine_parts(m, cards, raw_of):
+    """One machine's VRAM parts: one per card or lease, whichever is more — a machine with one card names the card ("RTX 4090",
+    its own name while unread), one with more numbers them ("Z8 card 0")."""
+    res, n, out = tuple(m.get("resources") or ()), max(len(cards), len(m.get("resources") or ())), []
+    for i in range(n):
+        r, card = res[i] if i < len(res) else None, cards[i] if i < len(cards) else None
+        label = (_short(card.get("name")) if card else m["name"]) if n == 1 else f"{m['name']} card {i}"
+        base = {"machine": m["name"], "label": label, "resource": r}
+        v = vram_view(card, raw_of(r)) if card else None
+        out.append(dict(v, **base, up=True) if v else dict(base, up=False))
+    return out
+
+
+def vram_segments(local_gpu, local_leases, loads, remote_leases, machines=None, here=None):
+    """The VRAM line's parts (the DEV 2026-12-05: "3 parts, 1st is the 4090, second and third the z8"): this machine's cards
+    (here: local_machine(); local_gpu one card or the list; local_leases the first card's AFD answer), then every remote card in
+    index order (loads: {host: remote_load()}; remote_leases: {resource: AFD's answer} for every other card), each a vram_view
+    with its machine, label and lease resource; a card that cannot be read stays as a greyed part ({"up": False}) so the line
+    keeps its shape. None when no card answers anywhere."""
+    here, raws = here or local_machine(), remote_leases or {}
+    cards = local_gpu if isinstance(local_gpu, list) else [local_gpu] if local_gpu else []
+    first = here["resources"][0] if here["resources"] else None
+    segs = _machine_parts(here, cards, lambda r: local_leases if r == first and r not in raws else raws.get(r))
     for m in remote_gpu_machines() if machines is None else machines:
-        cards = ((loads or {}).get(m["host"]) or {}).get("gpus") or []
-        for i, res in enumerate(m["resources"]):
-            base = {"machine": m["name"], "label": f"{m['name']} card {i}", "resource": res}
-            v = vram_view(cards[i], (remote_leases or {}).get(res)) if i < len(cards) else None
-            segs.append(dict(v, **base, up=True) if v else dict(base, up=False))
+        segs += _machine_parts(m, ((loads or {}).get(m["host"]) or {}).get("gpus") or [], raws.get)
     return segs if any(s["up"] for s in segs) else None
+
+
+def card_leases(gpus, resources, lease_raw):
+    """Each card (index order) with its AFD resource and that lease; a card past the named resources has neither."""
+    res = tuple(resources or ())
+    return [dict(g, resource=res[g["index"]] if g["index"] < len(res) else None,
+                 lease=lease_summary(lease_raw(res[g["index"]])) if g["index"] < len(res) else None) for g in gpus or []]
 
 
 def remote_machines(loads, lease_raw, machines=None, pending=()):
@@ -215,14 +280,17 @@ def remote_machines(loads, lease_raw, machines=None, pending=()):
         if not d:
             out.append(dict({"name": m["name"], "up": False}, **({"pending": True} if m["host"] in pending else {})))
             continue
-        gpus = [dict(g, resource=m["resources"][g["index"]] if g["index"] < len(m["resources"]) else None,
-                     lease=lease_summary(lease_raw(m["resources"][g["index"]])) if g["index"] < len(m["resources"]) else None)
-                for g in d.get("gpus") or []]
-        out.append({"name": m["name"], "up": True, "cpu": d.get("cpu"), "memory": d.get("memory"), "gpus": gpus})
+        out.append({"name": m["name"], "up": True, "cpu": d.get("cpu"), "memory": d.get("memory"),
+                    "gpus": card_leases(d.get("gpus"), m["resources"], lease_raw)})
     return out
 
 
-def collect():
+def _lease_path(resource):
+    return "/api/resources/" + urllib.parse.quote(resource, safe="")
+
+
+def collect(resource=DEFAULT_RESOURCE):
+    """The slow half of Performance; leases: this machine's first card's lease (resource; None = it has none)."""
     status = None
     try:
         with open(os.path.expanduser("~/.local/state/cswap-fleet/status.json"), encoding="utf-8") as fh:
@@ -231,7 +299,7 @@ def collect():
         pass
     return {
         "gpu": parse_gpu(_run(GPU_QUERY)),
-        "leases": lease_summary(_afd_get("/api/resources/gpu%3Awsl-4090")),
+        "leases": lease_summary(_afd_get(_lease_path(resource))) if resource else None,
         "jobs": parse_tmux(_run(["tmux", "ls", "-F", "#{session_name} #{session_created}"])),
         "accounts": parse_accounts(status),
         "disks": parse_df(_run(["df", "-BG", "--output=target,size,used,avail,pcent", *disk_labels()])),
@@ -317,12 +385,15 @@ def _read(path):
         return ""
 
 
-def live_load():
-    """The fast half of Performance, read on every refresh: CPU per core, memory, the GPU card."""
+def live_load(name=None):
+    """The fast half of Performance, read on every refresh: CPU per core, memory, every card ("gpu" the first, as before);
+    scope names this machine (name: its local_machine name, CFG-1712)."""
     s1 = _read("/proc/stat")
     time.sleep(0.25)
+    gpus = gpu_cards()
     return {"cpu": cpu_percent(s1, _read("/proc/stat")), "memory": parse_meminfo(_read("/proc/meminfo")),
-            "gpu": gpu_card(), "scope": "the Linux side of this PC (WSL)" if os.path.isdir("/mnt/c/Windows") else "this PC"}
+            "gpu": {k: v for k, v in gpus[0].items() if k != "index"} if gpus else None, "gpus": gpus,
+            "scope": "the Linux side of this PC (WSL)" if os.path.isdir("/mnt/c/Windows") else (name or DEFAULT_NAME)}
 
 
 def probes_allowed(permissions):
@@ -332,11 +403,12 @@ def probes_allowed(permissions):
     return bool(_host("probes", False)) or (isinstance(permissions, dict) and permissions.get("probes") in ("granted", "allowed"))
 
 
-def infrastructure(probe=True):
-    """The machines (~/.ssh/config's hosts and the overlay's extra ones) probed, and AFD; probe=False: no host is probed."""
+def infrastructure(probe=True, resource=None):
+    """The machines (~/.ssh/config's hosts and the overlay's extra ones) probed, and AFD (asked for resource, this machine's
+    first card lease, else the default); probe=False: no host is probed."""
     hosts = (parse_ssh_config(_read(os.path.expanduser("~/.ssh/config"))) + list(_host("extra_hosts", EXTRA_HOSTS))) if probe else []
     t = time.time()
-    afd = _afd_get("/api/resources/gpu%3Awsl-4090") is not None
+    afd = _afd_get(_lease_path(resource or DEFAULT_RESOURCE)) is not None
     afd_at = {"host": urllib.parse.urlparse(_afd_url()).hostname or "", "ms": int(1000 * (time.time() - t)) if afd else None}
     return {"hosts": probe_hosts(hosts, timeout=3.0), "afd": afd, "afd_at": afd_at}
 

@@ -37,6 +37,7 @@ async function loadFS() {
   if (typeof endSweep === "function") endSweep();   // a session AFOS ended has exited: its tab goes; a failed or interrupted end is said once (CFG-1451, app.js)
   if (sig !== fsSig) { fsSig = sig; bgSig = bsig; renderNight(); } else if (bsig !== bgSig) { bgSig = bsig; renderBg(); }
   renderGlance();
+  if (typeof busySync === "function") busySync();   // the chats' working dots and the consoles' blinker follow the sessions' state (CFG-1717)
   return FS;
 }
 let fsSoon = 0;

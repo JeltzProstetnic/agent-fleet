@@ -157,6 +157,37 @@ document.addEventListener("click", (e) => {
   const m = document.getElementById("edgemenu");
   if (m && !m.hidden && !m.contains(e.target) && !e.target.closest?.(".eto")) m.hidden = true;
 });
+// ---------- CFG-1714: the bottom taskbar auto-hides like an edge panel, just vertically ----------
+// the owner 2026-12-23: "the lower taskbar must autohide like the other autohide panel just vetiucally". At rest it is below
+// the window and the desk takes its height; the pointer on the band at the window's bottom edge (#tb-reveal) brings it in
+// after the panels' 300 ms, sliding over the desk (no widget moves); it stays while the pointer is on it, while keyboard focus
+// is in it (that brings it in at once) and while a menu it opened is open; it slides out the panels' 600 ms after all of
+// them ended. Its state is html.tb-shown; style.css does the slide (none under reduced motion).
+const TB_MENUS = "#startmenu, #deskmenu, #deskpick, #deskedit, #personamenu, #brainmenu, #taskbar .tb-overflow-pop";
+const TB = { over: new Set(), focus: false, ctl: null };
+function tbHold() {   // the pointer, the focus and the open menus → the controller
+  const ctl = TB.ctl, s = ctl.state();
+  const menu = s.open && [...document.querySelectorAll(TB_MENUS)].some((n) => !n.hidden);   // a menu keeps it, never brings it
+  if (TB.focus) { if (!s.open) ctl.show(); }
+  else if (TB.over.size || menu) { if (!s.over) ctl.enter(); }
+  else if (s.over) ctl.leave();   // once: a repeated leave would push the close back
+}
+(function tbAutoHide() {
+  const bar = document.getElementById("taskbar"), band = document.getElementById("tb-reveal");
+  if (!bar || !band) return;
+  TB.ctl = Edges.controller((s) => {
+    document.documentElement.classList.toggle("tb-shown", s.open);
+    if (typeof dockSync === "function") dockSync();   // a docked window under it steps aside while it is in (CFG-1328)
+  });
+  for (const n of [bar, band]) {
+    n.addEventListener("mouseenter", () => { TB.over.add(n); tbHold(); });
+    n.addEventListener("mouseleave", () => { TB.over.delete(n); tbHold(); });
+  }
+  bar.addEventListener("focusin", () => { TB.focus = true; tbHold(); });
+  bar.addEventListener("focusout", (e) => { TB.focus = bar.contains(e.relatedTarget); tbHold(); });
+  new MutationObserver(tbHold).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["hidden"] });   // a menu closed
+})();
+
 document.addEventListener("keydown", (e) => {   // Esc: the menu first; else every unpinned open panel folds away
   if (e.key !== "Escape") return;
   const m = document.getElementById("edgemenu");

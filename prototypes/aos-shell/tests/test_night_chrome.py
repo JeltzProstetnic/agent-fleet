@@ -74,7 +74,7 @@ def test_the_moon_the_account_chip_and_the_session_tabs_in_chrome(desk):
     assert out["top"]["tasks"] == ["Voice batch alpha · 5 % · IndexTTS-2"] and out["top"]["focus"] == "Jobs", out["top"]
     assert out["top"]["bars"] == ["run"], out["top"]
     assert "Now:" not in out["top"]["focus"] and "aos-shell prototype" not in out["top"]["focus"]
-    assert out["top"]["bar"] == ["account", "moon", "moon-more", "minimize", "repack", "power"], out["top"]["bar"]
+    assert out["top"]["bar"] == ["account", "moon", "moon-more", "minimize", "fullscreen", "repack", "power"], out["top"]["bar"]   # CFG-1728: fullscreen in the maximize slot
     # the account chip (UN-115): the name, the DND symbol, a thin weekly bar at 90 % in the red band, left of the moon
     a = out["acct"]
     assert a["name"] == "Anna" and a["status"] == "dnd" and a["sym"] and a["leftOfMoon"], a

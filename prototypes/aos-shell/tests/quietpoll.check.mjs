@@ -185,6 +185,9 @@ const startSrc = () => page.evaluate(() => document.querySelector("#tb-start img
 const localSrc = () => page.evaluate(() => document.querySelector(".area.chat .team-strip .persona[data-id='persona:companion'] img")?.getAttribute("src") || null);
 const away = () => page.mouse.move(5, 400);
 faces.start = await startSrc();
+await page.mouse.move(1280, 1299);   // CFG-1714: the auto-hidden taskbar comes in at the bottom edge first
+await step(400, 1, 100); await step(300, 1, 300);   // the page's paused clock: its 300 ms, then the slide
+if (!(await page.evaluate(() => document.documentElement.classList.contains("tb-shown")))) throw new Error("the taskbar did not come in");
 await page.hover("#tb-start"); await step(50, 2, 100);
 faces.startHover = await startSrc();
 await away(); await step(50, 2, 100);

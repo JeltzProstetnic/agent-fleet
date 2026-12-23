@@ -8,7 +8,7 @@ Coordinator). A session's
 state comes only from signals the shell already reads — nothing is invented:
   error      a background job or agent of the session failed in the last 30 min (CFG-1270's ✕)
   question   an open AskUserQuestion in its transcript, or its record says waiting (CFG-1283)
-  gpu        the project waits in AFD's queue for gpu:wsl-4090 (CFG-1284's lease data)
+  gpu        the project waits in AFD's queue for a card (any machine's, CFG-1284/1679 lease data)
   restarting its automatic cls runs (CFG-1242: the flag's woken / running states)
   working    the record says busy or shell;  idle  the record says idle;  off  no live session
 A persona on a brain of her own (UN-102) gets one dot for that brain: LM Studio's states, the Z8's (aos/endpoint.py: unset /

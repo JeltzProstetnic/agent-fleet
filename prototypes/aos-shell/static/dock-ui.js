@@ -35,7 +35,8 @@ const DOCK_RESTORE_MS = 15000;   // a reopen that did not come back is asked aga
 let dockBusy = false;
 // what AFOS draws over the desk: while one of them overlaps a slot that slot's window steps aside, or it would hide it
 const DOCK_COVERS = "#tabmenu, #webmenu, #bmmenu, #powermenu, #startmenu, #personamenu, #brainmenu, #drawer, #overlay, #infra, #deskmenu, " +
-  "#deskpick, #deskedit, #nightmenu, #loopmenu, #conpop, #peek, #edgemenu, #askdup, #edges .epanel.open";   // an open edge panel (CFG-1346); the second-window question (CFG-1455)
+  "#deskpick, #deskedit, #nightmenu, #loopmenu, #conpop, #peek, #edgemenu, #askdup, #edges .epanel.open, " +   // an open edge panel (CFG-1346); the second-window question (CFG-1455)
+  "html.tb-shown #taskbar";   // the auto-hidden taskbar while it is in (CFG-1714)
 // CFG-1587 (the user: "the top bar drop down menus show (are partially covered) behind the browser window, except for the
 // settings one, all should behave like the settings one and hide the browser first"): what the top bar opens — every control
 // in #bar names its menu or panel in aria-controls — puts every docked window aside while it is open, wherever it lies, and
@@ -140,7 +141,8 @@ function dockCovered(slot) {
 // visible"): AFOS's area between its top bar and its bottom bar, where a pseudo-maximized docked window goes
 function dockAreaRect() {
   const r = (sel) => { const n = document.querySelector(sel); return n && !n.hidden && n.getClientRects().length ? n.getBoundingClientRect() : null; };
-  return Dock.area(r("#bar"), r("#taskbar"), { width: innerWidth, height: innerHeight });
+  // CFG-1714: the taskbar auto-hides and overlays — the area ends on its reveal band, which stays free to bring it in
+  return Dock.area(r("#bar"), r("#tb-reveal") || r("#taskbar"), { width: innerWidth, height: innerHeight });
 }
 function dockGeo(slot) {
   const area = dockAreaRect();

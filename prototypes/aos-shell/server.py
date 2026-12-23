@@ -527,15 +527,17 @@ class App:
             self.recent, self.apps, self.tree = Recent(lister=lambda: []), Apps(lister=lambda: []), Tree([])
         self.voice = Transcriber()   # the model loads on the first voice message (UN-042)
         self.assistant = voice_assistant(cfg)   # the owner's voice assistant: its wake word, its tray's devices (CFG-1250)
-        self.live_load, self.home = infra.live_load, infra.home
+        self.live_load, self.home = (lambda: infra.live_load(self.local_gpu()["name"])), infra.home
         # the top row at a glance (UN-121): the card, the machines and the versions on a real host only — tests and their
         # pages never read a card, probe a host or ask a registry
         # the machines are probed only after the user allowed it (Q-1327-16) or where the overlay says so
         self.infrastructure = (lambda: infra.infrastructure(
-            probe=infra.probes_allowed(load_json(self._p("permissions.json"), {})))) if cfg.platform else (lambda: None)
-        self.gpu_card = infra.gpu_card if cfg.platform else (lambda: None)
+            probe=infra.probes_allowed(load_json(self._p("permissions.json"), {})), resource=self.first_resource())) \
+            if cfg.platform else (lambda: None)
+        self.gpu_card = infra.gpu_cards if cfg.platform else (lambda: None)   # every card here (CFG-1712: the Z8 has two)
         # the Z8 (CFG-1314, UN-127): one ssh read of its CPU, memory and cards — a real host only, tests never reach it
-        self.remote_load = infra.remote_load if cfg.platform else (lambda host: None)
+        # … through AFOS's own key and its `load` verb where machines.json gives that machine one (CFG-1712: no shell there)
+        self.remote_load = (lambda host: infra.remote_load(host, hop=self.load_hop(host))) if cfg.platform else (lambda host: None)
         self.deps_read = (lambda: deps.read(cfg.home, cfg.fleet_root, cfg.state_dir)) if cfg.platform else (lambda: None)
         self._refreshing, self._bg_lock = set(), threading.Lock()
         self.media = Media(cfg.platform)
@@ -615,7 +617,9 @@ class App:
         self._ending = {}   # project → AFOS's own end / interrupt job (aos/ending.py, CFG-1451), under self.lock
         self.job_stop = jobs.stop   # one tmux-launch job stopped properly (aos/jobs.py, CFG-1472); tests put a fake here
         self.tmux_live = nightcare.tmux_sessions if cfg.platform else (lambda: None)
-        self.lease_raw = lambda: nightcare.read_leases(self.night_paths()["afd_env"], os.environ if cfg.platform else None)
+        # this machine's first card's lease (CFG-1712: the card machines.json's "this" names, not always the 4090)
+        self.lease_raw = lambda: nightcare.read_leases(self.night_paths()["afd_env"], os.environ if cfg.platform else None,
+                                                       resource=self.first_resource()) if self.first_resource() else None
         self.remote_lease_raw = lambda res: nightcare.read_leases(self.night_paths()["afd_env"],
                                                                  os.environ if cfg.platform else None, resource=res)
         # a session's background work (CFG-1270): its agents from its transcript (read once, then what was appended), its
@@ -2114,7 +2118,8 @@ class App:
         parked = self._cached("parked", 30, self.parked_all)
         sessions, recs, flags = {}, {}, autocls.flag_dir(self.cfg.home, os.environ)
         # every card's leases are jobs (CFG-1679): this machine's card and each remote card, read off this thread as the glance does
-        raws = {infra.LOCAL_RESOURCE: self._cached("leases", 30, self.lease_raw), **self._cached("remote-leases", 30, self.remote_leases)}
+        first = self.first_resource()
+        raws = {**({first: self._cached("leases", 30, self.lease_raw)} if first else {}), **self._cached("remote-leases", 30, self.remote_leases)}
         names, leases = self.persona_names(), nightcare.all_lease_tasks(raws)
         for name in sorted(set(live) | set(parked)):
             lv, s = live.get(name), {"live": False, "loop": None, "care": False, "ctx": None, "parked": parked.get(name, []),
@@ -2236,18 +2241,40 @@ class App:
         """The VRAM bar's numbers (CFG-1284: the whole card, the fleet's lease as the tick), one dot per probed machine
         plus AFD (CFG-1285) and the worst dependency dot (CFG-1286) — the last two from values refreshed off this thread."""
         return {"vram": infra.vram_segments(self._cached("vram", VRAM_TTL, self.gpu_card), self._cached("leases", 30, self.lease_raw),
-                                            self.remote_loads(), self._cached("remote-leases", 30, self.remote_leases)),
+                                            self.remote_loads(), self._cached("remote-leases", 30, self.remote_leases),
+                                            machines=self.gpu_remotes(), here=self.local_gpu()),
                 "infra": infra.infra_dots(self._background("infrastructure", INFRA_TTL, self.infrastructure)),
                 "deps": deps.worst(self.deps_view())}
 
+    # ---- the machines with cards (CFG-1712): this one is machines.json's "this", every other one is read over ssh ----
+    def local_gpu(self):
+        """This machine as Performance names it, with its cards' AFD leases (aos/infra.py local_machine)."""
+        this = self.machines.this
+        label = next((m["label"] for m in (self.machines.cfg or {}).get("machines", []) if m["id"] == this), None)
+        return infra.local_machine(this, label)
+
+    def first_resource(self):
+        r = self.local_gpu()["resources"]
+        return r[0] if r else None
+
+    def gpu_remotes(self):
+        return infra.remote_gpu_machines(self.machines.this)
+
+    def load_hop(self, host):
+        """machines.json's entry for the machine with cards at host when AFOS's own key reaches it, else None (the fleet key)."""
+        m = next((x for x in self.gpu_remotes() if x["host"] == host), None)
+        return infra.hop_of(m, self.machines.cfg) if m else None
+
     def remote_loads(self):
-        """{host: its CPU, memory and cards} for the machines with cards besides this PC (CFG-1314), each kept fresh off the
+        """{host: its CPU, memory and cards} for the machines with cards besides this one (CFG-1314), each kept fresh off the
         request thread on the VRAM line's pace — None for one not answered yet or not reachable."""
         return {m["host"]: self._background("remote-" + m["host"], VRAM_TTL, lambda h=m["host"]: self.remote_load(h))
-                for m in infra.remote_gpu_machines()}
+                for m in self.gpu_remotes()}
 
     def remote_leases(self):
-        return {r: self.remote_lease_raw(r) for m in infra.remote_gpu_machines() for r in m["resources"]}
+        """{resource: AFD's answer} for every card but this machine's first (lease_raw reads that one)."""
+        first, rest = self.first_resource(), self.local_gpu()["resources"][1:]
+        return {r: self.remote_lease_raw(r) for r in (*rest, *(r for m in self.gpu_remotes() for r in m["resources"])) if r != first}
 
     def deps_view(self):
         """GET /api/deps: Settings' version rows (CFG-1286); None until the first read finished."""
@@ -3838,13 +3865,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/dock":   # the docked browser's tabs and the docked documents, every 2 s (CFG-1328, CFG-1348; dock-ui.js)
             return self._send(200, self.app.dock_view())
         if path == "/api/infra":
-            return self._send(200, infra.collect())
+            return self._send(200, infra.collect(self.app.first_resource()))
         if path == "/api/performance":   # UN-067: a task manager's performance tab
-            d = {k: v for k, v in self.app._cached("perf-slow", 15, infra.collect).items() if k != "home"}
-            loads = self.app.remote_loads()   # the Z8 too (CFG-1314); "pending" until its first read answered
-            machines = infra.remote_machines(loads, self.app.remote_lease_raw,
+            here = self.app.local_gpu()   # CFG-1712: this machine under its own name, every card with its own lease
+            d = {k: v for k, v in self.app._cached("perf-slow", 15, lambda: infra.collect(self.app.first_resource())).items() if k != "home"}
+            lv = dict(self.app.live_load())
+            gpus = infra.card_leases(lv.pop("gpus", None) or [], here["resources"], self.app.remote_lease_raw)
+            loads = self.app.remote_loads()   # the other machines too (CFG-1314); "pending" until its first read answered
+            machines = infra.remote_machines(loads, self.app.remote_lease_raw, machines=self.app.gpu_remotes(),
                                              pending={h for h in loads if ("remote-" + h) not in self.app._cache})
-            return self._send(200, dict(d, **self.app.live_load(), machines=machines))
+            return self._send(200, dict(d, **lv, machine=here["name"], gpus=gpus, machines=machines))
         if path == "/api/infrastructure":   # shares the dots' probe (CFG-1285): fresh from the background, else probed now
             return self._send(200, self.app._cached("infrastructure", INFRA_TTL, self.app.infrastructure) or {"hosts": [], "afd": False})
         if path == "/api/deps":   # Settings' dependency versions (CFG-1286), read off the request thread

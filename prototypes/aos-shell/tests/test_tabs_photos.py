@@ -168,7 +168,7 @@ def test_recent_documents_in_state_and_open_by_id_only(live, monkeypatch):
 def test_infra_endpoint_serves_the_collected_view(live, monkeypatch):
     import server as srv
     base, _ = live
-    monkeypatch.setattr(srv.infra, "collect", lambda: {"gpu": {"used": 1}, "leases": None, "jobs": [], "accounts": [],
+    monkeypatch.setattr(srv.infra, "collect", lambda resource=None: {"gpu": {"used": 1}, "leases": None, "jobs": [], "accounts": [],
                                                        "disks": [], "home": {"connected": False}})
     assert json.loads(_get(base + "/api/infra")[2])["gpu"] == {"used": 1}
 
@@ -406,7 +406,7 @@ def use_remote_z8(loaded=True):
 def use_this_pc(monkeypatch):
     import gc
     from aos import infra
-    monkeypatch.setattr(infra, "collect", lambda: {"leases": {"used": 1}, "jobs": [], "accounts": [], "disks": [], "gpu": None, "home": {}})
+    monkeypatch.setattr(infra, "collect", lambda resource=None: {"leases": {"used": 1}, "jobs": [], "accounts": [], "disks": [], "gpu": None, "home": {}})
     for a in [o for o in gc.get_objects() if isinstance(o, server.App)]:
         a.live_load = lambda: {"cpu": {"total": 12.5, "cores": [10.0, 15.0]}, "memory": {"pct": 40.0}, "gpu": None, "scope": "this PC"}
         a.infrastructure = lambda: {"hosts": [{"name": "vps", "up": True, "ms": 30}], "afd": True}

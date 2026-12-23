@@ -30,7 +30,7 @@ from . import infra, outbound
 
 # the context bar's four bands (CRI, CFG-1242, Q-1242-CRI): statusline-command.sh ctx_colour
 _CRI = ((80, "red"), (60, "orange"), (50, "yellow"), (0, "green"))
-LEASE_RESOURCE = "gpu:wsl-4090"   # the card AFD leases (afd-res-lib.sh; machines/wsl.md)
+LEASE_RESOURCE = infra.DEFAULT_RESOURCE   # read_leases' default; the server names this machine's card (CFG-1712)
 _SID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 _ITEM = re.compile(r"^[A-Za-z]{2,8}-\d{1,5}$")          # lib-loop-match.sh: a backlog id
 _TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")         # HH:MM, 00:00-23:59

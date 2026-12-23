@@ -57,7 +57,8 @@ out.drawing = await page.evaluate(() => {
     return out;
   }
   const lines = [];
-  for (const c of document.querySelectorAll("#chat-log .console > .cl:not(.status)")) lines.push(...linesOf([c]));
+  // the transcript's lines: not the status line, not the working / idle line above it (CFG-1717, tests/test_busy_chrome.py)
+  for (const c of document.querySelectorAll("#chat-log .console > .cl:not(.status):not(.busy):not(.idle)")) lines.push(...linesOf([c]));
   return lines.map((l) => l.replace(/\s+$/, ""));
 });
 const rowOf = (header) => page.evaluate((header) => {

@@ -196,3 +196,21 @@ test("the edge menu: an edge holding a folded column is taken", () => {
   assert.deepEqual(m.map((x) => x.ok), [false, true, true, true]);
   assert.equal(m[0].label, "Left edge — a column is there");
 });
+
+test("CFG-1714: show() opens at once (keyboard focus on the auto-hidden taskbar) and leaving closes it 600 ms later", () => {
+  const c = fakeClock(), seen = [];
+  const ctl = E.controller((s) => seen.push(s.open), c);
+  ctl.show();
+  assert.equal(ctl.state().open, true, "no 300 ms wait");
+  assert.equal(ctl.state().pinned, false);
+  ctl.leave(); c.advance(599);
+  assert.equal(ctl.state().open, true);
+  c.advance(1);
+  assert.equal(ctl.state().open, false);
+  assert.deepEqual(seen, [true, false]);
+  // pure: show cancels a pending close
+  let s = E.leave(E.show(E.idle()), 0);
+  assert.equal(E.wait(s, 0), 600);
+  s = E.show(s);
+  assert.equal(s.open, true); assert.equal(s.due, null);
+});

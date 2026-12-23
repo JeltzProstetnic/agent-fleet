@@ -135,7 +135,7 @@ out.render = await page.evaluate(() => {
     { kind: "brand-new-kind" }, { kind: "brand-new-kind", text: "zz-unknown-zz" }, { kind: "toString" }, { kind: "tool", text: "Bash(ls)" }] });
   fillLog(log);   // the console view: fillLog draws by the view's own `view`
   expert = false;
-  const con = log.querySelector(".console"), lines = [...con.querySelectorAll(":scope > .cl:not(.status)")];   // not its status line
+  const con = log.querySelector(".console"), lines = [...con.querySelectorAll(":scope > .cl:not(.status):not(.busy):not(.idle)")];   // not its status line, not the working / idle line (CFG-1717)
   const consoleV = { text: lines.map((n) => n.textContent).join("|"), lines: lines.length };
   return { persona, session, console: consoleV };
 });
