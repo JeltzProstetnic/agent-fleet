@@ -118,3 +118,23 @@ def test_an_unknown_persona_is_refused_and_nothing_changes(live, bad):
     code, r = _post(base + "/api/persona", {"id": bad})
     assert code == 400 and r["ok"] is False and r["error"], (code, r)
     assert _state(base)["persona"]["active"] == "persona:coordinator"
+
+
+def test_persona_rests_while_the_coordinator_only_waits_for_a_workflow(live, tmp_path):
+    """CFG-1752: the Coordinator's record says busy while a Workflow it started runs with its prompt handed back — the transcript's
+    turn is over but for the Workflow call and the driver's probe sees the wait on the screen: not working. Mid-turn: working."""
+    from aos import turn
+    from test_turn import LIB as TURN_LIB, MID_TOOL, WF_OPEN, write_rows
+    base, app, status, _ = live
+    probe = tmp_path / "probe.sh"
+    probe.write_text("#!/usr/bin/env bash\necho workflow\n")
+    probe.chmod(probe.stat().st_mode | stat.S_IEXEC)
+    tr = write_rows(tmp_path / "coord.jsonl", WF_OPEN)
+    app.turn_lib, app.turn_probe = turn.load_lib(str(TURN_LIB)), turn.TurnProbe(str(probe))
+    app.transcript_for = lambda pid: tr if pid == 11 else None
+    status.write_text("busy")
+    app._cache.pop("sessions", None)
+    assert _state(base)["persona"]["working"] is False
+    write_rows(tmp_path / "coord.jsonl", MID_TOOL)
+    app._cache.pop("turn-11", None)
+    assert _state(base)["persona"]["working"] is True

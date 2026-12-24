@@ -2148,8 +2148,8 @@ function fillLog(log) {
   const face = sessionFace(p), kids = [];   // the persona answering there (CFG-1456), never the project's face
   // CFG-1366: a sent line leaves the queue above the input box once the transcript shows it (sendq.js); CFG-1379: an unknown one takes the driver's late verdict
   if (v && SENDQ[p]) SENDQ[p] = SendQ.settle(SendQ.confirm(SENDQ[p], (v.messages || []).filter(isUser).map(msgText)), v.sends);   // chat or console view
-  // the question is gone (answered here or in the console): the draft with it — an answer that did not get through goes to
-  // the input box first (CFG-1365, qRescue)
+  // the question is gone (answered here or elsewhere, closed, timed out, the session moved on): the draft with it — his unsent
+  // text goes to the input box first (CFG-1365 for a failed send; CFG-1746 for any typed text, qRescue)
   if (v && !v.dialog && qDraft[p]) { const st = qDraft[p]; delete qDraft[p]; qRescue(p, st); }
   if (!v) kids.push(el("div", { class: "sys", text: "Loading " + (isPersonaTab(p) ? byId(PChat.personaOf(p))?.name || p : p) + " …" }));
   else if (isPersonaTab(p)) kids.push(...personaLog(p, v, log));
@@ -2451,7 +2451,7 @@ function askCard(p, d) {
   const decline = el("button", { class: "soft qdecline", text: "Decline", title: "as Esc in its console: the round is dismissed and the session is told you declined" });
   const chatBtn = el("button", { class: "soft qchatbtn", text: "Chat about this", title: "as its own last line: the round is dismissed and your line goes to the session instead" });
   const chatTa = el("textarea", { class: "qother qchat-ta", rows: "1", placeholder: "what do you want to say instead?",
-    oninput: () => { chatTa.style.height = "auto"; chatTa.style.height = (chatTa.scrollHeight + chatTa.offsetHeight - chatTa.clientHeight) + "px"; chatSend.disabled = st.busy || !chatTa.value.trim(); },
+    oninput: () => { st.chat = chatTa.value; chatTa.style.height = "auto"; chatTa.style.height = (chatTa.scrollHeight + chatTa.offsetHeight - chatTa.clientHeight) + "px"; chatSend.disabled = st.busy || !chatTa.value.trim(); },   // st.chat: rescued with the fields if the card goes (CFG-1746)
     onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!chatSend.disabled) chatSend.click(); } } });
   const chatSend = el("button", { class: "solid", text: `Send to ${p}`, disabled: true }), chatCancel = el("button", { class: "soft", text: "Cancel" });
   const chat = el("div", { class: "qchat", hidden: true }, el("span", { class: "w", text: `the question is dismissed; your line goes to ${p}` }), chatTa, el("div", { class: "qchat-row" }, chatCancel, chatSend));
@@ -2721,16 +2721,26 @@ function dropLine(p, it) {
 // CFG-1365 (the DEV 2026-12-08: "answer sending failed", "copy paste from question box empty"): a round whose answer did not get
 // through, gone before he could send it again (closed at the console, or another round came): his words go into that
 // session's input box (when it is empty) with a note where he is, never lost with the card
+// CFG-1746 (the user: "never close a question box with unsent text in it; keep a draft of typed text across a box closing"):
+// whatever he typed into the card and never sent — a question's text field, the "Chat about this" line — goes to the session's
+// input box as a draft the moment the card goes, for ANY reason (answered elsewhere, closed, timed out, the session moved on;
+// CFG-1365 did this after a failed send alone), appended to a draft already there, in the tab's box and in every pane's or
+// widget's box showing the session (kept elements, CFG-1592); one toast and one chat note say so. Nothing is ever sent for him.
+// The words and the merge: static/qdraft.js.
 function qRescue(p, st) {
-  if (!st || st.done || !st.failed || st.rescued) return;
-  st.rescued = true;
-  const text = st.answers.map((a) => a.text.trim()).filter(Boolean).join("\n");
+  if (!st || st.done || st.rescued) return;
+  const text = QDraft.unsent(st);
   if (!text) return;
-  if (!(drafts[p] || "").trim()) drafts[p] = text;
-  const inp = activeTab === p ? $("#chat-in") : null;
-  if (inp && !inp.value.trim()) inp.value = text;
-  (notes[activeTab] ||= []).push(`${p}'s question closed before your answer got through — your text is ${activeTab === p ? "in the input box below" : `in ${p}'s input box`}.`);
-  toast(`${p}'s question closed before your answer got through — your text is in ${p}'s input box`, 6000);
+  st.rescued = true;
+  drafts[p] = QDraft.merge(drafts[p], text);
+  for (const inp of document.querySelectorAll("input[data-draft]")) {
+    if (inp.dataset.draft !== p && inp.dataset.tab !== p) continue;
+    inp.value = QDraft.merge(inp.value, text);
+    if (inp.dataset.draft !== p) drafts[inp.dataset.draft] = inp.value;   // a pane's own draft key keeps it across redraws
+  }
+  const note = QDraft.note(p, !!st.failed, activeTab === p);
+  (notes[activeTab] ||= []).push(note);
+  toast(note, 6000);
 }
 // ---------- a persona speaks (CFG-1238, UN-100) ----------
 // Her cloned voice from the server (GET /api/voice/<persona>?text=…: the cache, else the Z8 worker), played from a blob — never

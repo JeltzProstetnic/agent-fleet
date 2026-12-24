@@ -411,3 +411,34 @@ def test_an_uploaded_logo_is_kept_in_state_served_back_and_picked(desk):
     code, r = _post(base + "/api/logo/upload", None, ctype="image/png", raw=PNG, extra={"Origin": "http://evil.example"})
     assert code == 403
     assert _get(base + "/api/logo")["active"] == "afos"
+
+
+# ---- CFG-1752: a record that says busy while Claude Code only waits for a Workflow — the state and the dot say idle ----
+from aos import turn  # noqa: E402
+from test_turn import LIB as TURN_LIB, MID_TOOL, WF_OPEN, write_rows  # noqa: E402
+
+
+def test_a_session_waiting_only_for_a_workflow_has_an_idle_dot_a_mid_turn_one_a_working_dot(desk):
+    """CFG-1752: life (pid 21) says busy. With its transcript's turn over but for the Workflow call AND the driver's probe seeing
+    the workflow wait on its screen, its state and its dot are idle (as "shell", CFG-1736); with the probe saying busy, or mid-turn,
+    they stay working — and mid-turn the probe is not even asked."""
+    base, app, tmp = desk["base"], desk["app"], desk["tmp"]
+    probe = tmp / "probe.sh"
+    probe.write_text('#!/usr/bin/env bash\necho "$*" >> "$STUB/probes"\ncat "$STUB/probe.word"\n')
+    probe.chmod(probe.stat().st_mode | stat.S_IEXEC)
+    (tmp / "probe.word").write_text("workflow\n")
+    app.turn_lib, app.turn_probe = turn.load_lib(str(TURN_LIB)), turn.TurnProbe(str(probe))
+    write_rows(desk["trs"][21], WF_OPEN)
+    fs = _get(base + "/api/fleet-state")
+    assert fs["sessions"]["life"]["state"] == "idle", fs["sessions"]["life"]
+    assert [(d["project"], d["state"]) for d in dots(fs, fs["sessions"]["life"]["persona"]) if d["project"] == "life"] == [("life", "idle")]
+    assert (tmp / "probes").read_text().splitlines() == ["21 --probe"]
+    (tmp / "probe.word").write_text("busy\n")
+    app._cache.pop("turn-21", None)
+    fs = _get(base + "/api/fleet-state")
+    assert fs["sessions"]["life"]["state"] == "working", "the transcript alone is not enough"
+    write_rows(desk["trs"][21], MID_TOOL)
+    (tmp / "probe.word").write_text("workflow\n")
+    app._cache.pop("turn-21", None)
+    fs = _get(base + "/api/fleet-state")
+    assert fs["sessions"]["life"]["state"] == "working" and len((tmp / "probes").read_text().splitlines()) == 2, "mid-turn: working, the screen not read"

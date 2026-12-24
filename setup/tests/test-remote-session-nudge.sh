@@ -22,7 +22,7 @@ n_setup() {
 echo "$*" >> "$N_LOG"
 case "$1" in
   display) echo "/dev/pts/40" ;;
-  capture-pane) cat "$N_SCREEN" ;;
+  capture-pane) cat "$N_SCREEN"; [ -f "$N_SCREEN.next" ] && mv "$N_SCREEN.next" "$N_SCREEN" ;;   # the screen after this read, when a test staged one
 esac
 exit 0
 T
@@ -36,6 +36,7 @@ T
 }
 n_teardown() { unset N_LOG N_SCREEN RS_TMUX RS_NUDGE_GAP AFD_MSG_DIR SHUTDOWN_FOLLOW_DIR RS_GATE_LOG; a_teardown; }
 n_screen() { printf '%s\n' "$@" > "$N_SCREEN"; }
+n_screen_next() { printf '%s\n' "$@" > "$N_SCREEN.next"; }   # what the NEXT capture-pane after the current one shows
 n_status() { printf '{"pid":%s,"sessionId":"sid-%s","status":"%s"}\n' "$N_PID" "$N_PID" "$1" > "$CC/sessions/$N_PID.json"; }
 n_keys() { grep '^send-keys' "$N_LOG" | tr '\n' '|'; }
 # n_nudge [word] — rs_nudge on the fixture session with the gate armed for it: "<rc> <ms>"; stderr → $TEST_TMPDIR/err
@@ -150,6 +151,124 @@ test_script_end_to_end_with_the_gate() {
     n_teardown
 }
 run_test "7: the script end to end: resolve, the gate (--ordered logged; refused without), the word, exit codes" test_script_end_to_end_with_the_gate
+
+# ---- CFG-1736 / CFG-1752: a record that is not "idle" yet takes a typed line ----
+# n_transcript <kind>… — the fixture session's transcript ($CC/projects/-x/sid-<pid>.jsonl) of the named rows (test-rs-turn.sh's kinds)
+n_transcript() {
+    mkdir -p "$CC/projects/-x"
+    python3 - "$CC/projects/-x/sid-$N_PID.jsonl" "$@" <<'PY'
+import json, sys
+f, kinds = sys.argv[1], sys.argv[2:]
+R = {
+  "prompt": {"type": "user", "message": {"role": "user", "content": "run the sweep"}, "origin": {"kind": "human"}},
+  "reply": {"type": "assistant", "message": {"role": "assistant", "id": "m1", "content": [{"type": "text", "text": "On it."}]}},
+  "workflow": {"type": "assistant", "message": {"role": "assistant", "id": "m2", "content": [{"type": "tool_use", "id": "wf1", "name": "Workflow", "input": {"script": "export const meta = {}"}}]}},
+  "bash": {"type": "assistant", "message": {"role": "assistant", "id": "m2", "content": [{"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "ls"}}]}},
+  "wf-result": {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "wf1", "content": "started"}]}},
+  "ended": {"type": "system", "subtype": "turn_duration", "durationMs": 1200, "content": "Turn duration: 1200 ms"},
+  "queued": {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "and this", "commandMode": "prompt", "origin": {"kind": "human"}}},
+}
+with open(f, "w", encoding="utf-8") as fh:
+    for i, k in enumerate(kinds):
+        fh.write(json.dumps(dict(R[k], uuid=f"r{i}", timestamp="2026-12-24T18:50:00.000Z")) + "\n")
+PY
+}
+WF_LINE="✻ Waiting for 1 dynamic workflow to finish"
+WF_ROW="  ◯ backlog-sweep-1  ▰▰▰▱▱ 1/2 · 55m50s"
+# the screen measured 2026-12-24 ~18:5x (setup/tests/fixtures/cfg1752/README.md): the wait line and the progress row above an empty box
+n_wf_screen() { n_screen "● Starting the sweep as a workflow." "$WF_LINE" "" "$WF_ROW" "" "$RULE" "❯ " "$RULE" "  ⏵⏵ auto mode on"; }
+
+test_shell_record_woken() {   # CFG-1736's gap: AFOS treats "shell" as idle and wakes it, but this driver refused everything but idle
+    n_setup
+    n_status shell
+    local r; r=$(n_nudge)
+    assert_eq 0 "${r%% *}" "a session with only a background shell takes the wake word (rc+ms: $r; err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "send-keys -t %7 -l -- afos|send-keys -t %7 Enter|" "$(n_keys)" "two writes"
+    n_teardown
+}
+run_test "9: record status shell (CFG-1736: the turn over, a background job runs) → woken like idle" test_shell_record_woken
+
+test_busy_workflow_wait_woken() {
+    n_setup
+    n_status busy; n_wf_screen; n_transcript prompt reply workflow
+    local r; r=$(n_nudge)
+    assert_eq 0 "${r%% *}" "busy by its record, the prompt handed back while a Workflow runs: woken (rc+ms: $r; err: $(cat "$TEST_TMPDIR/err"))"
+    n_fast "$r"; assert_eq 0 $? "still no wait (${r#* } ms)"
+    assert_eq "send-keys -t %7 -l -- afos|send-keys -t %7 Enter|" "$(n_keys)" "two writes"
+    : > "$N_LOG"; n_transcript prompt workflow wf-result reply ended
+    r=$(n_nudge)
+    assert_eq 0 "${r%% *}" "the Workflow returned at once and the turn ended: woken too ($r; err: $(cat "$TEST_TMPDIR/err"))"
+    n_teardown
+}
+run_test "10: CFG-1752: record busy + the screen waits for a workflow at an idle box + the transcript's turn over → woken" test_busy_workflow_wait_woken
+
+test_busy_workflow_screen_but_mid_turn_refused() {
+    n_setup
+    n_status busy; n_wf_screen
+    local k r
+    for k in "prompt bash" "prompt" "prompt reply workflow queued" "prompt reply workflow wf-result" "prompt workflow wf-result reply"; do
+        # shellcheck disable=SC2086 — the kinds are meant to split
+        n_transcript $k
+        r=$(n_nudge)
+        assert_eq 3 "${r%% *}" "[$k] mid-turn: refused (rc $r)"
+        assert_eq "" "$(n_keys)" "[$k] nothing typed"
+        assert_file_contains "$TEST_TMPDIR/err" "is busy" "[$k] the reason says busy"
+    done
+    n_teardown
+}
+run_test "11: CFG-1752: the screen waits for a workflow but the transcript is mid-turn → refused, nothing typed (the hard rule)" test_busy_workflow_screen_but_mid_turn_refused
+
+test_busy_transcript_over_but_screen_not_waiting_refused() {
+    n_setup
+    n_status busy; n_transcript prompt reply workflow
+    local r; r=$(n_nudge)   # n_setup's plain idle prompt: no workflow line on it
+    assert_eq 3 "${r%% *}" "no 'Waiting for N dynamic workflow' on the screen: refused ($r)"
+    assert_eq "" "$(n_keys)" "nothing typed"
+    n_screen "$WF_LINE" "" "$WF_ROW" "✻ Cogitating… (esc to interrupt · 12s)" "$RULE" "❯ " "$RULE"
+    r=$(n_nudge)
+    assert_eq 3 "${r%% *}" "a spinner hint (esc to interrupt) on the screen — a turn runs: refused ($r)"
+    assert_eq "" "$(n_keys)" "nothing typed"
+    n_screen "$WF_LINE" "" "$WF_ROW"
+    r=$(n_nudge)
+    assert_eq 3 "${r%% *}" "no input box drawn under a rule: refused ($r)"
+    assert_eq "" "$(n_keys)" "nothing typed"
+    n_teardown
+}
+run_test "12: CFG-1752: the transcript at rest but the screen shows no workflow wait at an idle box → refused" test_busy_transcript_over_but_screen_not_waiting_refused
+
+test_probe_reports_the_status_and_types_nothing() {
+    n_setup
+    local out rc=0
+    out=$(bash "$NUDGE" "$N_PID" --probe 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq "0 idle" "$rc $out" "--probe: idle, exit 0, no --ordered needed (err: $(cat "$TEST_TMPDIR/err"))"
+    n_status busy; out=$(bash "$NUDGE" "$N_PID" --probe 2>/dev/null); assert_eq busy "$out" "busy by its record, no workflow wait: busy"
+    n_wf_screen; n_transcript prompt reply workflow
+    out=$(bash "$NUDGE" "$N_PID" --probe 2>/dev/null); assert_eq workflow "$out" "the workflow wait: workflow"
+    n_transcript prompt bash
+    out=$(bash "$NUDGE" "$N_PID" --probe 2>/dev/null); assert_eq busy "$out" "mid-turn: busy"
+    n_status waiting; out=$(bash "$NUDGE" "$N_PID" --probe 2>/dev/null); assert_eq waiting "$out" "a dialog: waiting"
+    n_status shell; out=$(bash "$NUDGE" "$N_PID" --probe 2>/dev/null); assert_eq shell "$out" "shell"
+    assert_eq "" "$(n_keys)" "a probe never types"
+    rc=0; out=$(bash "$NUDGE" 999999999 --probe 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq "0 none" "$rc $out" "a pid without a record: none"
+    n_teardown
+}
+run_test "13: --probe prints the status the wake would act on (idle | shell | workflow | busy | waiting | none), read-only" test_probe_reports_the_status_and_types_nothing
+
+RUNNING_SPINNER="✽ Orchestrating… (23m 23s · ↓ 13.5k tokens · thought for 5s)"
+RUNNING_STATUS="  ⏵⏵ auto mode on · 4 background tasks · esc to interrupt · ↓ to manage"
+test_workflow_final_capture_sees_a_turn_begin_refused() {   # L1 (the CFG-1752 review): the screen is read once more right before the keys
+    n_setup
+    n_status busy; n_wf_screen; n_transcript prompt reply workflow
+    n_screen_next "$RUNNING_SPINNER" "$RULE" "❯ " "$RULE" "$RUNNING_STATUS"   # a turn begins between the status read and the keys
+    local r; r=$(n_nudge)
+    assert_eq 3 "${r%% *}" "the status read saw the wait, the final capture a running turn: refused ($r; err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "" "$(n_keys)" "nothing typed"
+    assert_file_contains "$TEST_TMPDIR/err" "no longer" "the reason says the screen changed"
+    assert_eq 3 "$(grep -c '^capture-pane' "$N_LOG" || true)" "three reads: the status read's, the box's, the final one right before the keys"
+    n_teardown
+}
+run_test "14: CFG-1752 L1: the workflow wait is re-read in the final capture right before the keys — a turn that began meanwhile refuses" test_workflow_final_capture_sees_a_turn_begin_refused
 
 test_structure() {
     bash -n "$NUDGE"; assert_eq 0 "$?" "bash -n passes"

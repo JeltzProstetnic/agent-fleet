@@ -234,6 +234,43 @@ test_dialog_gate_refuses_another_session_while_a_question_is_held() {
 }
 run_test "6b: while a question is held, a line typed by another session (caretaker) is refused, the user's own passes (CFG-1595)" test_dialog_gate_refuses_another_session_while_a_question_is_held
 
+# CFG-1746 (2026-12-24 19:41): a line AFOS delivered reached the prompt hook as a console line while the question was HELD
+# for AFOS and closed it as "Chat about this" (the console rule of CFG-1406) — the user: "question boxes disappear mid answering".
+# The gate opened because the console slot .console/<sid> is live for an AFOS hold too (afd-ask.sh opens it in mode afos as well)
+# and CFG-1595 let the user's own line (CALLER 0: AFOS, his shell) pass it. While a hook HOLDS the question in the AFOS slot
+# (.ask/<sid>.json; a permission: .ask/<sid>.perm.json) NOBODY types into the session — a typed line can only close the question;
+# the line waits (AFOS's outbox, CFG-1705) until he has answered it in AFOS. The Telegram relay alone (a console slot and no ask
+# slot) keeps CFG-1363: his own line is the answer.
+test_dialog_gate_refuses_every_caller_while_afos_holds_the_question() {
+    a_setup; export AFD_MSG_DIR="$TEST_TMPDIR/msgs"
+    local trx="$TEST_TMPDIR/sid-9.jsonl" rc
+    du() { ( rs_cc_dir_of() { echo "$TEST_TMPDIR"; }; rs_session_field() { case "$2" in status) echo busy ;; sessionId) echo "${REC_SID-sid-9}" ;; esac; }
+             rs_transcript_of() { [[ -f "$trx" ]] && echo "$trx"; }
+             CALLER="$1"; rs_dialog_up 4242; rc=$?; echo "rc=$rc ev=$RS_DIALOG_EVIDENCE" ); }
+    slot() { printf '{"pid": %s, "sid": "sid-9", "project": "proj-a", "mode": "%s", "at": 1, "tool_input": {"questions": []}}\n' "$1" "$2" > "$AFD_MSG_DIR/.ask/sid-9${3:+.perm}.json"; }
+    printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_Q3","name":"AskUserQuestion","input":{}}]}}' > "$trx"
+    mkdir -p "$AFD_MSG_DIR/.console" "$AFD_MSG_DIR/.ask"
+    for mode in afos afk; do
+        echo "$$ afos proj-a $mode" > "$AFD_MSG_DIR/.console/sid-9"; slot "$$" "$mode"
+        assert_contains "$(du 0)" "rc=0 ev=a question is held" "the user's own AFOS line (caller 0) is refused while the hook holds the question for AFOS (mode $mode: $(du 0))" || return 1
+        assert_contains "$(du 138457)" "rc=0 ev=a question is held" "another session's line too ($mode)" || return 1
+    done
+    assert_contains "$(du 0)" "AFOS" "the reason says the question is held for AFOS and that the line waits (ev: $(du 0))"
+    printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_Q3","content":"x"}]}}' >> "$trx"
+    assert_contains "$(du 0)" "rc=0 ev=a question is held" "the slot alone refuses — with a transcript that shows no open question (the slot is the hook's own word)" || return 1
+    rm -f "$AFD_MSG_DIR/.ask/sid-9.json"; slot "$$" afos perm
+    assert_contains "$(du 0)" "rc=0 ev=a tool permission is held" "a permission held for AFOS (perm slot) refuses too ($(du 0))" || return 1
+    rm -f "$AFD_MSG_DIR/.ask/sid-9.perm.json"
+    assert_contains "$(du 0)" "rc=1" "no slot and the question answered: no dialog" || return 1
+    printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_Q4","name":"AskUserQuestion","input":{}}]}}' >> "$trx"
+    slot 999999 afos
+    assert_contains "$(du 0)" "rc=1" "a dead hook's slot holds nothing: the console slot (the relay) still lets his own line pass (CFG-1363; $(du 0))" || return 1
+    slot "$$" afos; REC_SID=""
+    assert_contains "$(du 0)" "rc=0 ev=a question is held" "a record without a session id: the slot is found by the transcript's name ($(du 0))" || return 1
+    a_teardown
+}
+run_test "6c: while a hook HOLDS the question for AFOS (ask or perm slot) nobody types into the session — not even the user's own AFOS line (CFG-1746)" test_dialog_gate_refuses_every_caller_while_afos_holds_the_question
+
 # ── the hook stays under the 300-line hard limit ─────────────────────────────
 
 test_relay_hook_under_300_lines() {
@@ -285,5 +322,23 @@ test_prompt_hook_on_a_held_question_writes_the_slot() {
     assert_eq "do both" "$(cat "$(SLOT s20).answer" 2>/dev/null)" "no hold slot (the Telegram relay alone waits): a line is the free-text hand-off, as before"
 }
 run_test "8: on a HELD question the prompt hook writes the AFOS slot — a message as chat, a number as a pick, one question per line — and never the free-text hand-off" test_prompt_hook_on_a_held_question_writes_the_slot
+
+# CFG-1746: the one word AFOS types to wake an idle session (remote-session-nudge.sh, `afos`) is AFOS's, never his answer or his
+# message: typed into a session that holds a question after all (a stale record, a race), it must not close the question.
+test_prompt_hook_ignores_the_wake_word_on_a_held_question() {
+    setup_env; rm -f "$HOME/.afd-afk"; held_round
+    type_line s20 "afos"
+    assert_file_not_exists "$(ASKDIR)/s20.answer" "the wake word closes nothing (answer: $(cat "$(ASKDIR)/s20.answer" 2>/dev/null))"
+    assert_file_not_exists "$(ASKDIR)/s20.partial" "and picks nothing"
+    assert_file_not_exists "$(SLOT s20).answer" "nor is it the free-text hand-off"
+    assert_not_contains "$(cat "$TEST_TMPDIR/prompt.out")" "CONSOLE_" "the model gets no console note for it (out: $(cat "$TEST_TMPDIR/prompt.out"))"
+    type_line s20 "AFOS"
+    assert_file_not_exists "$(ASKDIR)/s20.answer" "whatever its case"
+    AFOS_WAKE_WORD=wake type_line s20 "wake"
+    assert_file_not_exists "$(ASKDIR)/s20.answer" "a configured wake word (AFOS_WAKE_WORD) the same"
+    type_line s20 "afos please"
+    assert_eq '"chat"' "$(slot_json "$(ASKDIR)/s20.answer" kind)" "any other line is still his message: chat (answer: $(cat "$(ASKDIR)/s20.answer" 2>/dev/null))"
+}
+run_test "8b: the wake word AFOS types is never a console answer or chat for a held question (CFG-1746)" test_prompt_hook_ignores_the_wake_word_on_a_held_question
 
 suite_summary

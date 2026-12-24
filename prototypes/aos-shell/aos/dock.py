@@ -196,7 +196,8 @@ def _gone(g):
         return None
     hold = g.get("hold") if _num(g.get("hold"), 0, 1e6) else GONE_HOLD
     since = g.get("since") if _num(g.get("since"), 0, 1e12) else None
-    return {"key": g["key"], "was": g["was"], "state": g["state"], "at": g["at"], "since": since, "hold": hold, "home": home}
+    return {"key": g["key"], "was": g["was"], "state": g["state"], "at": g["at"], "since": since, "hold": hold, "home": home,
+            **({"bg": True} if g.get("bg") is True else {})}
 
 
 def _shape(w):
@@ -352,7 +353,37 @@ class Dock:
         h = g["home"]
         url = h["urls"][h["active"]] if h["urls"] else ""
         return {"key": g["key"], "desk": h["desk"], "place": h["place"], "front": h["front"], "title": h["title"], "url": url,
-                "ready": g["state"] == "asleep"}
+                "ready": g["state"] == "asleep", "bg": g.get("bg") is True}
+
+    def park(self, url, place=CHAT, title=""):
+        """CFG-1753 (the user 2026-12-24: "open your tabs withoput focusing them, not disturbing youtube. as a matter of fact: always
+        do it in the background except if told explicitly sth like open xy for me"; Q-1753-BG replaced Q-1689-TAB "New tab, shown"
+        for the opens he did not ask for): a website a session opened on its own waits in `place` on the active desktop as a
+        background button — a sleeping website (bg), ready, never its place's front, so no page reopens it by itself; the browser
+        is asked nothing (no window, no focus; what is shown there, a YouTube video, plays on). His click reopens it there (open
+        {restore}). The same address parked in that place already: that button. → {ok, key} | {ok: False, error}."""
+        if not isinstance(url, str) or not websites.valid_url(url):
+            return {"ok": False, "error": BAD_URL}
+        if not isinstance(place, str):
+            return {"ok": False, "error": "a place on this desktop, please"}
+        p = self.places()
+        desk = p.get("desk") if _desk_ok(p.get("desk")) else DEFAULT_DESK
+        if place != CHAT and place not in (p.get("panes") or []):
+            place = CHAT   # a widget that is not on the desk (any more): the chat, as open does
+        title = title[:200] if isinstance(title, str) else ""
+        with self.lock:
+            same = next((g for g in self.gone if g.get("bg") and g["state"] == "asleep" and g["home"]["urls"] == [url]
+                         and g["home"]["desk"] == desk and g["home"]["place"] == place), None)
+            if same is None:
+                self.seq += 1
+                # was: no Chrome window ever had it — a negative id, which no window the extension finds again can match
+                same = {"key": f"z{self.seq}", "was": -self.seq, "state": "asleep", "at": self.clock(), "since": None, "hold": GONE_HOLD,
+                        "home": {"desk": desk, "place": place, "front": False, "urls": [url], "active": 0, "title": title}, "bg": True}
+                self.gone.append(same)
+                self.gone = self.gone[-GONE_MAX:]
+            key = same["key"]
+        self._save_homes()
+        return {"ok": True, "key": key}
 
     # ---- the page's verbs ---------------------------------------------------------------------------------------------
     def front_of(self, place=CHAT):
@@ -457,6 +488,11 @@ class Dock:
                 return 400, {"ok": False, "error": "a docked window and the place on this desktop it goes to, please"}
             self.move(win, p.get("desk") if _desk_ok(p.get("desk")) else DEFAULT_DESK, place)
             return 200, {"ok": True}
+        if op == "park":   # CFG-1753: a session's open he did not ask for — a background button in its place, nothing shown
+            if not isinstance(body.get("text"), str) or not isinstance(body.get("place", CHAT), str):
+                return 400, {"ok": False, "error": "an address and a place, please"}
+            r = self.park(body["text"], body.get("place", CHAT), body.get("title") or "")
+            return (200 if r["ok"] else 400), r
         if op == "forget":   # his × on a sleeping website's button: it is not coming back
             with self.lock:
                 n = len(self.gone)

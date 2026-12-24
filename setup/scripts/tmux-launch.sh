@@ -259,7 +259,20 @@ precreate_log() {
         echo "started: $(date -Iseconds)"
         echo "launch_id: $LAUNCH_ID"
         echo "command: $cmd"
+        echo "caller: $(caller_chain)"
     } > "${log}.meta"
+}
+
+# CFG-1757: who started this launch — this shell's pid, then each parent up to pid 1 as "pid:command", joined by
+# " < ", each command cut to 120 characters. A job that comes back after a kill names its source in its .meta.
+caller_chain() {
+    local p=$$ out="" n=0 c
+    while [[ "$p" =~ ^[0-9]+$ ]] && (( p > 1 && n < 12 )); do
+        c=$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | cut -c1-120)
+        out+="${out:+ < }$p:${c% }"
+        p=$(sed 's/.*) //' "/proc/$p/stat" 2>/dev/null | awk '{print $2}'); n=$((n + 1))   # after "(comm) ": state ppid — a comm may hold spaces
+    done
+    printf '%s' "${out:-unknown}"
 }
 
 if [[ -n "$LOG_PATH" ]]; then

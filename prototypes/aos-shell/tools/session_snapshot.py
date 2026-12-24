@@ -34,7 +34,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-from aos import askslot, autocls, constatus, nightcare, permslot, pstate, sources, transcript  # noqa: E402
+from aos import askslot, autocls, constatus, nightcare, permslot, pstate, sources, transcript, turn  # noqa: E402
 from aos.dialog import _question as question_of, ask_open, ask_pending  # noqa: E402
 from aos.fleet import worktree_note, worktree_shown  # noqa: E402
 
@@ -137,11 +137,20 @@ def dialog_of(project, held, sid, path, perm=None):
     return None
 
 
+def _turn(a):
+    """CFG-1752: the fleet's transcript rule and the driver's probe on THIS machine — where the session's transcript and screen are
+    (aos/turn.py): a record that says busy while only a Workflow runs goes over the hop as "shell", as AFOS reads it locally."""
+    if not hasattr(a, "turn_lib"):
+        a.turn_lib = turn.load_lib(os.path.join(a.fleet_root, "setup", "scripts", "lib-rs-turn.py"))
+        a.turn_probe = turn.TurnProbe(os.path.join(a.fleet_root, "setup", "scripts", "remote-session-nudge.sh"))
+    return a.turn_lib, a.turn_probe
+
+
 def session_entry(a, project, lv, conf, names, paths, now, care=None, marks=None):
     pid = lv["pid"]
     rec = transcript.session_record(pid, a.proc, a.cc) or {}
     path = transcript.session_file(pid, a.proc, a.cc)
-    status = rec.get("status") or lv["status"]
+    status = turn.effective(rec.get("status") or lv["status"], pid, path, *_turn(a))   # CFG-1752: a workflow wait reads as "shell" here too
     confidential = project in conf
     sid = rec.get("sessionId")
     held = a.asks.held(sid) if sid else None   # its hook holds a question for AFOS (CFG-1511): a question too, as live_now reads it
@@ -196,7 +205,7 @@ def view(a):
     out = {"project": a.view, "pid": pid, "kind": a.kind, "confidential": confidential, "messages": [],
            "size": os.path.getsize(path) if path and os.path.exists(path) else None}
     if path and not confidential:
-        status = rec.get("status") or lv["status"]
+        status = turn.effective(rec.get("status") or lv["status"], pid, path, *_turn(a))   # CFG-1752: no working dots while only a Workflow runs
         out["messages"] = transcript.console_view(path) if a.kind == "console" else transcript.conversation(path, limit=60, busy=status == "busy")
     return out, 0
 

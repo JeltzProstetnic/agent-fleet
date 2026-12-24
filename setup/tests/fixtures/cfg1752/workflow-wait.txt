@@ -1,0 +1,12 @@
+ ▐▛███▛█   Claude Code v2.1.348
+▝▜██████▀  Opus 5.5 · API Usage Billing
+ ▝▝   ▝▝   <base>/proj
+
+❯ run the backlog sweep as a workflow
+● Starting the sweep as a workflow — two steps.
+✻ Waiting for 1 dynamic workflow to finish
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)
+  ◯ backlog-sweep-1  ▰▰▰▱▱ 1/2 · 55m50s · ↓ 340.3k tokens

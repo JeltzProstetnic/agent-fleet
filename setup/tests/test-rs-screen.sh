@@ -812,4 +812,56 @@ t_s6_options_280_parity() {
 }
 run_test "S6: the 2.1.280 captures of the same scenarios read as before (Chat row, review page, checklist, login)" t_s6_options_280_parity
 
+# CFG-1752: `workflow` — the screen shows Claude Code waiting for a dynamic workflow it has handed the prompt back from: the wait
+# line ("Waiting for N dynamic workflow(s) to finish"), an input box (`❯` under a rule) drawn, and no spinner hint ("esc to
+# interrupt": a turn runs). The fixture is COMPOSED from the 2026-12-24 measurement (fixtures/cfg1752/README.md); the other screens
+# here are real captures.
+FX1752="$REPO_ROOT/setup/tests/fixtures/cfg1752"
+t_workflow_wait() {
+    local out rc=0
+    out=$(python3 "$LIB" workflow < "$FX1752/workflow-wait.txt") || rc=$?
+    assert_eq 0 "$rc" "the composed workflow-wait screen: 0 (out: $out)"
+    assert_contains "$out" "Waiting for 1 dynamic workflow to finish" "prints the wait line"
+    rc=0; python3 "$LIB" workflow < "$FX348/prompt.txt" >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "the plain 2.1.348 prompt: 1"
+    rc=0; python3 "$LIB" workflow < "$FX348/permission-bash.txt" >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "a permission dialog: 1"
+    rc=0; sed 's/^● Starting.*/✻ Cogitating… (esc to interrupt · 4s · ↓ 120 tokens)/' "$FX1752/workflow-wait.txt" | python3 "$LIB" workflow >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "the wait line beside a spinner hint (a turn runs): 1"
+    rc=0; grep -v '^❯' "$FX1752/workflow-wait.txt" | python3 "$LIB" workflow >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "no input box drawn: 1"
+    rc=0; sed 's/1 dynamic workflow/3 dynamic workflows/' "$FX1752/workflow-wait.txt" | python3 "$LIB" workflow >/dev/null 2>&1 || rc=$?
+    assert_eq 0 "$rc" "several workflows: 0"
+}
+run_test "CFG-1752: workflow — the wait line at an idle input box, no spinner hint; the prompt, a dialog, a spinner, no box → 1" t_workflow_wait
+
+# M2 (the CFG-1752 review): a RUNNING turn's screen — the status row carries "esc to interrupt" and the spinner line a running timer
+# ("✽ Orchestrating… (23m 23s · ↓ 13.5k tokens · thought for 5s)"); either alone refuses. The wait line must stand within 6 rows
+# above the box it vouches for: one scrolled far up is an old line, not this prompt's state.
+R80="────────────────────────────────────────────────────────────────────────────────"
+t_workflow_running_turn_and_scroll() {
+    local rc=0 i
+    python3 "$LIB" workflow < "$FX1752/running-turn-cc348.txt" >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "the running-turn screen (4 background tasks · esc to interrupt, a spinner with a timer): 1"
+    rc=0; python3 "$LIB" workflow < "$FX1752/running-turn-cc348-real.txt" >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "a REAL 2.1.348 running-turn capture (bottom rows, labels genericized): 1"
+    rc=0; python3 "$LIB" dialog < "$FX1752/running-turn-cc348-real.txt" >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "the real running-turn capture shows no dialog (the status row's 'esc to interrupt' is no selector hint): 1"
+    rc=0; printf '%s\n' "✻ Waiting for 1 dynamic workflow to finish" "✽ Orchestrating… (23m 23s · ↓ 13.5k tokens · thought for 5s)" "$R80" "❯" "$R80" "  ⏵⏵ auto mode on (shift+tab to cycle)" \
+        | python3 "$LIB" workflow >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "a spinner line with a running timer, no esc hint anywhere: 1"
+    rc=0; printf '%s\n' "✻ Waiting for 1 dynamic workflow to finish" "✶ Cogitating… (4s)" "$R80" "❯" "$R80" | python3 "$LIB" workflow >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "the shortest spinner form (verb… (Ns)): 1"
+    rc=0; { echo "✻ Waiting for 1 dynamic workflow to finish"; for i in 1 2 3 4 5 6 7; do echo "● step $i"; done; printf '%s\n' "$R80" "❯" "$R80" "  ⏵⏵ auto mode on (shift+tab to cycle)"; } \
+        | python3 "$LIB" workflow >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "the wait line 9 rows above the box (scrolled up): 1"
+    rc=0; { echo "✻ Waiting for 1 dynamic workflow to finish"; for i in 1 2 3 4; do echo "● step $i"; done; printf '%s\n' "$R80" "❯" "$R80" "  ⏵⏵ auto mode on (shift+tab to cycle)"; } \
+        | python3 "$LIB" workflow >/dev/null 2>&1 || rc=$?
+    assert_eq 0 "$rc" "the wait line 6 rows above the box: 0"
+    rc=0; printf '%s\n' "✻ Waiting for 1 dynamic workflow to finish" "$R80" "❯" "$R80" "  ⏵⏵ auto mode on (shift+tab to cycle)" "  ◯ backlog-sweep-1  ▰▰▰▱▱ 1/2 · 55m50s · ↓ 340.3k tokens" \
+        | python3 "$LIB" workflow >/dev/null 2>&1 || rc=$?
+    assert_eq 0 "$rc" "the real wait screen's row order (the wait line right above the rule, the progress row under the status row): 0"
+}
+run_test "CFG-1752 M2: a running turn (esc hint or a spinner timer) → 1; the wait line must stand within 6 rows above the box" t_workflow_running_turn_and_scroll
+
 suite_summary

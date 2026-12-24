@@ -144,7 +144,49 @@
   goes through the driver as before (gate, dialog guard, `/logout` refusal), in the same ledger with its send id; as mail it
   would be text the model reads and a hook would never see. A leading `!` is stripped in both paths (Q-1503-B6).
 
+### CFG-1746 — a line AFOS delivers never closes a held question (2026-12-24; the user: "question boxes disappear mid answering")
+- 19:41: a line reached a session's prompt hook as a console line while its hook held the question for AFOS, and the console rule of
+  CFG-1406 closed it as "Chat about this". The driver's dialog gate (`remote-session-submit-lib.sh rs_dialog_up`) let the user's
+  own line (CALLER 0: AFOS, his shell) pass a held question, because the console slot is live for an AFOS hold too (CFG-1363/1595).
+- Now a question or permission a LIVE hook holds (`.ask/<sid>.json` / `.perm.json`, `rs_hook_holds`) is a dialog for every caller:
+  nothing is typed into that session — not a chat line over the hop (`remote_verb`, refused before the hop), not a typed command
+  (`cls`, `/clear` …: refused here with `dialog`, "answer it first, then send the command again"), not a caretaker's brief. The
+  mailed line waits in the session's outbox as before (CFG-1705) and goes in at the step after the answer.
+- The prompt hook (`lib-afd-console.sh`) never takes AFOS's wake word (`afos`, AFOS_WAKE_WORD) as a console answer or chat.
+- The page (the user: "never close a question box with unsent text in it; keep a draft of typed text across a box closing"): when
+  a question card goes for ANY reason — answered elsewhere, closed, timed out, the session moved on — while it holds typed but
+  unsent text (a question's text field, the "Chat about this" line), that text is appended to the session's input-box draft (the
+  tab's box, a pane's or widget's box showing it) with one toast and one chat note; nothing is ever sent for him. CFG-1365 did
+  this after a failed send alone. `static/qdraft.js` (pure: `unsent`, `merge`, `note`), app.js `qRescue`, the pinned card's sweep.
+
 ### CFG-1591 — a delivered line no longer sticks in the queue as "not confirmed" (2026-12-18; the user: "alrady sent messages get stuck in the queue showing as not confirmed even after a turn between happened")
 - A line typed while the session works gets its transcript row only when the turn takes it in, minutes later. If the
   queue marked it "not confirmed" meanwhile, it now leaves once the transcript shows it, as a sent line does. A line the
   session really refused (nothing typed) still waits for "send again" or ×.
+
+### CFG-1752 — a session waiting only for a Workflow is idle (2026-12-24; the user: "session appears idle but messages queue up", "chat mode neither indicates it as expected")
+- Claude Code 2.1.348 writes the record's status `busy` for the whole time a Workflow runs, though the turn is over, the screen
+  shows the empty `❯` under "✻ Waiting for 1 dynamic workflow to finish" and a typed line is taken as when idle. AFOS held every
+  line for such a session as mail for the hook's next tool step — hours away. Now the record reads as `shell` (CFG-1736: woken
+  with the wake word, idle labels, no working dots) when TWO signals agree: the transcript's turn is over but for the Workflow
+  call (the fleet's `setup/scripts/lib-rs-turn.py`, loaded in process by `aos/turn.py`) AND the typing driver's read-only probe
+  (`remote-session-nudge.sh <pid> --probe`) sees that wait at an idle input box with no spinner hint (`lib-rs-screen.py
+  workflow`). Every reader that types into or labels a session — the mail path, the night lines' idle wait, the fleet state's
+  dots and tiles, the persona badge, the chat and console views, the remote snapshot — goes through one `status_now`. Two
+  readers keep the record's raw status on purpose: the automatic cls (`aos/autocls.py`) and the fleet's care-watch — a session
+  waiting for a workflow is busy to them, so it is never restarted or ended as idle.
+- The hard rule: a session mid-turn (the model answering, any tool but the Workflow running, a queued line about to go in, a
+  reply whose turn end is not recorded, a meta row that is not a slash command's bookkeeping) stays busy, its screen is not
+  read, nothing is typed — and the driver re-checks both signals itself before it types the wake word, the screen once more in
+  the final capture right before the keys (a spinner's running timer or "esc to interrupt" anywhere, or the wait line further
+  than 6 rows above the box, refuses). Without the lib or the probe, busy stays busy.
+- The driver's gap from CFG-1736 is closed too: `remote-session-nudge.sh` took the wake word only for `idle`, so a `shell`
+  session AFOS woke was refused ("is shell — only an idle session takes the wake word"); it takes `idle`, `shell` and the
+  workflow wait now.
+
+### CFG-1753 — what a session opens on its own arrives as a background tab (2026-12-24; the user: "always do it in the background except if told explicitly sth like open xy for me")
+- A web page, PDF or other result a session opens without your order is a tab in the browser widget (or its place) that is not
+  shown: YouTube playing there keeps playing, nothing takes the focus, no tab switches; a short notice says it arrived, and a
+  click on its tab opens it. Office documents and scratchpads opened that way get their tab button only.
+- Only an open you asked for ("open xy for me" — `open-file.sh --ordered`) is shown in front, as before (Q-1753-BG replaced
+  Q-1689-TAB "New tab, shown" for the rest); a browser widget already on that site is reloaded only for such an open.

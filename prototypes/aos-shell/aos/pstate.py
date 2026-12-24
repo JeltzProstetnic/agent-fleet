@@ -10,7 +10,9 @@ state comes only from signals the shell already reads — nothing is invented:
   question   an open AskUserQuestion in its transcript, or its record says waiting (CFG-1283)
   gpu        the project waits in AFD's queue for a card (any machine's, CFG-1284/1679 lease data)
   restarting its automatic cls runs (CFG-1242: the flag's woken / running states)
-  working    the record says busy;  idle  the record says idle or shell (CFG-1736: a background job only);  off  no live session
+  working    the record says busy;  idle  the record says idle or shell (CFG-1736: a background job only; CFG-1752: a busy record
+             whose session only waits for a Workflow it handed the prompt back from arrives here as shell — server.status_now);
+  off        no live session
 A persona on a brain of her own (UN-102) gets one dot for that brain: LM Studio's states, the Z8's (aos/endpoint.py: unset /
 off / refused / ready — CFG-1297), or for a cloud brain idle / working. unloaded = a local model not loaded, or the Z8 not set
 up or freed for another job (grey hollow). No persona is ever "off" by a switch: a local Coordinator, where an installation

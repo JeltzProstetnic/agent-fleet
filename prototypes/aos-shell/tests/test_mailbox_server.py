@@ -696,6 +696,36 @@ def test_a_command_at_a_question_is_refused_by_the_dialog_guard_and_never_typed_
     assert r["why"] == "dialog" and len(_driver_sends(shell)) == 2
 
 
+def test_a_command_to_a_session_whose_hook_holds_the_question_is_refused_here_and_never_typed(shell):
+    """CFG-1746 (2026-12-24 19:41): a line typed into a session while its hook holds the question for AFOS reaches the
+    session's prompt hook as a console line and CLOSES the question (CFG-1406's console rule). The user's invariant: a line
+    while a question is held waits and never closes it. A command (typed, never mail — CFG-1705) is refused HERE, where the
+    send happens, before the driver runs: why `dialog` (the page's "answer it, then send again"); once the question is answered
+    the same id is typed. The driver's own gate refuses too (remote-session-submit-lib.sh), but nothing should even try."""
+    base = shell["base"]
+    _slow_stub(shell)
+    from test_dialog_round import ROUND, hold_slot
+    d = hold_slot(shell["tmp"], "waity", {"id": "toolu_held", "questions": ROUND["questions"]}, pid=os.getpid())
+    shell["app"]._cache.pop("sessions", None)
+    r = _post(base + "/api/session/waity/send", {"text": "cls", "send": "pg-held-cmd"})
+    print("a command at a held question:", r)
+    assert r["ok"] is False and r["why"] == "dialog" and r["send"] == "pg-held-cmd", r
+    assert "question" in r["error"] and "AFOS" in r["error"], r["error"]
+    assert _driver_sends(shell) == [] and _done(shell) == [], "the driver never ran: nothing typed, nothing cleared in its box"
+    assert _outbox(shell) == [], "a command never enters the outbox either"
+    assert [(s["id"], s["state"], s["why"]) for s in _sends(base, "waity")] == [("pg-held-cmd", "refused", "dialog")]
+    rows = [(x["result"], x["why"]) for x in _rows(shell) if x.get("send") == "pg-held-cmd"]
+    assert rows == [("refused", "dialog")], rows
+    assert not (shell["tmp"] / ".afd-msgs" / ".ask" / "waity.answer").exists(), "the question's answer path was never touched"
+    r = _post(base + "/api/session/waity/send", {"text": "a message", "send": "pg-held-msg"})   # a mailed line still waits (CFG-1705)
+    assert r["why"] == "queued" and r["hold"] == "question", r
+    os.remove(d / "waity.json")   # he answers in AFOS: the slot goes — the same command id is typed now
+    shell["app"]._cache.pop("sessions", None)
+    r = _post(base + "/api/session/waity/send", {"text": "cls", "send": "pg-held-cmd"})
+    assert r["ok"] is True and r["label"] == "delivered", r
+    assert [c[2] for c in _driver_sends(shell)] == ["cls"], _driver_sends(shell)
+
+
 def test_a_leading_bang_is_stripped_from_a_mailed_line_and_a_bang_alone_is_nothing(shell):
     """Q-1503-B6 (the owner: "just strip the leading exclamation mark so the session can see what the user really intended"), kept
     for mail — the model reads the words, never a bash-mode marker; the typed /logout refusal is untouched."""
@@ -719,3 +749,120 @@ def test_a_line_queued_for_a_session_that_ended_is_refused_with_send_again(shell
     assert _outbox(shell) == [], "its outbox file is taken back: a later session with that id never gets a stale line"
     rows = [(x["result"], x["why"]) for x in _rows(shell) if x.get("send") == "pg-late"]
     assert rows[-1] == ("refused", "not-running"), rows
+
+
+# ---- CFG-1752: a record that says busy while Claude Code only waits for a Workflow it has handed the prompt back from ----
+import pytest  # noqa: E402
+
+from aos import turn  # noqa: E402
+from test_turn import LIB as TURN_LIB, MID_PROMPT, MID_RESULT, MID_TOOL, WF_AND_TOOL, WF_DONE_ANSWERING, WF_OPEN, WF_OPEN_NOTICE  # noqa: E402
+from test_turn import WF_OPEN_QUEUED, WF_RETURNED, WF_RETURNED_NO_END, prompt as turn_prompt, write_rows  # noqa: E402
+
+PROBE_STUB = """#!/usr/bin/env bash
+echo "$*" >> "$STUB/probes"
+cat "$STUB/probe.word"
+"""
+
+
+def _workflow(sh, rows=WF_OPEN, word="workflow"):
+    """waity (pid 14): its record says busy, its transcript holds `rows`, and the driver's read-only probe (`remote-session-nudge.sh
+    <pid> --probe`) answers `word` — the screen's verdict: `workflow` = "Waiting for N dynamic workflow(s) to finish" above an idle
+    input box and no spinner hint."""
+    probe = sh["tmp"] / "probe.sh"
+    probe.write_text(PROBE_STUB)
+    probe.chmod(probe.stat().st_mode | stat.S_IEXEC)
+    (sh["tmp"] / "probe.word").write_text(word + "\n")
+    (sh["tmp"] / "probes").unlink(missing_ok=True)
+    sh["app"].turn_lib = turn.load_lib(str(TURN_LIB))
+    sh["app"].turn_probe = turn.TurnProbe(str(probe))
+    write_rows(sh["trs"][14], rows)
+    _idle(sh, status="busy")   # the record says busy — the whole point
+    sh["app"]._cache.pop("turn-14", None)
+
+
+def _probes(sh):
+    p = sh["tmp"] / "probes"
+    return p.read_text().splitlines() if p.exists() else []
+
+
+def test_a_busy_record_with_only_a_workflow_running_is_idle_woken_at_once_and_chat_console_and_dots_say_idle(shell):
+    """CFG-1752 (the user 2026-12-24: "session appears idle but messages queue up"; 19:18: "chat mode neither indicates it as
+    expected"): Claude Code 2.1.348 writes status busy while a Workflow runs, though its turn is over and its prompt takes a line.
+    AFOS reads the record as "shell" (CFG-1736) once the transcript's turn is over but for the Workflow call AND the driver's probe
+    sees the workflow wait on the screen: the line wakes the session at once and its hook delivers it; the chat view, the console
+    view and the fleet state (the tab's dot, the tile) say idle, and the chat's last reply carries no working dots."""
+    base = shell["base"]
+    _nudge_stub(shell)
+    _workflow(shell)
+    v = _view(base, "waity")
+    assert v["live"]["status"] == "shell", v["live"]
+    assert all(not m.get("working") for m in v["messages"] if m.get("role") == "assistant"), v["messages"]
+    assert _view(base, "waity", console=True)["live"]["status"] == "shell"
+    fs = _get(base + "/api/fleet-state")
+    assert fs["sessions"]["waity"]["state"] == "idle", fs["sessions"]["waity"]
+    assert _probes(shell) and set(_probes(shell)) == {"14 --probe"}, "the screen is read by pid, read-only, once per DIALOG_TTL"
+    r = _post(base + "/api/session/waity/send", {"text": "while the workflow runs", "send": "pg-wf"})
+    assert r["ok"] is True and r["label"] == "delivered" and len(_nudges(shell)) == 1, (r, _nudges(shell))
+    rows = [(x["result"], x["why"]) for x in _rows(shell) if x.get("send") == "pg-wf"]
+    assert rows == [("queued", "idle"), ("nudged", None), ("delivered", None)], rows
+    assert _done(shell) == [], "his text was never typed"
+
+
+def test_the_workflow_call_returned_at_once_with_the_turn_ended_reads_the_same_way(shell):
+    base = shell["base"]
+    _nudge_stub(shell)
+    _workflow(shell, rows=WF_RETURNED)
+    r = _post(base + "/api/session/waity/send", {"text": "both shapes", "send": "pg-wf2"})
+    assert r["ok"] is True and r["label"] == "delivered" and len(_nudges(shell)) == 1, (r, _nudges(shell))
+
+
+@pytest.mark.parametrize("rows", [MID_PROMPT, MID_TOOL, MID_RESULT, WF_AND_TOOL, WF_OPEN_QUEUED, WF_OPEN_NOTICE, WF_DONE_ANSWERING, WF_RETURNED_NO_END],
+                         ids=["prompt", "tool", "result", "wf+tool", "queued", "notice", "wf-done", "no-end"])
+def test_a_busy_record_mid_turn_is_never_woken_whatever_the_screen_would_say_and_the_screen_is_not_read(shell, rows):
+    """The hard rule: the model answering, a tool other than the Workflow running, a result being answered, a queued line about to go
+    in, a reply whose turn end is not recorded — the line waits for the hook's next step (`queued — busy`), no wake word is typed,
+    the chat and the dot say working, and the driver is not even asked (a probe that would say yes is never consulted)."""
+    base = shell["base"]
+    _nudge_stub(shell)
+    _workflow(shell, rows=rows, word="workflow")
+    r = _post(base + "/api/session/waity/send", {"text": "not now", "send": "pg-mid"})
+    assert r["why"] == "queued" and r["label"] == "queued — busy" and _nudges(shell) == [], r
+    v = _view(base, "waity")
+    assert v["live"]["status"] == "busy" and _nudges(shell) == [] and _probes(shell) == [], (v["live"], _probes(shell))
+    assert _get(base + "/api/fleet-state")["sessions"]["waity"]["state"] == "working"
+
+
+def test_a_transcript_at_rest_needs_the_screens_word_too_and_the_next_poll_wakes_once_it_comes(shell):
+    """The screen is the second signal: without "Waiting for N dynamic workflow(s) to finish" at an idle input box (the probe says
+    busy — a stale transcript, a Workflow row landed before the prompt is back) the record's busy stands. Once the probe says
+    workflow, the next poll wakes the session."""
+    base, app = shell["base"], shell["app"]
+    _nudge_stub(shell, hook=False)
+    _workflow(shell, word="busy")
+    r = _post(base + "/api/session/waity/send", {"text": "patience", "send": "pg-scr"})
+    assert r["label"] == "queued — busy" and _nudges(shell) == [] and len(_probes(shell)) == 1, (r, _probes(shell))
+    (shell["tmp"] / "probe.word").write_text("workflow\n")
+    v = _view(base, "waity")   # within DIALOG_TTL: the cached verdict stands
+    assert v["live"]["status"] == "busy" and _nudges(shell) == [], v["live"]
+    app._cache.pop("turn-14", None)   # DIALOG_TTL over
+    app.NUDGE_GAP = 0
+    v = _view(base, "waity")
+    assert v["live"]["status"] == "shell" and len(_nudges(shell)) == 1, (v["live"], _nudges(shell))
+    assert v["sends"][0]["label"] == "queued — idle, woken (1×), waiting for its hook", v["sends"]
+
+
+def test_chat_mode_turns_working_again_the_moment_a_line_reaches_the_session_and_the_next_line_waits(shell):
+    """The user's 19:18 addendum ("chat mode neither indicates it as expected"): the chat tab draws the session idle while it only
+    waits for the workflow — and the moment a line reaches it (his row in the transcript: the model answers it), the chat is
+    working again and a further line waits as mail for the hook's next step. Nothing is typed into the answering session."""
+    base, app = shell["base"], shell["app"]
+    _nudge_stub(shell)
+    _workflow(shell)
+    assert _view(base, "waity")["live"]["status"] == "shell"
+    write_rows(shell["trs"][14], WF_OPEN + [turn_prompt("while the workflow runs")])   # his line went in: the model answers it now
+    app._cache.pop("turn-14", None)
+    v = _view(base, "waity")
+    assert v["live"]["status"] == "busy", v["live"]
+    assert v["messages"][-1]["role"] == "user" and v["messages"][-1]["text"] == "while the workflow runs", v["messages"][-1]
+    r = _post(base + "/api/session/waity/send", {"text": "and another", "send": "pg-next"})
+    assert r["label"] == "queued — busy" and _nudges(shell) == [], r

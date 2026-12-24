@@ -74,8 +74,14 @@ def test_a_text_file_a_session_opens_is_a_live_scratchpad_tab_in_that_sessions_c
     assert abs(grew - 10 * ty["before"]["lh"]) <= 2, (grew, ty["before"]["lh"])
     assert ty["before"]["top"] > 0 and abs((ty["after"]["top"] - ty["before"]["top"]) - grew) <= 1, (ty["before"]["top"], ty["after"]["top"], grew)
     assert out["typedOn"] == "line 150 +me" and out["fileAfterTyping2"] is True, (out["typedOn"], out["fileAfterTyping2"])
-    # 1b. a session open nowhere: the chat's own row
+    # 1b. a session open nowhere: the chat's own row — CFG-1753 (Q-1753-BG): opened on its own, only its button arrives there, unlit,
+    #     and the chat keeps the tab he was in; once he asks for it, the same scratchpad is shown
+    bg = out["answerBg"]
+    assert (bg["ok"], bg["kind"], bg["place"]) == (True, "text", "chat"), bg
+    lb = out["landedBg"]["main"]
+    assert lb["pads"] == [f"{bg['key']}:todo.txt"] and lb["active"] == out["activeBg"] and lb["view"] is None, (lb, out["activeBg"])
     b = out["answer2"]
+    assert b["key"] == bg["key"], (b, bg)
     assert (b["ok"], b["kind"], b["place"]) == (True, "text", "chat"), b
     l2 = out["landed2"]["main"]
     assert l2["pads"] == [f"{b['key']}*:todo.txt"] and l2["active"] == f"pad:{b['key']}" and l2["view"]["text"] == "- one\n", l2

@@ -49,10 +49,12 @@ def test_a_document_a_session_opens_docks_in_the_chat_widget_showing_that_sessio
     s, slot = out["show"], out["after"]["widget"]["slot"]
     assert s and slot and all(abs(s["slot"][k] - slot[k]) <= 1 for k in ("left", "top", "width", "height")), (s, slot)
     assert [c for c in drv.calls if c["cmd"] == "setpos"], "the helper placed the window"
-    # a session open nowhere: the primary chat widget — its button there, the chat shows it, the widget keeps its own
+    # a session open nowhere, opening on its own (no words): the primary chat widget — its button there, NOT shown (CFG-1753,
+    # Q-1753-BG: "always do it in the background except if told explicitly"): the chat keeps the tab he was in; the widget its own
     b, land2 = out["answer2"], out["landed2"]
     assert (b["ok"], b["key"], b["place"]) == (True, "lo-2", "chat"), b
-    assert land2["main"]["docs"] == ["lo-2*"] and land2["main"]["active"] == "office:lo-2", land2["main"]
+    assert land2["main"]["docs"] == ["lo-2"] and land2["main"]["active"] == out["active2_before"], (land2["main"], out["active2_before"])
+    assert not land2["main"]["active"].startswith("office:"), land2["main"]
     assert land2["widget"]["docs"] == ["lo-1*"], land2["widget"]
     # the widget chosen for it closed before the page took it: the primary chat widget shows it WITH its button, and AFOS's record
     # follows, so the next mirror from the server keeps the button (a document visible without a button is a defect)

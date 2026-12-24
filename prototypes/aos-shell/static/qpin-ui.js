@@ -22,8 +22,11 @@ function pinAnswered(p, id) {   // the own-tab card's answer path says so too: t
 }
 function renderPinned(box = $("#qpin")) {
   if (!box) return;
-  // CFG-1365: a pinned round whose answer did not get through and that is no longer asked — his words go to its input box
-  for (const [proj, st] of Object.entries(qDraft)) if (st.failed && proj !== activeTab && !(FS?.questions || []).some((x) => x.project === proj)) qRescue(proj, st);
+  // CFG-1365 / CFG-1746: a round shown here or in a pane (not the active tab, whose own log does this) that is no longer asked —
+  // the server's question list answered and lacks the project — while its card holds unsent text (a failed answer, or words he
+  // typed and never sent): his words go to that session's input box (app.js qRescue). A fleet state that did not answer (no list)
+  // says nothing about the question and rescues nothing.
+  if (Array.isArray(FS?.questions)) for (const [proj, st] of Object.entries(qDraft)) if (!st.done && !st.rescued && QDraft.unsent(st) && proj !== activeTab && !FS.questions.some((x) => x.project === proj)) qRescue(proj, st);
   const q = pinQueue(), p = QPin.pick(q, PIN_SEL), sig = QPin.sig(q, p) + "|" + activeTab;
   if (box.dataset.sig === sig) return;   // nothing changed: the card, its picks and the cursor in its text field stay as they are
   box.dataset.sig = sig;

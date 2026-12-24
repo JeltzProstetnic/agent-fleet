@@ -76,7 +76,16 @@ rs_dialog_up() {
     if [[ "$(rs_session_field "$1" status "$(rs_cc_dir_of "$1")")" == waiting ]]; then
         RS_DIALOG_EVIDENCE="record status waiting"; return 0
     fi
-    if tr=$(rs_transcript_of "$1" 2>/dev/null) && rs_ask_pending "$tr"; then
+    tr=$(rs_transcript_of "$1" 2>/dev/null) || tr=""
+    # CFG-1746 (2026-12-24 19:41: a line closed a session's held question as "Chat about this"): a question or a tool permission its
+    # hook HOLDS for AFOS — the slot, the hook's own word, read before the transcript — is a dialog for EVERY caller, the user's
+    # own AFOS line included. No picker is up, so a typed line can only answer or close it (lib-afd-askslot.sh's console rule);
+    # the line waits in AFOS's outbox (CFG-1705) until he has answered it there. The relay-holds pass below is for the Telegram
+    # relay ALONE (a console slot and no ask slot), where his own typed line is the answer (CFG-1363).
+    if rs_hook_holds "$1" "$tr"; then
+        RS_DIALOG_EVIDENCE="$RS_HOLD_WHAT is held for the user in pid $1 by its live hook (the AFOS slot) — nothing is typed into it; the line waits until he has answered it in AFOS"; return 0
+    fi
+    if [[ -n "$tr" ]] && rs_ask_pending "$tr"; then
         # CFG-1363: the AFK relay (afd-relay.sh) holds that question in PreToolUse — no picker is up, and a typed
         # line reaches the relay through the prompt hook (lib-afd-console.sh) — while its slot for this session is live.
         # CFG-1595: that line is taken as the USER's (an answer, or "Chat about this" closing the question), so only the
@@ -91,9 +100,34 @@ rs_dialog_up() {
     RS_DIALOG_EVIDENCE=""; return 1
 }
 
+# rs_hook_holds <pid> [transcript] — 0 while a question (.ask/<sid>.json) or a tool permission (.ask/<sid>.perm.json) is HELD for
+# AFOS by a LIVE hook of that session (CFG-1746; lib-afd-askslot.sh / lib-afd-permslot.sh write `pid` first on one line — a dead
+# hook's leftover holds nothing). sid: the record's sessionId, else the transcript's name (one of them is the hook's own
+# session_id). RS_HOLD_WHAT names it: "a question" | "a tool permission". Pure bash; the twin of remote-session-nudge.sh's
+# rs_nudge_held, which the nudge keeps for its own reason text.
+RS_HOLD_WHAT=""
+rs_hook_holds() {
+    local sid tsid f line d="${AFD_MSG_DIR:-$HOME/.afd-msgs}/.ask"
+    local -a cands=()
+    sid=$(rs_session_field "$1" sessionId "$(rs_cc_dir_of "$1")" 2>/dev/null)
+    tsid=""; [[ -n "${2:-}" ]] && tsid=$(basename "$2" .jsonl)
+    [[ -n "$sid" ]] && cands+=("$d/$sid.json" "$d/$sid.perm.json")
+    [[ -n "$tsid" && "$tsid" != "$sid" ]] && cands+=("$d/$tsid.json" "$d/$tsid.perm.json")
+    for f in ${cands[@]+"${cands[@]}"}; do
+        [[ -f "$f" ]] || continue
+        line=""; { read -r line < "$f" || [[ -n "$line" ]]; } 2>/dev/null || continue
+        [[ "$line" =~ \"pid\":[[:space:]]*([0-9]+) ]] && kill -0 "${BASH_REMATCH[1]}" 2>/dev/null || continue
+        if [[ "$f" == *.perm.json ]]; then RS_HOLD_WHAT="a tool permission"; else RS_HOLD_WHAT="a question"; fi
+        return 0
+    done
+    RS_HOLD_WHAT=""; return 1
+}
+
 # rs_afk_relay_holds <transcript> — 0 while $AFD_MSG_DIR/.console/<sid> (sid = the transcript's name) names a live
 # relay pid: the transcript's dangling AskUserQuestion is the AFK relay's Telegram wait, not a picker (CFG-1363).
-# The record's own status "waiting" is never overridden by this (a real picker may be up beside it).
+# The record's own status "waiting" is never overridden by this (a real picker may be up beside it). Since CFG-1746 this
+# is consulted only when no hook holds the question for AFOS (rs_hook_holds): afd-ask.sh opens the console slot for an AFOS
+# hold too, and there a typed line never answers — it closes the question.
 rs_afk_relay_holds() {
     local sid s pid
     sid=$(basename "$1" .jsonl); s="${AFD_MSG_DIR:-$HOME/.afd-msgs}/.console/$sid"

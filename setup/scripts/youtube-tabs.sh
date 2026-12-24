@@ -302,8 +302,8 @@ sys.exit(1)
     fi
 
     # Open it through the fleet's one route (CFG-1474): an AFOS tab while AFOS runs, else this machine's browser,
-    # and on a headless box the address with the reason.
-    bash "$SCRIPT_DIR/open-file.sh" "$url"
+    # and on a headless box the address with the reason. CFG-1753: `youtube-tabs open` is his own order — shown in front
+    bash "$SCRIPT_DIR/open-file.sh" --ordered "youtube-tabs open ${query:-}" "$url"
 }
 
 # ── Main ────────────────────────────────────────────────────────────────────

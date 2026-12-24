@@ -128,6 +128,28 @@ test_command_recorded_in_meta() {
 }
 run_test "launch command is recorded in a .meta sidecar, not the log" test_command_recorded_in_meta
 
+# CFG-1757: a job came back twice after a session killed it, and its .meta could not say who started it — the
+# launcher's caller chain (pid, then each parent with its command line) goes into the .meta, so the next start names
+# its source.
+test_meta_records_caller_chain() {
+    local session="tl-caller-$$" logfile="$TEST_TMPDIR/caller.log" marker="tl-caller-marker-$$"
+    bash -c "exec -a $marker bash \"$TMUX_LAUNCH\" $session test --log \"$logfile\" 'sleep 5'" 2>/dev/null
+    kill_session "$session"
+    assert_file_contains "$logfile.meta" "caller:" "meta has a caller chain line" || return 1
+    assert_file_contains "$logfile.meta" "$$" "the chain reaches this test's own shell (pid $$)" || return 1
+    local lines; lines=$(grep -c '^caller:' "$logfile.meta" || true)
+    assert_eq "1" "$lines" "one caller line, not one per ancestor" || return 1
+    # launched from a pane of a tmux server: the chain passes the server, whose process NAME is "tmux: server" (a space
+    # in /proc/<pid>/stat's comm — a naive field-4 read gives "S" there); the walk must reach the server itself, the
+    # job's real source when a pane started it
+    local sock="tlc-$$" s2="tl-caller2-$$" l2="$TEST_TMPDIR/caller2.log" i
+    tmux -L "$sock" new-session -d -s inner "bash \"$TMUX_LAUNCH\" $s2 test --log \"$l2\" 'sleep 5'; sleep 30"
+    for i in $(seq 1 50); do grep -q '^caller:' "$l2.meta" 2>/dev/null && break; sleep 0.1; done
+    tmux -L "$sock" kill-server 2>/dev/null; kill_session "$s2"
+    assert_file_contains "$l2.meta" "tmux -L $sock new-session" "the chain names the tmux server the pane belongs to" || return 1
+}
+run_test "the .meta records the launcher's caller chain (CFG-1757)" test_meta_records_caller_chain
+
 # ── Session Verification ────────────────────────────────────────────────────
 
 test_session_exists_after_launch() {

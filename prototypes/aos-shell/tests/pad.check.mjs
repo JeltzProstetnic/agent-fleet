@@ -136,9 +136,17 @@ await step("text typed above his caret (slice 2's way in, Q-1214-CONFLICT): his 
   out.fileAfterTyping2 = (read(alphaFile) || "").includes("typed by the session 10\nline 100") && (read(alphaFile) || "").includes("line 150 +me");
 });
 await step("a session open nowhere: the chat's own row, no input box under the editor", async () => {
-  out.answer2 = await ask(otherFile, "gamma", "");
+  // CFG-1753 (Q-1753-BG): opened on its own (no words) — its button arrives in the chat's row, not shown, his tab stays
+  out.activeBg = await page.evaluate(() => activeTab);
+  out.answerBg = await ask(otherFile, "gamma", "");
   await page.evaluate(() => loadFS());
-  out.landed2 = await until(async () => { const l = await look(); return l.main.view && l.main.view.text ? l : null; }) || await look();
+  out.landedBg = await until(async () => { const l = await look(); return l.main.pads.length ? l : null; }) || await look();
+  await page.waitForTimeout(400);
+  out.landedBg = await look();
+  // he asks for it ("open xy for me"): the same scratchpad, shown now
+  out.answer2 = await ask(otherFile, "gamma", "open my todo for me");
+  await page.evaluate(() => loadFS());
+  out.landed2 =await until(async () => { const l = await look(); return l.main.view && l.main.view.text ? l : null; }) || await look();
 });
 await step("a reload brings the tabs back where they were", async () => {
   await page.reload({ waitUntil: "domcontentloaded" });

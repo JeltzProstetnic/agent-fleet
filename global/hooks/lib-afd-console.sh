@@ -79,9 +79,14 @@ afd_console_live() {
     return 1
 }
 
-# afd_console_is_command <text> — a whole-message quick command: the prompt hook's own verbs and the session's.
+# afd_console_is_command <text> — a whole-message quick command: the prompt hook's own verbs and the session's — and AFOS's
+# wake word (CFG-1746: the one word remote-session-nudge.sh types into an idle session, AFOS_WAKE_WORD, default `afos`, as
+# afos-lines.sh reads it), which is AFOS's and never his answer or his message: typed into a session that holds a question
+# after all (a stale record, a race), it must not close it.
 afd_console_is_command() {
-    local t; t=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]!.]+$//')
+    local t w; t=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/^[[:space:]]+//; s/[[:space:]!.]+$//')
+    w="${AFOS_WAKE_WORD:-afos}"; [[ "$w" =~ ^[A-Za-z0-9_-]{1,32}$ ]] || w=afos
+    [[ "$t" == "$(printf '%s' "$w" | tr '[:upper:]' '[:lower:]')" ]] && return 0
     [[ "$t" =~ ^(afk([[:space:]]+(on|off))?|dnd([[:space:]]+(on|off))?|care([[:space:]].*)?|loop([[:space:]].*)?|re-ask|cls|end|lsd|lrn|show[[:space:]]+care)$ ]]   # show care: CFG-1589
 }
 

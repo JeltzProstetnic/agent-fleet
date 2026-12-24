@@ -36,6 +36,7 @@ from aos.model import ModelClient
 from aos import askslot   # a question HELD for AFOS by the session's hook: the card's source and where its answer goes (CFG-1395)
 from aos import mailbox   # the ledger of his chat lines: page-minted send ids, deduped on disk (CFG-1705 S1)
 from aos import permslot  # a tool PERMISSION request held the same way by afd-permission.sh (CFG-1542 S4)
+from aos import turn      # a record that says busy while Claude Code only waits for a Workflow it handed the prompt back from (CFG-1752)
 from aos.dialog import _question as question_of   # one question of a round, normalised as the card shows it
 from aos.dialog import norm as dialog_norm
 from aos import panes   # chat tabs as panes on the desk (CFG-1373)
@@ -289,6 +290,8 @@ class Config:
     fleet_session: str = ""         # default: <fleet_root>/setup/scripts/fleet-session.sh
     coordinator: str = "cfg-agent-fleet"
     remote_session: str = ""        # default: <fleet_root>/setup/scripts/remote-session.sh (dialog read + answer)
+    turn_lib: str = ""              # CFG-1752: the fleet's transcript rule (loaded in process); default <fleet_root>/setup/scripts/lib-rs-turn.py
+    nudge_probe: str = ""           # CFG-1752: the driver whose `--probe` reads the screen's workflow wait; default <fleet_root>/setup/scripts/remote-session-nudge.sh
     z8_session: str = ""            # CFG-1530: default <fleet_root>/setup/scripts/z8-session.sh (a project on the Z8's local LLM)
     ask_dir: str = ""               # CFG-1395: the hooks' ask slots + this server's heartbeat; default <home>/.afd-msgs/.ask (main(): $AFD_MSG_DIR/.ask)
     lines_dir: str = ""             # CFG-1705 S3: the sessions' outboxes his chat lines are written into; default <home>/.afd-msgs/.lines (main(): $AFD_MSG_DIR/.lines)
@@ -605,6 +608,11 @@ class App:
             threading.Thread(target=self._tick_messages, daemon=True).start()
         self.dialogs = DialogClient(
             cfg.remote_session or os.path.join(cfg.fleet_root, "setup", "scripts", "remote-session.sh"))
+        # CFG-1752: a record that says busy while Claude Code only waits for a Workflow it has handed the prompt back from reads as
+        # "shell" once the transcript's turn is over (the fleet's lib-rs-turn.py, in process) AND the driver's probe sees the wait on
+        # the screen (aos/turn.py; status_now below). Without the lib or the probe, busy stays busy.
+        self.turn_lib = turn.load_lib(cfg.turn_lib or os.path.join(cfg.fleet_root, "setup", "scripts", "lib-rs-turn.py"))
+        self.turn_probe = turn.TurnProbe(cfg.nudge_probe or os.path.join(cfg.fleet_root, "setup", "scripts", "remote-session-nudge.sh"))
         # CFG-1395: a session's question HELD for AFOS by its hook (afd-ask.sh) — the slot is the card's source and takes the
         # answer as data; the keystroke path (self.dialogs) stays for permission dialogs and for a question no hook holds
         self.asks = askslot.AskSlots(cfg.ask_dir or os.path.join(cfg.home, ".afd-msgs", ".ask"))
@@ -1335,7 +1343,10 @@ class App:
         busy = self.chats.busy(key)
         if busy or self.own_brain(key):
             return {"active": cur, "working": busy}
-        status = (self.coord_live(live) or {}).get("status")
+        cl = self.coord_live(live)
+        status = (cl or {}).get("status")
+        if cl and not self.coord_remote():   # CFG-1752: a local Coordinator's busy may be a workflow wait; a remote one's snapshot already says
+            status = self.status_now(cl["pid"], status, self.transcript_for(cl["pid"]))
         return {"active": cur, "working": status == "busy"}   # CFG-1736: "shell" (a background job only) is idle
 
     def logo_view(self):
@@ -1693,6 +1704,20 @@ class App:
     def transcript_for(self, pid):
         return transcript.session_file(pid)
 
+    def status_now(self, pid, status, path):
+        """CFG-1752: a session record's status as AFOS acts on it — every reader that types into or labels a session (the mail
+        path, the night lines' idle wait, the fleet state's dots and tiles, the persona badge, the chat and console views) goes
+        through here; the automatic cls (aos/autocls.py, fleet_state's autocls rows) reads the raw record on purpose, as the
+        fleet's care-watch does — a session waiting for a workflow is never restarted as idle.
+        "busy" reads as "shell" (CFG-1736: a typed line taken, idle labels) when Claude Code only waits for a Workflow it has
+        handed the prompt back from: the transcript's turn is over but for the Workflow call (aos/turn.py — the fleet's lib in
+        process) AND the driver's read-only probe sees "Waiting for N dynamic workflow(s) to finish" at an idle input box (one
+        pane read per pid per DIALOG_TTL). A session mid-turn stays busy and its screen is not read; every other status is
+        returned as it is."""
+        if status != "busy" or not pid:
+            return status
+        return self._cached(f"turn-{pid}", DIALOG_TTL, lambda: turn.effective(status, pid, path, self.turn_lib, self.turn_probe))
+
     def live_now(self, live, path):
         """The listed session with its status as it is NOW (CFG-1218): the list is cached 10 s, so its own record is
         read again, and an unanswered AskUserQuestion in its transcript means "waiting" — Claude Code's record does
@@ -1700,7 +1725,7 @@ class App:
         not at all while the record said busy."""
         if not live:
             return live
-        status = (self.session_record(live["pid"]) or {}).get("status") or live["status"]
+        status = self.status_now(live["pid"], (self.session_record(live["pid"]) or {}).get("status") or live["status"], path)
         if status != "waiting" and path and (self.asks.held(askslot.sid_of(path)) or self.perms.held(askslot.sid_of(path)) or ask_pending(path)):   # a hook's hold is a question too (CFG-1395; a permission, S4)
             status = "waiting"
         return live if status == live["status"] else {**live, "status": status}
@@ -2062,6 +2087,12 @@ class App:
                 return 400, {"ok": False, "error": TOO_LONG}
             line = attachments.session_line(str(body.get("text", "")).strip(), files)
             line = uictx.attach(line, body.get("ui"), self.desk_name())   # what he is looking at, last (CFG-1441)
+            d = view.get("dialog") or {}
+            if line and d.get("held") and d.get("sid"):   # CFG-1746: its hook holds a question or permission for AFOS there — a typed line would
+                # reach that session's prompt hook as a console line and CLOSE it (lib-afd-askslot.sh's console rule); nothing goes over the
+                # hop (the gate there refuses too, rs_hook_holds) — the page says: answer it in the card, then send the line again
+                self.log_send(key, "refused", "dialog", line)
+                return 200, {"ok": False, "why": "dialog", "error": f"{project} on {label} waits at a question held for AFOS — answer it in its card, then send your line again"}
             r = client.deliver(line) if line else {"ok": False, "why": "empty", "rc": 0, "detail": ""}
             self.log_send(key, "delivered" if r["ok"] else "refused", None if r["ok"] else r.get("why"), line)
             ok = r["ok"]
@@ -2153,11 +2184,12 @@ class App:
                 # with the next (a new pid, or the same pid after /clear)
                 s["sid"] = f"{lv['pid']}:{rec.get('sessionId') or ''}"
                 # the ? badge on its tab and tile (Q-1283-SIGNAL): the record says waiting, or its transcript holds an open question
-                s["question"] = (rec.get("status") or lv["status"]) == "waiting" or self.asks_now(lv["pid"], path)
+                st = self.status_now(lv["pid"], rec.get("status") or lv["status"], path)   # CFG-1752: a workflow wait reads as "shell"
+                s["question"] = st == "waiting" or self.asks_now(lv["pid"], path)
                 # whose session it is now (CFG-1289, Q-1289): the persona answering there, else the hook's, else the Coordinator
                 sc = self.pscan(lv["pid"], path, names)
                 s["persona"] = "persona:" + sc["persona"] if sc["persona"] else self.PERSONAS[0]
-                s["asked_at"], s["_status"] = sc["asked_at"], rec.get("status") or lv["status"]
+                s["asked_at"], s["_status"] = sc["asked_at"], st
                 loop = nightcare.loop_view(nightcare.read_loop(p["loops"], lv["pid"]))
                 if loop and name in conf:   # a confidential session: its status only, never its items
                     loop = dict(loop, items=[], left="looping" if loop["on"] else "loop ended")
@@ -2416,7 +2448,9 @@ class App:
         if self.coord_remote():
             return (self.coord_live() or {}).get("status")
         lv = self.fleet_client.sessions().get(self.coord_key)
-        return ((self.session_record(lv["pid"]) or {}).get("status") or lv["status"]) if lv else None
+        if not lv:
+            return None
+        return self.status_now(lv["pid"], (self.session_record(lv["pid"]) or {}).get("status") or lv["status"], self.transcript_for(lv["pid"]))
 
     def wait_idle(self):
         for _ in range(int(NIGHT_WAIT / NIGHT_POLL)):
@@ -3249,14 +3283,17 @@ class App:
             return 200, {"ok": False, "error": opens.CANNOT}
         if kind == "web" and not self.hands.connected():
             return 200, {"ok": False, "error": opens.NO_BROWSER}
-        hit = self.opens_pane(req["url"]) if kind == "web" else None
+        # CFG-1753 (Q-1753-BG): only an open he asked for (words, open-file.sh --ordered) reloads the page a pane shows; one a
+        # session makes on its own never touches what is shown there — the page parks it as a background tab (opens-ui.js)
+        hit = self.opens_pane(req["url"]) if kind == "web" and req["words"] else None
         if hit:   # CFG-1563: the browser pane already showing that origin has it now, reloaded
             rec = self.opens.add(kind, req["name"], hit["place"], req["project"], url=req["url"], words=req["words"], win=hit["win"])
             return 200, {"ok": True, "id": rec["id"], "kind": kind, "place": hit["place"], "name": rec["name"], "href": rec["href"], "key": None}
         with self.lock:   # Q-1474-TAB "The opening session's tab" — a document's; a website's when no browser widget is on the desk
             place = opens.place_for(req["project"], self.desks.view(), chatwidgets.of(self.learned()), self.coord_key)
             # CFG-1689 (the user 2026-12-22: "open pdfs and all review content in the central website/bhrowser widget"): web content
-            # goes to the desktop's browser widget, a new website there (Q-1689-TAB "New tab, shown")
+            # goes to the desktop's browser widget, a new website there (Q-1689-TAB "New tab, shown" — for the opens he asked for;
+            # CFG-1753's Q-1753-BG replaced it for the rest: a background tab there, nothing shown or focused)
             pane = opens.browser_pane(self.dock_places()["panes"]) if kind == "web" else None
             place = pane or place
         if kind == "office":
@@ -3700,6 +3737,11 @@ class App:
         if not ctx["live"]:
             return self._refuse(pid, project, norm, line, "not-running", f"no live session has project '{project}' (not running) — start it first", 2)
         if self.TYPED.match(norm):   # a command: typed, as in the console (the driver reads the session by its project, no session id needed)
+            if ctx.get("question"):   # CFG-1746: never into a session at a question — typed while its hook holds it, the line would CLOSE the
+                q = ctx["question"]   # question (lib-afd-askslot.sh's console rule; 2026-12-24 19:41). Refused here, before the driver, with
+                return self._refuse(pid, project, norm, line, "dialog",   # the page's "answer it, then send again"; a mailed line waits instead (_mail)
+                                    f"{project} waits at {q.get('what', 'a question')} ({q['where']}) — a command is not typed into it, its keys would "
+                                    f"close the question; answer it first, then send the command again", 3)
             return self._type(client, pid, project, norm, norm)
         if not ctx["sid"]:
             return self._refuse(pid, project, norm, line, "other", f"{project}'s session id is not known yet (no record, no transcript) — try again in a moment", 4)

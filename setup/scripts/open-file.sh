@@ -15,6 +15,13 @@
 # kind it cannot show) or not answering within a few seconds: exactly the behaviour below. A text
 # file (the Notepad row) lands in AFOS as a scratchpad tab (CFG-1214, UN-087) — see _afos_kind.
 #
+# CFG-1753 (the user 2026-12-24: "always do it in the background except if told explicitly sth like open xy for me"): only an
+# --ordered open is shown in front in AFOS; without --ordered AFOS gets it as a background tab. Q-1753-NOAFOS ("Open it where
+# AFOS is absent"): when AFOS declines, does not answer or is not configured, the desktop app opens it as before, ordered or
+# not. Every AFOS outcome is said; none falls through silently. Slice 3 (the user 21:48: "when afos is on, text files are
+# opened in scratchpads, no more notepad"): while AFOS is on — it answered at all, or GET /api/here answers — a text file AFOS
+# does not take is never Notepad, ordered or not: the path and the reason. AFOS absent: Notepad as before.
+#
 # Env:
 #   OPEN_FILE_DRY=1        resolve and print the decision, launch nothing, ask no AFOS (tests)
 #   OPEN_FILE_MACHINE=<m>  override machine detection (tests)
@@ -240,18 +247,41 @@ else:
         body["win"] = win
 import base64, subprocess, urllib.error
 BASE = os.environ["AFOS_URL"].rstrip("/")
-def ask(b):   # one POST /api/opens; a 4xx/5xx answer with a JSON body is AFOS refusing (CFG-1648: say it), anything else: silence
+def silent_why(e, timeout):   # CFG-1753: what "no answer" was — said on stdout with exit 2, never silence
+    r = getattr(e, "reason", e)
+    if isinstance(r, ConnectionRefusedError):
+        return f"not running at {BASE} (connection refused)"
+    if isinstance(r, TimeoutError) or "timed out" in str(r):
+        return f"no answer within {timeout} s at {BASE}"
+    if isinstance(e, ValueError):
+        return f"{BASE} answered something that is not AFOS's JSON"
+    return f"{BASE}: {type(r).__name__}: {str(r)[:120]}"
+ANSWERED = []   # CFG-1753 slice 3: AFOS answered this run at all — it is on
+def probe():   # a quick look whether AFOS runs at all while it does not answer the open (busy): any HTTP answer from /api/here
+    try:
+        with urllib.request.urlopen(BASE + "/api/here", timeout=2):
+            return True
+    except urllib.error.HTTPError:
+        return True
+    except Exception:   # noqa: BLE001
+        return False
+def ask(b, timeout=3, after=""):   # one POST /api/opens; a 4xx/5xx answer with a JSON body is AFOS refusing (CFG-1648: say it)
     req = urllib.request.Request(BASE + "/api/opens", data=json.dumps(b).encode(), headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=3) as r:
-            return json.loads(r.read() or b"{}")
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            got = json.loads(r.read() or b"{}")
+            ANSWERED.append(1)
+            return got
     except urllib.error.HTTPError as e:
+        ANSWERED.append(1)
         try:
             return json.loads(e.read() or b"{}")
         except Exception:   # noqa: BLE001
             return {"ok": False, "error": f"HTTP {e.status}"}
-    except Exception:   # noqa: BLE001 — not running, refused connection, slow, not JSON: today's behaviour, no words
-        sys.exit(2)
+    except Exception as e:   # noqa: BLE001 — not running, refused connection, slow, not JSON: the reason (CFG-1753), and
+        # exit 3 when AFOS is on nonetheless (it answered earlier this run, or its probe answers), 2 when it is absent
+        print(silent_why(e, timeout) + after)
+        sys.exit(3 if ANSWERED or probe() else 2)
 def copy_over(path):   # CFG-1648: AFOS runs on another machine (GET /api/here) → the file goes there with the AFOS put verb
     try:
         with urllib.request.urlopen(BASE + "/api/here", timeout=3) as r:
@@ -290,7 +320,9 @@ if not a.get("ok") and a.get("error") == "no such file" and path and os.path.isf
     if there:
         body["path"] = there
         body.pop("win", None)
-        a, note = ask(body), f" {mid} {there}"
+        # CFG-1753 (measured: a WSL .md on the Z8's AFOS fell to Notepad): the file is there already and the far AFOS opens a
+        # scratchpad under its own lock — give that answer 10 s, not the first ask's 3, and say it when it still does not come
+        a, note = ask(body, timeout=10, after=f"; the file was copied to {mid} ({there}) first"), f" {mid} {there}"
         if not isinstance(a, dict):
             a = {}
     elif why != "no other machine named":
@@ -303,16 +335,35 @@ sys.exit(1)
 PY
 }
 
-_afos_try() {   # <kind> <abs-path|""> <win|""> <url|""> → 0 when AFOS shows it (said on stdout); 1 otherwise (a refusal is said too)
-    [ -n "$_AFOS_URL" ] && [ -z "${OPEN_FILE_DRY:-}" ] || return 1   # a dry run asks nothing: an ask opens a tab
+# _afos_try <kind> <abs-path|""> <win|""> <url|""> → 0 when AFOS has it (said on stdout); 1 otherwise, and every reason is said and
+# kept in _AFOS_WHY (CFG-1753, the user 20:4x: "wingchun just opened a textfile in notepad instead of scratchpad stealing focus
+# from my game" — an answer that never came was silent, rc 2, and the script launched Notepad). Q-1753-BG: an open he did not
+# order is a background tab in AFOS, so the line says so instead of "shows".
+_AFOS_WHY=""
+_AFOS_THEN="opening here"   # what follows a refusal: "printing the path" where nothing is opened (headless, a PATH_ONLY row)
+_AFOS_ON=0
+_afos_try() {
+    _AFOS_WHY=""; _AFOS_ON=0
+    [ -z "${OPEN_FILE_DRY:-}" ] || return 1   # a dry run asks nothing: an ask opens a tab
+    if [ -z "$_AFOS_URL" ]; then
+        _AFOS_WHY="no AFOS to ask (OPEN_FILE_AFOS_URL is empty)"; printf 'open-file: %s — %s\n' "$_AFOS_WHY" "$_AFOS_THEN"; return 1
+    fi
     local out rc
     out="$(_afos_ask "$2" "$3" "$4")"; rc=$?
+    # CFG-1753 slice 3 (the user 21:48: "when afos is on, text files are opened in scratchpads, no more notepad"): AFOS is on when
+    # it answered at all (rc 1: a decline, "no AFOS page is open" too) or its probe answered (rc 3); then a text file is never Notepad
+    case "$rc" in 1|3) _AFOS_ON=1 ;; esac
+    [ "$_AFOS_ON" = 1 ] && [ "$1" = "text" ] && _AFOS_THEN="printing the path — AFOS is on, a text file opens only as its scratchpad"
     case "$rc" in
         0) local kind place rest; read -r kind place rest <<< "$out"
            [ -n "$rest" ] && printf 'open-file: copied to %s for AFOS (%s)\n' "${rest%% *}" "${rest#* }"   # CFG-1648
-           printf 'open-file: AFOS shows %s (%s in %s)\n' "${4:-$2}" "$kind" "$place"; return 0 ;;
-        1) printf 'open-file: AFOS declined (%s) — opening here\n' "$out"; return 1 ;;
-        *) return 1 ;;
+           if [ -n "$_ORDERED_WORDS" ]; then printf 'open-file: AFOS shows %s (%s in %s)\n' "${4:-$2}" "$kind" "$place"
+           else printf 'open-file: AFOS has %s as a background tab (%s in %s) — not shown: nobody asked for it to open\n' "${4:-$2}" "$kind" "$place"; fi
+           return 0 ;;
+        1) _AFOS_WHY="declined: ${out:-no reason given}"
+           printf 'open-file: AFOS declined (%s) — %s\n' "${out:-no reason given}" "$_AFOS_THEN"; return 1 ;;
+        *) _AFOS_WHY="did not answer: ${out:-no reason given (exit $rc)}"
+           printf 'open-file: AFOS did not answer (%s) — %s\n' "${out:-exit $rc, no reason given}" "$_AFOS_THEN"; return 1 ;;
     esac
 }
 
@@ -323,10 +374,12 @@ _open_url() {
     local url="$1"
     case "$url" in *"'"*|*[[:space:][:cntrl:]]*) echo "open-file: not a clean http(s) address: $url" >&2; return 1 ;; esac
     if [ "$_machine" = "headless" ]; then   # CFG-1689: AFOS may run on this server (the Z8) — it shows the address; else the path
+        _AFOS_THEN="printing the path"
         [ -z "${OPEN_FILE_DRY:-}" ] && _afos_try web "" "" "$url" && return 0
         echo "open-file: path-only on '$_machine' — $(_reason_for "$_machine"):"; echo "  $url"; return 0
     fi
     if [ -n "${OPEN_FILE_DRY:-}" ]; then echo "open-file: [dry] would open with browser: $url"; return 0; fi
+    case "$_machine" in wsl|xdg-desktop) _AFOS_THEN="opening here" ;; *) _AFOS_THEN="printing the path" ;; esac
     _afos_try web "" "" "$url" && return 0
     case "$_machine" in
         wsl)         env -C /mnt/c powershell.exe -NoProfile -Command "$(_win_launch_cmd "" "$url")" >/dev/null 2>&1 || return 1
@@ -384,6 +437,7 @@ _machine="$(_detect_machine)"
 _rc=0
 
 for _path in "$@"; do
+    _AFOS_WHY=""   # one path's AFOS reason never names the next one's
     # CFG-1474: an http(s) address is a row of its own — AFOS first, else the browser.
     case "$_path" in http://?*|https://?*) _open_url "$_path" || _rc=1; continue ;; esac
     # CFG-784: a directory opens in the file manager (Explorer on WSL, xdg-open on a
@@ -434,8 +488,13 @@ for _path in "$@"; do
         if [ "$_kind" = "office" ] && [ "$_machine" = "wsl" ] && [ -z "${OPEN_FILE_DRY:-}" ]; then
             _staged="$(_win_stage "$_abs")" && _win="$(wslpath -w "$_staged" 2>/dev/null || printf '')"
         fi
+        if [ "$_machine" = "headless" ] || [ "$_app" = "PATH_ONLY" ]; then _AFOS_THEN="printing the path"; else _AFOS_THEN="opening here"; fi
         if _afos_try "$_kind" "$_abs" "$_win" ""; then
             _log_ordered "$_abs" "${_win:-$(_predict_win "$_abs" 2>/dev/null || printf '')}"
+            continue
+        fi
+        if [ "$_kind" = "text" ] && [ "$_AFOS_ON" = 1 ]; then   # CFG-1753 slice 3: AFOS is on — no Notepad, ordered or not
+            printf '  %s\n' "$_abs"
             continue
         fi
     fi

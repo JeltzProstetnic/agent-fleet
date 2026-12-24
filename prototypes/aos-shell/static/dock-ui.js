@@ -531,8 +531,10 @@ function dockButtons(place = "chat") {
   });
   const asleep = dockSleepers(place).map((z) => {
     const s = Dock.site(z.url) || "New tab", on = pick && pick.sleeper && pick.sleeper.key === z.key && dockOnBrowser(place);
-    return el("div", { class: "tab site-tab asleep" + (on ? " on" : ""), "data-site": s, "data-sleep": z.key, "data-place": place,
-      title: `${z.title || s} — ${z.url || "new tab"} · ${z.ready ? "the browser did not bring it back: click to open it here again" : "waiting for the browser to bring it back"}`,
+    // CFG-1753: a background tab a session opened (bg) — its click opens it here, its × closes it unopened
+    const why = z.bg ? "a session opened it in the background: click to open it here" : z.ready ? "the browser did not bring it back: click to open it here again" : "waiting for the browser to bring it back";
+    return el("div", { class: "tab site-tab asleep" + (z.bg ? " bg" : "") + (on ? " on" : ""), "data-site": s, "data-sleep": z.key, "data-place": place,
+      title: `${z.title || s} — ${z.url || "new tab"} · ${why}`,
       onclick: () => { if (z.ready) { dockRestore(z); focusInput(dockInputSel(place)); } else toast("Waiting for the browser to bring it back — a moment", 3000); } },
       el("img", { src: dockIcon(z.url), alt: "" }), el("span", { class: "tname", text: ChatHead.short(s, []) }),
       el("button", { class: "x", text: "×", title: "forget this website — it does not come back",

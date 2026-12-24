@@ -1,0 +1,13 @@
+
+✽ Orchestrating… (23m 23s · ↓ 13.5k tokens · thought for 5s)
+
+────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────
+  myproject [Opus 5.5] ▓▓▓░░░░░░░ 270k/1000k (27%) ⇄ ultra 44%
+  ⏵⏵ auto mode on · 4 background tasks · esc to interrupt · ↓ to manage
+
+  ● main
+  ◯ general-purpose  waiting on 1 shell · Build a feature …
+  ◯ fable            Searching test helpers… 14m 23s · ↓ 270.5k tokens
+  ◯ general-purpose  Build another feature…     12s · ↓ 272.5k tokens

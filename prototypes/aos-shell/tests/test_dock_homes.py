@@ -220,6 +220,46 @@ def test_a_window_chrome_did_not_restore_sleeps_where_it_was_and_reopens_there(t
     assert r["ok"] is False
 
 
+def test_a_session_open_he_did_not_ask_for_is_parked_as_a_background_website_and_touches_nothing_shown(tmp_path):
+    """CFG-1753, the user 2026-12-24: "open your tabs withoput focusing them, not disturbing youtube. as a matter of fact: always
+    do it in the background except if told explicitly sth like open xy for me" (Q-1753-BG). op park: the website's button in its
+    place, ready, never its place's front — the browser is not asked anything (no window, no focus, the shown one stays); his
+    click reopens it there (op open {restore}) and only then is it shown. The same address parked twice in a place is one button;
+    the park survives an AFOS restart."""
+    d, h, clock, _ = _homed(tmp_path, [{"ok": True, "created": True, "tab": 41, "window": 3}])
+    d.open("https://www.youtube.com/watch?v=a", GEO, place="pane-1")
+    _mirror(h, [{"id": 3, "tabs": [{**A, "url": "https://www.youtube.com/watch?v=a"}]}], current=3)
+    sent, shown, current = len(h.sent), d.view()["shown"], d.view()["current"]
+    st, r = d.op({"op": "park", "text": "http://127.0.0.1:8431/open/ab12/report.pdf", "place": "pane-1", "title": "report.pdf"})
+    print("park:", st, r, "sent:", h.sent[sent:])
+    assert st == 200 and r["ok"] is True and isinstance(r["key"], str), r
+    assert h.sent[sent:] == [], "the browser is asked nothing: no window opens, nothing takes focus"
+    v = d.view()
+    assert (v["shown"], v["current"]) == (shown, current) == ([3], 3), "the website shown there (YouTube) stays shown"
+    assert _homes(d) == {3: ("default", "pane-1", True)}, "the shown one stays its place's front"
+    assert [(s["place"], s["ready"], s["front"], s["bg"], s["url"], s["title"]) for s in v["asleep"]] == \
+        [("pane-1", True, False, True, "http://127.0.0.1:8431/open/ab12/report.pdf", "report.pdf")], v["asleep"]
+    assert d.op({"op": "park", "text": "http://127.0.0.1:8431/open/ab12/report.pdf", "place": "pane-1"})[1]["key"] == r["key"]
+    assert len(d.view()["asleep"]) == 1, "the same address parked again there: one button"
+    clock.t += 3600
+    _mirror(h, [{"id": 3, "tabs": [{**A, "url": "https://www.youtube.com/watch?v=a"}]}], current=3, pending=[])
+    assert [s["key"] for s in d.view()["asleep"]] == [r["key"]], "it waits for his click, however long"
+    d2, _, _, _ = _homed(tmp_path)
+    assert [(s["key"], s["bg"], s["ready"]) for s in d2.view()["asleep"]] == [(r["key"], True, True)], "kept across a restart"
+    # a place not on the desk: the chat; a bad address or place: refused
+    assert d.op({"op": "park", "text": "https://x.example/", "place": "pane-9"})[1]["ok"] is True
+    assert [s["place"] for s in d.view()["asleep"] if s["url"] == "https://x.example/"] == ["chat"]
+    for bad in ({"op": "park", "text": "javascript:alert(1)", "place": "pane-1"}, {"op": "park", "place": "pane-1"},
+                {"op": "park", "text": "https://x.example/", "place": 7}):
+        st, rr = d.op(bad)
+        assert st == 400 and rr["ok"] is False, (bad, rr)
+    # his click: reopened in its place, shown there now (the one shown there steps aside then — he asked)
+    h.answers.append({"ok": True, "created": True, "tab": 81, "window": 9})
+    assert d.open("", GEO, place="pane-1", restore=r["key"])["window"] == 9
+    assert [m for m in h.sent if m["cmd"] == "dock.show"][-1]["open"] == "http://127.0.0.1:8431/open/ab12/report.pdf"
+    assert r["key"] not in [s["key"] for s in d.view()["asleep"]]
+
+
 def test_an_older_extension_that_says_nothing_of_pending_keeps_a_lost_window_long_enough_to_be_found_by_its_addresses(tmp_path):
     d, h, clock, _ = _homed(tmp_path, [{"ok": True, "created": True, "tab": 41, "window": 3}])
     d.open("https://a.example/", GEO, place="pane-1")

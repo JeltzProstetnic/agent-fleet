@@ -1,6 +1,7 @@
 // CFG-1689 + CFG-1678 in a real headless Chrome (tests/test_central_chrome.py). The user 2026-12-22: "make sure you atempt to open
 // pdfs and all review content in the central website/bhrowser widget. thats the presentation surface of the mixed desktop, which is
-// why youtube usually runs there"; Q-1689-TAB "New tab, shown"; Q-1678-WHERE "Into the browser widget". A browser widget on the
+// why youtube usually runs there"; Q-1689-TAB "New tab, shown" (CFG-1753: Q-1753-BG replaced it for the opens he did not ask for —
+// those are parked as a background tab there, YouTube stays shown, nothing opens or takes the focus); Q-1678-WHERE "Into the browser widget". A browser widget on the
 // desk with a YouTube website of its own (the server's dock mirror is faked in the page: no extension, no Chrome window runs), the
 // Z8 browser paired with two tabs. Checked: no Z8 control in any chat tab row and all of them in the widget's header; a PDF a session
 // opens (POST /api/opens, as open-file.sh does) becomes a NEW website in that widget, lit there, YouTube's button still there, the
@@ -32,6 +33,7 @@ await page.route(/\/api\/dock$/, async (r) => {
     const b = JSON.parse(r.request().postData() || "{}");
     posts.push(b);
     if (b.browser === "z8") return r.fulfill({ json: b.op === "open" ? { ok: true, created: true, tab: 30 } : { ok: true } });
+    if (b.op === "park" || b.op === "forget") return r.fulfill({ response: await r.fetch() });   // CFG-1753: AFOS's own record of it
     if (b.op === "open" && b.text) {   // a new docked window in the place it was asked for
       const id = 10 + mirror.wins.length;
       mirror.wins.push({ ...win(id, b.text, "UX-RATIONALE.pdf"), home: { desk: mirror.desk, place: b.place } });
@@ -57,7 +59,7 @@ await page.addInitScript(() => {   // the Z8 stream's socket: a fake (no neko ru
 const settle = (ms = 500) => page.waitForTimeout(ms);
 const api = (path, body) => page.evaluate(async ([p, b]) => (await fetch(p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) })).json(), [path, body]);
 const z8In = (sel) => page.$$eval(`${sel} .z8-tab, ${sel} .z8-add, ${sel} .z8-switch`, (bs) => bs.map((b) => b.className.split(" ").find((c) => c.startsWith("z8-")) + ":" + (b.dataset.ztab || b.textContent)));
-const paneSites = () => page.$$eval(`#desk .area.pane[data-w='${mirror.pane}'] .psites > .site-tab:not(.z8-tab)`, (bs) => bs.map((b) => [b.dataset.dtab || "z8:" + b.dataset.ztab, b.classList.contains("on")]));
+const paneSites = () => page.$$eval(`#desk .area.pane[data-w='${mirror.pane}'] .psites > .site-tab:not(.z8-tab)`, (bs) => bs.map((b) => [b.dataset.dtab || (b.dataset.sleep ? "bg:" + b.dataset.site : "z8:" + b.dataset.ztab), b.classList.contains("on")]));
 
 await page.goto(base + "/", { waitUntil: "domcontentloaded" });
 await page.waitForSelector(".area.chat .tabs .tab[data-tab]", { timeout: 30000 });
@@ -79,8 +81,38 @@ await step("the Z8 controls: in the widget's header, in no chat tab row", async 
   out.z8_in_pane = await z8In(`#desk .area.pane[data-w='${mirror.pane}'] .pane-hd`);
   out.active_before = await page.evaluate(() => activeTab);
 });
-await step("a session's PDF: a new website in the browser widget, shown; YouTube keeps its own; his chat tab stays", async () => {
+await step("CFG-1753: a session's PDF he did not ask for: a background tab there — YouTube stays shown, nothing opens or focuses", async () => {
+  // the user 2026-12-24: "open your tabs withoput focusing them, not disturbing youtube. as a matter of fact: always do it in the
+  // background except if told explicitly sth like open xy for me" (Q-1753-BG)
+  out.focus_before = await page.evaluate(() => document.activeElement && (document.activeElement.id || document.activeElement.className || document.activeElement.tagName));
+  const n0 = posts.length;
   const r = await api("/api/opens", { op: "request", path: pdf, project: "waity" });
+  out.bg_answer = { ok: r.ok, place: r.place, kind: r.kind };
+  await page.evaluate(() => typeof loadFS === "function" && loadFS());
+  for (let i = 0; i < 40 && !posts.some((p) => p.op === "park"); i++) await settle(250);
+  out.bg_park = posts.filter((p) => p.op === "park").map((p) => [p.place, p.text, p.title]);
+  out.bg_open = posts.slice(n0).filter((p) => p.op === "open" || p.op === "hide").map((p) => p.op);
+  await page.evaluate(() => dockTabsLoad(true));
+  await settle(800);
+  out.bg_sites = await paneSites();
+  out.bg_toast = await page.$eval("#toast", (t) => (t.hidden ? null : t.textContent));
+  out.bg_active = await page.evaluate(() => activeTab);
+  out.bg_focus = await page.evaluate(() => document.activeElement && (document.activeElement.id || document.activeElement.className || document.activeElement.tagName));
+  out.bg_shown = await page.evaluate((k) => dockShownIn(k) ?? dockPick(k)?.win?.id ?? null, mirror.pane);
+  await page.screenshot({ path: join(shots, "cfg1753-central-bg.png") });
+});
+await step("CFG-1753: his click on the background tab opens it there (restore), as any sleeping website's", async () => {
+  const n = posts.length;
+  await page.click(`#desk .area.pane[data-w='${mirror.pane}'] .psites .site-tab.asleep .tname`);
+  for (let i = 0; i < 20 && !posts.slice(n).some((p) => p.op === "open"); i++) await settle(150);
+  out.bg_click = posts.slice(n).filter((p) => p.op === "open").map((p) => [p.place, p.restore]);
+  mirror.parkedKey = out.bg_click[0]?.[1] || null;
+  if (mirror.parkedKey) await api("/api/dock", { op: "forget", key: mirror.parkedKey });   // the fake restored nothing: the button goes
+  await page.evaluate(() => dockTabsLoad(true));
+  await settle(400);
+});
+await step("a session's PDF he asked for: a new website in the browser widget, shown; YouTube keeps its own; his chat tab stays", async () => {
+  const r = await api("/api/opens", { op: "request", path: pdf, project: "waity", words: "open the rationale for me" });
   out.answer = { ok: r.ok, place: r.place, kind: r.kind };
   await page.evaluate(() => typeof loadFS === "function" && loadFS());   // the fleet-state poll carries the open (else within 5 s)
   for (let i = 0; i < 40 && !posts.some((p) => p.op === "open" && p.text); i++) await settle(250);
@@ -97,7 +129,7 @@ await step("the switch on Z8: the next PDF goes to the Z8 browser by AFOS's loop
   await page.click(`#desk .area.pane[data-w='${mirror.pane}'] .z8-switch`);
   await settle();
   out.switch = await page.$eval(`#desk .area.pane[data-w='${mirror.pane}'] .z8-switch`, (b) => b.textContent);
-  const r = await api("/api/opens", { op: "request", path: pdf2, project: "waity" });
+  const r = await api("/api/opens", { op: "request", path: pdf2, project: "waity", words: "show me the second one" });
   out.answer2 = { ok: r.ok, place: r.place };
   await page.evaluate(() => typeof loadFS === "function" && loadFS());
   for (let i = 0; i < 40 && !posts.some((p) => p.browser === "z8" && p.op === "open"); i++) await settle(250);

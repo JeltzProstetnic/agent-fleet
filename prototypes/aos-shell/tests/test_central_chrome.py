@@ -1,6 +1,7 @@
 """CFG-1689 + CFG-1678 in a real headless Chrome (tests/central.check.mjs), offline. The user 2026-12-22, verbatim: "make sure you
 atempt to open pdfs and all review content in the central website/bhrowser widget. thats the presentation surface of the mixed
-desktop, which is why youtube usually runs there"; Q-1689-TAB "New tab, shown"; Q-1689-FOCUS: taking the keyboard focus is
+desktop, which is why youtube usually runs there"; Q-1689-TAB "New tab, shown" — CFG-1753's Q-1753-BG replaced it for an open
+he did not ask for (no words): a background tab, YouTube stays shown, the focus stays; Q-1689-FOCUS: taking the keyboard focus is
 tolerated for now, the chat tab he is in never switches; Q-1678-WHERE "Into the browser widget" (the Z8 browser's controls sat in
 the Coordinator chat's tab row and looked like broken tabs). A test server with a browser widget on the desk; the docked windows
 and the Z8 browser are fakes in the page (nothing of the user's opens anywhere). Screenshots: cfg1689-central-pdf.png and
@@ -57,6 +58,7 @@ def desk(tmp_path, monkeypatch):   # test_websend_chrome's desk, the app at hand
 
 def test_cfg1689_a_sessions_pdf_is_a_new_shown_website_in_the_browser_widget_and_the_z8_lives_there_too(desk):
     port, tmp = desk["port"], desk["tmp"]
+    base = f"http://localhost:{port}"
     pdf, pdf2 = tmp / "UX-RATIONALE.pdf", tmp / "second.pdf"
     for f in (pdf, pdf2):
         f.write_bytes(PDF)
@@ -73,7 +75,19 @@ def test_cfg1689_a_sessions_pdf_is_a_new_shown_website_in_the_browser_widget_and
     # CFG-1678: nothing of the Z8 browser in a chat tab row; its tabs, "Z8 +" and the switch in the browser widget's header
     assert out["z8_in_chat"] == [] and out["z8_in_chatw"] == [], (out["z8_in_chat"], out["z8_in_chatw"])
     assert out["z8_in_pane"] == ["z8-tab:21", "z8-tab:22", "z8-add:Z8 +", "z8-switch:new: PC"], out["z8_in_pane"]
-    # CFG-1689: the session's PDF — the browser widget, a NEW website there by this page's origin, lit; YouTube's stays; chat tab unchanged
+    # CFG-1753 (Q-1753-BG): a PDF the session opened on its own — parked as a background tab in the widget: no window opened,
+    # nothing hidden, YouTube still the lit and shown one, the keyboard focus and his chat tab where they were; a quiet notice
+    assert out["bg_answer"] == {"ok": True, "place": pane, "kind": "web"}, out["bg_answer"]
+    assert len(out["bg_park"]) == 1 and out["bg_park"][0][0] == pane and out["bg_park"][0][2] == "UX-RATIONALE.pdf", out["bg_park"]
+    assert out["bg_park"][0][1].startswith(base + "/open/") and out["bg_park"][0][1].endswith("/UX-RATIONALE.pdf"), out["bg_park"]
+    assert out["bg_open"] == [], "nothing opened, nothing stepped aside: " + repr(out["bg_open"])
+    assert out["bg_sites"] == [["10", True], ["bg:UX-RATIONALE.pdf", False]], out["bg_sites"]
+    assert out["bg_shown"] == 10, out["bg_shown"]
+    assert out["bg_active"] == out["active_before"] and out["bg_focus"] == out["focus_before"], (out["bg_active"], out["bg_focus"])
+    assert out["bg_toast"] and "UX-RATIONALE.pdf" in out["bg_toast"], out["bg_toast"]
+    # his click on it: reopened there (open {restore}) — shown then, because he asked
+    assert len(out["bg_click"]) == 1 and out["bg_click"][0][0] == pane and out["bg_click"][0][1], out["bg_click"]
+    # CFG-1689: a PDF he asked for — the browser widget, a NEW website there by this page's origin, lit; YouTube's stays; chat tab unchanged
     assert out["answer"] == {"ok": True, "place": pane, "kind": "web"}, out["answer"]
     assert len(out["pc_open"]) == 1 and out["pc_open"][0][0] == pane, out["pc_open"]
     assert out["pc_open"][0][1].startswith(base + "/open/") and out["pc_open"][0][1].endswith("/UX-RATIONALE.pdf"), out["pc_open"]

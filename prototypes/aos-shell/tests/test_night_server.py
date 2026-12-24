@@ -370,3 +370,37 @@ def test_a_parked_decision_asked_after_dnd_shows_as_the_question_card(night, mon
     code, r = _post(night["base"] + "/api/session/alpha/answer", {"picks": [1]})
     assert code == 200 and r["ok"] is False and r["why"] == "console", r
     assert not any(c[1] == "answer" for c in calls(night["tmp"], "21")), calls(night["tmp"], "21")
+
+
+def test_a_coordinator_waiting_only_for_a_workflow_gets_its_line_at_once_a_mid_turn_one_waits(night):
+    """CFG-1752: the Coordinator's record says busy while a Workflow it started runs with its prompt handed back (the transcript's
+    turn over but for the Workflow call, the driver's probe seeing the wait on its screen): no idle wait, the line goes at once.
+    Mid-turn the wait polls as for any busy session — and the probe is not asked (the transcript is the first gate)."""
+    from aos import turn
+    from test_turn import LIB as TURN_LIB, MID_TOOL, WF_OPEN, write_rows
+    tmp, app = night["tmp"], night["app"]
+    probe = _exe(tmp / "probe.sh", '#!/usr/bin/env bash\necho "$*" >> "$STUB/probes"\ncat "$STUB/probe.word"\n')
+    (tmp / "probe.word").write_text("workflow\n")
+    app.turn_lib, app.turn_probe = turn.load_lib(str(TURN_LIB)), turn.TurnProbe(str(probe))
+    tr = write_rows(tmp / "coord.jsonl", WF_OPEN)
+    app.transcript_for = lambda pid: tr if pid == 11 else None
+    night["records"][11] = {"status": "busy", "sessionId": "s-coord"}
+    polls = []
+    app.sleep = polls.append
+    code, r = _post(night["base"] + "/api/night", {"op": "on"})
+    assert code == 200 and [c[2] for c in calls(night["tmp"])] == ["dnd", "care"] and server.NIGHT_POLL not in polls, polls
+    probes = (tmp / "probes").read_text().splitlines()
+    assert probes and set(probes) == {"11 --probe"}, probes
+    # mid-turn: the wait polls until the record says idle, as before; the probe is not asked again
+    write_rows(tmp / "coord.jsonl", MID_TOOL)
+    app._cache.pop("turn-11", None)
+    polls.clear()
+
+    def sleep(s):
+        polls.append(s)
+        if len(polls) == 3:
+            night["records"][11] = {"status": "idle", "sessionId": "s-coord"}
+    app.sleep = sleep
+    code, r = _post(night["base"] + "/api/night", {"op": "dnd", "on": False})
+    assert code == 200 and server.NIGHT_POLL in polls and [c[2] for c in calls(night["tmp"])][-1] == "dnd off", polls
+    assert (tmp / "probes").read_text().splitlines() == probes, "mid-turn: the screen is not read"

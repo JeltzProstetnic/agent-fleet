@@ -936,4 +936,51 @@ test_a_console_chat_close_is_recorded_as_chat() {
 }
 run_test "35: a round closed by a chat line is recorded with outcome chat, so a later Telegram answer is not refused (CFG-1608)" test_a_console_chat_close_is_recorded_as_chat
 
+# ── CFG-1746: the 2026-12-24 19:41 sequence — a line AFOS delivers while the question is held never closes it ─────────────
+# A session asked at 19:13 and its hook held the question for AFOS; at 19:41 a line the user sent from AFOS reached the session's
+# prompt hook as a console line and closed the question as "Chat about this" (lib-afd-askslot.sh's console rule). The user's
+# invariant (CFG-1705): a line while a question is held WAITS and never closes it. Here the question is held, AFOS's wake word
+# is typed (the one line AFOS may type, remote-session-nudge.sh) and AFOS's outbox line waits in .lines/<sid>/; neither closes
+# or answers the question; the AFOS card answers it; the outbox line goes in at the step after, as his message.
+LINES_HOOK="$REPO_ROOT/global/hooks/afos-lines.sh"
+lines_put() {   # <sid> <seq> <id> <text> — an outbox line as aos/mailbox.py writes it (0700 dirs, 0600 file)
+    python3 - "$AFD_MSG_DIR/.lines" "$@" <<'PY'
+import json, os, sys, time
+root, sid, seq, send_id, text = sys.argv[1:6]
+os.makedirs(root, mode=0o700, exist_ok=True); os.chmod(root, 0o700)
+d = os.path.join(root, sid); os.makedirs(d, mode=0o700, exist_ok=True); os.chmod(d, 0o700)
+fd = os.open(os.path.join(d, "%08d.%s.json" % (int(seq), send_id)), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as fh:
+    fh.write(json.dumps({"id": send_id, "seq": int(seq), "project": "proj-a", "line": text, "at": time.time(), "from": "the user"}) + "\n")
+PY
+}
+lines_hook() {   # <sid> <event> [prompt] — the session's afos-lines.sh on one payload; stdout and stderr appended to lines.out
+    python3 -c 'import json, sys
+ev = sys.argv[2]; d = {"session_id": sys.argv[1], "transcript_path": "/tmp/x/" + sys.argv[1] + ".jsonl", "cwd": sys.argv[3], "hook_event_name": ev}
+if ev == "UserPromptSubmit": d["prompt"] = sys.argv[4]
+else: d.update({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": {"stdout": ""}, "tool_use_id": "toolu_01"})
+print(json.dumps(d))' "$1" "$2" "$HOME/proj-a" "${3:-}" | AFD_USER_LABEL=Anna bash "$LINES_HOOK" >> "$TEST_TMPDIR/lines.out" 2>&1 || true
+}
+test_a_line_afos_delivers_while_held_waits_and_never_closes_the_question() {
+    setup_env; afos_on
+    lines_put s36 1 pg-1941 "i will play x4 in a minute and test if a question survives"
+    type_line s36 "afos" 1                                   # AFOS's wake word typed into the session while the question is held
+    ( sleep 1.4; lines_hook s36 UserPromptSubmit afos ) &    # that prompt's afos-lines.sh: the line must stay in the outbox
+    ( sleep 1.8; lines_hook s36 PostToolUse ) &              # a tool step while held: the same
+    afos_answer s36 '{"kind":"answers","answers":[{"picks":[1],"text":""}],"via":"afos"}' 2.6
+    ask single s36
+    afos_off; wait   # the beater first (afos_off ends it), then the typed word, the two hook runs and the answer writer
+    assert_eq "allow" "$(hso permissionDecision)" "the question is answered from the AFOS card — nothing closed it (out: $OUT, err: $ERR)"
+    assert_eq "Yes, hand them to AFOS (Recommended)" "$(answer_of "Q-ASK-CHANNEL: hand questions to AFOS?")" "with the card's pick"
+    assert_not_contains "$(prompt_out)" "CONSOLE_" "the wake word was neither an answer nor chat (prompt hook out: $(prompt_out))"
+    assert_contains "$(cat "$TEST_TMPDIR/lines.out")" "wait for the question held" "afos-lines.sh told the model the line waits for the held question (out: $(cat "$TEST_TMPDIR/lines.out"))"
+    assert_not_contains "$(cat "$TEST_TMPDIR/lines.out")" "send pg-1941" "and did not hand the line in while the question was held"
+    assert_file_exists "$AFD_MSG_DIR/.lines/s36/00000001.pg-1941.json" "the line is still in the outbox"
+    : > "$TEST_TMPDIR/lines.out"
+    lines_hook s36 PostToolUse                               # the step after the answer (the AskUserQuestion's own PostToolUse)
+    assert_contains "$(cat "$TEST_TMPDIR/lines.out")" "=== AFOS from Anna (send pg-1941) ===" "the line goes in as his message at the step after the answer (out: $(cat "$TEST_TMPDIR/lines.out"))"
+    assert_file_exists "$AFD_MSG_DIR/.lines/s36/00000001.pg-1941.delivered" "acknowledged by the rename"
+}
+run_test "36: a line AFOS delivers while the question is held — the wake word typed, the outbox line — never answers or closes it; the card answers, the line goes in after (CFG-1746)" test_a_line_afos_delivers_while_held_waits_and_never_closes_the_question
+
 suite_summary

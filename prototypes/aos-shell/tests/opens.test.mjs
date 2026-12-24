@@ -67,6 +67,13 @@ test("hrefFor (CFG-1689 B): the PC's Chrome gets this page's origin, the Z8 brow
   assert.equal(O.hrefFor(null, "http://127.0.0.1:8433", "pc"), null);
 });
 
+test("ordered (CFG-1753): only an open he asked for (open-file.sh --ordered, its words) is shown in front", () => {
+  // the user 2026-12-24: "always do it in the background except if told explicitly sth like open xy for me" (Q-1753-BG)
+  assert.equal(O.ordered({ kind: "web", words: "open the paper for me" }), true);
+  for (const o of [{ kind: "web", words: "" }, { kind: "web", words: "   " }, { kind: "web" }, { kind: "web", words: 7 }, null, undefined])
+    assert.equal(O.ordered(o), false, JSON.stringify(o));
+});
+
 test("fresh: the pending opens this page has not taken yet, in the server's order, each id once", () => {
   const taken = new Set(["a"]);
   const list = [{ id: "a", kind: "web" }, { id: "b", kind: "web" }, { id: "b", kind: "web" }, { id: 7 }, null, { kind: "office" }];

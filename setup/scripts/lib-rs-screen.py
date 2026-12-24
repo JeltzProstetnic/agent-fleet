@@ -19,6 +19,9 @@
   lib-rs-screen.py dialog [size] < log  the Claude Code dialog that is UP, by name (folder-trust | external-imports |
                                      mcp-server | permission | auto-nudge | login | theme | usage-limit (UNVERIFIED) |
                                      selector | ask), with the input's length after `size`; exit 1 when none
+  lib-rs-screen.py workflow  < log   CFG-1752: exit 0 + the line when Claude Code waits for a dynamic workflow it has handed the
+                                     prompt back from ("Waiting for N dynamic workflow(s) to finish" above an input box, no
+                                     spinner hint "esc to interrupt" anywhere); exit 1 otherwise
 
 Input is a script(1) log (what remote-session reads on WSL, often only its tail) or already-rendered text (tmux
 capture-pane, Konsole getAllDisplayedText), which passes through unchanged. Claude Code 2.1.280 draws with relative
@@ -498,9 +501,36 @@ def _checklist(block):
     return "checklist", items, cursor
 
 
+# CFG-1752: Claude Code waiting for a dynamic workflow it has already handed the prompt back from (2.1.348, measured 2026-12-24
+# ~18:5x): the line `✻ Waiting for 1 dynamic workflow to finish` (a progress row under it) above the empty input box, no spinner.
+# The spinner's hint — "esc to interrupt" — means a turn runs (the model or a tool), whatever else the screen says. The fixture is
+# composed from that measurement (setup/tests/fixtures/cfg1752/README.md); replace it with a real capture when one is taken.
+WORKFLOW_WAIT = re.compile(r"Waiting for \d+ dynamic workflows? to finish")
+SPINNER_HINT = re.compile(r"\besc to interrupt\b", re.I)   # 2.1.348's status row while a turn runs: "… · esc to interrupt · ↓ to manage"
+# the spinner line of a running turn (M2, the CFG-1752 review): a frame glyph (busy.js FRAMES), Claude Code's verb ("Orchestrating…",
+# "Cogitating…") and its running timer in parentheses — "(23m 23s · ↓ 13.5k tokens · thought for 5s)", "(4s)"; the wait line has none
+SPINNER_LINE = re.compile(r"^\s*[·✢*✶✻✽]\s+[A-Z][A-Za-z'’ -]*(?:…|\.\.\.)\s*\((?:\d+h\s*)?(?:\d+m\s*)?\d+s\b")
+BOXROW = re.compile(r"^❯(\s|$)")
+WAIT_SPAN = 6   # rows: the wait line stands this close above the box it vouches for; one scrolled further up is an old line
+
+
+def workflow_wait(rows):
+    """The row saying Claude Code waits for a dynamic workflow while its prompt is back — or None: a spinner hint or a spinner
+    line with a running timer anywhere on the screen (a turn runs), no input box (a `❯` row right under a rule) drawn, or no
+    wait line within WAIT_SPAN rows above a box."""
+    if any(SPINNER_HINT.search(r) or SPINNER_LINE.match(r) for r in rows):
+        return None
+    for k, r in enumerate(rows):
+        if BOXROW.match(r) and k and RULE.match(rows[k - 1]):
+            hit = next((x for x in rows[max(0, k - WAIT_SPAN):k] if WORKFLOW_WAIT.search(x)), None)
+            if hit:
+                return hit.strip()
+    return None
+
+
 def main(argv):
     size, pinned = argv[1:] == ["dialog", "size"], len(argv) == 3 and argv[1] == "pinned"
-    if not size and not pinned and (len(argv) != 2 or argv[1] not in ("render", "options", "questions", "question", "norm", "pin", "dialog")):
+    if not size and not pinned and (len(argv) != 2 or argv[1] not in ("render", "options", "questions", "question", "norm", "pin", "dialog", "workflow")):
         sys.stderr.write(__doc__.split("\n\n")[0] + "\n")
         return 2
     if argv[1] in ("norm", "pin"):
@@ -511,6 +541,12 @@ def main(argv):
     rows = render(raw, cols)
     if argv[1] == "render":
         sys.stdout.write("\n".join(rows) + ("\n" if rows else ""))
+        return 0
+    if argv[1] == "workflow":   # CFG-1752: 0 + the wait line when Claude Code waits for a workflow at an idle input box; 1 otherwise
+        hit = workflow_wait(rows)
+        if hit is None:
+            return 1
+        print(hit)
         return 0
     if pinned:   # CFG-1377: the screen's question against the pin — 0 match, 3 near (read again), 1 another question, 2 none
         qrows = question_rows(rows)

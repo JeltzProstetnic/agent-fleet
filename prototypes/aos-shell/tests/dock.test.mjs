@@ -148,6 +148,20 @@ test("CFG-1449 pick(): which a place shows — his click there; else its front (
   assert.deepEqual(D.pick(undefined, 3, undefined), null);
 });
 
+test("CFG-1753 pick(): a background website a session parked (bg) is never picked — only his click on its button opens it", () => {
+  // the user 2026-12-24: "open your tabs withoput focusing them, not disturbing youtube" (Q-1753-BG)
+  const yt = { id: 3, tabs: [{ id: 1 }], front: true };
+  const bg = { key: "z7", url: "http://127.0.0.1:8431/open/ab/report.pdf", front: false, ready: true, bg: true };
+  const old = { key: "z2", front: false, ready: true };
+  assert.deepEqual(D.pick([yt], null, [bg]), { win: yt }, "YouTube stays what the widget shows");
+  assert.deepEqual(D.pick([yt], 3, [bg]), { win: yt });
+  assert.deepEqual(D.pick([], null, [bg]), null, "an empty widget stays empty: nothing reopens by itself, nothing takes focus");
+  assert.deepEqual(D.pick([], null, [old, bg]), { sleeper: old }, "a sleeping website of a fresh start comes back as before");
+  assert.deepEqual(D.pick([], null, [{ ...bg, front: true }]), null, "even marked front, a background one waits for his click");
+  const P = (key, room, pick) => ({ key, room, pick });
+  assert.deepEqual(D.planAll({ places: [P("pane-1", true, { sleeper: bg })], shown: [] }).restore, [], "never reopened by the plan");
+});
+
 test("CFG-1449 planAll(): every place with room shows its pick at once; a window shown nowhere any more is hidden; a ready sleeper reopens", () => {
   const P = (key, room, pick) => ({ key, room, pick });
   const plan = D.planAll({ places: [P("chat", true, { win: { id: 3 } }), P("pane-1", true, { win: { id: 4 } }), P("pane-2", false, { win: { id: 5 } })],

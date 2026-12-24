@@ -215,6 +215,21 @@ def test_files_for_a_remote_session_are_copied_to_its_machines_inbox_first(two):
     assert code == 400 and "put cap" in r["error"] and len(_calls(two, "send")) == 1, "a refused copy: the line is not sent"
 
 
+def test_a_line_to_a_remote_session_whose_hook_holds_a_question_is_refused_here_and_never_typed_over_the_hop(two):
+    """CFG-1746: the snapshot says notes@z8 waits at a question its hook HOLDS for AFOS (`held`, `sid`). A line typed into it there
+    would reach its prompt hook as a console line and close the question (the 2026-12-24 19:41 bug), so nothing goes over the
+    hop: why `dialog` (the page's "answer it in the card, then send your line again"); the answer path (ask.answer) is untouched.
+    A remote session without a held question is typed as before — the gate on its machine decides."""
+    code, r = _post(two["base"] + "/api/session/notes%40z8/send", {"text": "i will play x4 in a minute"})
+    print("to a remote session at a held question:", code, r)
+    assert code == 200 and r["ok"] is False and r["why"] == "dialog" and "question" in r["error"], r
+    assert not _calls(two, "send") and not _calls(two, "ask.answer"), "nothing typed over the hop, nothing answered"
+    log = [json.loads(l) for l in open(os.path.join(two["app"].cfg.state_dir, "chat-sends.jsonl"))]
+    assert [(x["project"], x["result"], x["why"]) for x in log] == [("notes@z8", "refused", "dialog")], log
+    code, r = _post(two["base"] + "/api/session/lab%40z8/send", {"text": "lab is busy, not asking"})
+    assert r["ok"] is True and _calls(two, "send")[-1][2]["project"] == "lab", "a session without a held question is typed as before"
+
+
 # ---- S3: every question kind over the hop ----
 def test_a_held_round_is_answered_declined_and_chatted_about_through_the_slot_over_the_hop_never_typed(two):
     """CFG-1511 (the owner, Q-1503-B5): the card's three ways out go as DATA into the slot the Z8 session's hook holds — `ask.answer`

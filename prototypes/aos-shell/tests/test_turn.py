@@ -1,0 +1,198 @@
+"""CFG-1752 — a session whose record says "busy" while Claude Code only waits for a Workflow it has already handed the prompt back
+from (measured 2026-12-24 ~18:5x on Claude Code 2.1.348: the screen shows the empty `❯` prompt under "✻ Waiting for 1 dynamic
+workflow to finish" and a progress row, the record says busy, and a typed line is taken exactly as when idle; the user:
+"session appears idle but messages queue up"). The ONE transcript rule lives in the fleet's setup/scripts/lib-rs-turn.py — the
+typing driver's gate (remote-session-nudge.sh) runs the same file — and AFOS loads it in process (aos/turn.py) as the cheap first
+check; only when it passes does AFOS ask the driver's read-only probe (`remote-session-nudge.sh <pid> --probe`: the screen) before it
+treats the session as idle ("shell", CFG-1736). The hard rule: a session mid-turn — the model answering, a tool other than the
+Workflow running, a queued line about to go in — is NEVER typed into, whatever the screen says."""
+import json
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from aos import turn
+
+ROOT = Path(__file__).resolve().parents[3]
+LIB = ROOT / "setup" / "scripts" / "lib-rs-turn.py"
+TS = "2026-12-24T18:50:00.000Z"
+_N = iter(range(1, 100_000))
+
+
+def _row(kind, **kw):
+    return dict({"type": kind, "uuid": f"r{next(_N):05d}", "timestamp": TS, "sessionId": "s-wf"}, **kw)
+
+
+def prompt(text="run the backlog sweep as a workflow"):
+    return _row("user", message={"role": "user", "content": text}, origin={"kind": "human"})
+
+
+def notice(text="<task-notification>\n<task-id>t1</task-id>\n<summary>Background command finished</summary>\n</task-notification>"):
+    return _row("user", message={"role": "user", "content": text}, origin={"kind": "task-notification"})
+
+
+def reply(text, mid="m1"):
+    return _row("assistant", message={"role": "assistant", "id": mid, "content": [{"type": "text", "text": text}]})
+
+
+def call(name, tid, mid="m1", **inp):
+    return _row("assistant", message={"role": "assistant", "id": mid, "content": [{"type": "tool_use", "id": tid, "name": name, "input": inp}]})
+
+
+def result(tid, text="ok"):
+    return _row("user", message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": text}]})
+
+
+def ended(ms=1200):
+    return _row("system", subtype="turn_duration", durationMs=ms, content=f"Turn duration: {ms} ms", level="info")
+
+
+def queued(text="and this one too"):
+    return _row("attachment", attachment={"type": "queued_command", "prompt": text, "commandMode": "prompt", "origin": {"kind": "human"}})
+
+
+def caveat():
+    return _row("user", isMeta=True, message={"role": "user", "content": "<local-command-caveat>Caveat: local commands.</local-command-caveat>"})
+
+
+# M1 (the CFG-1752 review): a META user row that is not of the local-command family is still a prompt or notice the model will
+# answer — defence in depth (measured: every task-notification row in recent transcripts is non-meta); the local-command family
+# (<local-command-caveat>, <local-command-stdout>, <command-name> …) is Claude Code's own bookkeeping and changes nothing
+def meta_notice():
+    return _row("user", isMeta=True, origin={"kind": "task-notification"},
+                message={"role": "user", "content": "<task-notification>\n<task-id>t2</task-id>\n<summary>Agent finished</summary>\n</task-notification>"})
+
+
+def meta_cmd():
+    return _row("user", isMeta=True, message={"role": "user", "content": [{"type": "text", "text": "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus</command-args>"}]})
+
+
+def meta_stdout():
+    return _row("user", isMeta=True, message={"role": "user", "content": "<local-command-stdout>Set model to opus</local-command-stdout>"})
+
+
+def write_rows(path, rows):
+    Path(path).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    return str(path)
+
+
+# The prompt handed back while a Workflow runs — the two shapes a Workflow call can take in the transcript: the call still open
+# (the tool answers when the script ends), or returned at once with the reply written and the turn ended (system/turn_duration).
+WF_OPEN = [prompt(), reply("Starting the sweep as a workflow — two steps."), call("Workflow", "wf1", "m2", script="export const meta = {}")]
+WF_RETURNED = [prompt(), call("Workflow", "wf1"), result("wf1", "Workflow started (runId wf-1)"), reply("The sweep runs; I report when it ends.", "m2"), ended()]
+IDLE_ENDED = [prompt("hi"), reply("Hello."), ended()]
+WF_OPEN_CAVEAT = WF_OPEN + [caveat()]
+# Mid-turn: never typed into
+MID_PROMPT = [prompt()]
+MID_TOOL = [prompt(), call("Bash", "b1", command="pytest -q")]
+MID_RESULT = [prompt(), call("Bash", "b1", command="pytest -q"), result("b1", "3 passed")]
+WF_AND_TOOL = [prompt(), call("Workflow", "wf1"), call("Bash", "b1", "m1", command="ls")]
+WF_OPEN_QUEUED = WF_OPEN + [queued()]
+WF_OPEN_NOTICE = WF_OPEN + [notice()]
+WF_DONE_ANSWERING = WF_OPEN + [result("wf1", '{"ok": true}')]
+WF_RETURNED_NO_END = WF_RETURNED[:-1]
+WF_OPEN_LOCAL_CMD = WF_OPEN + [meta_cmd(), meta_stdout()]   # a /model typed at its console: bookkeeping rows, no turn
+WF_OPEN_META_NOTICE = WF_OPEN + [meta_notice()]              # a notice marked meta: still a turn the model will take (M1)
+OVER = {"wf-open": WF_OPEN, "wf-returned": WF_RETURNED, "idle-ended": IDLE_ENDED, "wf-open-caveat": WF_OPEN_CAVEAT,
+        "wf-open-local-cmd": WF_OPEN_LOCAL_CMD}
+MID = {"prompt": MID_PROMPT, "tool": MID_TOOL, "result": MID_RESULT, "wf+tool": WF_AND_TOOL, "queued": WF_OPEN_QUEUED,
+       "notice": WF_OPEN_NOTICE, "wf-done": WF_DONE_ANSWERING, "no-end": WF_RETURNED_NO_END, "meta-notice": WF_OPEN_META_NOTICE}
+
+
+def _lib():
+    lib = turn.load_lib(str(LIB))
+    assert lib is not None, f"the fleet's {LIB} must load as a module"
+    return lib
+
+
+@pytest.mark.parametrize("name", sorted(OVER))
+def test_the_turn_is_over_when_only_a_workflow_call_is_open_or_the_turn_ended(tmp_path, name):
+    over, why = _lib().state(write_rows(tmp_path / "t.jsonl", OVER[name]))
+    print(name, over, why)
+    assert over is True and why, (name, over, why)
+
+
+@pytest.mark.parametrize("name", sorted(MID))
+def test_a_turn_in_flight_is_never_over(tmp_path, name):
+    over, why = _lib().state(write_rows(tmp_path / "t.jsonl", MID[name]))
+    print(name, over, why)
+    assert over is False and why, (name, over, why)
+
+
+def test_the_reasons_name_what_runs_and_nothing_readable_is_not_over(tmp_path):
+    lib = _lib()
+    assert "Bash" in lib.state(write_rows(tmp_path / "a.jsonl", MID_TOOL))[1]
+    assert "Workflow" in lib.state(write_rows(tmp_path / "b.jsonl", WF_OPEN))[1]
+    assert "queued" in lib.state(write_rows(tmp_path / "c.jsonl", WF_OPEN_QUEUED))[1]
+    assert lib.state(write_rows(tmp_path / "d.jsonl", []))[0] is False
+    assert lib.state(str(tmp_path / "missing.jsonl"))[0] is False
+    assert lib.state(None)[0] is False
+
+
+def test_the_cli_exits_0_only_when_the_turn_is_over(tmp_path):
+    def run(*args):
+        r = subprocess.run([sys.executable, "-I", str(LIB), *args], capture_output=True, text=True, timeout=30)
+        return r.returncode, r.stdout.strip(), r.stderr.strip()
+    rc, out, _ = run("over", write_rows(tmp_path / "o.jsonl", WF_OPEN))
+    assert rc == 0 and out.startswith("over: ") and "Workflow" in out, (rc, out)
+    rc, out, _ = run("over", write_rows(tmp_path / "m.jsonl", MID_TOOL))
+    assert rc == 1 and out.startswith("mid-turn: ") and "Bash" in out, (rc, out)
+    rc, out, _ = run("over", write_rows(tmp_path / "e.jsonl", []))
+    assert rc == 1 and out.startswith("mid-turn: "), (rc, out)
+    rc, out, err = run("over", str(tmp_path / "none.jsonl"))
+    assert rc == 2 and out.startswith("unreadable: "), (rc, out, err)
+    rc, _, err = run()
+    assert rc == 2 and "over" in err, (rc, err)
+
+
+PROBE = """#!/usr/bin/env bash
+echo "$*" >> "$PROBE_LOG"
+[ -f "$PROBE_SLEEP" ] && sleep "$(cat "$PROBE_SLEEP")"
+cat "$PROBE_WORD"
+"""
+
+
+def _probe(tmp_path, monkeypatch, word="workflow"):
+    """A stand-in for `remote-session-nudge.sh <pid> --probe`: logs its call, answers the word in probe.word."""
+    p = tmp_path / "probe.sh"
+    p.write_text(PROBE)
+    p.chmod(p.stat().st_mode | stat.S_IEXEC)
+    for k in ("LOG", "WORD", "SLEEP"):
+        monkeypatch.setenv(f"PROBE_{k}", str(tmp_path / f"probe.{k.lower()}"))
+    (tmp_path / "probe.word").write_text(word + "\n")
+    return turn.TurnProbe(str(p))
+
+
+def _probes(tmp_path):
+    p = tmp_path / "probe.log"
+    return p.read_text().splitlines() if p.exists() else []
+
+
+def test_a_busy_status_reads_as_shell_only_when_the_transcript_and_the_drivers_probe_agree(tmp_path, monkeypatch):
+    lib, probe = _lib(), _probe(tmp_path, monkeypatch)
+    over, mid = write_rows(tmp_path / "over.jsonl", WF_OPEN), write_rows(tmp_path / "mid.jsonl", MID_TOOL)
+    assert turn.effective("busy", 14, over, lib, probe) == "shell"
+    assert _probes(tmp_path) == ["14 --probe"], "the driver was asked once, by pid, read-only"
+    assert turn.effective("busy", 14, mid, lib, probe) == "busy" and len(_probes(tmp_path)) == 1, "mid-turn: the screen is not even read"
+    (tmp_path / "probe.word").write_text("busy\n")
+    assert turn.effective("busy", 14, over, lib, probe) == "busy", "a transcript at rest is not enough: the screen must show the workflow wait"
+    for st in ("idle", "shell", "waiting", None, ""):
+        assert turn.effective(st, 14, over, lib, probe) == st, st
+    assert len(_probes(tmp_path)) == 2, "only a busy record is ever probed"
+
+
+def test_without_the_lib_the_probe_or_an_answer_in_time_busy_stays_busy(tmp_path, monkeypatch):
+    lib, probe = _lib(), _probe(tmp_path, monkeypatch)
+    over = write_rows(tmp_path / "over.jsonl", WF_OPEN)
+    assert turn.load_lib(str(tmp_path / "nowhere.py")) is None
+    assert turn.load_lib(str(tmp_path / "probe.sh")) is None, "a file that is not the lib loads as nothing"
+    assert turn.effective("busy", 14, over, None, probe) == "busy" and _probes(tmp_path) == [], "no lib: busy, no probe"
+    assert turn.effective("busy", 14, None, lib, probe) == "busy", "no transcript: nothing to judge"
+    assert turn.effective("busy", 14, over, lib, turn.TurnProbe(str(tmp_path / "missing.sh"))) == "busy"
+    assert turn.effective("busy", 14, over, lib, None) == "busy"
+    (tmp_path / "probe.sleep").write_text("3")
+    probe.timeout = 0.3
+    assert turn.effective("busy", 14, over, lib, probe) == "busy", "a probe that does not answer in time is no yes"

@@ -477,7 +477,14 @@ def test_an_address_whose_origin_a_browser_pane_shows_lands_in_that_pane_reloade
     _page_polls(port)
     n = len(h.sent)
     url = "http://127.0.0.1:8472/avatars.html"
+    # CFG-1753 (Q-1753-BG): only an open he asked for (open-file.sh --ordered) may reload what the pane shows; one a session makes
+    # on its own touches nothing there — no navigation, no window named; the page parks it as a background button in that place
     st, r = _post(port, "/api/opens", {"op": "request", "url": url, "project": "alpha", "words": ""})
+    assert (st, r["ok"], r["kind"], r["place"]) == (200, True, "web", "pane-4"), r
+    assert h.sent[n:] == [], "an open he did not ask for never navigates (reloads) the page the pane shows"
+    o = _page_polls(port)["opens"][-1]
+    assert "win" not in o and o["words"] == "", o
+    st, r = _post(port, "/api/opens", {"op": "request", "url": url, "project": "alpha", "words": "open the avatars for me"})
     assert (st, r["ok"], r["kind"], r["place"]) == (200, True, "web", "pane-4"), r
     print("the open asked the extension:", h.sent[n:])
     assert h.sent[n:] == [{"cmd": "dock.go", "tab": 41, "url": url}], "the pane's own tab navigated, no new docked window"
@@ -488,8 +495,11 @@ def test_an_address_whose_origin_a_browser_pane_shows_lands_in_that_pane_reloade
         {"id": 4, "tabs": [{"id": 41, "url": url, "title": "viewer", "active": True}]},
         {"id": 5, "tabs": [{"id": 51, "url": "https://example.org/", "title": "x", "active": True}]}]})
     m = len(h.sent)
-    assert _post(port, "/api/opens", {"op": "request", "url": url, "project": "alpha"})[1]["place"] == "pane-4"
+    assert _post(port, "/api/opens", {"op": "request", "url": url, "project": "alpha", "words": "show it again"})[1]["place"] == "pane-4"
     assert h.sent[m:] == [{"cmd": "dock.go", "tab": 41, "url": url}]
+    m = len(h.sent)
+    assert _post(port, "/api/opens", {"op": "request", "url": url, "project": "alpha"})[1]["place"] == "pane-4"
+    assert h.sent[m:] == [], "unordered: the page he is looking at is not reloaded"
     # an origin only the chat shows, or none: nothing relayed, no window named — CFG-1689 (superseding Q-1474-TAB for web content):
     # a new website in the desktop's browser widget, no longer the opening session's chat place
     k = len(h.sent)
@@ -515,6 +525,7 @@ def test_a_pane_open_the_browser_refuses_falls_back_to_todays_place_cfg_1563(afo
     h.on_dock({"type": "event", "event": "dock.tabs", "current": 4, "windows": [
         {"id": 4, "tabs": [{"id": 41, "url": "http://127.0.0.1:8472/index.html", "title": "viewer", "active": True}]}]})
     _page_polls(port)
-    st, r = _post(port, "/api/opens", {"op": "request", "url": "http://127.0.0.1:8472/avatars.html", "project": "alpha"})
+    st, r = _post(port, "/api/opens", {"op": "request", "url": "http://127.0.0.1:8472/avatars.html", "project": "alpha", "words": "open it"})
     assert (st, r["ok"], r["place"]) == (200, True, "pane-4"), r
     assert "win" not in _page_polls(port)["opens"][-1]
+    assert [m["cmd"] for m in h.sent].count("dock.go") == 1, "his order asked the pane to navigate; it refused"

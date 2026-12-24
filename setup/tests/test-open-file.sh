@@ -483,7 +483,7 @@ if [ -s "$_tmp/afos-ordered.jsonl" ]; then pass "CFG-1474: an ordered open AFOS 
 printf '{"ok": false, "error": "no AFOS page is open"}' > "$_afos_answer"
 if [ -d /mnt/c ]; then
     : > "$_ps_log"
-    _out="$(_live "$_AFOS" "$(_mk refused.png)")"
+    _out="$(_live "$_AFOS" --ordered "open the picture for me" "$(_mk refused.png)")"   # CFG-1753: only an ordered open falls back
     if grep -q "Start-Process 'chrome.exe'" "$_ps_log" && printf '%s' "$_out" | grep -q "no AFOS page is open"; then
         pass "CFG-1474: AFOS declining falls back to the Windows launch and says why"
     else
@@ -495,11 +495,16 @@ fi
 
 # ── AFOS not running: today's behaviour, fast ───────────────────────────────────────────────────────────────────────────────
 _closed="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+: > "$_ps_log"
 _t0=$(date +%s); _out="$(_live "http://127.0.0.1:$_closed" "$(_mk silent.png)")"; _t1=$(date +%s)
-if [ $((_t1 - _t0)) -le 5 ] && ! printf '%s' "$_out" | grep -qi "afos"; then
-    pass "CFG-1474: AFOS not answering → today's behaviour within $((_t1 - _t0)) s, no AFOS line"
+# CFG-1753 (the user 2026-12-24: "always do it in the background except if told explicitly sth like open xy for me") and the
+# user 20:4x: "wingchun just opened a textfile in notepad instead of scratchpad stealing focus from my game": AFOS not answering
+# is said — never a silent fall-through; Q-1753-NOAFOS ("Open it where AFOS is absent"): AFOS absent, the desktop app as before
+if [ $((_t1 - _t0)) -le 5 ] && printf '%s' "$_out" | grep -q "AFOS did not answer (not running at http://127.0.0.1:$_closed" \
+   && printf '%s' "$_out" | grep -q "launched chrome.exe"; then
+    pass "CFG-1474: AFOS not answering → today's behaviour within $((_t1 - _t0)) s, and the reason is said (CFG-1753)"
 else
-    fail "CFG-1474: a dead AFOS port took $((_t1 - _t0)) s or left words: $_out"
+    fail "CFG-1474: a dead AFOS port took $((_t1 - _t0)) s, stayed silent or did not launch: $_out ps: $(cat "$_ps_log")"
 fi
 
 # ── a text file is a scratchpad (CFG-1214, UN-087): AFOS first, as the web rows; it says where the tab landed, Notepad stays shut ──
@@ -519,20 +524,54 @@ fi
 # launch only where `env -C /mnt/c` can run (WSL); elsewhere the script's own launch line is the proof, as the chrome fallback above.
 _notepad_launched() { { [ ! -d /mnt/c ] || grep -q "Start-Process 'notepad.exe'" "$_ps_log"; } && printf '%s' "$1" | grep -q "launched notepad.exe"; }
 printf '{"ok": false, "error": "larger than 2 MiB: too large for a scratchpad"}' > "$_afos_answer"
-: > "$_ps_log"
-_out="$(_live "$_AFOS" "$_md")"
-if _notepad_launched "$_out" && printf '%s' "$_out" | grep -q "AFOS declined (larger than 2 MiB"; then
-    pass "CFG-1214: AFOS declining a text file falls back to Notepad and says why"
+# CFG-1753 slice 3, the user 2026-12-24 21:48: "when afos is on, text files are opened in scratchpads, no more notepad": AFOS
+# answering at all — a decline included, "no AFOS page is open" too — means AFOS is on, so a text file it does not take is never
+# Notepad, ordered or not: the path and the reason
+_no_notepad() { [ ! -s "$_ps_log" ] && ! printf '%s' "$1" | grep -q "launched" && printf '%s' "$1" | grep -qF "$2"; }
+for _ans in '{"ok": false, "error": "larger than 2 MiB: too large for a scratchpad"}' '{"ok": false, "error": "no AFOS page is open"}'; do
+    printf '%s' "$_ans" > "$_afos_answer"
+    for _words in "" "open my notes for me"; do
+        : > "$_ps_log"
+        _out="$(_live "$_AFOS" ${_words:+--ordered "$_words"} "$_md")"
+        _why="$(printf '%s' "$_ans" | python3 -c 'import json,sys; print(json.load(sys.stdin)["error"])')"
+        if _no_notepad "$_out" "$_md" && printf '%s' "$_out" | grep -qF "AFOS declined ($_why) — printing the path"; then
+            pass "CFG-1753: AFOS on and declining a text file (${_why%%:*}, ${_words:-unordered}) → no Notepad, the path and why"
+        else
+            fail "CFG-1753: AFOS on, a declined text file (${_why%%:*}, ${_words:-unordered}) reached Notepad or was silent — out: $_out ps: $(cat "$_ps_log")"
+        fi
+    done
+done
+# a web file AFOS declines still falls back to its desktop app (only text files are held to the scratchpad)
+printf '{"ok": false, "error": "no AFOS page is open"}' > "$_afos_answer"
+_out="$(_live "$_AFOS" "$(_mk declined-web.png)")"
+if printf '%s' "$_out" | grep -q "AFOS declined (no AFOS page is open) — opening here" && printf '%s' "$_out" | grep -q "launched chrome.exe"; then
+    pass "CFG-1753: a web file AFOS declines still opens in its desktop app (Q-1753-NOAFOS)"
 else
-    fail "CFG-1214: a refused text file should open in Notepad with the reason — out: $_out ps: $(cat "$_ps_log")"
+    fail "CFG-1753: a declined web file should still fall back — out: $_out"
 fi
-# AFOS not running: Notepad as today, no AFOS line
+printf '{"ok": false, "error": "larger than 2 MiB: too large for a scratchpad"}' > "$_afos_answer"
+# AFOS not running: an ordered open is Notepad, and the line says AFOS did not answer (never silent)
+: > "$_ps_log"
+_out="$(_live "http://127.0.0.1:1" --ordered "open my notes for me" "$_md")"
+if _notepad_launched "$_out" && printf '%s' "$_out" | grep -q "AFOS did not answer"; then
+    pass "CFG-1753: an ordered text file with no AFOS answering opens in Notepad and says AFOS did not answer"
+else
+    fail "CFG-1753: a dead AFOS should leave an ordered Notepad open, said — out: $_out ps: $(cat "$_ps_log")"
+fi
 : > "$_ps_log"
 _out="$(_live "http://127.0.0.1:1" "$_md")"
-if _notepad_launched "$_out" && ! printf '%s' "$_out" | grep -qi "afos"; then
-    pass "CFG-1214: a text file with no AFOS answering opens in Notepad, no AFOS line"
+if _notepad_launched "$_out" && printf '%s' "$_out" | grep -q "AFOS did not answer"; then
+    pass "CFG-1214: a text file with no AFOS answering opens in Notepad, and the line says AFOS did not answer (CFG-1753)"
 else
-    fail "CFG-1214: a dead AFOS should leave the Notepad row as it was — out: $_out ps: $(cat "$_ps_log")"
+    fail "CFG-1214: a dead AFOS should leave the Notepad row as it was, said — out: $_out ps: $(cat "$_ps_log")"
+fi
+# no AFOS configured at all (OPEN_FILE_AFOS_URL empty): said too, never a silent fall-through
+: > "$_ps_log"
+_out="$(_live "" "$_md")"
+if _notepad_launched "$_out" && printf '%s' "$_out" | grep -q "no AFOS to ask"; then
+    pass "CFG-1753: no AFOS configured → said, and the text file opens in Notepad"
+else
+    fail "CFG-1753: an empty AFOS URL fell through silently or did not launch — out: $_out ps: $(cat "$_ps_log")"
 fi
 # a dry run asks no AFOS and still names Notepad for the text row (the DRY checks above rely on it)
 _n="$(wc -l < "$_afos_log")"
@@ -548,7 +587,7 @@ printf '{"ok": true, "kind": "office", "place": "chat"}' > "$_afos_answer"
 _docx="$(_mk 'Angebot.docx')"
 _out="$(_live "$_AFOS" "$_docx")"
 _r="$(_last_req)"
-if printf '%s' "$_out" | grep -q "AFOS shows $_docx (office in chat)" && [ "$(printf '%s' "$_r" | _req_field '["body"]["win"]')" = 'C:\stage\Angebot.docx' ]; then
+if printf '%s' "$_out" | grep -q "AFOS has $_docx as a background tab (office in chat)" &&[ "$(printf '%s' "$_r" | _req_field '["body"]["win"]')" = 'C:\stage\Angebot.docx' ]; then
     pass "CFG-1474: an office document goes to AFOS with its Windows path"
 else
     fail "CFG-1474: office hand-off wrong — out: $_out req: $_r"
@@ -559,7 +598,7 @@ printf '{"ok": true, "kind": "office", "place": "chatw-2"}' > "$_afos_answer"
 rm -f "$_tmp/afos-stage/Angebot.docx"
 _out="$(_live "$_AFOS" "$_docx")"
 _r="$(_last_req)"
-if printf '%s' "$_out" | grep -q "AFOS shows $_docx (office in chatw-2)" && [ "$(printf '%s' "$_r" | _req_field '["body"]["project"]')" = "aiw" ] \
+if printf '%s' "$_out" | grep -q "AFOS has $_docx as a background tab (office in chatw-2)" &&[ "$(printf '%s' "$_r" | _req_field '["body"]["project"]')" = "aiw" ] \
    && [ "$(printf '%s' "$_r" | _req_field '["body"]["win"]')" = 'C:\stage\Angebot.docx' ] && [ -f "$_tmp/afos-stage/Angebot.docx" ]; then
     pass "CFG-1474: an office document names the opening session, goes as its staged copy, and the line names its chat widget"
 else
@@ -570,14 +609,15 @@ printf '{"ok": true, "kind": "office", "place": "chat"}' > "$_afos_answer"
 _odg="$(_mk 'Skizze.odg')"
 _out="$(_live "$_AFOS" "$_odg")"
 _r="$(_last_req)"
-if printf '%s' "$_out" | grep -q "AFOS shows $_odg (office in chat)" && [ "$(printf '%s' "$_r" | _req_field '["body"]["win"]')" = 'C:\stage\Skizze.odg' ]; then
+if printf '%s' "$_out" | grep -q "AFOS has $_odg as a background tab (office in chat)" &&[ "$(printf '%s' "$_r" | _req_field '["body"]["win"]')" = 'C:\stage\Skizze.odg' ]; then
     pass "CFG-1474: a Draw file (.odg) goes to AFOS with its Windows path, like a Writer file"
 else
     fail "CFG-1474: a .odg should go to AFOS as an office document — out: $_out req: $_r"
 fi
 printf '{"ok": false, "error": "no LibreOffice helper here"}' > "$_afos_answer"
 _out="$(_live "$_AFOS" "$_docx")"
-if printf '%s' "$_out" | grep -q "path-only" && printf '%s' "$_out" | grep -q "no LibreOffice helper"; then
+if printf '%s' "$_out" | grep -q "path-only" && printf '%s' "$_out" | grep -q "AFOS declined (no LibreOffice helper here) — printing the path" \
+   && ! printf '%s' "$_out" | grep -q "opening here"; then
     pass "CFG-1474: a refused office document degrades to the path, as today"
 else
     fail "CFG-1474: refused office document should be path-only: $_out"
@@ -587,7 +627,7 @@ fi
 printf '{"ok": true, "kind": "web", "place": "chat"}' > "$_afos_answer"
 _url="https://example.org/paper?x=1"
 _out="$(_live "$_AFOS" "$_url")"
-if printf '%s' "$_out" | grep -q "AFOS shows $_url (web in chat)" && [ "$(_last_req | _req_field '["body"]["url"]')" = "$_url" ]; then
+if printf '%s' "$_out" | grep -q "AFOS has $_url as a background tab (web in chat)" &&[ "$(_last_req | _req_field '["body"]["url"]')" = "$_url" ]; then
     pass "CFG-1474: an address is handed to AFOS as a url"
 else
     fail "CFG-1474: address hand-off wrong: $_out / $(_last_req)"
@@ -601,6 +641,23 @@ if [ -d /mnt/c ]; then
         fail "CFG-1474: address fallback wrong — ps: $(cat "$_ps_log") out: $_out"
     fi
 fi
+# CFG-1753: an address with AFOS not answering — the reason is said before the browser fallback, never silence
+_out="$(_live "http://127.0.0.1:$_closed" "$_url")"
+if printf '%s' "$_out" | grep -q "AFOS did not answer (not running at http://127.0.0.1:$_closed"; then
+    pass "CFG-1753: an address with AFOS not answering says so before the browser fallback"
+else
+    fail "CFG-1753: an address with a dead AFOS fell back silently — out: $_out"
+fi
+# a folder opens in the file manager, ordered or not (Q-1753-NOAFOS: AFOS does not show folders)
+mkdir -p "$_tmp/handoff dir"
+for _words in "" "open the folder for me"; do
+    _out="$(_live "$_AFOS" ${_words:+--ordered "$_words"} "$_tmp/handoff dir")"
+    if printf '%s' "$_out" | grep -q "launched <default app> -> $_tmp/handoff dir"; then
+        pass "CFG-1753: a folder opens in the file manager (${_words:-unordered})"
+    else
+        fail "CFG-1753: a folder should launch (${_words:-unordered}) — out: $_out"
+    fi
+done
 _n="$(wc -l < "$_afos_log")"
 _out="$(OPEN_FILE_DRY=1 OPEN_FILE_MACHINE=wsl OPEN_FILE_AFOS_URL="$_AFOS" bash "$HELPER" "$_url" 2>&1)"
 if printf '%s' "$_out" | grep -q "would open with browser: $_url" && [ "$(wc -l < "$_afos_log")" -eq "$_n" ]; then
@@ -651,7 +708,7 @@ else
     fail "CFG-1689: headless PDF should go to AFOS, got: $_out / $(_last_req)"
 fi
 _out="$(_live_headless "$_AFOS" "https://example.org/remote.pdf")"
-if printf '%s' "$_out" | grep -q "AFOS shows https://example.org/remote.pdf (web in chat)"; then
+if printf '%s' "$_out" | grep -q "AFOS has https://example.org/remote.pdf as a background tab (web in chat)"; then
     pass "CFG-1689: on a headless box an address (a remote PDF) is handed to AFOS"
 else
     fail "CFG-1689: headless address should go to AFOS, got: $_out"
@@ -667,14 +724,15 @@ fi
 printf '{"ok": true, "kind": "text", "place": "chat"}' > "$_afos_answer"
 _htxt="$(_mk 'headless notes.md')"
 _out="$(_live_headless "$_AFOS" "$_htxt")"
-if printf '%s' "$_out" | grep -q "AFOS shows $_htxt (text in chat)" && [ "$(_last_req | _req_field '["body"]["path"]')" = "$_htxt" ]; then
+if printf '%s' "$_out" | grep -q "AFOS has $_htxt as a background tab (text in chat)" &&[ "$(_last_req | _req_field '["body"]["path"]')" = "$_htxt" ]; then
     pass "CFG-1214: on a headless box a text file is handed to AFOS (a scratchpad)"
 else
     fail "CFG-1214: headless text file should go to AFOS, got: $_out / $(_last_req)"
 fi
 printf '{"ok": true, "kind": "web", "place": "chat"}' > "$_afos_answer"
 _out="$(_live_headless "http://127.0.0.1:$_closed" "$(_mk 'no afos.pdf')")"
-if printf '%s' "$_out" | grep -q "path-only" && printf '%s' "$_out" | grep -qF "no afos.pdf"; then
+if printf '%s' "$_out" | grep -q "path-only" && printf '%s' "$_out" | grep -qF "no afos.pdf" \
+   && printf '%s' "$_out" | grep -q "AFOS did not answer (.*) — printing the path" && ! printf '%s' "$_out" | grep -q "opening here"; then
     pass "CFG-1689: a headless box without AFOS still prints the path and the reason"
 else
     fail "CFG-1689: headless without AFOS wrong: $_out"
@@ -737,7 +795,12 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         with open(log, "a") as fh: fh.write(json.dumps(body) + "\n")
-        if str(body.get("path", "")).startswith("/z8/inbox/"):
+        p = str(body.get("path", ""))
+        if p.startswith("/z8/inbox/") and p.endswith(".md"):   # CFG-1753: a scratchpad open on the Z8 that answers slowly
+            import time
+            time.sleep(12 if "stall" in p else 5)
+            self._send(200, {"ok": True, "kind": "text", "place": "chatw-2"})
+        elif p.startswith("/z8/inbox/"):
             self._send(200, {"ok": True, "kind": "web", "place": "chatw-2"})
         else:
             self._send(400, {"ok": False, "error": "no such file"})
@@ -762,7 +825,7 @@ _rlive() { OPEN_FILE_AFOS_MACHINES="$_mcfg" OPEN_FILE_AFOS_HOP="$_hop" _live "$@
 : > "$_ps_log"; : > "$_hop_log"
 _rpdf="$(_mk 'remote paper.pdf')"
 _out="$(_rlive "$_RAFOS" "$_rpdf")"
-if printf '%s' "$_out" | grep -q "copied to z8 for AFOS" && printf '%s' "$_out" | grep -q "AFOS shows .*(web in chatw-2)"; then
+if printf '%s' "$_out" | grep -q "copied to z8 for AFOS" && printf '%s' "$_out" | grep -q "AFOS has .* as a background tab (web in chatw-2)"; then
     pass "CFG-1648: a WSL file the Z8's AFOS cannot see is copied there with put and shown"
 else
     fail "CFG-1648: copy-and-show wrong: $_out (hop: $(cat "$_hop_log"))"
@@ -789,6 +852,63 @@ if printf '%s' "$_out" | grep -q "AFOS declined (no such file"; then
     pass "CFG-1648: a 400 refusal is said as AFOS declined, never silently (no machines config: no copy)"
 else
     fail "CFG-1648: a 400 left no declined line: $_out"
+fi
+
+# CFG-1753, the user 2026-12-24 20:4x: "wingchun just opened a textfile in notepad instead of scratchpad stealing focus from my
+# game" — a WSL .md opened without --ordered while AFOS ran on the Z8: copied there, then the second ask got no answer within its
+# 3 s, which was silent (rc 2), and Notepad was launched. Now the ask after a copy waits longer, and no answer is said, never Notepad.
+: > "$_ps_log"; : > "$_hop_log"
+_rmd="$(_mk 'wc2-questions.md')"
+_out="$(HTTPS_PROXY= _rlive "$_RAFOS" "$_rmd")"
+if printf '%s' "$_out" | grep -q "copied to z8 for AFOS" && printf '%s' "$_out" | grep -q "AFOS has $_rmd as a background tab (text in chatw-2)" \
+   && [ ! -s "$_ps_log" ] && ! printf '%s' "$_out" | grep -q "launched"; then
+    pass "CFG-1753: a WSL text file copied to the Z8 lands as a scratchpad although the Z8 took 5 s to answer"
+else
+    fail "CFG-1753: the slow remote scratchpad open fell through — out: $_out ps: $(cat "$_ps_log")"
+fi
+: > "$_ps_log"
+_smd="$(_mk 'stall-notes.md')"
+_t0=$(date +%s); _out="$(_rlive "$_RAFOS" "$_smd")"; _t1=$(date +%s)
+# it answered the first ask, so AFOS is on (slice 3, "no more notepad"): no Notepad — the path and the reason
+if printf '%s' "$_out" | grep -q "AFOS did not answer (.*copied to z8.*) — printing the path" && _no_notepad "$_out" "$_smd" && [ $((_t1 - _t0)) -le 15 ]; then
+    pass "CFG-1753: the Z8 never answering after the copy is said ($((_t1 - _t0)) s); AFOS is on, so no Notepad"
+else
+    fail "CFG-1753: a stalled remote ask was silent, slow ($((_t1 - _t0)) s) or reached Notepad — out: $_out ps: $(cat "$_ps_log")"
+fi
+sleep 3   # the fake still sleeps on the stalled request; let it finish before the next test asks
+
+# slice 3: "AFOS is on" when its first ask gets no answer in time but a quick probe of the same AFOS (GET /api/here) does — a
+# busy AFOS: no Notepad for a text file; a web file still opens in its desktop app
+_s_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+python3 - "$_s_port" <<'PY' &
+import json, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        data = json.dumps({"machine": "wsl"}).encode()
+        self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(data)))
+        self.end_headers(); self.wfile.write(data)
+    def do_POST(self):
+        time.sleep(6)
+        self.send_response(204); self.end_headers()
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PY
+_s_pid=$!
+trap 'kill "$_afos_pid" "$_r_pid" "$_s_pid" 2>/dev/null; rm -rf "$_tmp"' EXIT
+for _i in 1 2 3 4 5 6 7 8 9 10; do python3 -c "import socket; socket.create_connection(('127.0.0.1', $_s_port), 1).close()" 2>/dev/null && break; sleep 0.3; done
+: > "$_ps_log"
+_out="$(_live "http://127.0.0.1:$_s_port" "$_md")"
+if printf '%s' "$_out" | grep -q "AFOS did not answer (no answer within 3 s.*) — printing the path" && _no_notepad "$_out" "$_md"; then
+    pass "CFG-1753: a busy AFOS (no answer, the probe answers) is on — a text file gets no Notepad, the path and why"
+else
+    fail "CFG-1753: a busy AFOS let a text file reach Notepad or was silent — out: $_out ps: $(cat "$_ps_log")"
+fi
+_out="$(_live "http://127.0.0.1:$_s_port" "$(_mk busy-web.png)")"
+if printf '%s' "$_out" | grep -q "AFOS did not answer (.*) — opening here" && printf '%s' "$_out" | grep -q "launched chrome.exe"; then
+    pass "CFG-1753: a busy AFOS leaves a web file's desktop fallback as it was"
+else
+    fail "CFG-1753: a busy AFOS changed the web fallback — out: $_out"
 fi
 
 echo "── Summary ──"

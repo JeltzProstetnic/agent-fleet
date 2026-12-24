@@ -35,7 +35,8 @@ const look = () => page.evaluate((W) => {
     slot: s ? { left: s.left, top: s.top, width: s.width, height: s.height } : null },
     main: { docs: docs(".area.chat .tabs .doc-tab"), active: activeTab } };
 }, W);
-const ask = (path, project) => post("/api/opens", { op: "request", path, win: "C:\\temp\\cc-open\\" + basename(path), project });
+// words: his order (open-file.sh --ordered) — CFG-1753 (Q-1753-BG): only then is the document shown; without, its button arrives only
+const ask = (path, project, words = "") => post("/api/opens", { op: "request", path, win: "C:\\temp\\cc-open\\" + basename(path), project, words });
 
 await post("/api/mosaic", { mode: "columns" });
 await post("/api/layout", { cols: ["left", "center", "c1", "right"] });   // a fourth column: the read gives it an empty widget
@@ -55,7 +56,7 @@ await step("a chat widget beside the chat, showing alpha", async () => {
   await wait(500);   // its tabs reach the server (POST /api/chatw), which picks the place from them
 });
 await step("alpha opens a document: it lands in alpha's chat widget", async () => {
-  out.answer = await ask(alphaDoc, "alpha");
+  out.answer = await ask(alphaDoc, "alpha", "open the offer for me");
   await page.evaluate(() => loadFS());   // the fleet-state poll, now rather than in up to 5 s
   out.landed = await until(async () => { const l = await look(); return l.widget.docs.length ? l : null; }) || await look();
   await until(async () => { await page.evaluate(() => dockTabsLoad()); return shows.some((s) => s.key === out.answer.key); });
@@ -63,7 +64,8 @@ await step("alpha opens a document: it lands in alpha's chat widget", async () =
   out.after = await look();
   out.stored = (await state()).chatw;
 });
-await step("a session open nowhere opens one: the primary chat widget", async () => {
+await step("a session open nowhere opens one on its own: the primary chat widget, its button only (CFG-1753)", async () => {
+  out.active2_before = await page.evaluate(() => activeTab);
   out.answer2 = await ask(otherDoc, "gamma");
   await page.evaluate(() => loadFS());
   out.landed2 = await until(async () => { const l = await look(); return l.main.docs.length ? l : null; }) || await look();
@@ -75,7 +77,7 @@ await step("the widget chosen for it closes before the page takes it: the primar
     if (route.request().method() === "POST" && route.request().postDataJSON()?.op === "take") { held = true; await gate; }
     await route.continue();
   });
-  out.answer3 = await ask(raceDoc, "alpha");   // alpha is still shown in chatw-1: the server picks it
+  out.answer3 = await ask(raceDoc, "alpha", "show me the sketch");   // alpha is still shown in chatw-1: the server picks it
   await page.evaluate(() => loadFS());
   await until(async () => held, 8000);
   await page.evaluate(() => closeWidget("chatw-1"));

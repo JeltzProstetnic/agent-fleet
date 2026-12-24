@@ -108,8 +108,9 @@ const Dock = (() => {
   // which a place shows: the one he clicked there last (never undone by a look at the mirror from before his click), else its
   // front (the server's: the one it showed last — a live window, or a sleeping website to reopen after a fresh start), else its
   // newest live one, else its newest sleeping one; null: none (the place shows its launcher). → {win} | {sleeper} | null
+  // CFG-1753 (Q-1753-BG): a background website a session parked (bg) is never picked — it waits for his click on its button
   function pick(list, last, sleepers) {
-    const ws = Array.isArray(list) ? list : [], zs = Array.isArray(sleepers) ? sleepers : [];
+    const ws = Array.isArray(list) ? list : [], zs = (Array.isArray(sleepers) ? sleepers : []).filter((z) => !(z && z.bg === true));
     const by = last == null ? null : ws.find((w) => w.id === last);
     if (by) return { win: by };
     const f = ws.find((w) => w.front === true);
@@ -129,7 +130,7 @@ const Dock = (() => {
     for (const p of Array.isArray(ps) ? ps : []) {
       if (!p || !p.room || !p.pick) continue;
       if (p.pick.win && p.pick.win.id != null) show.push({ win: p.pick.win.id, place: p.key });
-      else if (p.pick.sleeper && p.pick.sleeper.ready === true) restore.push({ key: p.pick.sleeper.key, place: p.key });
+      else if (p.pick.sleeper && p.pick.sleeper.ready === true && p.pick.sleeper.bg !== true) restore.push({ key: p.pick.sleeper.key, place: p.key });
     }
     const on = new Set(show.map((s) => s.win));
     return { show, hide: (Array.isArray(shown) ? shown : []).filter((w) => !on.has(w)), restore };

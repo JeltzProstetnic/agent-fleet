@@ -46,6 +46,10 @@ const Opens = (() => {
     const ok = typeof z === "string" && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d{1,5}\/open\//.test(z) && new URL(z).pathname === o.href;
     return ok ? z : null;
   }
+  // CFG-1753 (the user 2026-12-24: "always do it in the background except if told explicitly sth like open xy for me"; Q-1753-BG
+  // replaced Q-1689-TAB "New tab, shown" for the rest): an open he asked for — open-file.sh --ordered "<his words>" — is shown in
+  // front; one a session makes on its own is a background tab: never shown, never focused, what plays there plays on
+  const ordered = (o) => !!o && typeof o.words === "string" && o.words.trim() !== "";
   // the pending opens this page has not taken yet, in the server's order, each id once
   function fresh(list, taken) {
     const out = [], seen = new Set();
@@ -56,6 +60,6 @@ const Opens = (() => {
     }
     return out;
   }
-  return { CHAT, placeOn, paneOf, href, target, hrefFor, fresh };
+  return { CHAT, placeOn, paneOf, href, target, hrefFor, ordered, fresh };
 })();
 if (typeof module !== "undefined") module.exports = Opens;
