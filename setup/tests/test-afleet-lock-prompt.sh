@@ -153,6 +153,35 @@ STUB
 run_test "afd lock records the machine name without the hostname binary (CFG-649)" \
     test_afd_lock_machine_name_without_hostname_binary
 
+# ── CFG-1664 S0: the lock names the fleet machine id the afd client speaks as ──
+# AFD_MACHINE (the environment, else ~/.afd-env), else the hostname — never SCHED_MACHINE (review H3: that is the
+# machine overlay's name, "steamos" on BOTH Decks).
+test_afd_lock_machine_from_fleet_id() {
+    local pair env home
+    pair=$(build_env); env="${pair%|*}"; home="${pair#*|}"
+    local project="$home/alpha"
+    init_project "$project"
+    mkdir -p "$env/afd/lib"
+    cat > "$env/afd/lib/afd-lib.sh" <<'STUB'
+afd_lock_acquire() { printf '%s\n' "${2:-}" > "$AFD_STUB_RECORD"; return 0; }
+STUB
+    local record="$TEST_TMPDIR/afd-machine-id"
+    CONFIG_REPO="$env" HOME="$home" PATH="$home/.local/bin:$PATH" AFD_TOKEN="stub-token" AFD_STUB_RECORD="$record" \
+        AFD_MACHINE="wsl" AFLEET_DRY_RUN=1 bash "$SCRIPT" alpha </dev/null >/dev/null 2>&1 || true
+    assert_eq "wsl" "$(cat "$record" 2>/dev/null)" "AFD_MACHINE in the environment names the lock's machine"
+    printf 'AFD_URL=http://[::1]:9\nAFD_TOKEN=x\nAFD_MACHINE=z8\n' > "$home/.afd-env"
+    CONFIG_REPO="$env" HOME="$home" PATH="$home/.local/bin:$PATH" AFD_TOKEN="stub-token" AFD_STUB_RECORD="$record" \
+        SCHED_MACHINE="deck" AFLEET_DRY_RUN=1 env -u AFD_MACHINE bash "$SCRIPT" alpha </dev/null >/dev/null 2>&1 || true
+    assert_eq "z8" "$(cat "$record" 2>/dev/null)" "…else ~/.afd-env's AFD_MACHINE (SCHED_MACHINE in the environment is ignored)"
+    rm -f "$home/.afd-env"
+    CONFIG_REPO="$env" HOME="$home" PATH="$home/.local/bin:$PATH" AFD_TOKEN="stub-token" AFD_STUB_RECORD="$record" \
+        SCHED_MACHINE="steamos" AFLEET_DRY_RUN=1 env -u AFD_MACHINE bash "$SCRIPT" alpha </dev/null >/dev/null 2>&1 || true
+    assert_neq "steamos" "$(cat "$record" 2>/dev/null)" "…never SCHED_MACHINE (the shared overlay name, review H3)"
+    assert_eq "$(hostname)" "$(cat "$record" 2>/dev/null)" "…else the hostname, as before CFG-1664"
+}
+run_test "afd lock records AFD_MACHINE / ~/.afd-env, else the hostname — never SCHED_MACHINE (CFG-1664 S0, H3)" \
+    test_afd_lock_machine_from_fleet_id
+
 # ── Case 2: live lock + 'q' → no launch, exit 0 ───────────────────────────────
 
 test_live_lock_q_aborts() {

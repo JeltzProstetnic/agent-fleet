@@ -102,6 +102,9 @@ cmd_deploy() {
     # AFD client and library
     deploy_afd
 
+    # This machine's fleet id, AFD_MACHINE in ~/.afd-env (CFG-1664 H3)
+    deploy_afd_machine
+
     # afleet launcher
     deploy_afleet
 
@@ -330,6 +333,38 @@ deploy_afd() {
         cp "$afd_dir/lib/afd-res-lib.sh" "$HOME/.local/lib/afd-res-lib.sh"
         log_info "Deployed: afd-res-lib.sh → ~/.local/lib/ (afd res, CFG-996)"
     fi
+}
+
+# deploy_afd_machine — CFG-1664 (review H3): ONE fleet machine id per host, AFD_MACHINE in ~/.afd-env, derived by
+# setup/scripts/afd-machine-id.sh (the machine overlay; the hostname on a shared overlay such as steamos, so both
+# Decks differ). Every reader reads this line — the afd client (and through it the hooks, afleet-lib.sh's
+# telegram_inbox_check and the setsid'd fleet-care / care-watch) and afleet.sh's lock; the client refuses to poll v2
+# without it rather than consume as a raw hostname. Upsert: created 600 when absent, a stale value replaced in place
+# (line order kept), an up-to-date file left untouched. vault-manage.sh deploy_afd_token writes the same line.
+deploy_afd_machine() {
+    local script="$SCRIPT_DIR/setup/scripts/afd-machine-id.sh" env_file="$HOME/.afd-env" id cur tmp rc
+    [ -f "$script" ] || return 0
+    id=$(bash "$script" 2>/dev/null); rc=$?
+    if [ "$rc" -eq 1 ] || [ -z "$id" ]; then
+        log_warn "AFD_MACHINE: no fleet machine id could be derived for this host (afd-machine-id.sh) — afd messages refuses to poll until ~/.afd-env has one"
+        return 0
+    fi
+    # CFG-1667: exit 10 = hostname fallback (no overlay match). Never downgrade an existing
+    # authoritative value with a fallback — a renamed host or container would clobber it.
+    cur=$(sed -n 's/^AFD_MACHINE=//p' "$env_file" 2>/dev/null | head -n 1)
+    if [ "$rc" -eq 10 ] && [ -n "$cur" ]; then
+        log_warn "AFD_MACHINE: afd-machine-id.sh fell back to hostname ($id) but ~/.afd-env already has AFD_MACHINE=$cur — keeping existing"
+        return 0
+    fi
+    [ "$cur" = "$id" ] && return 0
+    tmp="$env_file.tmp.$$"
+    if ! { if [ -f "$env_file" ]; then cat "$env_file"; fi; } \
+        | awk -v id="$id" 'BEGIN { done = 0 } /^AFD_MACHINE=/ { if (!done) { print "AFD_MACHINE=" id; done = 1 }; next } { print } END { if (!done) print "AFD_MACHINE=" id }' \
+        > "$tmp" 2>/dev/null; then
+        rm -f "$tmp"; log_warn "AFD_MACHINE: could not write $env_file"; return 0
+    fi
+    chmod 600 "$tmp" && mv -f "$tmp" "$env_file"
+    log_info "Deployed: AFD_MACHINE=$id → ~/.afd-env${cur:+ (was $cur)}"
 }
 
 # deploy_repro — SteamOS only: ~/.local/bin/repro → setup/reprovision-steamos.sh, so an OS

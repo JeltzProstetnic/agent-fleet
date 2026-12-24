@@ -518,6 +518,26 @@ scan() {
     care_restart_launch   # CFG-1638: the restarts emit queued, launched outside the lock (tmux-launch.sh takes a moment)
 }
 
+# fleet_sync — CFG-1667 S4: this caretaker's beat to the server (`afd fleet beat --care`: the lead by the server's rules
+# — the Z8 preferred, Q-1667-LEADBACK — and the fleet modes mirrored into this machine's flags by the CLI, the lead
+# included in ~/.afd-care.fleet) and the fleet's care switch applied to THIS machine's shift: an EXPLICIT fleet-wide
+# `care off` ends it (care_disarm fleet; the next loop says CARE_OFF — a switch nobody ever used is no verdict), a
+# changed fleet threshold is taken. Bounded (8 s), never inside the care lock; no CLI, an old server or an unreachable
+# one changes nothing: the local shift is the state, as before. CARE_AFD names the CLI (tests: a stand-in, or none).
+fleet_sync() {
+    local cli="${CARE_AFD:-$HOME/.local/bin/afd}" out t
+    [[ -x "$cli" ]] || return 0
+    out=$(timeout -k 2 8 "$cli" fleet beat --care 2>/dev/null </dev/null) || return 0
+    [[ "$out" == *"fleet rev "* ]] || return 0
+    if [[ "$out" == *"care off"* && "$out" != *"(never switched)"* ]]; then
+        care_disarm fleet >/dev/null 2>&1 || true
+    elif [[ "$out" =~ care\ on\ \(threshold\ ([0-9]+)\ % ]]; then
+        t="${BASH_REMATCH[1]}"
+        [[ "$t" == "$CARE_THRESHOLD" ]] || { care_locked _care_set_threshold "$t" >/dev/null 2>&1 || true; }
+    fi
+    return 0
+}
+
 # peer_retry — CFG-1634 S2: resend what this machine's caretaker could not deliver to another machine (care-peer.sh retry,
 # beside this script), once per poll in any state, silently — its answers are not events; a hop is ssh with a 3 s connect
 # timeout and a 20 s cap, so an unreachable machine delays a poll, never blocks it. Nothing to send: no process spawned.
@@ -549,6 +569,8 @@ main() {
         fi
         beat
         peer_retry
+        fleet_sync   # CFG-1667 S4: the fleet's care switch and lead; an explicit fleet-wide off ends this shift
+        care_read || continue
         [[ "$CARE_STATE" == armed ]] && { care_locked try_start || true; }
         [[ "$CARE_STATE" == active ]] && scan
         [[ -n "${CARE_ONCE:-}" ]] && exit 0

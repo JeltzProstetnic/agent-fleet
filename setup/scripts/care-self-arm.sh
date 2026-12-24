@@ -67,6 +67,24 @@ sa_record() {
     return 0
 }
 
+# fleet_gate <pid> — CFG-1667: the fleet's care switch decides first. `afd mode sync` (8 s; CARE_AFD names the CLI —
+# tests a stand-in; none, an old server or an unreachable one: no gate, today's rule alone): an EXPLICIT fleet-wide care
+# off (someone switched it; a never-switched fleet is no verdict) → nothing armed, one line says so (return 1); care on
+# with a threshold → this machine's shift takes that threshold (the lib's default for this run).
+fleet_gate() {
+    local cli="${CARE_AFD:-$HOME/.local/bin/afd}" out
+    [[ -x "$cli" ]] || return 0
+    out=$(timeout -k 2 8 "$cli" mode sync 2>/dev/null </dev/null) || return 0
+    [[ "$out" == *"fleet rev "* ]] || return 0
+    if [[ "$out" == *"care off"* && "$out" != *"(never switched)"* ]]; then
+        care_log "care-self-arm by=fleet-care pid=$1 why=fleet-off result=none"
+        echo "CARE_SELF_ARM: the fleet-wide care switch is off (${out#*: }); nothing armed here — a typed care, afx care or a Telegram care switches it on for every machine (CFG-1667)."
+        return 1
+    fi
+    [[ "$out" =~ care\ on\ \(threshold\ ([0-9]+)\ % ]] && CARE_DEFAULT_THRESHOLD="${BASH_REMATCH[1]}"
+    return 0
+}
+
 # sa_locked <me> <sid> — under the care lock: read, decide, act. SA_WHY / SA_RESULT / SA_FROM / SA_NOTE set, the lib's
 # line in SA_LINE (its side effects — care file, dedupe dir, beat, its own log line — happen as for a typed care).
 # 1 when the lib reported FAILED.
@@ -99,10 +117,12 @@ main() {
         exit 3
     fi
     export CARE_CLAUDE_PID="$pid"    # care_my_pid: the owner is the session this is run for, not this shell's ancestor
+    fleet_gate "$pid" || exit 0      # CFG-1667: an explicit fleet-wide care off arms nothing
     sa_record "$pid"
     cwd="${SA_CWD:-${cwd:-$PWD}}"
     me=$(afd_project_of "$cwd" 2>/dev/null || basename "$cwd")
     care_locked sa_locked "$me" "$SA_SID" || rc=$?
+    [[ "$SA_RESULT" == armed ]] && care_fleet_push on self-arm   # CFG-1667: the fleet switch follows a fresh arming (a no-op when on)
     if (( rc == CARE_LOCK_BUSY )); then
         SA_WHY="${SA_WHY:-lock-busy}" SA_RESULT=failed SA_FROM=""
         SA_LINE="CARE_SELF_ARM: FAILED — the care lock was busy (or flock is missing) at fleet-care's start; nothing armed. Check afx care status, and arm with afx care when nobody is caretaking."

@@ -519,8 +519,17 @@ _telegram_file_item() {
 telegram_inbox_check() {
     command -v afd >/dev/null 2>&1 || return 0
 
-    local raw_messages
-    raw_messages=$(afd messages 2>/dev/null) || return 0
+    local raw_messages _afd_err _afd_rc=0
+    _afd_err=$(mktemp 2>/dev/null || echo /dev/null)
+    raw_messages=$(afd messages 2>"$_afd_err") || _afd_rc=$?
+    if (( _afd_rc != 0 )); then
+        # CFG-1664 (review H3): exit 2 = the client refused to poll because this machine has no fleet id (AFD_MACHINE in
+        # ~/.afd-env) — say so once here instead of swallowing it; any other failure stays silent as before
+        (( _afd_rc == 2 )) && echo "  Warning: $(head -n 1 "$_afd_err" 2>/dev/null)" >&2
+        [[ "$_afd_err" != /dev/null ]] && rm -f "$_afd_err"
+        return 0
+    fi
+    [[ "$_afd_err" != /dev/null ]] && rm -f "$_afd_err"
     [[ -z "$raw_messages" ]] && return 0
 
     # Build project name list from registry (lowercase for matching)

@@ -392,6 +392,7 @@ def deliver():
     elif bound: labels.append("(routed here: it starts with your AFK question #%s)" % lead)
     if d.get("late_answer_to"):
         labels.append("(late answer to your AFK question #%s \"%s\", which timed out: revisit the default you took)" % (d["late_answer_to"], d.get("late_question", "")))
+    if d.get("route_note"): labels.append("(%s — resolve the tag yourself: the user's message, not yours)" % d["route_note"])   # CFG-1664 S5: the server could not resolve the @tag
     if not labels and d.get("reply_to") and d.get("reply_to_project") == me: labels.append("(reply to #%s)" % d["reply_to"])
     text = str(d.get("message", ""))
     if d.get("forwarded_from") or bound or d.get("ambiguous"):   # no continuation line may pass for a message

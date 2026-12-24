@@ -237,4 +237,47 @@ test_not_a_claude_refused() {
 }
 run_test "the pid is not a live Claude Code process: exit 3, nothing written" test_not_a_claude_refused
 
+# ── CFG-1667: the fleet's care switch gates the self-arm ──
+fake_afd() {   # <line the fake prints>; its argv goes to $TEST_TMPDIR/argv
+    cat > "$TEST_TMPDIR/afd" << EOF
+#!/usr/bin/env bash
+echo "\$*" >> "$TEST_TMPDIR/argv"
+echo "$1"
+EOF
+    chmod +x "$TEST_TMPDIR/afd"
+    export CARE_AFD="$TEST_TMPDIR/afd"
+}
+test_fleet_care_off_blocks_self_arm() {
+    setup_env
+    fake_afd "fleet rev 5: AFK off, DND off, care off, lead -"
+    run_cmd 1001
+    assert_eq "0" "$RC" "exit 0 (measured $RC)"
+    assert_contains "$OUT" "CARE_SELF_ARM: the fleet-wide care switch is off" "one line says why nothing was armed (out: $OUT)"
+    assert_file_not_exists "$CARE_FILE" "nothing armed"
+    assert_file_contains "$CARE_LOG" "why=fleet-off result=none" "logged"
+    unset CARE_AFD
+}
+run_test "CFG-1667: an explicit fleet-wide care off stops the self-arm" test_fleet_care_off_blocks_self_arm
+
+test_fleet_care_on_threshold_and_push() {
+    setup_env
+    fake_afd "fleet rev 6: AFK off, DND off, care on (threshold 60 %), lead z8"
+    run_cmd 1001
+    assert_contains "$OUT" "CARE_ARMED" "armed (out: $OUT)"
+    assert_eq "60" "$(awk '{print $6}' "$CARE_FILE")" "the shift takes the fleet's threshold"
+    assert_file_contains "$TEST_TMPDIR/argv" "mode set care on --by self-arm" "the arming is pushed to the fleet switch (a no-op when already on)"
+    unset CARE_AFD
+}
+run_test "CFG-1667: a fleet care on hands its threshold to the self-arm, which pushes its arming back" test_fleet_care_on_threshold_and_push
+
+test_never_switched_fleet_arms_as_before() {
+    setup_env
+    fake_afd "fleet rev 0: AFK off, DND off, care off (never switched), lead -"
+    run_cmd 1001
+    assert_contains "$OUT" "CARE_ARMED" "a never-switched fleet is no verdict: armed as before (out: $OUT)"
+    assert_eq "75" "$(awk '{print $6}' "$CARE_FILE")" "at the machine's default"
+    unset CARE_AFD
+}
+run_test "CFG-1667: a never-switched fleet care leaves the self-arm rule as it was" test_never_switched_fleet_arms_as_before
+
 suite_summary

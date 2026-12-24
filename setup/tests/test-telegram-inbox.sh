@@ -218,6 +218,32 @@ test_afd_unavailable_skips() {
 }
 run_test "afd not available → graceful skip" test_afd_unavailable_skips
 
+# ── 7b. CFG-1664 (review H3): afd refuses to poll without a fleet id (exit 2) → one warning, nothing filed ────
+
+test_afd_no_machine_id_warns() {
+    local env_dir
+    env_dir=$(create_telegram_env)
+    mkdir -p "$TEST_TMPDIR/bin"
+    cat > "$TEST_TMPDIR/bin/afd" << 'MOCK'
+#!/usr/bin/env bash
+if [[ "$1" == "messages" ]]; then
+    echo "afd messages: AFD_MACHINE is not set — this machine has no fleet id (fixture). Nothing was polled." >&2
+    exit 2
+fi
+MOCK
+    chmod +x "$TEST_TMPDIR/bin/afd"
+    setup_telegram_test "$env_dir"
+
+    local output rc
+    output=$(PATH="$TEST_TMPDIR/bin:/usr/bin:/bin" telegram_inbox_check 2>&1); rc=$?
+    assert_eq "0" "$rc" "the launch goes on (return 0)"
+    assert_contains "$output" "Warning: afd messages: AFD_MACHINE is not set" "the refusal is said once, not swallowed"
+    local inbox_lines
+    inbox_lines=$(grep -c '^\- \[ \]' "$env_dir/cross-project/inbox.md" 2>/dev/null; true)
+    assert_eq "0" "$inbox_lines" "nothing filed"
+}
+run_test "CFG-1664 H3: afd refusing to poll without AFD_MACHINE → one warning, launch goes on" test_afd_no_machine_id_warns
+
 # ── 8. Message with @tag at different positions ─────────────────────────────
 
 test_tag_not_at_start() {

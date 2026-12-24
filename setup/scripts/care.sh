@@ -119,12 +119,21 @@ status_eval() {   # STATUS_LINE + status's exit code, in THIS shell (care_read's
     if care_alive "$CARE_OWNER"; then
         # CFG-1635: the caretaker's current SendMessage address, read now — never the name it had when it briefed you
         read_record "$CARE_OWNER"
-        STATUS_LINE="CARE_ALIVE pid $CARE_OWNER $CARE_PROJECT threshold $CARE_THRESHOLD scope ${CARE_SCOPE:-all}${REC_NAME:+ address \"$REC_NAME\"}"; return 0
+        STATUS_LINE="CARE_ALIVE pid $CARE_OWNER $CARE_PROJECT threshold $CARE_THRESHOLD scope ${CARE_SCOPE:-all}${REC_NAME:+ address \"$REC_NAME\"}$(fleet_lead_note)"; return 0
     fi
     STATUS_LINE="CARE_DEAD pid $CARE_OWNER ($CARE_PROJECT) is gone — no caretaker; ask the user and send one Telegram line"
     return 1
 }
 status() { local rc=0; status_eval || rc=$?; echo "$STATUS_LINE"; return "$rc"; }
+
+# fleet_lead_note — CFG-1667 S4: " fleet-lead <machine>" from the CLI's cache of the fleet's care switch
+# (~/.afd-care.fleet: "on|off <since> <threshold|-> <lead|->"); nothing without the cache or a lead
+fleet_lead_note() {
+    local st="" since="" th="" lead=""
+    { read -r st since th lead < "$HOME/.afd-care.fleet"; } 2>/dev/null || return 0
+    [[ -n "$lead" && "$lead" != - ]] && printf ' fleet-lead %s' "$lead"
+    return 0
+}
 
 # ask <request> — CFG-1638: queue the request for the caretaker (care_ask_add, lib-care-restart.sh beside lib-care.sh): the
 # watch prints CARE_ASK to it at its next poll; a request that is only "restart" / "early restart" is this session's own

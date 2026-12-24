@@ -563,7 +563,13 @@ afleet_acquire_session_lock() {
         # and an EMPTY machine name in the mutex is a double-leader waiting to
         # happen. Inlined: afleet-lib.sh cannot reach get_hostname either.
         local _machine
-        _machine="$(hostname 2>/dev/null || uname -n 2>/dev/null \
+        # CFG-1664 S0 (review H3): the lock's machine is the fleet id the afd client speaks as — AFD_MACHINE (the
+        # environment, else ~/.afd-env, which sync.sh deploy / vault deploy write from setup/scripts/afd-machine-id.sh),
+        # else the hostname as before. Never SCHED_MACHINE: that is the machine overlay's name, shared by both Decks.
+        # The server maps a hostname to the id anyway (fleet_machines.aliases), so a lock taken under either routes right.
+        _machine="${AFD_MACHINE:-}"
+        [[ -n "$_machine" ]] || _machine=$(sed -n 's/^AFD_MACHINE=//p' "$HOME/.afd-env" 2>/dev/null | head -n 1)
+        [[ -n "$_machine" ]] || _machine="$(hostname 2>/dev/null || uname -n 2>/dev/null \
             || cat /proc/sys/kernel/hostname 2>/dev/null || cat /etc/hostname 2>/dev/null \
             || echo "${HOSTNAME:-unknown}")"
         afd_lock_acquire "$project_name" "$_machine" "$session_id" "$$" 2>/tmp/.afleet-lock-msg || _lock_rc=$?

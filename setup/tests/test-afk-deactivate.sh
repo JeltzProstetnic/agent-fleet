@@ -411,4 +411,32 @@ test_show_care_only_whole_message() {
 }
 run_test "CFG-1589: 'show care' only as the whole typed message" test_show_care_only_whole_message
 
+# ── CFG-1667: the typed afk off is the fleet's switch; fleet events reach the model ──
+test_afk_off_goes_through_cli() {
+    setup_env
+    cat > "$HOME/.local/bin/afd" << 'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$HOME/afd-argv"
+exit 0
+EOF
+    chmod +x "$HOME/.local/bin/afd"
+    touch "$HOME/.afd-afk"
+    run_prompt "afk off"
+    assert_file_contains "$HOME/afd-argv" "afk off" "the typed afk off goes through the CLI, the fleet-wide switch (CFG-1667)"
+    assert_file_not_exists "$HOME/.afd-afk" "…and the flag is gone here even when the CLI did nothing"
+    assert_contains "$OUT" "AFK mode deactivated" "the model is told as before (out: $OUT)"
+}
+run_test "CFG-1667: a typed 'afk off' switches the fleet through the CLI and still ends AFK here" test_afk_off_goes_through_cli
+
+test_fleet_tokens_are_explained() {
+    setup_env
+    mkdir -p "$AFD_MSG_DIR/.fleet"
+    printf 'afk off\ndropped dnd on\ncare threshold 60\n' > "$AFD_MSG_DIR/.fleet/events"
+    run_prompt "hello"
+    assert_contains "$OUT" "AFK_FLEET: AFK was switched OFF elsewhere" "the fleet's afk off is explained (out: $OUT)"
+    assert_contains "$OUT" "FLEET_DROPPED: the 'dnd on' switch" "a dropped offline switch is explained"
+    assert_contains "$OUT" "CARE_FLEET: the fleet's restart threshold is now 60 %" "a threshold change is explained"
+}
+run_test "CFG-1667: fleet events reach the model as one line each" test_fleet_tokens_are_explained
+
 suite_summary

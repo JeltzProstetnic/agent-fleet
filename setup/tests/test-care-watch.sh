@@ -1269,4 +1269,59 @@ test_peer_restart_request_refused_cases() {
 }
 run_test "CFG-1634 S2 B: a restart-request whose pid and project do not match one live watched session queues nothing and says why" test_peer_restart_request_refused_cases
 
+# ── CFG-1667 S4: the beat to the server; the fleet's care switch applied to this machine's shift ──
+fake_afd() {   # <line the fake prints for every call>
+    cat > "$HOME/.local/bin/afd" << EOF
+#!/usr/bin/env bash
+echo "\$*" >> "\$HOME/afd-argv"
+echo "$1"
+EOF
+    chmod +x "$HOME/.local/bin/afd"
+    export CARE_AFD="$HOME/.local/bin/afd"
+}
+test_fleet_beat_explicit_off_ends_shift() {
+    setup_env
+    arm active
+    fake_afd "lead z8; fleet rev 7: AFK off, DND off, care off, lead z8"
+    watch_once
+    assert_file_contains "$HOME/afd-argv" "fleet beat --care" "the watch beats to the server as this machine's caretaker"
+    assert_file_not_exists "$CARE_F" "an explicit fleet-wide care off ends this machine's shift"
+    assert_file_contains "$AFKLOG" "care-off by=fleet" "logged by=fleet"
+    assert_contains "$OUT" "CARE_OFF" "the watch reports the end (out: $OUT)"
+    unset CARE_AFD
+}
+run_test "CFG-1667 S4: the watch's beat; an explicit fleet-wide care off ends the shift" test_fleet_beat_explicit_off_ends_shift
+
+test_fleet_beat_never_switched_keeps_shift() {
+    setup_env
+    arm active
+    fake_afd "lead -; fleet rev 0: AFK off, DND off, care off (never switched), lead -"
+    watch_once
+    assert_file_exists "$CARE_F" "a fleet switch nobody ever used is no verdict: the shift goes on"
+    assert_not_contains "$OUT" "CARE_OFF" "…and nothing is reported (out: $OUT)"
+    unset CARE_AFD
+}
+run_test "CFG-1667 S4: a never-switched fleet care leaves the local shift alone" test_fleet_beat_never_switched_keeps_shift
+
+test_fleet_threshold_taken() {
+    setup_env
+    arm active "" 75
+    fake_afd "lead wsl; fleet rev 9: AFK on, DND off, care on (threshold 60 %), lead wsl"
+    watch_once
+    assert_eq "60" "$(field 6)" "the shift takes the fleet's threshold"
+    assert_file_contains "$AFKLOG" "care-threshold by=fleet" "…logged"
+    unset CARE_AFD
+}
+run_test "CFG-1667 S4: the fleet's threshold is taken into the local shift" test_fleet_threshold_taken
+
+test_fleet_no_cli_unchanged() {
+    setup_env
+    arm active "" 75
+    rm -f "$HOME/.local/bin/afd"; unset CARE_AFD
+    watch_once
+    assert_file_exists "$CARE_F" "no CLI: the local shift is the state, as before"
+    assert_eq "75" "$(field 6)" "threshold unchanged"
+}
+run_test "CFG-1667 S4: without the afd CLI nothing changes" test_fleet_no_cli_unchanged
+
 suite_summary

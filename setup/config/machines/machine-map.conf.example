@@ -9,6 +9,11 @@
 # One-shell override without editing this file:  FLEET_MACHINE=<overlay> bash sync.sh deploy
 # Logic too complex for globs? Define local_machine_map <host> <user> in sync.local.sh;
 # it is consulted when no line here matches.
+#
+# The overlay name is also this machine's fleet id towards the AFD server (AFD_MACHINE in ~/.afd-env, written by
+# sync.sh deploy and the vault deploy — setup/scripts/afd-machine-id.sh). When several machines share one overlay,
+# put a file `afd-machine` into that overlay dir holding `@hostname` (each gets its own short hostname as id) or a
+# literal id. No match → the short hostname.
 
 my-desktop-*        wsl
 my-laptop:me        fedora-home

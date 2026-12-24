@@ -586,4 +586,31 @@ test_peer_hands_off_to_care_peer() {
 }
 run_test "peer <machine> <kind> [text…] [--ordered <words>] hands off to care-peer.sh out; peer retry to its retry (CFG-1634 S2)" test_peer_hands_off_to_care_peer
 
+# ── CFG-1667: a typed care / care off is the fleet's care switch too ──
+test_typed_care_pushes_fleet() {
+    setup_env
+    mkdir -p "$HOME/.local/bin"
+    cat > "$HOME/.local/bin/afd" << 'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$HOME/afd-argv"
+echo "fleet: care on — fleet rev 3: AFK off, DND off, care on (threshold 65 %), lead -"
+EOF
+    chmod +x "$HOME/.local/bin/afd"
+    record 1001 sess-1 "$PROJ"
+    RC=0; OUT=$(bash "$CMD" alpha 65 2>/dev/null) || RC=$?
+    assert_contains "$OUT" "CARE_ARMED" "armed (out: $OUT)"
+    assert_file_contains "$HOME/afd-argv" "mode set care on --threshold 65 --scope alpha --by hook" "the arming is the fleet's care switch too (CFG-1667)"
+    OUT=$(bash "$CMD" off 2>/dev/null)
+    assert_file_contains "$HOME/afd-argv" "mode set care off --by hook" "…and so is care off"
+    rm -f "$HOME/afd-argv"
+    cat > "$HOME/.local/bin/afd" << 'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$HOME/afd-argv"
+echo "fleet: care on — fleet rev 4: AFK off, DND off, care on (threshold 60 %), lead z8"
+EOF
+    OUT=$(bash "$CMD" 2>/dev/null)
+    assert_eq "60" "$(awk '{print $6}' "$CARE_FILE")" "a bare care takes the fleet's threshold when the server has one (got: $(cat "$CARE_FILE"))"
+}
+run_test "CFG-1667: a typed care / care off switches the fleet's care through the CLI; a bare care takes the fleet's threshold" test_typed_care_pushes_fleet
+
 suite_summary

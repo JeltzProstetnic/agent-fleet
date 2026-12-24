@@ -101,6 +101,9 @@ _afk_turn_synthetic() {
 if [[ -f "$HOME/.afd-afk" ]] \
    && printf '%s' "$PROMPT" | grep -qiE '(^|[^[:alnum:]_])afk[[:space:]]+off([^[:alnum:]_]|$)' \
    && ! _afk_turn_synthetic; then
+  # CFG-1667: the switch is fleet-wide — through the CLI (the flag here, then the server, bounded); a missing or failing
+  # CLI, or a server without the fleet API, still ends AFK on this machine exactly as before
+  [[ -x "$AFD_CLI" ]] && timeout -k 2 8 "$AFD_CLI" afk off >/dev/null 2>&1 || true
   rm -f "$HOME/.afd-afk"
   date '+%Y-%m-%dT%H:%M:%S%z' > "$HOME/.afd-afk.off" 2>/dev/null   # the switch time, for the others (CFG-1036)
   AFK_OFF_NOW=1   # CFG-1430: the user's explicit return (§1c stamps it)
@@ -199,6 +202,19 @@ if [[ -x "$AFD_CLI" ]]; then
         care:off:failed) echo "CARE_OFF from Telegram FAILED: the care lock was busy, caretaking is unchanged. Tell it there: afd notify all \"[$ME] care off failed (busy) - send care off again\" --channel telegram" ;;
         reask:*) IFS=: read -r _ _n _m <<< "$t"
                  echo "REASK: the user sent re-ask on Telegram; this hook re-sent $_n open AFK question(s) and a summary of $_m default decision(s) there (CFG-1034). Nothing for you to do." ;;
+        # CFG-1667: the fleet modes mirrored here by this poll (switched on another machine, from Telegram or by AFOS)
+        fleet:afk:on)  _mode_seen afk; echo "AFK_FLEET: AFK was switched ON elsewhere in the fleet (another machine or Telegram, CFG-1667); this machine's flag follows the server. Send no confirmation." ;;
+        fleet:afk:off) _mode_seen afk; echo "AFK_FLEET: AFK was switched OFF elsewhere in the fleet (CFG-1667): the user is back; this machine's flag follows the server. Send no confirmation." ;;
+        fleet:dnd:on)  _mode_seen dnd; _mode_seen afk; echo "DND_FLEET: DND switched ON fleet-wide (CFG-1667; AFK with it): afd notify holds every message for one digest per machine at dnd off; only afd notify --critical gets through. Do not ask the user: write each question into your handover with a stable ID and keep working." ;;
+        fleet:dnd:off) _mode_seen dnd; _mode_seen afk; echo "DND_OFF: DND ended fleet-wide (CFG-1667); this machine's digest goes out by itself (afd dnd flush) and AFK is as it was before dnd. Sessions holding parked decisions get DND_END on their next turn. Send no confirmation." ;;
+        fleet:care:on:*) echo "CARE_FLEET_ON: care switched ON fleet-wide (CFG-1667); this machine's fleet-care: ${t##*:} (armed = a fresh shift here; takeover = a dead caretaker's shift taken; held = a live caretaker already holds this machine's shift; starting = fleet-care is being started and arms itself; none = no fleet-care script on this machine; failed = check afx care status). Nothing to type; send no confirmation." ;;
+        fleet:care:off) echo "CARE_OFF: caretaking switched OFF fleet-wide (CFG-1667); AFK is unchanged. This machine's caretaker is told by its watch or on its next turn and runs §Stop of ~/.claude/knowledge/session-care.md. Send no confirmation." ;;
+        fleet:care:off:owner) echo "CARE_OFF: caretaking switched OFF fleet-wide (CFG-1667); AFK is unchanged. You were this machine's caretaker: run §Stop of ~/.claude/knowledge/session-care.md now (TaskStop the watch first)." ;;
+        fleet:care:off:none) echo "CARE_OFF: care switched OFF fleet-wide (CFG-1667); no shift ran on this machine, nothing changed here." ;;
+        fleet:care:off:*) echo "CARE_OFF: care switched OFF fleet-wide (CFG-1667) but this machine's shift could not be ended (${t##*:}): run afx care off." ;;
+        fleet:care:threshold:*) echo "CARE_FLEET: the fleet's restart threshold is now ${t##*:} % (CFG-1667); this machine's shift took it." ;;
+        fleet:dropped:*) IFS=: read -r _ _ _dm _don <<< "$t"
+                 echo "FLEET_DROPPED: the '$_dm $_don' switch made here while the fleet server was unreachable was dropped — the fleet changed meanwhile and the server wins (Q-1667-OFFLINE); the flags here follow the server now (see any AFK_CHANGED / DND_CHANGED line, or run afd mode status)." ;;
         *) echo "Telegram message(s) for @$t were queued for that project, not this one. Do not act on them. If a $t session is live (ListAgents), wake it with SendMessage: \"Telegram message(s) are queued for you; your prompt hook delivers them.\"" ;;
       esac
     done

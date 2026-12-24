@@ -52,10 +52,16 @@
 # JSON line per message. Project = lowercased name of the main git repo of a dir.
 # Every function is a silent no-op when the afd CLI is absent.
 #
-# LIMITATION: the queue is per machine. A message consumed on one machine cannot
-# reach a session on another; that needs a server-side project filter (CFG-770). The same holds
-# for the commands: a Telegram `afk`, `dnd` or `re-ask` acts on whichever machine polls first,
-# so `dnd` is acknowledged with that host and every re-ask message names it.
+# CFG-1664 S2/S5 (docs/design/cfg1664-1667-fleet-modes.md): the SERVER routes. `afd messages --me <me> --waiting …
+# --projects …` names this consumer's project, its waiting relays and this machine's registry list; the server hands
+# this machine only the rows for projects live here (a unique name prefix resolved there, '@loc' → localva), parks a
+# row for a project with no live session anywhere until that project's next start, and gives an ambiguous or unknown
+# tag to the care lead with a route_note the delivery label shows. The per-project queue below stays: a consumer still
+# files what it got for the other projects of THIS machine. An old server hands out every row as before, and the
+# command parsing below stays for it (Telegram `afk` / `dnd` / `care off` / `loop off` / `re-ask` as text); with
+# AFD_FLEET_MODES=1 the server takes the mode words itself and they never arrive here.
+# CFG-1667: the fleet modes the CLI mirrored into this machine's flags on that poll arrive as lines in
+# $AFD_MSG_DIR/.fleet/events; _afd_fleet_events runs their bash side effects and reports one token each.
 
 # _python3 (lib-portable.sh, CFG-1087): on native Windows a bare python3 can be the Microsoft Store
 # stub; everywhere else it is python3, unchanged. Fallback for a hooks dir without the lib.
@@ -186,20 +192,125 @@ _afd_dnd_switch() {
     return 0
 }
 
-# _afd_care_off — a Telegram-only `care off`: end caretaking through lib-care.sh (logged
-# by=telegram). _AFD_CARE_TOKEN = care:off (another session was the caretaker), care:off:owner
-# (this one was), care:off:none (it was not on) or care:off:failed (the care lock was busy).
+# _afd_care_off [by] — a Telegram-only `care off` (by=telegram, the default), or the fleet's (by=fleet, CFG-1667): end
+# caretaking through lib-care.sh (logged by=<by>). _AFD_CARE_TOKEN = care:off (another session was the caretaker),
+# care:off:owner (this one was), care:off:none (it was not on) or care:off:failed (the care lock was busy).
 # 1 when the lib cannot be loaded (or bash < 4.2): the caller queues the text.
 _afd_care_off() {
-    (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2) )) || return 1
-    declare -F care_disarm >/dev/null \
-        || source "$(dirname "${BASH_SOURCE[0]}")/lib-care.sh" 2>/dev/null || return 1
-    declare -F care_disarm >/dev/null || return 1
-    care_disarm telegram >/dev/null 2>&1 || true
+    _afd_fleet_care_lib || return 1
+    care_disarm "${1:-telegram}" >/dev/null 2>&1 || true
     case "${CARE_OFF_RESULT:-}" in
         owner|none|failed) _AFD_CARE_TOKEN="care:off:$CARE_OFF_RESULT" ;;
         *) _AFD_CARE_TOKEN="care:off" ;;
     esac
+    return 0
+}
+
+# _afd_fleet_care_lib — lib-care.sh on first need (bash 4.2+); 1 when it cannot load
+_afd_fleet_care_lib() {
+    (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2) )) || return 1
+    declare -F care_disarm >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-care.sh" 2>/dev/null || return 1
+    declare -F care_disarm >/dev/null
+}
+
+_afd_fleet_log() { mkdir -p "$HOME/.claude/logs" 2>/dev/null; echo "$(date +%Y-%m-%dT%H:%M:%S%z) $*" >> "$HOME/.claude/logs/afk.log" 2>/dev/null; return 0; }
+
+# _afd_csv — stdin lines → one comma-separated line (no trailing newline; empty lines dropped)
+_afd_csv() { local out="" l; while IFS= read -r l; do [[ -n "$l" ]] && out="${out:+$out,}$l"; done; printf '%s' "$out"; }
+
+# _afd_fleet_dnd_end <me> — DND ended elsewhere in the fleet (CFG-1667): lib-dnd.sh's end for this machine — the flag
+# is gone already and AFK follows the server; this stamps the end (DND_END wakes the sessions holding parked decisions)
+# and, with AFK staying on, the one Telegram line of lib-parked.sh. This machine's own digest is the CLI's `dnd flush`,
+# spawned by the poll that mirrored the change (Q-1667-DIGEST: one per machine for now).
+_afd_fleet_dnd_end() {
+    declare -F dnd_end_extras >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-dnd.sh" 2>/dev/null || return 0
+    declare -F dnd_end_extras >/dev/null && { dnd_paths; dnd_end_extras fleet "${1:-}"; }
+    return 0
+}
+
+# _afd_fleet_care_on <threshold|-> — care switched on fleet-wide (CFG-1667; Q-1667-CAREUP, the owner: "Start it
+# automatically"): this machine gets its shift — fleet-care running here: care-self-arm.sh for its pid (a live caretaker
+# of any session: untouched); fleet-care stopped: fleet-care.sh up, detached (it self-arms at its start). _AFD_FC_RESULT =
+# armed | takeover | held | starting | none (no fleet-care script on this machine) | failed. The scripts: AFD_FLEET_CARE_SH /
+# AFD_CARE_SELF_ARM_SH (tests), else the config repo's setup/scripts (lib-detect-repo.sh).
+_afd_fleet_care_on() {
+    local t="${1:-}" repo="" fc sa st pid="" out rc=0
+    _AFD_FC_RESULT=none
+    source "$(dirname "${BASH_SOURCE[0]}")/lib-detect-repo.sh" 2>/dev/null && repo=$(_detect_config_repo 2>/dev/null)
+    fc="${AFD_FLEET_CARE_SH:-${repo:+$repo/setup/scripts/fleet-care.sh}}"
+    sa="${AFD_CARE_SELF_ARM_SH:-${repo:+$repo/setup/scripts/care-self-arm.sh}}"
+    [[ -n "$fc" && -f "$fc" ]] || return 0
+    st=$(timeout -k 1 10 bash "$fc" status 2>/dev/null </dev/null) || true
+    [[ "$st" =~ running\ pid=([0-9]+) ]] && pid="${BASH_REMATCH[1]}"
+    if [[ -n "$pid" && -f "$sa" ]]; then
+        [[ "$t" =~ ^(5[0-9]|6[0-9]|7[0-9]|8[0-9]|90)$ ]] && export CARE_FLEET_THRESHOLD="$t"
+        out=$(timeout -k 2 20 bash "$sa" "$pid" 2>/dev/null </dev/null) || rc=$?
+        unset CARE_FLEET_THRESHOLD
+        case "$rc $out" in
+            "0 CARE_TAKEOVER"*) _AFD_FC_RESULT=takeover ;;
+            "0 CARE_ARMED"*)    _AFD_FC_RESULT=armed ;;
+            "0 ")               _AFD_FC_RESULT=held ;;      # a live caretaker holds this machine's shift already
+            *)                  _AFD_FC_RESULT=failed ;;
+        esac
+    else
+        (setsid bash "$fc" up </dev/null >/dev/null 2>&1 &)
+        _AFD_FC_RESULT=starting
+    fi
+    return 0
+}
+
+# _afd_fleet_care_threshold <n> — the fleet's restart threshold changed while care is on: this machine's shift takes it
+_afd_fleet_care_threshold() {
+    [[ "${1:-}" =~ ^(5[0-9]|6[0-9]|7[0-9]|8[0-9]|90)$ ]] && _afd_fleet_care_lib || return 0
+    care_paths
+    [[ -f "$CARE_F" ]] || return 0
+    care_locked _care_set_threshold "$1" >/dev/null 2>&1 || true
+    return 0
+}
+
+# _afd_fleet_events <me> — CFG-1667: the fleet transitions the CLI mirrored into this machine's flags on this poll
+# ($AFD_MSG_DIR/.fleet/events, one line each; taken by rename, so a second hook polling at once sees nothing): the bash
+# side effects a local switch runs, and one token per line in _AFD_FLEET_TOKENS (space-separated) for the caller:
+#   afk off            the user's return (lib-parked.sh parked_user_back)      fleet:afk:off
+#   afk on                                                                    fleet:afk:on
+#   dnd on             (the CLI wrote the flag and ~/.afd-dnd.afk-before)      fleet:dnd:on
+#   dnd off            lib-dnd.sh's end (_afd_fleet_dnd_end)                  fleet:dnd:off
+#   care on <t>        this machine's shift (_afd_fleet_care_on)              fleet:care:on:<armed|takeover|held|starting|none|failed>
+#   care off           care_disarm fleet                                      fleet:care:off[:owner|:none|:failed|:nolib]
+#   care threshold <n> this machine's shift takes it                          fleet:care:threshold:<n>
+#   dropped <m> <on|off>  an offline switch the server did not take           fleet:dropped:<m>:<on|off>
+_afd_fleet_events() {
+    local f="$(_afd_msg_dir)/.fleet/events" mine line kind a b old pid now
+    _AFD_FLEET_TOKENS=""
+    # Review L1: a hook killed mid-way (SIGKILL and Claude Code's hook timeout skip traps) strands its taken copy
+    # events.<pid> with the transitions in it — a dead owner's lines (or a copy older than 2 min, whatever its pid
+    # says) are queued again here; a live hook's copy is its own.
+    now=$(date +%s)
+    for old in "$f".[0-9]*; do
+        [[ -f "$old" ]] || continue
+        pid="${old##*.}"
+        [[ "$pid" =~ ^[0-9]+$ && "$pid" != "$$" ]] || continue
+        if kill -0 "$pid" 2>/dev/null && (( now - $(stat -c %Y "$old" 2>/dev/null || echo "$now") < 120 )); then continue; fi
+        cat "$old" >> "$f" 2>/dev/null && rm -f "$old"
+    done
+    [[ -s "$f" ]] || return 0
+    mine="$f.$$"
+    mv -f "$f" "$mine" 2>/dev/null || return 0
+    while IFS= read -r line; do
+        read -r kind a b <<< "$line"
+        case "$kind $a" in
+            "afk off")        _afd_parked_lib && parked_user_back afk-off; _afd_fleet_log "afk-off by=fleet"; _AFD_FLEET_TOKENS+=" fleet:afk:off" ;;
+            "afk on")         _afd_fleet_log "afk-on by=fleet"; _AFD_FLEET_TOKENS+=" fleet:afk:on" ;;
+            "dnd on")         _afd_fleet_log "dnd-on by=fleet"; _AFD_FLEET_TOKENS+=" fleet:dnd:on" ;;
+            "dnd off")        _afd_fleet_dnd_end "$1"; _AFD_FLEET_TOKENS+=" fleet:dnd:off" ;;
+            "care on")        _afd_fleet_care_on "$b"; _AFD_FLEET_TOKENS+=" fleet:care:on:$_AFD_FC_RESULT" ;;
+            "care off")       if _afd_care_off fleet; then _AFD_FLEET_TOKENS+=" fleet:${_AFD_CARE_TOKEN}"; else _AFD_FLEET_TOKENS+=" fleet:care:off:nolib"; fi ;;
+            "care threshold") _afd_fleet_care_threshold "$b"; _AFD_FLEET_TOKENS+=" fleet:care:threshold:$b" ;;
+            "dropped "*)      [[ -n "$a" && -n "$b" ]] && _AFD_FLEET_TOKENS+=" fleet:dropped:$a:$b" ;;
+        esac
+    done < "$mine"
+    rm -f "$mine"
+    _AFD_FLEET_TOKENS="${_AFD_FLEET_TOKENS# }"
     return 0
 }
 
@@ -334,13 +445,16 @@ _afd_console_late() {
 # `re-ask` (CFG-1034), then every OTHER project it queued messages for, once each (the pool is
 # not a project and is not printed).
 afd_route_messages() {
-    local me="$1" cli="$HOME/.local/bin/afd" dir line text target waiters raw foreign="" cmd status="" care="" loopoff="" bare later="" tag numtag _AFD_RR_NOTICES="" _AFD_DND_ME="$1"
+    local me="$1" cli="$HOME/.local/bin/afd" dir line text target waiters raw foreign="" cmd status="" care="" loopoff="" bare later="" tag numtag _AFD_RR_NOTICES="" _AFD_DND_ME="$1" _AFD_FLEET_TOKENS=""
     [[ -x "$cli" && -n "$me" ]] || return 0
     dir=$(_afd_msg_dir)
-    raw=$(timeout -k 2 3 "$cli" messages 2>/dev/null) || true
-    [[ -n "$raw" ]] || return 0
-    mkdir -p "$dir"
     waiters=$(_afd_live_waiters)
+    # CFG-1664 S2/S5: the server routes — this poll names the consumer's project, its waiting relays and this
+    # machine's registry list, and gets only this machine's rows (an old server: every row, as before)
+    raw=$(timeout -k 2 3 "$cli" messages --me "$me" --waiting "$(_afd_csv <<< "$waiters")" --projects "$(_afd_known_projects | _afd_csv)" 2>/dev/null) || true
+    _afd_fleet_events "$me"   # CFG-1667: the fleet modes that poll mirrored here
+    [[ -n "$raw" || -n "$_AFD_FLEET_TOKENS" ]] || return 0
+    mkdir -p "$dir"
     while IFS= read -r line; do
         [[ -n "$line" ]] || continue
         text=$(printf '%s' "$line" | _python3 -I -c "import sys,json; print(json.load(sys.stdin).get('message',''))" 2>/dev/null)
@@ -403,6 +517,7 @@ afd_route_messages() {
     [[ -n "$care" ]] && echo "$care"
     [[ -n "$loopoff" ]] && echo "$loopoff"
     [[ -n "$_AFD_LATER_REASK" ]] && echo "$_AFD_LATER_REASK"
+    for target in $_AFD_FLEET_TOKENS; do echo "$target"; done   # CFG-1667: fleet:<mode>:… tokens
     for target in $foreign; do echo "$target"; done
     return 0
 }

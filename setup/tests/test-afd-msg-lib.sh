@@ -814,4 +814,92 @@ test_explicit_tag_beats_reply_origin() {
 }
 run_test "a Reply carrying an @tag or an AFK command keeps those meanings" test_explicit_tag_beats_reply_origin
 
+# ── CFG-1664 S2/S5 + CFG-1667: the server routes; the fleet events the CLI mirrored run their side effects ──
+setup_fleet() {   # the mock afd records its argv and prints whatever pending.jsonl holds
+    setup_env
+    cat > "$MOCK_AFD" << 'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$HOME/afd-argv"
+if [[ "$1" == "messages" && -f "$HOME/pending.jsonl" ]]; then cat "$HOME/pending.jsonl"; rm -f "$HOME/pending.jsonl"; fi
+exit 0
+EOF
+}
+test_poll_names_me_waiting_projects() {
+    setup_fleet
+    mkdir -p "$AFD_MSG_DIR/.waiting"; echo "$$ 77" > "$AFD_MSG_DIR/.waiting/alpha"   # a live relay of alpha waits
+    afd_route_messages "config-repo"
+    local argv; argv=$(cat "$HOME/afd-argv")
+    assert_contains "$argv" "messages --me config-repo --waiting alpha --projects alpha,beta,config-repo,gamma-radar" \
+        "the poll names the consumer, its waiting relays and this machine's registry list (got: $argv)"
+}
+run_test "CFG-1664 S2: the poll carries me, the waiting relays and the known projects" test_poll_names_me_waiting_projects
+
+test_fleet_events_run_side_effects() {
+    setup_fleet
+    mkdir -p "$AFD_MSG_DIR/.fleet"
+    printf 'afk off\ncare off\ndropped dnd on\n' > "$AFD_MSG_DIR/.fleet/events"
+    local out; out=$(afd_route_messages "config-repo")
+    assert_contains "$out" "fleet:afk:off" "an afk off mirrored from the fleet is reported (got: $out)"
+    assert_file_exists "$HOME/.afd-back" "…and is the user's return (lib-parked.sh's stamp)"
+    assert_contains "$out" "fleet:care:off:none" "care off with no shift here: none"
+    assert_contains "$out" "fleet:dropped:dnd:on" "a dropped offline switch is reported"
+    assert_file_not_exists "$AFD_MSG_DIR/.fleet/events" "the events file is consumed"
+    assert_file_contains "$HOME/.claude/logs/afk.log" "afk-off by=fleet" "logged by=fleet"
+    out=$(afd_route_messages "config-repo")
+    assert_eq "" "$out" "nothing is reported twice (got: $out)"
+}
+run_test "CFG-1667: fleet events mirrored by the CLI run their bash side effects once and are reported" test_fleet_events_run_side_effects
+
+# Review L1: a hook killed mid-way (SIGKILL skips traps, so does Claude Code's hook timeout) leaves its taken copy
+# events.<pid> behind with the transitions in it — the next poll queues a dead owner's lines again; a live owner's
+# copy (another hook mid-processing) is left alone.
+test_fleet_events_stranded_copy_recovered() {
+    setup_fleet
+    mkdir -p "$AFD_MSG_DIR/.fleet"
+    sleep 30 & local live=$!
+    printf 'afk off\n' > "$AFD_MSG_DIR/.fleet/events.4000000"      # a dead hook's copy (no such pid)
+    printf 'dropped afk on\n' > "$AFD_MSG_DIR/.fleet/events.$live"  # a live hook's copy, mid-processing
+    local out; out=$(afd_route_messages "config-repo")
+    kill "$live" 2>/dev/null; wait "$live" 2>/dev/null
+    assert_contains "$out" "fleet:afk:off" "the dead hook's stranded 'afk off' is queued again and runs (got: $out)"
+    assert_not_contains "$out" "fleet:dropped" "a live hook's copy is not taken from it"
+    assert_file_not_exists "$AFD_MSG_DIR/.fleet/events.4000000" "the dead owner's copy is gone"
+    assert_file_exists "$AFD_MSG_DIR/.fleet/events.$live" "the live owner's copy stays"
+    assert_file_not_exists "$AFD_MSG_DIR/.fleet/events" "nothing left queued"
+    rm -f "$AFD_MSG_DIR/.fleet/events.$live"
+}
+run_test "CFG-1667 (L1): a killed hook's stranded events copy is recovered by the next poll" test_fleet_events_stranded_copy_recovered
+
+test_fleet_care_on_arms_fleet_care() {
+    setup_fleet
+    cat > "$HOME/fleet-care.sh" << 'EOF'
+#!/usr/bin/env bash
+[[ "$1" == status ]] && { echo "running pid=4242 tmux=fleet-fleet-care"; exit 0; }
+echo "$*" >> "$HOME/fc-argv"
+EOF
+    cat > "$HOME/self-arm.sh" << 'EOF'
+#!/usr/bin/env bash
+echo "pid=$1 threshold=${CARE_FLEET_THRESHOLD:-none}" >> "$HOME/sa-argv"
+echo "CARE_ARMED: this session (fleet-care, pid $1) is the caretaker [self-armed]"
+EOF
+    export AFD_FLEET_CARE_SH="$HOME/fleet-care.sh" AFD_CARE_SELF_ARM_SH="$HOME/self-arm.sh"
+    mkdir -p "$AFD_MSG_DIR/.fleet"; printf 'care on 65\n' > "$AFD_MSG_DIR/.fleet/events"
+    local out; out=$(afd_route_messages "config-repo")
+    assert_contains "$out" "fleet:care:on:armed" "care on fleet-wide → this machine's running fleet-care self-arms (got: $out)"
+    assert_file_contains "$HOME/sa-argv" "pid=4242 threshold=65" "care-self-arm.sh ran for fleet-care's pid with the fleet's threshold"
+    printf 'stopped\n' > "$HOME/fc-status"
+    cat > "$HOME/fleet-care.sh" << 'EOF'
+#!/usr/bin/env bash
+[[ "$1" == status ]] && { echo stopped; exit 1; }
+echo "$*" >> "$HOME/fc-argv"
+EOF
+    printf 'care on -\n' > "$AFD_MSG_DIR/.fleet/events"
+    out=$(afd_route_messages "config-repo")
+    assert_contains "$out" "fleet:care:on:starting" "fleet-care stopped → it is started, detached (got: $out)"
+    sleep 0.5
+    assert_file_contains "$HOME/fc-argv" "up" "fleet-care.sh up was run"
+    unset AFD_FLEET_CARE_SH AFD_CARE_SELF_ARM_SH
+}
+run_test "CFG-1667 (Q-1667-CAREUP): care on fleet-wide arms this machine's fleet-care, or starts it" test_fleet_care_on_arms_fleet_care
+
 suite_summary

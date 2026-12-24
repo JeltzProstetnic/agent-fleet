@@ -45,6 +45,11 @@ case "${CARE_DEFAULT_THRESHOLD:-}" in
     5[0-9]|6[0-9]|7[0-9]|8[0-9]|90) ;;
     *) CARE_DEFAULT_THRESHOLD=75 ;;
 esac
+# CFG-1667: the fleet's own threshold (the server's care switch, handed down by lib-afd-msg.sh's `care on` event to
+# care-self-arm.sh as CARE_FLEET_THRESHOLD) beats every local default while set.
+case "${CARE_FLEET_THRESHOLD:-}" in
+    5[0-9]|6[0-9]|7[0-9]|8[0-9]|90) CARE_DEFAULT_THRESHOLD="$CARE_FLEET_THRESHOLD" ;;
+esac
 CARE_DOC="~/.claude/knowledge/session-care.md"
 CARE_LOCK_BUSY=75
 
@@ -128,6 +133,33 @@ care_log() {
     echo "$(date +%Y-%m-%dT%H:%M:%S%z) $*" >> "$CARE_L" 2>/dev/null || true
 }
 
+# care_fleet_push <on|off> <by> [threshold] [scope words] — CFG-1667 (the owner 2026-12-22: "afk and dnd and care are
+# always global"): a shift armed or ended here is the fleet's care switch too — through the afd CLI (`afd mode set
+# care …`: server first, the local cache from its answer); an old server, an unreachable one or no CLI: a no-op, the
+# shift here is the state as before. Bounded (8 s), never inside the care lock. With no threshold named, the fleet's
+# own (when the server has one) is taken into this machine's shift. CARE_AFD names the CLI (tests: a stand-in, or none);
+# CARE_FLEET_PUSH=0 switches the push off.
+care_fleet_push() {
+    local cli="${CARE_AFD:-$HOME/.local/bin/afd}" on="$1" by="${2:-hook}" t="${3:-}" s="${4:-}" out="" args=()
+    [[ "${CARE_FLEET_PUSH:-1}" != 0 && -x "$cli" ]] || return 0
+    [[ -n "$t" ]] && args+=(--threshold "$t")
+    [[ -n "$s" ]] && args+=(--scope "${s// /,}")
+    out=$(timeout -k 2 8 "$cli" mode set care "$on" ${args[@]+"${args[@]}"} --by "$by" 2>/dev/null </dev/null) || return 0
+    if [[ "$on" == on && -z "$t" && "$out" =~ threshold\ ([0-9]+)\ % ]]; then
+        care_locked _care_set_threshold "${BASH_REMATCH[1]}" >/dev/null 2>&1 || true
+    fi
+    return 0
+}
+
+# _care_set_threshold <n> — under the lock: the armed or running shift takes the fleet's threshold (CFG-1667); 1 when
+# there is no shift or it could not be written
+_care_set_threshold() {
+    care_read || return 1
+    [[ "$CARE_THRESHOLD" == "$1" ]] && return 0
+    care_write "$CARE_STATE" "$CARE_EPOCH" "$CARE_OWNER" "$CARE_PROJECT" "$CARE_SID" "$1" "$CARE_SCOPE" || return 1
+    care_log "care-threshold by=fleet project=$CARE_PROJECT from=$CARE_THRESHOLD to=$1"
+}
+
 # care_clear_dir — forget the watch's state (dedupe marks, heartbeat); the lock file stays.
 care_clear_dir() {
     local f
@@ -168,6 +200,7 @@ _care_arm_locked() {
     fi
     owner="${CARE_MY_PID:--}" t="${CARE_NEW_THRESHOLD:-$CARE_DEFAULT_THRESHOLD}" s="$CARE_NEW_SCOPE"
     care_write armed "$now" "$owner" "$me" "${sid:--}" "$t" "$s" || { echo "CARE_ARMED: FAILED — $CARE_F could not be written; caretaking is NOT armed."; return 0; }
+    CARE_PUSH=on CARE_PUSH_T="${CARE_NEW_THRESHOLD:-}" CARE_PUSH_S="$s"   # CFG-1667: the fleet switch follows, after the lock
     care_clear_dir
     _care_at_afk_mark
     _care_my_tombs "$sid"; rm -f ${CARE_MY_TOMBS[@]+"${CARE_MY_TOMBS[@]}"} 2>/dev/null   # this session's own, never another's
@@ -223,6 +256,7 @@ _care_rearm() {
         echo "CARE_ARMED: FAILED — $CARE_F could not be written; caretaking is unchanged ($CARE_STATE). Type care again."
         return 0
     fi
+    CARE_PUSH=on CARE_PUSH_T="${CARE_NEW_THRESHOLD:-}" CARE_PUSH_S="$s"   # CFG-1667
     printf -v since '%(%H:%M)T' "$CARE_EPOCH"
     text=$(_care_scope_text "$s" "$t")
     [[ -n "$CARE_SCOPE" && -z "$s" ]] && text="scope widened to every live session; restart threshold $t %"
@@ -248,6 +282,8 @@ care_disarm() {
         CARE_OFF_RESULT=failed
         echo "CARE_OFF: FAILED — the care lock is busy (or flock is missing), caretaking is unchanged; type care off again."
     fi
+    # CFG-1667: a shift ended here ends the fleet's care too — unless the fleet's own switch ended it (by=fleet)
+    [[ "$CARE_OFF_RESULT" == owner || "$CARE_OFF_RESULT" == other ]] && [[ "${1:-}" != fleet ]] && care_fleet_push off "${1:-hook}"
     return 0
 }
 
@@ -350,6 +386,7 @@ care_notice_check() {
 # turn except the one that armed or disarmed.
 care_on_prompt() {
     local prompt="${1-}" me="${2-}" sid="${3-}" synth="${4-}" cwd="${5-}" rc=0 label
+    CARE_PUSH="" CARE_PUSH_T="" CARE_PUSH_S=""
     care_paths
     care_match "$prompt"
     if [[ "$CARE_MATCH" == arm ]]; then
@@ -361,7 +398,8 @@ care_on_prompt() {
     case "$CARE_MATCH" in
         off) care_disarm hook "$me" "$sid" ;;
         arm) care_locked _care_arm_locked "$me" "$sid" || rc=$?
-             (( rc != CARE_LOCK_BUSY )) || echo "CARE_ARMED: FAILED — the care lock is busy (or flock is missing); nothing changed. Type care again." ;;
+             (( rc != CARE_LOCK_BUSY )) || echo "CARE_ARMED: FAILED — the care lock is busy (or flock is missing); nothing changed. Type care again."
+             [[ "$CARE_PUSH" == on ]] && care_fleet_push on hook "$CARE_PUSH_T" "$CARE_PUSH_S" ;;   # CFG-1667: after the lock
         *)   compgen -G "$CARE_F.off.*" >/dev/null && care_tombstone_check "$sid"
              if [[ -f "$CARE_F" ]] && care_read; then
                  care_stale_check "$sid"
