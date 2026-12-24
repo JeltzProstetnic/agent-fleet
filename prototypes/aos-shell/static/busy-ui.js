@@ -30,10 +30,13 @@ function conLine(box, p, v) {
   if (st === "idle") return (box._idle ||= el("div", { class: "cl idle", role: "status", "aria-label": "idle — waiting for you", title: "idle — waiting for you" },
     el("span", { class: "iglyph", text: "❯" }), " ", el("span", { class: "icur", text: "█" })));
   if (st !== "working") return null;
-  const n = (box._busy ||= el("div", { class: "cl busy", role: "status" }, el("span", { class: "bglyph" }), " ", el("span", { class: "bverb" }),
-    el("span", { class: "bel" }, " (", el("span", { class: "bmin" }), el("span", { class: "bsp", text: " " }), el("span", { class: "bsec" }), ")")));
+  const bel = () => el("span", { class: "bel" }, " (", el("span", { class: "bmin" }), el("span", { class: "bsp", text: " " }), el("span", { class: "bsec" }), ")");
+  const n = (box._busy ||= el("div", { class: "cl busy", role: "status" }, el("span", { class: "bglyph" }), " ", el("span", { class: "bverb" }), bel()));
   const t = Busy.turn(v.messages), key = t ? String(t.id) : "";
   if (n.isConnected && n._turn === key) return n;
+  // CFG-1736: a new turn while the line stays on the page — the counter's CSS animation started with the old turn, and a new
+  // delay alone does not restart it (it would count on from the old start): a fresh counter, started now
+  if (n.isConnected && n._turn !== undefined) n.querySelector(".bel").replaceWith(bel());
   n._turn = key;
   const verb = Busy.verb(key || p) + "…", el_ = Busy.since(t ? t.start : null, Date.now());
   Quiet.text(n.querySelector(".bverb"), verb);

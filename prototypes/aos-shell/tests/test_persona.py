@@ -75,7 +75,8 @@ def test_persona_works_while_the_coordinator_session_is_busy(live):
         status.write_text(s)
         app._cache.pop("sessions", None)
         seen[s or "not running"] = _state(base)["persona"]["working"]
-    assert seen == {"busy": True, "shell": True, "idle": False, "waiting": False, "not running": False}, seen
+    # CFG-1736: "shell" = the turn is over, only a background job runs — idle, as Claude Code's own prompt shows it
+    assert seen == {"busy": True, "shell": False, "idle": False, "waiting": False, "not running": False}, seen
 
 
 def test_get_persona_is_the_badges_light_poll(live):

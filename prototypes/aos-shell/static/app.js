@@ -47,7 +47,7 @@ const pic = (it) => (it && it.kind === "project" && it.agif) || art(it.id);
 // at a question, waiting for the GPU, restarting: the GIF's first frame, still (/api/agif/<p>.png). The state is the fleet
 // state's (every 5 s), else the desk's; decorateQuestionTiles (night-ui.js) swaps a tile's picture once when it changes
 const tileWorks = (it) => { const f = typeof FS !== "undefined" && FS ? FS.sessions?.[it.name] : null;
-  return (f?.live ? f.state : it.live?.state || (["busy", "shell"].includes(it.live?.status) ? "working" : "idle")) === "working"; };
+  return (f?.live ? f.state : it.live?.state || (it.live?.status === "busy" ? "working" : "idle")) === "working"; };   // CFG-1736: "shell" is idle
 const tilePic = (it) => (it && it.kind === "project" && it.agif ? (tileWorks(it) ? it.agif : it.agif.replace(/\.gif$/, ".png")) : pic(it));
 const vt = (id) => (vtNames[id] ||= "vt" + ++vtCount);
 const byId = (id) => S && Object.values(S.items).flat().find((i) => i.id === id);
@@ -1162,7 +1162,7 @@ function area(key) {
 // A live session's dot on its tile, sub-tile and tab is its persona dot's state (CFG-1344, the server's live.state from
 // aos/pstate.py): error, a question, the GPU queue and the automatic cls over the record's status; the tooltip says why.
 const LIVE_DOT = { error: "error", question: "waiting", gpu: "gpu", restarting: "restarting" };
-const liveDot = (lv) => LIVE_DOT[lv.state] || lv.status;
+const liveDot = (lv) => LIVE_DOT[lv.state] || (lv.status === "shell" ? "idle" : lv.status);   // CFG-1736: a background job only — idle
 const liveWhy = (name, lv) => (lv?.why ? `${name} · ${lv.state} — ${lv.why}\n` : "");
 function tile(it, children) {
   const fam = children && children.length;
@@ -2694,11 +2694,11 @@ function uiView(area) {   // area: the widget whose input box he typed in — "c
 function queueFresh(p, v) {
   if (!v || !SENDQ[p]) return;
   SENDQ[p] = SendQ.stale(SendQ.settle(SendQ.confirm(SENDQ[p], (v.messages || []).filter(isUser).map(msgText)), v.sends),
-    Date.now(), ["busy", "shell"].includes(v.live?.status));
+    Date.now(), Busy.works(v.live?.status));   // CFG-1736: a background shell leaves it idle
 }
 function renderSendQ(box = $("#sendq")) {   // small and dim above the input box, the oldest first
   if (!box) return;
-  const p = box.dataset.tab, q = SENDQ[p] || [], busy = ["busy", "shell"].includes(views[p]?.live?.status);
+  const p = box.dataset.tab, q = SENDQ[p] || [], busy = Busy.works(views[p]?.live?.status);
   Quiet.attr(box, "hidden", !q.length);   // only what changed (CFG-1392): every refreshTab comes through here
   Quiet.kids(box, q.map((it) => el("div", { class: "sq-item", "data-state": it.state, "data-id": it.id, title: it.detail || "" },
     it.sent ? userMsg(it.sent, null, "sq-text") : el("span", { class: "sq-text", text: it.text || "(attachments)" }),   // its words and chips, never the paths (CFG-1265)

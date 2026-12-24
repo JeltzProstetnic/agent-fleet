@@ -197,7 +197,7 @@ def view(a):
            "size": os.path.getsize(path) if path and os.path.exists(path) else None}
     if path and not confidential:
         status = rec.get("status") or lv["status"]
-        out["messages"] = transcript.console_view(path) if a.kind == "console" else transcript.conversation(path, limit=60, busy=status in ("busy", "shell"))
+        out["messages"] = transcript.console_view(path) if a.kind == "console" else transcript.conversation(path, limit=60, busy=status == "busy")
     return out, 0
 
 

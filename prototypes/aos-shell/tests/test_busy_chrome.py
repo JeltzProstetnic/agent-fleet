@@ -49,6 +49,9 @@ def test_working_dots_in_the_chat_and_a_blinker_in_the_console(desk):  # noqa: F
     _in_place("home off", out["homeOff"]["seen"])
     assert out["widgetOffMs"] is not None and out["widgetOff"]["after"]["shown"] is False, out["widgetOff"]
     _in_place("widget off", out["widgetOff"]["seen"])
+    # CFG-1736: the turn ends with a background shell still running ("shell"): the chat's dots go and the tab's dot blinks idle
+    assert out["homeShellOnMs"] is not None and out["homeShellOffMs"] is not None and out["homeShell"]["shown"] is False, out["homeShell"]
+    assert "idle" in out["dotShell"]["cls"] and out["dotShell"]["anim"] == "ccidle", out["dotShell"]
     # the console view, right above its status line. Idle (the user 17:58: "an empty line in the console with a idling animation
     # glyph"): the prompt's ❯ and a blinking cursor in Claude Code's success green
     i = out["conIdle"]
@@ -67,6 +70,13 @@ def test_working_dots_in_the_chat_and_a_blinker_in_the_console(desk):  # noqa: F
     _in_place("console counting", out["conCount"])
     # the same place for both lines: the status line and the input box did not move
     assert c["statusTop"] == i["statusTop"] and c["barTop"] == i["barTop"], (i, c)
+    # CFG-1736: a new turn (a background task's notification after his line) counts from its own start, not from his old line
+    n = out["conNewTurn"]
+    assert out["conNewTurnMs"] is not None and n["state"] == "cl busy" and n["count"] == 1, n
+    assert abs(int(n["elapsed"].rstrip("s")) - n["expect"]) <= 1 and n["oldExpect"] - n["expect"] >= 5, n
+    # the turn over, a background shell still running ("shell"): the idle line, not the working one — as Claude Code shows it
+    sh = out["conShell"]
+    assert out["conShellMs"] is not None and sh["state"] == "cl idle" and sh["count"] == 1 and sh["aboveStatus"] and sh["glyph"] == "❯ █", sh
     o = out["conOff"]["after"]
     assert out["conOffMs"] is not None and o["state"] == "cl idle" and o["count"] == 1 and o["statusTop"] == i["statusTop"], o
     _in_place("console idle again", out["conOff"]["seen"])

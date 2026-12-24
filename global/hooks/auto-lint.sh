@@ -53,9 +53,9 @@ esac
 # If no lint errors, exit silently
 [ -n "$LINT_OUTPUT" ] || exit 0
 
-# Output JSON with additionalContext for Claude
+# Output JSON with hookSpecificOutput for Claude
 _python3 -I -c "
 import json, sys
 msg = f'Auto-lint ({sys.argv[1]}): {sys.argv[2]}'
-print(json.dumps({'continue': True, 'additionalContext': msg}))
+print(json.dumps({'continue': True, 'hookSpecificOutput': {'hookEventName': 'PostToolUse', 'additionalContext': msg}}))   # continue: non-blocking; the envelope is what reaches the model (CFG-1732)
 " "$BASENAME" "$LINT_OUTPUT"

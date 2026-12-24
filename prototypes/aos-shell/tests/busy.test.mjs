@@ -16,9 +16,11 @@ test("a session works while the fleet state says working, whatever its record sa
   for (const st of ["question", "error", "gpu", "restarting", "idle"]) assert.equal(B.on({ fs: { live: true, state: st }, view: view({ status: "busy" }) }), false, st);
 });
 
-test("without a live fleet entry the view's record decides: its state, else busy / shell", () => {
+test("without a live fleet entry the view's record decides: its state, else busy", () => {
   assert.equal(B.on({ fs: null, view: view({ status: "busy" }) }), true);
-  assert.equal(B.on({ fs: { live: false }, view: view({ status: "shell" }) }), true);
+  // CFG-1736: "shell" = the turn is over, a background shell / Monitor / agent runs — Claude Code shows its idle prompt
+  assert.equal(B.on({ fs: { live: false }, view: view({ status: "shell" }) }), false, "shell is idle");
+  assert.equal(B.on({ fs: null, view: view({ status: "shell" }) }), false, "shell is idle");
   assert.equal(B.on({ fs: null, view: view({ status: "idle" }) }), false);
   assert.equal(B.on({ fs: null, view: view({ status: "busy", state: "question" }) }), false, "its state says question");
   assert.equal(B.on({ fs: null, view: view({ status: "idle", state: "working" }) }), true);
@@ -48,6 +50,8 @@ test("the console line's state: working, idle (the user's 'idle indicator'), or 
   assert.equal(B.line({ fs: { live: true, state: "idle" }, view: view({ status: "busy" }) }), "idle");
   assert.equal(B.line({ fs: null, view: view({ status: "idle", state: null }) }), "idle");
   assert.equal(B.line({ fs: null, view: view({ status: "idle", state: "idle" }) }), "idle");
+  assert.equal(B.line({ fs: null, view: view({ status: "shell" }) }), "idle", "CFG-1736: a background shell leaves the session idle");
+  assert.equal(B.line({ fs: { live: false }, view: view({ status: "shell", state: null }) }), "idle");
   for (const st of ["question", "error", "gpu", "restarting"]) assert.equal(B.line({ fs: { live: true, state: st }, view: view({ status: "busy" }) }), null, st);
   assert.equal(B.line({ fs: { live: true, state: "idle" }, view: view({ status: "idle" }, { dialog: { kind: "ask" } }) }), null, "at a question: the question");
   assert.equal(B.line({ fs: { live: true, state: "idle" }, view: view(null) }), null);
@@ -79,11 +83,31 @@ test("the turn: his last line in the view (console kind or chat role), its id an
   assert.equal(B.turn([{ kind: "assistant", id: "a" }]), null); assert.equal(B.turn(null), null);
 });
 
+// CFG-1736: the clock counts from the CURRENT turn. A background job's notification (or another session's message, an agent's
+// report) that wakes an idle session starts a new turn of its own, as in Claude Code — never the old line that started the job
+test("the turn a background notification or a peer's message starts is the current one; hooks and command output are not", () => {
+  const msgs = [{ kind: "user", id: "u1", ts: "2026-12-23T19:47:00Z" }, { kind: "tool", id: "t1", ts: "2026-12-23T19:47:05Z" },
+    { kind: "assistant", id: "a1", ts: "2026-12-23T19:47:09Z" }, { kind: "event", id: "e1", text: "Monitor event", ts: "2026-12-24T02:30:00Z" },
+    { kind: "assistant", id: "a2", ts: "2026-12-24T02:30:04Z" }];
+  assert.deepEqual(B.turn(msgs), { id: "e1", start: Date.parse("2026-12-24T02:30:00Z") });
+  for (const label of ["background task", "agent report", "message from another session", "message from cfg-agent-fleet"])
+    assert.equal(B.turn([...msgs.slice(0, 3), { kind: "notice", label, id: "n1", ts: "2026-12-24T03:00:00Z" }]).id, "n1", label);
+  for (const label of ["hook", "system", "command output"])
+    assert.equal(B.turn([...msgs.slice(0, 3), { kind: "notice", label, id: "n1", ts: "2026-12-24T03:00:00Z" }]).id, "u1", label);
+  assert.equal(B.turn([...msgs, { kind: "user", id: "u2", ts: "2026-12-24T03:01:00Z" }]).id, "u2", "his newer line wins");
+});
+
 test("Claude Code's elapsed format: 12s, 1m 5s, 1m, 1h 2m 3s; never negative", () => {
   assert.equal(B.fmt(0), "0s"); assert.equal(B.fmt(12.4), "12s"); assert.equal(B.fmt(65), "1m 5s"); assert.equal(B.fmt(60), "1m");
   assert.equal(B.fmt(3723), "1h 2m 3s"); assert.equal(B.fmt(-5), "0s");
   assert.equal(B.since(Date.parse("2026-12-23T16:10:00Z"), Date.parse("2026-12-23T16:10:12.6Z")), 13);
   assert.equal(B.since(null, 5), null); assert.equal(B.since(Date.parse("2026-12-23T16:10:00Z"), Date.parse("2026-12-23T16:09:00Z")), 0, "clock skew: 0");
+});
+
+// CFG-1736: the send queue's "session busy" (app.js queueFresh / renderSendQ) reads the record's status the same way
+test("works(status): busy only — shell (a background job), idle, waiting and none are not work", () => {
+  assert.equal(B.works("busy"), true);
+  for (const s of ["shell", "idle", "waiting", undefined, null, ""]) assert.equal(B.works(s), false, String(s));
 });
 
 test("the word: working for a session, thinking for a persona", () => {

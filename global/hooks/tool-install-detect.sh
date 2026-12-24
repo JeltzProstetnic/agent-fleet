@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # PostToolUse hook: detect tool installations and remind to update machine file.
 # Fires on Bash. Detects pipx/pip/npm -g/pacman -S/apt install/flatpak install.
-# Non-blocking — just an additionalContext reminder.
+# Non-blocking — hookSpecificOutput.additionalContext reminder.
 
 set -euo pipefail
 
@@ -37,5 +37,5 @@ esac
 _python3 -I -c "
 import json, sys
 msg = f'TOOL_INSTALLED ({sys.argv[1]}): Update the machine file Installed Tooling table now. If cross-project boundary blocks the edit, create an inbox item.'
-print(json.dumps({'continue': True, 'additionalContext': msg}))
+print(json.dumps({'continue': True, 'hookSpecificOutput': {'hookEventName': 'PostToolUse', 'additionalContext': msg}}))   # continue: non-blocking; the envelope is what reaches the model (CFG-1732)
 " "$DETECTED"

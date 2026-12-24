@@ -29,17 +29,21 @@ const wait = (ms) => page.waitForTimeout(ms);
 const COORD = "cfg-agent-fleet";
 const mode = { [COORD]: "idle", alpha: "working" };   // what the page's polls say about each session
 let TURN = null;   // his last line's time in the console view, set by step 5 (the elapsed time is counted from it)
-const record = (st) => (st === "working" ? "busy" : st === "question" ? "busy" : "idle");
+let EXTRA = [];    // CFG-1736: console entries appended after his line (a background task's notification that starts a new turn)
+// "shell" (CFG-1736): the record's status when the turn is over and only a background shell / Monitor / agent runs — the fleet
+// state's entry is left out (not live) so the view's own record decides, as busy.js reads it
+const record = (st) => (st === "working" ? "busy" : st === "question" ? "busy" : st === "shell" ? "shell" : "idle");
 await page.route("**/api/fleet-state", async (r) => {
   const j = await (await r.fetch()).json();
-  for (const [p, st] of Object.entries(mode)) if (j.sessions?.[p]) Object.assign(j.sessions[p], { live: true, state: st });
+  for (const [p, st] of Object.entries(mode)) if (j.sessions?.[p]) Object.assign(j.sessions[p], st === "shell" ? { live: false } : { live: true, state: st });
   await r.fulfill({ json: j });
 });
 await page.route(/\/api\/session\/[^/?]+(\?view=console)?$/, async (r) => {
   const j = await (await r.fetch()).json(), p = decodeURIComponent(new URL(r.request().url()).pathname.split("/").pop());
-  if (j.live && mode[p]) Object.assign(j.live, { status: record(mode[p]), state: mode[p] });
+  if (j.live && mode[p]) Object.assign(j.live, { status: record(mode[p]), state: mode[p] === "shell" ? null : mode[p] });
   const mine = [...(j.messages || [])].reverse().find((m) => m.kind === "user");   // his line in the console: sent at TURN (the elapsed time)
   if (mine && TURN) mine.ts = TURN;
+  if (EXTRA.length && j.messages && /view=console/.test(r.request().url())) j.messages = [...j.messages, ...EXTRA];
   await r.fulfill({ json: j });
 });
 await post("/api/mosaic", { mode: "columns" });
@@ -137,6 +141,14 @@ await arm();
 mode[COORD] = "idle";
 out.homeOffMs = await shownIn("#chat-log", false);
 out.homeOff = { after: await look("#chat-log"), seen: await seen() };
+// 3b. CFG-1736: working, then the turn ends with a background shell still running ("shell"): the dots go, the tab's dot is idle
+mode[COORD] = "working";
+out.homeShellOnMs = await shownIn("#chat-log", true);
+mode[COORD] = "shell";
+out.homeShellOffMs = await shownIn("#chat-log", false);
+out.homeShell = await look("#chat-log");
+out.dotShell = await dot("idle");
+mode[COORD] = "idle";
 // 4. alpha at a question: not work — the widget's dots go
 await arm();
 mode.alpha = "question";
@@ -186,6 +198,26 @@ if (process.env.AOS_SHOTS_DIR) await page.locator("#chat-log > .console").screen
 out.conLater = { ...(await con()), expect: Math.round((Date.now() - Date.parse(TURN)) / 1000) };
 out.conCount = await seen();
 await page.evaluate(() => { window.__strict = false; });
+// CFG-1736: a new turn — a background task's notification after his line wakes the session — counts from its own start, the
+// old clock is gone; then the turn ends with a background shell still running ("shell"): the idle line, not the working one
+const verbBefore = out.conLater.verb;
+const EVENT_AT = new Date(Date.now() - 1000).toISOString();
+EXTRA = [{ kind: "event", id: "cfg1736-event", text: "Background command finished", ts: EVENT_AT }];
+await page.evaluate(() => refreshTab());
+out.conNewTurnMs = await until(() => { const e = document.querySelector("#chat-log > .console > .cl.busy");
+  return !!e && e._turn === "cfg1736-event"; }, null);
+await wait(300);
+out.conNewTurn = { ...(await con()), before: verbBefore, expect: Math.round((Date.now() - Date.parse(EVENT_AT)) / 1000),
+  oldExpect: Math.round((Date.now() - Date.parse(TURN)) / 1000) };
+mode[COORD] = "shell";
+out.conShellMs = await conIs("cl idle");
+out.conShell = await con();
+mode[COORD] = "working";
+await conIs("cl busy");
+EXTRA = [];   // his line is the turn again; the console drops the notification before the next step watches it
+await page.evaluate(() => refreshTab());
+await until(() => { const e = document.querySelector("#chat-log > .console > .cl.busy"); return !!e && e._turn !== "cfg1736-event"; }, null);
+await wait(600);
 await arm();
 mode[COORD] = "idle";
 out.conOffMs = await conIs("cl idle");

@@ -108,7 +108,7 @@ def test_scan_tells_when_the_open_question_was_asked(tmp_path):
 # ---- a session's state from the signals the shell has (Q-1289-COLOURS; the urgency order Q-1289-ONEDOT) ----
 def test_a_sessions_state_from_its_signals_and_the_urgency_order():
     st = pstate.session_state
-    assert st("idle") == "idle" and st("busy") == "working" and st("shell") == "working" and st("waiting") == "question"
+    assert st("idle") == "idle" and st("busy") == "working" and st("shell") == "idle" and st("waiting") == "question"
     assert st("busy", question=True) == "question", "an open question in the transcript counts while the record still says busy"
     assert st("idle", gpu=True) == "gpu" and st("busy", gpu=True) == "gpu", "waiting in AFD's GPU queue: blinking blue"
     assert st("busy", restarting=True) == "restarting", "the automatic cls runs: the session clears and starts again"

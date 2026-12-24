@@ -168,18 +168,20 @@ run_test "CFG-503: SessionStart stdout stays JSON when git pull succeeds" test_s
 
 # ── PostToolUse hooks ────────────────────────────────────────────────────────
 
-test_tool_install_detect_uses_additionalContext() {
+test_tool_install_detect_uses_hookSpecificOutput() {
     local hook="$REPO_ROOT/global/hooks/tool-install-detect.sh"
     local input='{"tool_name":"Bash","tool_input":{"command":"pip install requests"},"stdout":"Successfully installed"}'
     local output
     output=$(echo "$input" | bash "$hook" 2>/dev/null)
 
-    assert_contains "$output" "additionalContext" "must use additionalContext"
+    assert_contains "$output" "hookSpecificOutput" "must use hookSpecificOutput envelope" || return 1
+    assert_contains "$output" "PostToolUse" "must name PostToolUse as hookEventName" || return 1
+    assert_contains "$output" "additionalContext" "must use additionalContext" || return 1
     assert_not_contains "$output" "systemMessage" "must not use systemMessage"
 }
-run_test "PostToolUse: tool-install-detect uses additionalContext" test_tool_install_detect_uses_additionalContext
+run_test "PostToolUse: tool-install-detect uses hookSpecificOutput envelope" test_tool_install_detect_uses_hookSpecificOutput
 
-test_auto_lint_uses_additionalContext() {
+test_auto_lint_uses_hookSpecificOutput() {
     local hook="$REPO_ROOT/global/hooks/auto-lint.sh"
     local badfile="$TEST_TMPDIR/bad.py"
     cat > "$badfile" << 'PYEOF'
@@ -191,12 +193,14 @@ PYEOF
     local output
     output=$(echo "$input" | bash "$hook" 2>/dev/null)
 
+    assert_contains "$output" "hookSpecificOutput" "must use hookSpecificOutput envelope" || return 1
+    assert_contains "$output" "PostToolUse" "must name PostToolUse as hookEventName" || return 1
     assert_contains "$output" "additionalContext" "must use additionalContext" || return 1
     assert_not_contains "$output" "systemMessage" "must not use systemMessage" || return 1
 }
-run_test "PostToolUse: auto-lint uses additionalContext" test_auto_lint_uses_additionalContext
+run_test "PostToolUse: auto-lint uses hookSpecificOutput envelope" test_auto_lint_uses_hookSpecificOutput
 
-test_commit_verify_uses_additionalContext() {
+test_commit_verify_uses_hookSpecificOutput() {
     local hook="$REPO_ROOT/global/hooks/commit-verify.sh"
     # CFG-708: Claude Code's PostToolUse payload carries the Bash result under
     # tool_response (stdout/stderr/interrupted) — not tool_output, not top-level stdout.
@@ -204,10 +208,12 @@ test_commit_verify_uses_additionalContext() {
     local output
     output=$(echo "$input" | bash "$hook" 2>/dev/null)
 
-    assert_contains "$output" "additionalContext" "must use additionalContext"
+    assert_contains "$output" "hookSpecificOutput" "must use hookSpecificOutput envelope" || return 1
+    assert_contains "$output" "PostToolUse" "must name PostToolUse as hookEventName" || return 1
+    assert_contains "$output" "additionalContext" "must use additionalContext" || return 1
     assert_not_contains "$output" "systemMessage" "must not use systemMessage"
 }
-run_test "PostToolUse: commit-verify uses additionalContext" test_commit_verify_uses_additionalContext
+run_test "PostToolUse: commit-verify uses hookSpecificOutput envelope" test_commit_verify_uses_hookSpecificOutput
 
 # ── PreToolUse hooks ─────────────────────────────────────────────────────────
 

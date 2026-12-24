@@ -79,6 +79,9 @@ TOO_LONG = f"line too long (over {MAX_LINE:,} characters) — nothing sent; spli
 # CFG-1503: the refusal for a question no hook holds — it is Claude Code's own picker in the session's console, and AFOS never
 # types into a question (the owner 2026-12-13 13:19: "AFOS answers through the question's data, never the console screen")
 CONSOLE_ONLY = "this question is not held for AFOS: it is Claude Code's own picker in the session's console — answer it there (nothing is typed from here)"
+# CFG-1736: a session record's statuses that take a typed line now — "shell" is the turn over with only a background shell,
+# Monitor or agent running, and Claude Code's prompt takes his next line then as when idle
+IDLE = ("idle", "shell")
 
 
 def console_card(project, d):
@@ -1333,7 +1336,7 @@ class App:
         if busy or self.own_brain(key):
             return {"active": cur, "working": busy}
         status = (self.coord_live(live) or {}).get("status")
-        return {"active": cur, "working": status in ("busy", "shell")}
+        return {"active": cur, "working": status == "busy"}   # CFG-1736: "shell" (a background job only) is idle
 
     def logo_view(self):
         return self.logo.view()
@@ -1847,7 +1850,7 @@ class App:
         if live and not view["confidential"]:
             if path:
                 view["messages"] = transcript.console_view(path) if console else \
-                    transcript.conversation(path, limit=60, busy=live["status"] in ("busy", "shell"), **self.reply_personas(path))
+                    transcript.conversation(path, limit=60, busy=live["status"] == "busy", **self.reply_personas(path))
             # CFG-1705 S3 (behaviour 6): his lines the session's hook delivered — his user rows in both views, from the delivery
             # records (the outbox's .delivered files), never read off the pane; a session with no transcript yet (its first
             # prompt not processed) shows them all the same
@@ -2417,7 +2420,7 @@ class App:
 
     def wait_idle(self):
         for _ in range(int(NIGHT_WAIT / NIGHT_POLL)):
-            if self.coord_status() not in ("busy", "shell"):
+            if self.coord_status() != "busy":   # CFG-1736: "shell" takes the line too
                 return True
             self.sleep(NIGHT_POLL)
         return False
@@ -3537,7 +3540,7 @@ class App:
             return f"waiting — at {q.get('what', 'a question')}{when} ({q['where']})"
         ahead = sum(1 for r in self.mailbox.pending(rec["project"]) if r.get("sid") == rec.get("sid") and r.get("seq", 0) < rec.get("seq", 0))
         tail = f", {ahead} ahead" if ahead else ""
-        if lv["status"] in ("busy", "shell"):
+        if lv["status"] == "busy":   # CFG-1736: "shell" gets an idle session's labels below
             return "queued — busy" + tail
         n = int(rec.get("nudges") or 0)   # idle (S4): woken with one word, or why it could not be
         if n >= self.NUDGE_MAX:
@@ -3595,7 +3598,7 @@ class App:
         if sid:
             self._acked(project, sid)
             pend = [r for r in self.mailbox.pending(project) if r.get("sid") == sid]
-            if pend and lv and lv["status"] == "idle" and not ctx.get("question"):
+            if pend and lv and lv["status"] in IDLE and not ctx.get("question"):
                 r0 = pend[0]
                 if int(r0.get("nudges") or 0) < self.NUDGE_MAX and time.time() - float(r0.get("nudged_at") or 0) >= self.NUDGE_GAP:
                     self._wake(self.fleet_client.at(project), project, r0)
@@ -3642,7 +3645,7 @@ class App:
         idle one at the prompt the wake word gives it (S4: typed now, through the gate; the hook may already have taken the
         line by the time the driver returns, and then the answer is `delivered` — no wait is added anywhere)."""
         lv = ctx["live"]
-        wait = "question" if ctx.get("question") else ("idle" if lv["status"] == "idle" else "busy")
+        wait = "question" if ctx.get("question") else ("idle" if lv["status"] in IDLE else "busy")
         rec = self.mailbox.put(pid, project, ctx["sid"], norm, wait=wait)
         self.log_send(project, "queued", wait, line, send=pid)
         if wait == "idle":

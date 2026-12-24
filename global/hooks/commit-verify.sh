@@ -51,5 +51,5 @@ command = sys.argv[2] if len(sys.argv) > 2 else ''
 if 'global/' in stdout or 'global/' in command:
     msg += ' | PROPAGATION: This commit touches global/ — check if template sync is needed.'
 
-print(json.dumps({'continue': True, 'additionalContext': msg}))
+print(json.dumps({'continue': True, 'hookSpecificOutput': {'hookEventName': 'PostToolUse', 'additionalContext': msg}}))   # continue: non-blocking; the envelope is what reaches the model (CFG-1732)
 " "$STDOUT" "$COMMAND"

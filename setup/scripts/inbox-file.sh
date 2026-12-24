@@ -355,14 +355,14 @@ if git -C "$REPO_ROOT" fetch "$_remote" "$_rbranch" -q 2>/dev/null \
             -m "inbox $PROJECT: $_first_words" \
             -m "Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>" 2>/dev/null
         if git -C "$_wt" push "$_remote" "HEAD:$_rbranch" -q 2>/dev/null; then
-            echo "filed and delivered"
+            echo "filed and pushed: $PROJECT reads it at its next prompt; if it is waiting on you, also send afx care ask or SendMessage"
             exit 0
         fi
         # One retry: fetch + rebase in the private worktree (clean, safe)
         if git -C "$REPO_ROOT" fetch "$_remote" "$_rbranch" -q 2>/dev/null \
            && git -C "$_wt" rebase "$_remote/$_rbranch" -q 2>/dev/null \
            && git -C "$_wt" push "$_remote" "HEAD:$_rbranch" -q 2>/dev/null; then
-            echo "filed and delivered"
+            echo "filed and pushed: $PROJECT reads it at its next prompt; if it is waiting on you, also send afx care ask or SendMessage"
             exit 0
         fi
         _deliver_msg="push rejected after rebase retry"

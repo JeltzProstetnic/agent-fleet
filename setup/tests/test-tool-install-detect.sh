@@ -31,6 +31,8 @@ test_pipx_install_detected() {
     input=$(make_input "Bash" "pipx install weasyprint" "installed package weasyprint")
     local output
     output=$(run_hook "$input")
+    assert_contains "$output" "hookSpecificOutput" "uses hookSpecificOutput envelope" || return 1
+    assert_contains "$output" "PostToolUse" "names PostToolUse as hookEventName" || return 1
     assert_contains "$output" "additionalContext" "produces additionalContext" || return 1
     assert_contains "$output" "machine file" "mentions machine file" || return 1
 }

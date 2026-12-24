@@ -3,18 +3,21 @@
 // the chat a "working or thinking" blinking dots" … "do the working / thinking indicator."): the pure half. Whether a tab's
 // session runs a turn now — its chat's last line shows animated dots, its console a blinking "working…" (busy-ui.js) — and
 // the word they carry. A question waiting for him is never work; a live fleet-state entry (every 5 s, aos/pstate.py's state)
-// wins over the view's own record (its state, else its status busy / shell); nothing is shown for a session that is not live
+// wins over the view's own record (its state, else its status busy); nothing is shown for a session that is not live
 // or is confidential (its status line already says it). A persona's own chat works while her answer is pending, unless her
 // engine's own word is shown instead (waiting for the GPU, loading). No DOM; a classic script (global `Busy`), required by
 // node for tests/busy.test.mjs.
+// CFG-1736: the record's status "shell" means the turn is over and only a background shell, Monitor or agent still runs —
+// Claude Code shows its idle prompt then ("· 1 shell still running") and takes his next line, so it is idle here too.
 const Busy = (() => {
+  const WORKS = (status) => status === "busy";   // also the send queue's "session busy" (app.js)
   function on({ fs = null, view = null, persona = false } = {}) {
     if (!view) return false;
     if (persona) return !!view.pending && !(view.status && view.status.state !== "ready" && view.status.detail);
     if (!view.live || view.confidential || view.dialog) return false;
     if (fs && fs.live) return fs.state === "working";
     const lv = view.live;
-    return lv.state ? lv.state === "working" : ["busy", "shell"].includes(lv.status);
+    return lv.state ? lv.state === "working" : WORKS(lv.status);
   }
   const word = (persona) => (persona ? "thinking" : "working");
   // The console's line (the user 2026-12-23 17:5x: "on console side i had hoped for something more mirroring what the console
@@ -25,7 +28,7 @@ const Busy = (() => {
   function line({ fs = null, view = null } = {}) {
     if (!view || !view.live || view.confidential || view.dialog) return null;
     if (on({ fs, view })) return "working";
-    const st = fs && fs.live ? fs.state : view.live.state || (["busy", "shell"].includes(view.live.status) ? "working" : "idle");
+    const st = fs && fs.live ? fs.state : view.live.state || (WORKS(view.live.status) ? "working" : "idle");
     return st === "idle" ? "idle" : null;
   }
   // Read from Claude Code 2.1.280 itself (@anthropic-ai/claude-code-linux-x64@2.1.280, its `claude` binary's bundled source,
@@ -40,9 +43,14 @@ const Busy = (() => {
     for (const c of String(seed ?? "")) h = Math.imul(h ^ c.codePointAt(0), 16777619) >>> 0;
     return VERBS[h % VERBS.length];
   }
-  // the turn: his last line in the view (a console entry `kind: user`, a chat entry `role: user`) — its id, its start (ms)
+  // the turn: the last line that began one — his (a console entry `kind: user`, a chat entry `role: user`, a queued prompt
+  // included) or, CFG-1736, the harness's turn that wakes an idle session: a background task's notification (console `event`,
+  // `notice` "background task"), another session's message, an agent's report. A hook's or the system's note and a command's
+  // output do not start a turn. Its id, its start (ms)
+  const STARTS = (x) => x && (x.kind === "user" || x.role === "user" || x.kind === "event" ||
+    (x.kind === "notice" && (x.label === "background task" || x.label === "agent report" || String(x.label || "").startsWith("message from"))));
   function turn(messages) {
-    const m = [...(messages || [])].reverse().find((x) => x && (x.kind === "user" || x.role === "user"));
+    const m = [...(messages || [])].reverse().find(STARTS);
     if (!m) return null;
     const t = Date.parse(m.ts);
     return { id: m.id ?? m.ts ?? null, start: Number.isFinite(t) ? t : null };
@@ -54,6 +62,6 @@ const Busy = (() => {
     if (m) return r ? `${m}m ${r}s` : `${m}m`;
     return `${r}s`;
   }
-  return { on, word, line, FRAMES, FRAME_MS, VERBS, verb, turn, since, fmt };
+  return { on, works: WORKS, word, line, FRAMES, FRAME_MS, VERBS, verb, turn, since, fmt };
 })();
 if (typeof module !== "undefined") module.exports = Busy;

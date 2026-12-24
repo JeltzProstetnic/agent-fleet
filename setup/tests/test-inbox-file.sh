@@ -586,7 +586,9 @@ _d1_repo="${_pair%%|*}"; _d1_bare="${_pair##*|}"
 _rc=0; _out=$(bash "$HELPER" --repo "$_d1_repo" --project Alpha --type work --body "deliver me" 2>&1) || _rc=$?
 _pushed=$(git -C "$_d1_bare" log --oneline -1 2>/dev/null)
 if [ "$_rc" -eq 0 ] \
-   && printf '%s' "$_out" | grep -qi 'filed and delivered' \
+   && printf '%s' "$_out" | grep -qi 'filed and pushed:' \
+   && printf '%s' "$_out" | grep -qi 'reads it at its next prompt' \
+   && printf '%s' "$_out" | grep -qi 'Alpha' \
    && printf '%s' "$_pushed" | grep -qi 'inbox alpha'; then
     pass "D1: filing delivers the item to the bare origin via worktree"
 else
@@ -685,7 +687,8 @@ git -C "$_d6_rival" push -q 2>/dev/null
 _rc=0; _out=$(bash "$HELPER" --repo "$_d6_repo" --project Alpha --type work --body "rebase retry" 2>&1) || _rc=$?
 _pushed=$(git -C "$_d6_bare" log --oneline -5 2>/dev/null)
 if [ "$_rc" -eq 0 ] \
-   && printf '%s' "$_out" | grep -qi 'filed and delivered' \
+   && printf '%s' "$_out" | grep -qi 'filed and pushed:' \
+   && printf '%s' "$_out" | grep -qi 'reads it at its next prompt' \
    && printf '%s' "$_pushed" | grep -qi 'inbox alpha'; then
     pass "D6: a rejected push rebases in the worktree and retries successfully"
 else
@@ -732,7 +735,8 @@ git -C "$_d9_rival" push -q 2>/dev/null
 _rc=0; _out=$(bash "$HELPER" --repo "$_d9_repo" --project Alpha --type work --body "stale local" 2>&1) || _rc=$?
 _pushed=$(git -C "$_d9_bare" log --oneline -1 2>/dev/null)
 if [ "$_rc" -eq 0 ] \
-   && printf '%s' "$_out" | grep -qi 'filed and delivered' \
+   && printf '%s' "$_out" | grep -qi 'filed and pushed:' \
+   && printf '%s' "$_out" | grep -qi 'reads it at its next prompt' \
    && printf '%s' "$_pushed" | grep -qi 'inbox alpha'; then
     pass "D9: a stale local main still delivers via worktree (fetches origin)"
 else

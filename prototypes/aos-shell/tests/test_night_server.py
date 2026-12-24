@@ -258,6 +258,16 @@ def test_the_next_line_waits_until_the_coordinator_is_idle(night):
     assert len(polls) >= 4, "no line was typed while the Coordinator was busy"
 
 
+def test_a_coordinator_with_only_a_background_shell_is_idle_and_gets_its_line_at_once(night):
+    """CFG-1736: status "shell" (the turn over, a background shell / Monitor / agent running) takes a typed line — no wait."""
+    night["records"][11] = {"status": "shell", "sessionId": "s-coord"}
+    polls = []
+    night["app"].sleep = polls.append
+    code, r = _post(night["base"] + "/api/night", {"op": "on"})
+    # only the fixed settle pause after a line (NIGHT_SETTLE), never the idle wait's poll (NIGHT_POLL)
+    assert code == 200 and [c[2] for c in calls(night["tmp"])] == ["dnd", "care"] and server.NIGHT_POLL not in polls, polls
+
+
 def test_a_refused_line_stops_the_rest_and_says_why(night):
     (night["tmp"] / "send.rc.1").write_text("3")
     (night["tmp"] / "send.err").write_text(DIALOG_REFUSAL + "\n")

@@ -130,9 +130,9 @@ from pathlib import Path   # noqa: E402
 HOOK = Path(__file__).resolve().parents[3] / "global" / "hooks" / "afos-lines.sh"
 
 
-def _idle(sh, pid=14):
-    """The fixture's session records: waity (pid 14) idle."""
-    sh["app"].session_record = lambda p, _r=sh["app"].session_record: {"pid": 14, "status": "idle", "sessionId": "waity"} if p == pid else _r(p)
+def _idle(sh, pid=14, status="idle"):
+    """The fixture's session records: waity (pid 14) idle ("shell": idle with a background shell / Monitor / agent running)."""
+    sh["app"].session_record = lambda p, _r=sh["app"].session_record: {"pid": 14, "status": status, "sessionId": "waity"} if p == pid else _r(p)
     sh["app"]._cache.pop("sessions", None)
 
 
@@ -524,6 +524,30 @@ def test_a_busy_session_is_never_nudged_and_one_that_turns_idle_is_woken_on_the_
     v = _view(base, "waity")
     assert len(_nudges(shell)) == 1, "the poll wakes the now-idle session"
     assert [(s["id"], s["state"]) for s in v["sends"]] == [("pg-b2", "delivered")], v["sends"]
+
+
+def test_a_session_with_only_a_background_shell_is_idle_and_woken_like_one(shell):
+    """CFG-1736 (the owner 03:02: "shouldnt a background job leave the sesison idle so that it can do other things in parallel
+    and accept mesages?"): status "shell" = the turn is over, a background shell / Monitor / agent runs, and Claude Code takes a
+    typed line — the line wakes it at once, as an idle session's does, and says what an idle session's line says."""
+    base = shell["base"]
+    _nudge_stub(shell)
+    _idle(shell, status="shell")
+    r = _post(base + "/api/session/waity/send", {"text": "while the gate runs", "send": "pg-shell"})
+    assert r["ok"] is True and r["label"] == "delivered" and len(_nudges(shell)) == 1, (r, _nudges(shell))
+    rows = [(x["result"], x["why"]) for x in _rows(shell) if x.get("send") == "pg-shell"]
+    assert rows == [("queued", "idle"), ("nudged", None), ("delivered", None)], rows
+
+
+def test_a_busy_session_whose_turn_ends_with_a_background_shell_is_woken_on_the_next_poll(shell):
+    base = shell["base"]
+    _nudge_stub(shell, hook=False)
+    r = _post(base + "/api/session/waity/send", {"text": "after the turn", "send": "pg-b3"})
+    assert r["label"] == "queued — busy" and _nudges(shell) == [], r
+    _idle(shell, status="shell")   # the turn ended, a background shell still runs
+    v = _view(base, "waity")
+    assert len(_nudges(shell)) == 1, "the poll wakes it: a background shell leaves the session idle"
+    assert v["sends"][0]["label"] == "queued — idle, woken (1×), waiting for its hook", v["sends"]
 
 
 def test_a_woken_session_that_does_not_read_its_outbox_is_woken_at_most_three_times(shell):
