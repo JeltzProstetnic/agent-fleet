@@ -127,11 +127,14 @@ test("settle: the driver's late verdict — typing keeps it, delivered makes it 
   assert.equal(Q.label(b, true), "queued (session busy)", "delivered: it waits for the console like any sent line");
   assert.deepEqual([c.state, c.why, c.detail], ["refused", "waits for your answer", "pid 14 shows a dialog — nothing typed"]);
   assert.deepEqual([d.state, d.why, d.detail], ["refused", "not delivered", "typed but NOT submitted into pid 14: no user prompt equal to the text"]);
+  assert.equal(e.state, "unknown", "one view without the line is nothing: it may have been fetched before the POST answered (CFG-1705)");
+  Q.settle(q, [{ id: 1, state: "typing", why: null, detail: null }]);   // a second view in a row without it
   assert.equal(e.state, "refused", "the server does not know it any more (restarted): his call, with the console to check");
   assert.match(e.why, /not confirmed/);
   assert.match(e.detail, /console/);
+  assert.equal(a.state, "unknown", "still typing: a line the view lists is never lost");
   const again = Q.retry(q, d.id, []);
-  assert.deepEqual([again.state, again.send, again.why], ["sending", null, null], "send again starts over, the old verdict forgotten");
+  assert.deepEqual([again.state, again.send, again.why], ["sending", d.sid, null], "send again starts over with the SAME page id (CFG-1705), the old verdict forgotten");
   assert.equal(Q.settle(q, [{ id: 4, state: "refused", why: "other", detail: "stale" }]), q);
   assert.equal(again.state, "sending", "a verdict for a send that was retried is stale and changes nothing");
 });
@@ -296,7 +299,7 @@ test("lines behind a real refusal are held — no buttons, never stale — and s
   assert.deepEqual([b.state, c.state], ["unknown", "unknown"], "held is the server's to decide, never 'not confirmed'");
   // "send again": the refused line's id goes with it as `again`
   Q.retry(q, a.id, []);
-  assert.deepEqual([a.state, a.again, a.send], ["sending", 1, null]);
+  assert.deepEqual([a.state, a.again, a.send], ["sending", 1, a.sid], "again: the server's id of the refused send; send: the page's own id again (CFG-1705)");
   // a refusal inside the request names its send too (the server's `send`)
   const q2 = [], d = Q.add(q2, "x", []);
   Q.refuse(q2, d.id, "waits for your answer", null, 7);
@@ -338,4 +341,46 @@ test("a line held for a waiting question says so, and goes in by itself once the
   const b = Q.add(q, "b", []);
   Q.held(q, b.id, 6, "b");
   assert.equal(Q.label(b, false), "held — goes in by itself after the line before it");
+});
+
+// CFG-1705 S1 (the owner, Q-1705-REDESIGN: exactly-once): the PAGE mints each line's send id, every POST carries it, and
+// "send again" re-sends the same id — the server dedupes by it, so no second copy can ever reach the session
+test("every entry carries a page-minted id that survives send again; ids are unique and well-formed", () => {
+  const q = [], seen = new Set();
+  for (let i = 0; i < 200; i++) {
+    const it = Q.add(q, "line " + i, []);
+    assert.match(it.sid, /^[A-Za-z0-9_-]{1,64}$/, "the server's valid_id rule");
+    assert.equal(it.send, it.sid, "the id the POST carries and the view's sends name");
+    seen.add(it.sid);
+  }
+  assert.equal(seen.size, 200, "no two lines share an id");
+  const a = q[0];
+  Q.refuse(q, a.id, "not delivered — is the session running?", null, a.sid);
+  Q.retry(q, a.id, []);
+  assert.deepEqual([a.state, a.send, a.again], ["sending", a.sid, a.sid], "send again: the SAME id, as `again` and as `send`");
+  Q.unknown(q, a.id, undefined, "line 0");
+  assert.equal(a.send, a.sid, "a server answer without an id keeps the page's");
+  assert.match(Q.mintId(), /^pg-[0-9a-z]+-[0-9a-z]+$/);
+});
+
+// CFG-1705 S1 (his 15:27: "waits for the line before it" about a line the page no longer showed): the server words what a
+// line waits on, counted from its own queue — the page shows those words and keeps its own only for an older server
+test("a waiting line shows the server's words for what it waits on, never its own guess about a predecessor", () => {
+  let q = [];
+  const a = Q.add(q, "first", []), b = Q.add(q, "second", []);
+  Q.unknown(q, a.id, a.sid, "first", "sending…");
+  Q.queued(q, b.id, b.sid, "second", "queued", null, "queued — 1 ahead");
+  assert.equal(Q.label(b, false), "queued — 1 ahead");
+  assert.equal(Q.label(a, true), "sending…");
+  Q.settle(q, [{ id: a.sid, state: "delivered", label: "delivered" }, { id: b.sid, state: "queued", label: "queued" }]);
+  assert.equal(Q.label(b, false), "queued", "its predecessor delivered: the server counts none ahead — no 'line before it'");
+  assert.equal(a.state, "sent");
+  Q.settle(q, [{ id: b.sid, state: "held", hold: "question", label: "waiting — at a question since 12:04 (Telegram)" }]);
+  assert.equal(Q.label(b, false), "waiting — at a question since 12:04 (Telegram)");
+  Q.settle(q, [{ id: b.sid, state: "queued" }]);   // an older server: no label → the page's own words
+  assert.equal(Q.label(b, false), "waits for the line before it");
+  Q.settle(q, [{ id: b.sid, state: "refused", why: "not-running", detail: "gone" }]);
+  assert.equal(Q.label(b, false), "not delivered — is the session running?", "a refusal keeps the page's reason wording");
+  q = Q.confirm(q, ["first"]);
+  assert.deepEqual(q.map((x) => x.text), ["second"]);
 });

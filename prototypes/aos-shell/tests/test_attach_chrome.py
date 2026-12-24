@@ -20,7 +20,7 @@ pytestmark = pytest.mark.skipif(not (shutil.which("node") and os.path.exists(CHR
 STUB = """#!/usr/bin/env bash
 case "$1" in
   send) printf '%s\\x1f' "$@" >> "$STUB_SENT"; printf '\\n' >> "$STUB_SENT"; exit 0 ;;
-  list) printf 'alpha: idle, pid 4242424, context 10 %%\\n' ;;
+  list) printf 'alpha: busy, pid 4242424, context 10 %%\\n' ;;
   read) exit 0 ;;
   *) exit 2 ;;
 esac
@@ -46,10 +46,15 @@ def desk(tmp_path, monkeypatch):
     cfg = server.Config(fleet_root=str(fleet), home=str(tmp_path), state_dir=str(tmp_path / "state"), port=0,
                         brain="fleet", fleet_session=str(script), remote_session=str(script))
     httpd = server.make_server(cfg)
-    httpd.RequestHandlerClass.app.transcript_for = lambda pid: None   # the stub's "alpha" is live, with no transcript to read
+    app = httpd.RequestHandlerClass.app
+    app.transcript_for = lambda pid: None   # the stub's "alpha" is live, with no transcript to read
+    app.session_record = lambda pid: {"status": "busy", "sessionId": "alpha"}   # CFG-1705: its lines are mail in its outbox
+    from test_mailbox_server import Drainer
+    drainer = Drainer(tmp_path)   # the fake session: the real hook drains the outbox (the line then shows as his message)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     open(os.path.join(cfg.state_dir, "onboarded"), "w").close()
-    yield {"base": f"http://127.0.0.1:{httpd.server_address[1]}", "sent": sent, "state": cfg.state_dir}
+    yield {"base": f"http://127.0.0.1:{httpd.server_address[1]}", "sent": sent, "state": cfg.state_dir, "tmp": tmp_path}
+    drainer.stop()
     httpd.shutdown()
 
 
@@ -64,7 +69,9 @@ def test_attach_by_drop_paste_and_dialog_send_and_baskets_in_a_real_chrome(desk)
     assert r.returncode == 0, r.stderr[-2500:]
     out = json.loads(r.stdout.strip().splitlines()[-1])
     print(json.dumps({k: v for k, v in out.items() if k != "sends"}, indent=1))
-    sent = [l.rstrip("\x1f").split("\x1f") for l in desk["sent"].read_text().splitlines() if l]
+    from test_mailbox_server import outbox_texts
+    sent = outbox_texts(desk["tmp"], "alpha")   # CFG-1705: what the session got is its outbox, nothing is typed
+    assert desk["sent"].read_text() == "", "nothing typed"
     print(sent)
     assert out["errors"] == [], out["errors"]
     # the bar: 📎 split left of the mic split, Send last; the hints row is gone (UN-118)
@@ -73,14 +80,14 @@ def test_attach_by_drop_paste_and_dialog_send_and_baskets_in_a_real_chrome(desk)
     assert [c["name"] for c in out["chips3"]][:1] == ["note.txt"] and out["chips3"][1]["name"].startswith("pasted-")
     assert out["chips3"][2]["name"] == "drop-me.md" and [c["name"] for c in out["chips2"]] == [c["name"] for c in out["chips3"][:2]]
     assert out["afterSend"] == []
-    first = next(s for s in sent if s[1] == "alpha")
-    assert first[2].startswith("hello there [attached: `"), first
-    assert first[2].endswith("· typed in the chat · chat tab alpha]") and "] [AFOS view: desktop " in first[2], first   # CFG-1441: the view last
-    note, shot = _paths(first[2])
+    first = sent[0]
+    assert first.startswith("hello there [attached: `"), first
+    assert first.endswith("· typed in the chat · chat tab alpha]") and "] [AFOS view: desktop " in first, first   # CFG-1441: the view last
+    note, shot = _paths(first)
     root = os.path.realpath(os.path.join(desk["state"], "attachments"))
     assert note.startswith(root + os.sep) and open(note).read() == "hello from a drop"
     assert shot.startswith(root + os.sep) and open(shot, "rb").read().startswith(b"\x89PNG") and os.path.basename(shot).split("-", 1)[1].startswith("pasted-")
-    assert "drop-me" not in first[2]
+    assert "drop-me" not in first
     # the Drop area: empty-state words, its basket's name in the header, a dropped file and pasted words in it
     assert "Drop files" in out["dropEmpty"] and "Basket 1" in out["dropHead"], (out["dropEmpty"], out["dropHead"])
     assert out["basketItems"] == ["in-basket.txt", "remember the milk"], out["basketItems"]
@@ -89,9 +96,9 @@ def test_attach_by_drop_paste_and_dialog_send_and_baskets_in_a_real_chrome(desk)
     assert out["overlayAfter"] is False and out["tabAfter"] == out["tabBefore"]
     # the 📎's ▾: the basket attached as two chips and sent along
     assert out["menu"] == ["Basket 1 · 2 items"] and [c["name"] for c in out["basketChips"]] == ["in-basket.txt", "remember the milk"]
-    second = [s for s in sent if s[1] == "alpha"][1]
-    f, snippet = _paths(second[2])
-    assert second[2].startswith("use the basket [attached: ") and open(f).read() == "basket file" and open(snippet).read() == "remember the milk"
+    second = sent[1]
+    f, snippet = _paths(second)
+    assert second.startswith("use the basket [attached: ") and open(f).read() == "basket file" and open(snippet).read() == "remember the milk"
     # the log shows the sent line as its words with chips (a saved file without its id prefix), not the raw paths
     assert any(m["text"] == "use the basket" and m["chips"] == ["in-basket.txt", "snippet.txt"] for m in out["log"]), out["log"]
     # what the page posted: refs, never a path

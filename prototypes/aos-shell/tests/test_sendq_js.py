@@ -56,6 +56,19 @@ def test_the_page_marks_a_timed_out_send_unknown_and_settles_it_from_the_view():
     print("app.js deliver(): unknown before refuse; fillLog and panes-ui.js settle from the view")
 
 
+def test_deliver_posts_the_pages_send_id_and_hands_the_servers_label_to_the_queue():
+    """CFG-1705 S1: every POST carries the entry's page-minted id (`send: mine.sid`) — the server dedupes by it — and a queued /
+    unknown answer's `label` (the server's words for what the line waits on) reaches the queue entry."""
+    app = open(os.path.join(ROOT, "static", "app.js")).read()
+    body = re.search(r"async function deliver\(p, id, text, files\)\s*\{(.*?)^}", app, re.M | re.S)
+    assert body, "deliver() not found"
+    body = body.group(1)
+    assert re.search(r"send:\s*mine\.sid", body), "deliver() does not POST the entry's page-minted id as `send`"
+    assert "SendQ.unknown(q, id, r.send, r.sent || text, r.label)" in body, "a timeout answer's label is dropped"
+    assert "SendQ.queued(q, id, r.send, r.sent || text, r.why, r.hold, r.label)" in body, "a queued/held answer's label is dropped"
+    print("app.js deliver(): posts send: mine.sid; passes r.label to SendQ.unknown / SendQ.queued")
+
+
 def test_goSend_clears_input_immediately():
     """CFG-1375: the input empties the moment the queue entry appears — send() calls clearSent before deliver()."""
     app = open(os.path.join(ROOT, "static", "app.js")).read()

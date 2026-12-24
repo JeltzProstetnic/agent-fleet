@@ -9,6 +9,7 @@ by fleet-session.sh:121-125 (pass_through) with the same exit code; "not running
 (`no live claude session has project '…'`, exit 2). Nothing here reaches a real session.
 """
 import json
+import os
 import stat
 import threading
 import urllib.request
@@ -162,48 +163,46 @@ def _post(url, body):
 
 def test_chat_at_a_question_is_held_for_its_answer(shell):
     """CFG-1471 (the user 2026-12-12: "can message queue be stopped from sending text while a question is waiting … and only send
-    the text right after"): a line typed while the Coordinator waits at a question is HELD by the queue (aos/sends.py
-    hold_question) and goes in by itself once the question is answered — never typed into the dialog, never refused, no reply
-    (the queue entry says so). Before CFG-1471 the driver's refusal came back as a reply naming the question card."""
+    the text right after"), kept by CFG-1705 (the owner, Q-1705-QUESTION "Hold it"): a line typed while the Coordinator waits at a
+    question is MAIL in its outbox that its hook leaves there until the answer — never typed into the dialog, never refused, no
+    reply; the tab says what it waits on. Before CFG-1471 the driver's refusal came back as a reply naming the question card."""
     base, tmp, trs, _ = shell
     write_transcript(trs[11], ask=True)            # the console shows the question; the record still says busy
     (tmp / "dialog-11.txt").write_text(QUESTION.format(pid=11))
     refuse(tmp, 3, DIALOG_REFUSAL)
     r = _post(base + "/api/chat", {"text": "move the dentist to friday"})
-    assert r["ok"] is False and r["why"] == "held" and r["hold"] == "question", r
-    assert "pending" not in r and not r.get("reply") and "error" not in r, f"held, never refused: {r}"
+    assert r["ok"] is False and r["why"] == "queued" and r["hold"] == "question" and r["label"] == "waiting — at a question (its console)", r
+    assert "pending" not in r and not r.get("reply") and "error" not in r, f"waits, never refused: {r}"
+    assert not any(c[0] == "send" for c in calls(tmp)), "nothing typed into the dialog"
     s = _get(base + "/api/session/cfg-agent-fleet")
     assert s["dialog"] and s["dialog"]["question"] == "Ship it?", f"the next /api/session answer: dialog={s['dialog']!r}"
-
-
-def test_chat_line_typed_behind_a_dialog_says_so(shell):
-    base, tmp, _, _ = shell
-    refuse(tmp, 4, CAME_UP)
-    r = _post(base + "/api/chat", {"text": "move the dentist to friday"})
-    assert "waiting for your answer to a question" in r["reply"] and "typed but not entered" in r["reply"], f"reply: {r['reply']!r}"
+    assert [(x["id"], x["state"], x["label"]) for x in s["sends"]] == [(r["send"], "queued", "waiting — at a question (its console)")], s["sends"]
 
 
 def test_chat_when_the_coordinator_is_not_running_keeps_todays_message(shell):
     base, tmp, _, _ = shell
-    refuse(tmp, 2, NOT_RUNNING)
+    (tmp / "list.txt").write_text("waity: idle, pid 14, context 30 %\n")   # no Coordinator session: the server itself says so (CFG-1705)
     r = _post(base + "/api/chat", {"text": "move the dentist to friday"})
     assert r["reply"] == ("The Coordinator session (cfg-agent-fleet) is not running, so nobody can answer yet. "
                           "Start it with: af cfg-agent-fleet"), f"reply: {r['reply']!r}"
+    assert r["send"] and not any(c[0] == "send" for c in calls(tmp))
 
 
 def test_chat_other_refusal_names_the_reason_not_not_running(shell):
-    base, tmp, _, _ = shell
-    refuse(tmp, 3, GATE)
+    base, tmp, trs, _ = shell
+    trs.pop(11)   # the Coordinator is listed, but neither a record nor a transcript names its session id yet
     r = _post(base + "/api/chat", {"text": "move the dentist to friday"})
-    assert "not running" not in r["reply"] and "typing gate" in r["reply"], f"reply: {r['reply']!r}"
+    assert "not running" not in r["reply"] and "session id is not known yet" in r["reply"], f"reply: {r['reply']!r}"
 
 
 def test_tab_send_at_a_question_says_why(shell):
-    base, tmp, _, _ = shell
-    refuse(tmp, 3, DIALOG_REFUSAL.replace("pid 11", "pid 14"))
+    base, tmp, trs, _ = shell
+    write_transcript(trs[14], ask=True)   # waity at Claude Code's own picker
     r = _post(base + "/api/session/waity/send", {"text": "go on"})
-    # CFG-1457 hold: a refused line names its send, so "send again" can say which line it is (as `again`)
-    assert set(r) == {"ok", "why", "send"} and (r["ok"], r["why"]) == (False, "dialog") and isinstance(r["send"], int), r
+    # CFG-1705: the line waits in the outbox; the answer names its (page) id and what it waits on
+    assert (r["ok"], r["why"], r["hold"]) == (False, "queued", "question") and isinstance(r["send"], str), r
+    assert r["label"] == "waiting — at a question (its console)" and r["sent"] == "go on", r
+    assert not any(c[0] == "send" for c in calls(tmp)), "nothing typed into the picker"
 
 
 def test_question_in_the_transcript_shows_while_the_record_says_busy(shell):
@@ -254,24 +253,19 @@ def test_a_question_that_cannot_be_read_still_shows_a_card(shell):
     assert s["dialog"] and s["dialog"]["kind"] == "console-only", f"dialog={s['dialog']!r}"
 
 
-def test_a_delivered_line_never_releases_lines_held_for_a_question_cfg_1705(tmp_path, monkeypatch):
+def test_a_delivered_line_never_releases_lines_held_for_a_question_cfg_1705(shell):
     """CFG-1705 (the user 2026-12-23 14:45: "messages pile up in the queue still for a long time, then sudednly get sent mid
-    question.answering and dropping my half written custom answers"): server._after_send released EVERY held line of a project
-    whenever any line to it was delivered — a late 'delivered' verdict of an older timed-out send included — so the lines held for
-    the question (CFG-1471) went in while it was open, and the first one answered it as a console line. A delivery releases only
-    the lines held behind a refused line; the ones held for a question wait for the question (pump_held)."""
-    script = _stub(tmp_path, monkeypatch)
-    fleet = tmp_path / "fleet"
-    (fleet / "cross-project").mkdir(parents=True)
-    (fleet / "registry.md").write_text("## Projects\n\n| Project | Priority | Parent | Path |\n|---|---|---|---|\n")
-    cfg = server.Config(fleet_root=str(fleet), home=str(tmp_path), state_dir=str(tmp_path / "state"), port=0,
-                        brain="fleet", fleet_session=str(script), remote_session=str(script))
-    app = server.make_server(cfg).RequestHandlerClass.app
-    typed = []
-    monkeypatch.setattr(app, "_send_next", lambda project: typed.append(project))
-    held = app.sends.hold_question("waity", "my line for after the question")
-    other = app.sends.open("waity", "an older line, delivered late")
-    app._after_send("waity", {"ok": True}, other)
-    assert app.sends.question_held("waity"), "the line held for the question is still held"
-    assert app.sends.blocker("waity") == "question", app.sends.blocker("waity")
-    assert held and typed == ["waity"], "the queue moves on (the next QUEUED line), the held one stays"
+    question.answering and dropping my half written custom answers"): the old queue released every held line of a project when
+    any line to it was delivered, so lines held for a question went in while it was open and the first answered it. Now there is
+    no release at all: a line to a session at a question waits in its outbox and the hook will not drain it before the answer —
+    whatever else is delivered to that session meanwhile (test_mailbox_server.py and setup/tests/test-afos-lines.sh prove the
+    hook's half); here: the server never types, never typed anything, and the record stays queued while the question is up."""
+    base, tmp, trs, _ = shell
+    write_transcript(trs[14], ask=True)
+    r = _post(base + "/api/session/waity/send", {"text": "my line for after the question", "send": "pg-after"})
+    assert r["why"] == "queued" and r["hold"] == "question", r
+    for _ in range(3):
+        s = _get(base + "/api/session/waity")
+        assert [(x["id"], x["state"]) for x in s["sends"]] == [("pg-after", "queued")], s["sends"]
+    assert not any(c[0] == "send" for c in calls(tmp)), "nothing typed, nothing released"
+    assert (tmp / ".afd-msgs" / ".lines" / "waity").is_dir() and any(n.endswith(".pg-after.json") for n in os.listdir(tmp / ".afd-msgs" / ".lines" / "waity"))

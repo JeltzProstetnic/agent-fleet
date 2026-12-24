@@ -186,13 +186,16 @@ def test_typing_goes_to_the_sessions_machine_with_the_line_as_the_order(two):
     assert _calls(two, "send")[-1] == ("z8", "send", {"project": "lab", "text": "hi there", "ordered": "hi there"})
     assert not any(c[0] == "send" for c in _local(two)), "nothing typed locally"
     code, r = _post(two["base"] + "/api/session/lab/send", {"text": "local line"})
-    assert r["ok"] is True and ["send", "lab", "local line", "--ordered", "local line"] in _local(two), "the local twin still goes to the local script"
+    from test_mailbox_server import outbox_texts
+    assert r["why"] == "queued" and outbox_texts(two["tmp"], "s-12") == ["local line"], (r, "the local twin's line is mail in its outbox here (CFG-1705)")
+    assert not any(c[0] == "send" for c in _local(two)), "nothing typed locally"
     assert len(_calls(two, "send")) == 1
     two["fake"].answers[("z8", "send")] = ran(3, "", "fleet-session: refused: pid 501 shows a dialog (ask)")
     code, r = _post(two["base"] + "/api/session/lab%40z8/send", {"text": "x"})
     assert r["ok"] is False and r["why"] == "dialog", r
     log = [json.loads(l) for l in open(os.path.join(two["app"].cfg.state_dir, "chat-sends.jsonl"))]
-    assert [(x["project"], x["result"]) for x in log] == [("lab@z8", "delivered"), ("lab", "delivered"), ("lab@z8", "refused")]
+    assert [(x["project"], x["result"]) for x in log if x["result"] not in ("nudged", "nudge-refused")] == \
+        [("lab@z8", "delivered"), ("lab", "queued"), ("lab@z8", "refused")], log   # the local line: mail (CFG-1705)
 
 
 def test_files_for_a_remote_session_are_copied_to_its_machines_inbox_first(two):

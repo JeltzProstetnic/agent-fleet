@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-from aos import agents, art, attachments, auth, authroutes, autocls, baskets, board, brains, browserproxy, build, chatcolours, confidential, console, constatus, corrections, deps, desktops, dock, edges, ending, endpoint, extcheck, facets, firstrun, hands, handspolicy, here, infra, machines, office, insight, layout, learner, lmstudio, logo, messages, msgmail, nightcare, opens, origins, overlay, personachat, places, pstate, publicsrv, scratchpad, sends, sources, transcript, viewer, voices, websites, weights, wsock  # noqa: F401
+from aos import agents, art, attachments, auth, authroutes, autocls, baskets, board, brains, browserproxy, build, chatcolours, confidential, console, constatus, corrections, deps, desktops, dock, edges, ending, endpoint, extcheck, facets, firstrun, hands, handspolicy, here, infra, machines, office, insight, layout, learner, lmstudio, logo, messages, msgmail, nightcare, opens, origins, overlay, personachat, places, pstate, publicsrv, scratchpad, sources, transcript, viewer, voices, websites, weights, wsock  # noqa: F401
 # Owner modules (CFG-1327 S1, Q-1327-13): imported only where present — the public template has none. The remote-windows
 # seam (AFOS on another machine driving the PC's helpers over a key, CFG-1302 S1); the owner's voice assistant arrives
 # through the overlay (voice_assistant below).
@@ -30,9 +30,11 @@ except ImportError:
 from aos.agif import Agif
 from aos.personachat import Chats
 from aos.dialog import TEXT_MAX, DialogClient, ask_open, ask_pending, option_pick
-from aos.fleet import FleetClient, is_busy, parse_list, worktree_shown
+from aos.fleet import LOGOUT_MSG, FleetClient, is_busy, parse_list, worktree_shown
+from aos.fleet import logout_line as fleet_logout   # CFG-1547: a /logout line (or a slash prefix the command menu completes to it)
 from aos.model import ModelClient
 from aos import askslot   # a question HELD for AFOS by the session's hook: the card's source and where its answer goes (CFG-1395)
+from aos import mailbox   # the ledger of his chat lines: page-minted send ids, deduped on disk (CFG-1705 S1)
 from aos import permslot  # a tool PERMISSION request held the same way by afd-permission.sh (CFG-1542 S4)
 from aos.dialog import _question as question_of   # one question of a round, normalised as the card shows it
 from aos.dialog import norm as dialog_norm
@@ -286,6 +288,8 @@ class Config:
     remote_session: str = ""        # default: <fleet_root>/setup/scripts/remote-session.sh (dialog read + answer)
     z8_session: str = ""            # CFG-1530: default <fleet_root>/setup/scripts/z8-session.sh (a project on the Z8's local LLM)
     ask_dir: str = ""               # CFG-1395: the hooks' ask slots + this server's heartbeat; default <home>/.afd-msgs/.ask (main(): $AFD_MSG_DIR/.ask)
+    lines_dir: str = ""             # CFG-1705 S3: the sessions' outboxes his chat lines are written into; default <home>/.afd-msgs/.lines (main(): $AFD_MSG_DIR/.lines)
+    user_name: str = "the user"     # CFG-1705 S3: whose words a delivered line is tagged as (`=== AFOS from <user_name> …`): AOS_USER_NAME, else the owner overlay's user_name
     platform: str = ""              # windows | kde | linux: main() detects it; empty = touch nothing on the host (tests)
     host_actions: bool = True       # False = a test copy (any port but DEFAULT_PORT): HOST_ACTIONS are refused + logged
     agif_map: str = ""              # live projects' animated GIFs (UN-099): default assets/active-gifs.json
@@ -484,6 +488,15 @@ def window_helpers(win, pc=None):
             "driver": office.Driver(os.path.join(tools, "office-dock.ps1"))}
 
 
+def office_for(helpers, pc):
+    """LibreOffice docked like the browser (CFG-1348) with its helper; on the remote-windows platform (CFG-1302 S1) soffice.exe
+    starts on the PC over the key — a document (launch) and, CFG-1729, a new blank one of an app (new: the taskbar's Writer, Calc,
+    …, the "+" › Office document) — and on the PC itself here."""
+    remote = pc is not None and helpers["driver"] is not None
+    return office.Office(helpers["driver"], launcher=helpers["driver"].launch if remote else office._launch,
+                         launcher_new=helpers["driver"].launch_new if remote else office._launch_new)
+
+
 class App:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -505,8 +518,10 @@ class App:
         self.fleet_client = FleetClient(
             cfg.fleet_session or os.path.join(cfg.fleet_root, "setup", "scripts", "fleet-session.sh"), cfg.coordinator)
         self.sessions_read = True   # did the last `fleet-session.sh list` answer (CFG-1391; sessions() below)
-        self.sends = sends.Sends()   # the sends whose driver outlives the request (CFG-1379): unknown, then the late verdict
-        self._outbox = {}   # a queued line's id → (its fleet client, the line): sent by the server in order (CFG-1457)
+        # the ledger of his lines by their page-minted ids, on disk (CFG-1705 S1), and the sessions' outboxes the lines are written
+        # into for their own hooks to deliver (S3: the shape of the ask slot, next to it)
+        self.mailbox = mailbox.Mailbox(self._p("sends.json"), cfg.lines_dir or os.path.join(cfg.home, ".afd-msgs", ".lines"), who=cfg.user_name)
+        self._wake_lock, self._waking, self._pruned_at = threading.Lock(), set(), 0.0   # one wake per project at a time (S4); hourly housekeeping
         # sessions from several machines (CFG-1321, aos/machines.py): the config names them, absent = single-machine mode exactly
         # as before. The live shell reads ~/.config/afos/machines.json; a test copy only a file it was given — never an ssh hop
         # it was not pointed at (tests replace the runner with a fake)
@@ -575,8 +590,7 @@ class App:
         # LibreOffice docked like the browser (CFG-1348): office documents from the Documents widget open in his LibreOffice,
         # its window placed over the chat by a persistent Windows helper — the live Windows shell only, never a test copy; the
         # same helper hides and shows the docked browser (CFG-1389): one powershell.exe for every docked window
-        launcher = helpers["driver"].launch if self.pc is not None and helpers["driver"] is not None else office._launch
-        self.office = office.Office(helpers["driver"], launcher=launcher)
+        self.office = office_for(helpers, self.pc)
         self.office.log = self.hands.log
         self.services_view = (lambda: services.fleet_apps(_read_file(services.machine_file()))) if cfg.platform else (lambda: [])   # no platform (tests): every op is refused
         self.agenda = Agenda() if cfg.platform else Agenda(runner=lambda argv: (0, "", ""))   # tests never read the user's calendar
@@ -1215,6 +1229,7 @@ class App:
             "layout": layout.view(learned, self.desks.active()),   # columns, order, the UN-073 grid; the mode and the mosaic (UN-084)
             "edges": edges.view(learned, layout.widgets(AREA_BASE, learned)),   # the auto-collapse panels, {edge: widget} (CFG-1346)
             "edgecols": edges.cols_view(learned, layout.cols_of(learned)),   # side columns folded onto their edge, {edge: column} (CFG-1580)
+            "sides": edges.sides_view(learned),   # a folded column's side buttons: the pinned panels, the ratio per set (CFG-1716)
             "panes": pane_of,   # the chat tabs on the desk as panes, {pane: {tab}} (CFG-1373)
             "chatw": chatw,   # the chat widgets beside the chat, {id: {tabs, active}} (CFG-1455)
             "web": self.web_state(learned),   # this desktop's website widgets, the start page, the search, the presets (CFG-1230)
@@ -1818,22 +1833,27 @@ class App:
             return None
         path = self.transcript_for(live["pid"]) if live else None
         live = self.with_state(project, self.live_now(live, path))
-        if live:
-            self.pump_held(project)   # CFG-1471: its question answered — the lines held for it go in
-            if live.get("worktree"):   # CFG-1531: the pane's badge; a confidential session's names stay in its console
-                live = {**live, "worktree": worktree_shown(live["worktree"], project in fl["screen_hidden"])}
+        if live and live.get("worktree"):   # CFG-1531: the pane's badge; a confidential session's names stay in its console
+            live = {**live, "worktree": worktree_shown(live["worktree"], project in fl["screen_hidden"])}
         view = {"project": project, "live": live, "confidential": project in fl["screen_hidden"], "messages": [],
                 "view": "console" if console else "chat", "dialog": None,
                 "statusline": self.statusline(project, live) if live else None,
-                "sends": self.sends.of(project)}   # the sends whose driver outlived their request, and their verdicts (CFG-1379)
+                "sends": self.sends_view(project)}   # his lines on their way, by their page ids, each saying what it waits on (CFG-1705 S1)
         if self.machines.enabled:   # where it runs (Q-1321-1), and that it can be typed into from here
             view.update(key=project, machine=self.machines.this, machine_label=self.machines.label(self.machines.this), reachable=True,
                         drivable=True, readonly=None)
         if live and live["status"] == "waiting":
             view["dialog"] = self.question(project, live, view["confidential"], path)
-        if live and not view["confidential"] and path:
-            view["messages"] = transcript.console_view(path) if console else \
-                transcript.conversation(path, limit=60, busy=live["status"] in ("busy", "shell"), **self.reply_personas(path))
+        if live and not view["confidential"]:
+            if path:
+                view["messages"] = transcript.console_view(path) if console else \
+                    transcript.conversation(path, limit=60, busy=live["status"] in ("busy", "shell"), **self.reply_personas(path))
+            # CFG-1705 S3 (behaviour 6): his lines the session's hook delivered — his user rows in both views, from the delivery
+            # records (the outbox's .delivered files), never read off the pane; a session with no transcript yet (its first
+            # prompt not processed) shows them all the same
+            sid = (self.session_record(live["pid"]) or {}).get("sessionId") or askslot.sid_of(path)
+            if sid:
+                view["messages"] = mailbox.merge(view["messages"], self.mailbox.messages(sid), "kind" if console else "role")
         return view
 
     def reply_personas(self, path):
@@ -1868,8 +1888,7 @@ class App:
         if verb == "release":   # he dropped the refused line: the lines held behind it go in (CFG-1457 hold)
             return self.release_held(project, body)
         client, out = self.fleet_client.at(project), {}
-        again = body.get("again")   # "send again" of a refused line: its send id (CFG-1457 hold)
-        blocker = again if isinstance(again, int) and not isinstance(again, bool) and again == self.sends.blocker(project) else None
+        again = body.get("again")   # "send again" of a refused line: its send id (CFG-1457 hold; CFG-1705: the page's id)
         if verb == "answer" and (isinstance(body.get("answers"), list) or body.get("decline") or "chat" in body or "permission" in body):   # a whole round (CFG-1283 / CFG-1322), or a permission (S4)
             if not view["live"] or view["confidential"]:
                 return 200, {"ok": False, "why": "closed", "error": "this session takes no answers from here"}
@@ -1900,13 +1919,13 @@ class App:
             line = attachments.session_line(str(body.get("text", "")).strip(), files)
             line = uictx.attach(line, body.get("ui"), self.desk_name())   # what he is looking at, last (CFG-1441)
             try:
-                r, out = self.send_line(client, project, line, again=again) if line else ({"ok": False, "why": "empty"}, {})
+                r, out = self.send_line(client, project, line, again=again, send=body.get("send")) if line else ({"ok": False, "why": "empty"}, {})
             except Exception as e:  # noqa: BLE001 — CFG-1366: logged and answered with its reason, never a dropped line
                 self.log_send(project, "error", f"{type(e).__name__}: {e}"[:200], line)
                 return 500, {"ok": False, "error": f"AFOS could not handle the line ({type(e).__name__}) — it was not sent"}
             ok = r["ok"]
-            if r["why"] == "dialog":   # the page can say "it waits for your answer"
-                out["why"] = "dialog"
+            if r["why"] in ("dialog", "not-running", "empty"):   # the page can say "it waits for your answer" / "is the session running?"
+                out["why"] = r["why"]
             elif r["why"] == "logout":   # CFG-1547: the page shows WHY, not "is the session running?"
                 out["why"] = "logout"; out["error"] = r.get("detail") or "a /logout line is never typed into a session (CFG-1547)"
         elif body.get("model") == "z8":   # CFG-1530 (the owner 2026-12-14, P0): on the Z8's local LLM — no Claude tokens needed
@@ -1916,8 +1935,6 @@ class App:
         self._cache.pop("sessions", None)
         if view["live"]:
             self._cache.pop(f"dialog-{view['live']['pid']}", None)
-        if verb == "answer" and ok:
-            self.pump_held(project)   # CFG-1471: the lines held for this question go in now
         return 200, {"ok": ok, **out}
 
     # ---- sessions on another machine (CFG-1321, aos/machines.py) ----
@@ -2148,7 +2165,7 @@ class App:
                 # shutting down? (CFG-1451): AFOS's own job, a live remote-session driver, the user's own `end` armed as a watcher —
                 # the tab's × blinks red from this, so a reloaded page shows it too; or restarting (CFG-1477): its ↻ blinks yellow
                 s["ending"] = self.ending_now(lv["pid"], now, self._ending.get(name), rec, care)
-                self.pump_held(name)   # CFG-1471: its question answered (read fresh there) — the lines held for it go in
+                self.mail_poll(name, self._mail_ctx(name))   # CFG-1705: the acks its hook left, an idle session woken, the lines nobody will read
             sessions[name] = s
         # the other machines' sessions (CFG-1321), keyed project@machine — the same project here and there is two tabs
         # (Q-1321-2) — and every session says where it runs (Q-1321-1: a chip on each); the remote reads run off this thread
@@ -3186,18 +3203,23 @@ class App:
                 return {"ok": True, "docked": {"kind": "web", "window": front[0], "place": front[1]}}
             self.log_event(ident)
             return {"ok": True, "dock": self.apps.startup()}
+        # CFG-1729: the page reloads the taskbar right after a launch (its icon's loading cue ends when the app is reported running) —
+        # the 15-s copy of the list goes, so that reload asks the PC
         if k and k[0] == "office" and self.office.driver:
             same = self.office.find_module(k[1])
             if same:
+                self.office.want_front(same)   # CFG-1729: its window to the foreground when the page shows it
                 return {"ok": True, "docked": {"kind": "office", "key": same, "place": self.office.view_of(same)["place"]}}
             r = self.office.new(k[1], office.CHAT)
             if not r.get("ok"):
-                return r
+                return self.pc_note(r)
             self.log_event(ident)
+            self._cache.pop("apps", None)
             return {"ok": True, "dock": {"office": r["key"], "name": r["name"], "place": office.CHAT}}
         ok = self.apps.launch(win or ident)
         if ok:
             self.log_event(ident)
+            self._cache.pop("apps", None)
         return self.pc_note({"ok": ok})
 
     def opens_op(self, body):
@@ -3271,7 +3293,32 @@ class App:
             return (200, {"ok": True, "place": place}) if self.pads.set_place(pid, place) else (404, {"ok": False, "error": scratchpad.NO_PAD})
         if op == "close":
             return (200, {"ok": True}) if self.pads.close(pid) else (404, {"ok": False, "error": scratchpad.NO_PAD})
+        if op == "rename":   # CFG-1713: a scratchpad made from "+" gets its title — the body — as its file's name, in its own folder
+            r = self.pads.rename(pid, text.strip())
+            return (200 if r["ok"] else 404 if r["error"] == scratchpad.NO_PAD else 400), r
         return 400, {"ok": False, "error": "unknown action"}
+
+    def pad_new(self, body):
+        """POST /api/scratchpads {op: new, place, session} (CFG-1713, Q-1713-FILE: "if opened by or fromwithin a session then in the
+        sesions project, else" ~/scratchpads): a new, empty scratchpad from the chat's "+" — `session` the project whose session the
+        "+"'s widget or tab shows: the file in that project's folder (registry path)/scratchpads/, that project the pad's; none, or the
+        coordinator (Home): ~/scratchpads/ on this machine. The page never names a path: a body naming one, an unknown project and
+        a project whose folder is not on this machine are refused."""
+        if not isinstance(body, dict) or body.get("op") != "new":
+            return 400, {"ok": False, "error": "unknown action"}
+        if any(k in body for k in ("path", "dir", "name", "root", "file")):
+            return 400, {"ok": False, "error": "no path from the page: a scratchpad's folder is the session's project or ~/scratchpads"}
+        session, project = body.get("session"), None
+        root = os.path.join(self.cfg.home, scratchpad.DIR)
+        if session not in (None, "") and session != self.coord_key:
+            hit = next((p for p in self.fleet()["projects"] if isinstance(session, str) and p["name"] == session), None)
+            if not hit:
+                return 400, {"ok": False, "error": "no such project"}
+            if not (hit["path"] and os.path.isabs(hit["path"]) and os.path.isdir(hit["path"])):
+                return 400, {"ok": False, "error": f"{session}'s folder is not on this machine"}
+            root, project = os.path.join(hit["path"], scratchpad.DIR), session
+        r = self.pads.new(root, project, self.pad_place(body.get("place")))
+        return 200, r
 
     def opens_pane(self, url):
         """CFG-1563, the owner 2026-12-17: "your renders open in the left tab on top of the console, they should go to the middle
@@ -3371,7 +3418,7 @@ class App:
         """The widget's header (title, icon) and, without the AFOS frames extension, whether the site lets AFOS frame it."""
         return self.sites.info(str(body.get("url") or ""), set(self.origins_for(self.cfg.port).hands_origins), fresh=bool(body.get("fresh")))
 
-    def chat(self, text, files=(), page=None, ui=None, again=None):
+    def chat(self, text, files=(), page=None, ui=None, again=None, send=None):
         """A line in the Coordinator tab: every line goes to the Coordinator — AFOS never takes one as a layout or desktop-
         filter command itself (CFG-1367, the DEV 2026-12-08: "make the team smaller" was applied as "Done — team shrink." and
         never sent). With attachments (CFG-1265) the session gets their paths. Typed below the docked browser (CFG-1328), it
@@ -3389,7 +3436,7 @@ class App:
         text = f"{text} {ctx}" if ctx else text
         text = uictx.attach(text, ui, self.desk_name())   # what he is looking at (CFG-1441)
         if self.cfg.brain == "fleet":
-            return self.chat_fleet(text, again)   # again: the refused line sent again goes before the held ones (CFG-1457 hold)
+            return self.chat_fleet(text, again, send)   # again: the refused line sent again goes before the held ones (CFG-1457 hold); send: the page's id (CFG-1705)
         if self.model_available():
             try:
                 reply = self.model.chat([
@@ -3423,16 +3470,6 @@ class App:
         lv = self.live_now(lv, path)
         return lv["status"] == "waiting", lv, path
 
-    def pump_held(self, project):
-        """The lines held for `project`'s question go in once it no longer waits — on the page's polls (the tab's, the fleet
-        state's) and right after an answer from here. True when they were let go."""
-        if not self.sends.question_held(project) or self.waits(project)[0]:
-            return False
-        for h in self.sends.release(project):
-            self.log_send(project, "released", None, (self._outbox.get(h) or (None, ""))[1], late=True)
-        self._send_next(project)
-        return True
-
     def answer_by_line(self, project, text):
         """The exception: a line that is exactly an option's number or label of the ONE question `project` waits at answers it, as
         the card's pick would (aos/dialog.py option_pick) — {"ok", "answered": True, "sent"}; None when it is no such line (held
@@ -3455,123 +3492,230 @@ class App:
         if not r.get("ok"):
             return None
         self.log_send(project, "answered", None, text)
-        self.pump_held(project)
         return {"ok": True, "answered": True, "sent": " ".join(text.split())}
 
-    def send_line(self, client, project, line, again=None):
-        """One line into `project`'s session through its fleet client, logged (CFG-1366): (the client's verdict, the answer's
-        extra fields). CFG-1379: while a driver is still typing into that session the line is refused as `typing` — a second
-        driver's clear would wipe the first's text; a driver that outlives the client's wait makes the send `unknown`: the
-        answer carries `why: "timeout"` and the send's id, the view's `sends` the verdict once the driver has one (send_late).
-        CFG-1457 part 1 (the user: "it is a common use case to type two lines in short succession, cant be so hard, thats what
-        i ordered the queue for"): a line sent while another is typing into that session — or while lines wait for it — is
-        `queued` (answer `why: "queued"` with its id, never a refusal) and sent by the server itself once the line before it
-        has its verdict (_send_next), strictly in order. CFG-1457 hold: a real refusal holds the lines queued behind it; a
-        refused answer names its send (`send`), and a line sent while lines are held is held behind them (`why: "held"`) —
-        unless it is the refused line sent again (`again`: that send's id), which goes in first (aos/sends.py)."""
-        norm = " ".join(line.split())   # what the session gets, as its console shows it
-        first = isinstance(again, int) and not isinstance(again, bool) and again == self.sends.blocker(project)
-        if not first and self.sends.held(project):   # behind the held lines, never past them
-            q = self.sends.question_held(project)   # CFG-1471: they wait for a question's answer — so does this one
-            sid = self.sends.hold_question(project, norm) if q else self.sends.hold(project, norm)
-            self._outbox[sid] = (client, line)
-            self.log_send(project, "held", "question" if q else None, line)
-            return {"ok": False, "why": "held", "rc": None, "detail": ""}, {"why": "held", **({"hold": sends.QUESTION} if q else {}), "send": sid, "sent": norm}
-        if self.waits(project)[0]:   # CFG-1471: the session waits at a question or dialog — held for its answer, never typed into it
-            sid = self.sends.hold_question(project, norm)
-            self._outbox[sid] = (client, line)
-            self.log_send(project, "held", "question", line)
-            return {"ok": False, "why": "held", "rc": None, "detail": ""}, {"why": "held", "hold": sends.QUESTION, "send": sid, "sent": norm}
-        if self.sends.busy(project) or self.sends.waiting(project):
-            sid = self.sends.queue(project, norm)
-            self._outbox[sid] = (client, line)
-            self.log_send(project, "queued", None, line)
-            self._send_next(project)   # the one typing may have ended between the look and the queue
-            return {"ok": False, "why": "queued", "rc": None, "detail": ""}, {"why": "queued", "send": sid, "sent": norm}
-        sid = self.sends.open(project, norm)   # before the driver runs: a verdict right after the timeout finds its entry
-        r = client.deliver(line, late=lambda v: self.send_late(project, sid, line, v))
-        if r.get("why") == "timeout":
-            self.sends.late(sid)
-            self.log_send(project, "unknown", "timeout", line)
-            return r, {"why": "timeout", "send": sid, "sent": norm}
-        self.sends.settle(sid, r)   # answered in time: the entry goes, the answer says it all
-        self.log_send(project, "delivered" if r["ok"] else "refused", None if r["ok"] else r.get("why"), line)
-        self._after_send(project, r, sid)
-        return r, ({"sent": norm} if r["ok"] else {"send": sid})   # refused: its id, which "send again" carries as `again`
+    # ---- CFG-1705 S3: the outbox — a line for a session on this machine is a file its own hook delivers (aos/mailbox.py) ----
+    def _mail_ctx(self, project):
+        """What the mail path needs to know about `project`'s session NOW: its live row (status read fresh), transcript, session
+        id, and — when it waits at a question — since when and where it is asked (the hook's slot: AFOS or Telegram; else its
+        own console)."""
+        lv = self.sessions().get(project)
+        if not lv:
+            return {"live": None, "sid": None, "path": None, "question": None}
+        path = self.transcript_for(lv["pid"])
+        lv = self.live_now(lv, path)
+        # the session id its hook will see: Claude Code's record first (the transcript is named by it; a brand-new session has the
+        # record before the file), else the transcript's name
+        sid = (self.session_record(lv["pid"]) or {}).get("sessionId") or askslot.sid_of(path) or None
+        q = None
+        if lv["status"] == "waiting":
+            held = self.asks.held(sid) if sid else None
+            perm = self.perms.held(sid) if sid and not held else None
+            if held:   # where he is asked: the AFOS card, or the AFK relay's channel (its name stays out of AFOS: tests/test_confidential_switch.py)
+                q = {"since": held.get("at"), "where": "AFK relay" if held.get("mode") == "afk" else "AFOS"}
+            elif perm:
+                q = {"since": perm.get("at"), "where": "AFOS", "what": "a permission prompt"}
+            else:
+                q = {"since": self.pscan(lv["pid"], path, self.persona_names())["asked_at"] if path else None, "where": "its console"}
+        return {"live": lv, "sid": sid, "path": path, "question": q}
 
-    def send_late(self, project, sid, line, verdict):
-        """The driver's verdict for a send that was answered `timeout` (from the fleet client's reaper thread)."""
-        self.sends.settle(sid, verdict)
-        self.log_send(project, "delivered" if verdict["ok"] else "refused", None if verdict["ok"] else verdict.get("why"), line, late=True)
-        self._cache.pop("sessions", None)
-        self._after_send(project, verdict, sid)
+    def _mail_label(self, rec, ctx):
+        """The tab's words for an outbox line (behaviour 8): what it waits on, counted from the outbox — never a predecessor's name."""
+        if rec["state"] == "delivered":
+            return "delivered"
+        if rec["state"] == "typing":
+            return "typing the command into its console"
+        if rec["state"] != "queued":
+            return None
+        lv = ctx.get("live")
+        if not lv or ctx.get("sid") != rec.get("sid"):
+            return "queued — its session is not running"
+        q = ctx.get("question")
+        if q:
+            since = q.get("since")
+            when = f" since {time.strftime('%H:%M', time.localtime(since))}" if since else ""
+            return f"waiting — at {q.get('what', 'a question')}{when} ({q['where']})"
+        ahead = sum(1 for r in self.mailbox.pending(rec["project"]) if r.get("sid") == rec.get("sid") and r.get("seq", 0) < rec.get("seq", 0))
+        tail = f", {ahead} ahead" if ahead else ""
+        if lv["status"] in ("busy", "shell"):
+            return "queued — busy" + tail
+        n = int(rec.get("nudges") or 0)   # idle (S4): woken with one word, or why it could not be
+        if n >= self.NUDGE_MAX:
+            return f"queued — woken {n} times and not read: is afos-lines.sh deployed for that session?"
+        if rec.get("nudge_why"):
+            return f"queued — idle, could not wake it: {rec['nudge_why']}"
+        if n:
+            return f"queued — idle, woken ({n}×), waiting for its hook"
+        return "queued — idle, waking it"
 
-    def _after_send(self, project, verdict, sid):
-        """A line's verdict is in: delivered → the lines held behind a refused one go back into the queue (while lines are held,
-        only the refused line sent again is typed), then the next queued line goes in; refused → the queued ones behind it are
-        held, it is the line they wait for (CFG-1457 hold)."""
-        if verdict.get("ok"):
-            # CFG-1705 (the user 2026-12-23: messages "suddenly get sent mid question.answering and dropping my half written
-            # custom answers"): a delivery releases only the lines held behind a REFUSED line — never the ones held for a
-            # question (CFG-1471), which wait for the question itself (pump_held); before, any delivery (a late verdict of an
-            # old timed-out send too) let them go while the question was open, and the first answered it as a console line
-            if self.sends.held(project) and self.sends.blocker(project) != sends.QUESTION:
-                for h in self.sends.release(project):
-                    self.log_send(project, "released", None, (self._outbox.get(h) or (None, ""))[1], late=True)
-            self._send_next(project)
+    NUDGE_GAP = 10.0   # s between two wakes of the same idle session (its hook answers within a second; longer = not deployed)
+    NUDGE_MAX = 3      # wakes a line gets before the tab says the session does not read its outbox
+
+    def _wake(self, client, project, rec):
+        """The idle session gets its prompt (behaviour 5): ONE fixed word and Enter through the gate with his line as the order
+        (fleet-session.sh nudge → remote-session-nudge.sh: two writes, no clear, no wait). The driver refuses AT ONCE when the box
+        is not empty, a dialog or a held question is up, or no pane shows the box — the line waits and the label says why.
+        One wake per project at a time: the tab's poll and the fleet state's run on their own threads."""
+        with self._wake_lock:
+            if project in self._waking:
+                return False
+            self._waking.add(project)
+        try:
+            v = client.nudge(rec["line"])
+        finally:
+            with self._wake_lock:
+                self._waking.discard(project)
+        now = time.time()
+        if v["ok"]:
+            self.mailbox.update(rec["id"], nudges=int(rec.get("nudges") or 0) + 1, nudged_at=now, nudge_why=None)
+            self.log_send(project, "nudged", None, rec["line"], send=rec["id"])
+        else:
+            why = re.sub(r"^not woken: ", "", v.get("detail") or v.get("why") or "refused")
+            self.mailbox.update(rec["id"], nudged_at=now, nudge_why=why)
+            self.log_send(project, "nudge-refused", why, rec["line"], send=rec["id"])
+        return v["ok"]
+
+    def _acked(self, project, sid):
+        """The acknowledgements the session's hook left (`.delivered`): delivered, logged with ack_ms — the ids."""
+        out = []
+        for rec in self.mailbox.sync(sid):
+            self.log_send(project, "delivered", None, rec["line"], late=True, send=rec["id"], ack_ms=rec.get("ack_ms"))
+            out.append(rec["id"])
+        return out
+
+    def mail_poll(self, project, ctx):
+        """On every look at `project` (its tab's poll, the fleet state): the acknowledgements its hook left; an IDLE session whose
+        oldest line has waited NUDGE_GAP since its last wake gets woken again (NUDGE_MAX times at most); and the lines nobody
+        will read any more — their session ended or came back under a new id — are refused with "send again" (only when the
+        session list answered: a list that failed says nothing)."""
+        sid, lv = ctx.get("sid"), ctx.get("live")
+        if time.time() - self._pruned_at > 3600:   # housekeeping: delivered files older than KEEP, once an hour
+            self._pruned_at = time.time()
+            self.mailbox.prune()
+        if sid:
+            self._acked(project, sid)
+            pend = [r for r in self.mailbox.pending(project) if r.get("sid") == sid]
+            if pend and lv and lv["status"] == "idle" and not ctx.get("question"):
+                r0 = pend[0]
+                if int(r0.get("nudges") or 0) < self.NUDGE_MAX and time.time() - float(r0.get("nudged_at") or 0) >= self.NUDGE_GAP:
+                    self._wake(self.fleet_client.at(project), project, r0)
+                    self._acked(project, sid)
+        if not self.sessions_read:
             return
-        for h in self.sends.hold_behind(project, sid):
-            self.log_send(project, "held", None, (self._outbox.get(h) or (None, ""))[1], late=True)
+        for rec in self.mailbox.pending(project):
+            if rec.get("sid") != sid:
+                self.mailbox.refuse(rec["id"], "not-running", "the session ended before it read this line — send it again to the session that runs now")
+                self.log_send(project, "refused", "not-running", rec["line"], late=True, send=rec["id"])
+
+    # a Claude Code slash command (/clear, /exit, /model opus, /compact …), or a quick command the session's own hooks read off the
+    # PROMPT (cls / end arm shutdown-follow.sh; afk / care / loop / dnd switch modes in afk-deactivate.sh) — as the whole message
+    TYPED = re.compile(r"^(/|(cls|end|afk|care|loop|dnd)(\s|$))", re.I)
+
+    def _type(self, client, pid, project, norm, line):
+        """Console parity for COMMANDS: typed as before through the driver (the gate, the dialog guard and the /logout refusal of
+        remote-session.sh untouched) — as mail they would be text the model reads and a hook that watches the prompt would never
+        see. The ledger keeps them by their page id like any line: `typing` until the driver's verdict (its late one too)."""
+        self.mailbox.open(pid, project, norm, state="typing", typed=True)
+        r = client.deliver(line, late=lambda v: self._typed_late(project, pid, line, v))
+        if r.get("why") == "timeout":   # the driver outlives the wait (CFG-1379): unknown, the verdict comes late
+            self.log_send(project, "unknown", "timeout", line, send=pid, typed=True)
+            return r, {"why": "timeout", "send": pid, "sent": norm, "label": "typing the command into its console"}
+        self.mailbox.settle(pid, r)
+        self.log_send(project, "delivered" if r["ok"] else "refused", None if r["ok"] else r.get("why"), line, send=pid, typed=True)
+        return r, ({"sent": norm, "send": pid, "label": "delivered"} if r["ok"] else {"send": pid, "error": r.get("detail") or ""})
+
+    def _typed_late(self, project, pid, line, verdict):
+        self.mailbox.settle(pid, verdict)
+        self.log_send(project, "delivered" if verdict["ok"] else "refused", None if verdict["ok"] else verdict.get("why"), line, late=True, send=pid, typed=True)
+        self._cache.pop("sessions", None)
+
+    def _refuse(self, pid, project, norm, line, why, detail, rc):
+        """A line that cannot go anywhere now (no live session, no session id yet): refused in the ledger under its id — "send
+        again" re-arms it — and logged."""
+        self.mailbox.open(pid, project, norm, state="refused", why=why, detail=detail)
+        self.log_send(project, "refused", why, line, send=pid)
+        return {"ok": False, "why": why, "rc": rc, "detail": detail}, {"send": pid, "error": detail}
+
+    def _mail(self, client, pid, project, ctx, norm, line):
+        """The line into the session's outbox: queued at once, labelled with what it waits on; its hook delivers it at the
+        session's next step — a busy session at its next tool step, one at a question at the step right after the answer, an
+        idle one at the prompt the wake word gives it (S4: typed now, through the gate; the hook may already have taken the
+        line by the time the driver returns, and then the answer is `delivered` — no wait is added anywhere)."""
+        lv = ctx["live"]
+        wait = "question" if ctx.get("question") else ("idle" if lv["status"] == "idle" else "busy")
+        rec = self.mailbox.put(pid, project, ctx["sid"], norm, wait=wait)
+        self.log_send(project, "queued", wait, line, send=pid)
+        if wait == "idle":
+            self._wake(client, project, rec)
+            if pid in self._acked(project, ctx["sid"]):
+                return {"ok": True, "why": None, "rc": 0, "detail": ""}, {"sent": norm, "send": pid, "label": "delivered"}
+            rec = self.mailbox.known(pid)
+        extra = {"why": "queued", "send": pid, "sent": norm, "label": self._mail_label(rec, ctx)}
+        if wait == "question":
+            extra["hold"] = "question"
+        return {"ok": False, "why": "queued", "rc": None, "detail": ""}, extra
+
+    def sends_view(self, project):
+        ctx = self._mail_ctx(project)
+        self.mail_poll(project, ctx)
+        return self.mailbox.of(project, lambda rec: self._mail_label(rec, ctx))
+
+    def _dup(self, project, rec, line):
+        """A line the ledger already has (his "send again", a replayed queue entry): its state as the first answer gave it — no
+        second copy ever reaches the session (behaviour 1)."""
+        norm, st = " ".join(line.split()), rec["state"]
+        self.log_send(project, "dup", st, line, send=rec["id"])
+        out = {"dup": True, "send": rec["id"], "sent": norm, "label": self._mail_label(rec, self._mail_ctx(project)),
+               **({"hold": "question"} if rec.get("wait") == "question" and st == "queued" else {})}
+        if st == "delivered":
+            return {"ok": True, "why": None, "rc": 0, "detail": ""}, out
+        why = "timeout" if st == "typing" else st   # a command still being typed: the page's "unknown" (CFG-1379)
+        return {"ok": False, "why": why, "rc": None, "detail": ""}, {"why": why, **out}
+
+    def send_line(self, client, project, line, again=None, send=None):
+        """One line for `project`'s session, as MAIL (CFG-1705; the owner, Q-1705-REDESIGN): (the verdict in fleet.FleetClient's
+        shape, the answer's extra fields). `send` is the PAGE's id for the line (aos/mailbox.py): a known id is answered from
+        the ledger (`_dup`) unless its line was refused — then it goes again under the SAME id; the answer always names it
+        (`send`), and the view's `sends` list it with what it waits on. A live session gets the line in its outbox and its own
+        hook delivers it (`_mail`: busy → its next tool step; at a question → the step after the answer; idle → the prompt the
+        one-word wake gives it, S4); no live session, or none whose session id is known yet, is a refusal with "send again"
+        (`_refuse`). Nothing is typed but the wake word, nothing is read off the transcript to guess; `client` (the project's
+        fleet client) is used for that wake alone. `again` (the page's "send again" id of an older design) is accepted and
+        unused: the same id re-arms by itself."""
+        # CFG-1504 / Q-1503-B6 (the owner: "just strip the leading exclamation mark so the session can see what the user really
+        # intended"): a leading "!" is Claude Code's bash mode when typed — off the line in either path
+        norm = re.sub(r"^[!\s]+", "", " ".join(line.split()))   # what the session gets, as its console shows it
+        pid = self.mailbox.take_id(send)
+        if not norm:
+            return {"ok": False, "why": "empty", "rc": 0, "detail": ""}, {"send": pid}
+        known = self.mailbox.known(pid)
+        if known and known["state"] != "refused":
+            return self._dup(project, known, line)
+        if fleet_logout(norm):   # CFG-1547: a /logout line reaches no session in any form — not even as data (nothing to act on, nothing to misread)
+            return self._refuse(pid, project, norm, line, "logout", LOGOUT_MSG, 0)
+        ctx = self._mail_ctx(project)
+        if not ctx["live"]:
+            return self._refuse(pid, project, norm, line, "not-running", f"no live session has project '{project}' (not running) — start it first", 2)
+        if self.TYPED.match(norm):   # a command: typed, as in the console (the driver reads the session by its project, no session id needed)
+            return self._type(client, pid, project, norm, norm)
+        if not ctx["sid"]:
+            return self._refuse(pid, project, norm, line, "other", f"{project}'s session id is not known yet (no record, no transcript) — try again in a moment", 4)
+        return self._mail(client, pid, project, ctx, norm, line)
 
     def release_held(self, project, body):
-        """POST /api/session/<p>/release {"send": id}: he dropped the refused line the held ones wait for — they go in now, in
-        order, as if it had gone in (CFG-1457 hold). Only that line's id releases them."""
-        sid = body.get("send") if isinstance(body, dict) else None
-        if not isinstance(sid, int) or isinstance(sid, bool) or sid != self.sends.blocker(project):
-            return 200, {"ok": False, "error": "no lines are held behind that line"}
-        ids = self.sends.release(project)
-        for h in ids:
-            self.log_send(project, "released", None, (self._outbox.get(h) or (None, ""))[1], late=True)
-        self._send_next(project)
-        return 200, {"ok": True, "released": ids}
+        """POST /api/session/<p>/release: the page's × on a refused line (CFG-1457 hold). Since CFG-1705 nothing is ever held
+        behind a line — every line goes in by itself through its session's outbox — so there is nothing to release."""
+        return 200, {"ok": False, "error": "nothing is held behind a line any more — every line goes in by itself (CFG-1705)"}
 
-    def _send_next(self, project):
-        """The oldest queued line of `project` goes in now, on a thread of its own — only while no line is typing there. CFG-1471:
-        a question that came up meanwhile holds the queued lines for its answer instead (pump_held lets them go)."""
-        if self.sends.waiting(project) and not self.sends.busy(project) and self.waits(project)[0]:
-            for h in self.sends.hold_queued(project):
-                self.log_send(project, "held", "question", (self._outbox.get(h) or (None, ""))[1], late=True)
-            return
-        sid = self.sends.take_next(project)
-        if sid is None:
-            return
-        client, line = self._outbox.pop(sid, (None, None))
-        if client is None:   # nothing to send it with (cannot happen: queued always files it) — refused, never stuck
-            self.sends.settle(sid, {"ok": False, "why": "other", "detail": "AFOS lost this line"})
-            return self._after_send(project, {"ok": False}, sid)
-        threading.Thread(target=self._deliver_queued, args=(project, sid, client, line), daemon=True,
-                         name=f"send-{project}-{sid}").start()
-
-    def _deliver_queued(self, project, sid, client, line):
-        try:
-            r = client.deliver(line, late=lambda v: self.send_late(project, sid, line, v))
-        except Exception as e:  # noqa: BLE001 — a driver that cannot run refuses the line, never drops it silently
-            r = {"ok": False, "why": "other", "rc": None, "detail": f"AFOS could not run the driver ({type(e).__name__})"}
-        if r.get("why") == "timeout":   # its late verdict (send_late) settles it and sends the next
-            return
-        self.sends.settle(sid, r)
-        self.log_send(project, "delivered" if r["ok"] else "refused", None if r["ok"] else r.get("why"), line, late=True)
-        self._cache.pop("sessions", None)
-        self._after_send(project, r, sid)
-
-    def log_send(self, project, result, why, text, late=False):
+    def log_send(self, project, result, why, text, late=False, send=None, **extra):
         """CFG-1366 (2026-12-08: a line the user sent from AFOS never reached the typing gate, and AFOS logged nothing): one line
-        per chat send and its outcome — time, project, delivered | refused | error | unknown, why, the first 40 characters —
-        in state/chat-sends.jsonl (0600), so the next lost line can be traced. `late` (CFG-1379): the driver's verdict for a
-        send already logged as unknown."""
+        per chat send and its outcome — time, project, queued | nudged | nudge-refused | delivered | refused | error | dup, why,
+        the first 40 characters — in state/chat-sends.jsonl (0600), so the next lost line can be traced. `late` (CFG-1379):
+        an outcome after the request answered (the hook's ack). `send` (CFG-1705 S1): the line's page-minted id, so a line can
+        be followed by it; a delivered row carries `ack_ms` (S3): send → the hook's rename."""
         path = self._p("chat-sends.jsonl")
         rec = {"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "project": project, "result": result, "why": why,
-               "text": " ".join(str(text or "").split())[:40], **({"late": True} if late else {})}
+               "text": " ".join(str(text or "").split())[:40], **({"late": True} if late else {}), **({"send": send} if send else {}), **extra}
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             if os.path.exists(path) and os.path.getsize(path) > self.SENDS_MAX:
@@ -3583,16 +3727,17 @@ class App:
         except OSError:
             pass
 
-    def chat_fleet(self, text, again=None):
+    def chat_fleet(self, text, again=None, send=None):
         """The line goes to the Coordinator session. A refusal says why: a session waiting at a question is not "not
-        running" (CFG-1218, the DEV 2026-12-03); it names its send, for "send again" (CFG-1457 hold)."""
+        running" (CFG-1218, the DEV 2026-12-03); it names its send, for "send again" (CFG-1457 hold; CFG-1705: the page's id)."""
         c = self.cfg.coordinator
         before = self.fleet_client.read()
-        r, out = self.send_line(self.fleet_client, c, text, again=again)
+        r, out = self.send_line(self.fleet_client, c, text, again=again, send=send)
         if r["ok"]:
             self._pending = {"since": before}
-            return {"pending": True, "reply": "", "sent": " ".join(text.split())}
-        if r["why"] in ("timeout", "queued", "held"):   # CFG-1379 unknown / CFG-1457 queued or held, never refused — the page follows the view's `sends`
+            return {"pending": True, "reply": "", "sent": " ".join(text.split()), **{k: out[k] for k in ("send", "dup") if k in out}}
+        if r["why"] in ("queued", "timeout"):   # CFG-1705: in its outbox (or a command still being typed, CFG-1379), never refused — the
+            self._pending = {"since": before}      # page follows the view's `sends`; the next finished reply is still its answer
             return {"ok": False, "reply": "", **out}
         sent = {"send": out["send"]} if out.get("send") else {}
         if r["why"] == "dialog":
@@ -4139,6 +4284,10 @@ class Handler(BaseHTTPRequestHandler):
                     why = None if ok else "that widget is on no edge"
                 elif op in ("fold", "unfold"):   # a side column dragged below its minimum, or its strip dragged inward (CFG-1580)
                     ok, learned, why = fold_op(learned, op, body)
+                elif op == "pins":   # a side button pinned or unpinned its panel (CFG-1716)
+                    ok, learned, why = edges.set_pins(learned, body.get("edge"), body.get("keys"), layout.widgets(AREA_BASE, learned))
+                elif op == "ratio":   # the divider between pinned panels dragged: that set's heights (CFG-1716)
+                    ok, learned, why = edges.set_ratio(learned, body.get("keys"), body.get("shares"), layout.widgets(AREA_BASE, learned))
                 if ok:
                     save_json(app._dp("learned.json"), learned)
             return self._send(200, {"ok": True}) if ok else self._send(400, {"ok": False, "error": why})
@@ -4200,6 +4349,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(*app.dock_op(body))
         elif path == "/api/office":   # an office document docked in LibreOffice: open, show, hide, close (CFG-1348)
             return self._send(*app.office_op(body))
+        elif path == "/api/scratchpads":   # a new, empty scratchpad from the chat's "+" (CFG-1713)
+            return self._send(*app.pad_new(body))
         elif path == "/api/opens":   # a session's open for him (open-file.sh), or the page taking one (CFG-1474)
             return self._send(*app.opens_op(body))
         elif path == "/api/site":   # title, icon, and whether it may be framed (memory only; POST: a cross-site page cannot ask)
@@ -4262,7 +4413,7 @@ class Handler(BaseHTTPRequestHandler):
                 app.log_send(app.coord_key, "refused", "attachment", text)
                 return self._send(400, {"ok": False, "error": err, "reply": err})
             try:
-                return self._send(200, app.chat(text, files, body.get("page"), body.get("ui"), body.get("again")))   # page: the docked tab he views; ui: his view (CFG-1441); again (CFG-1457 hold)
+                return self._send(200, app.chat(text, files, body.get("page"), body.get("ui"), body.get("again"), body.get("send")))   # page: the docked tab he views; ui: his view (CFG-1441); again (CFG-1457 hold); send: the page's id (CFG-1705)
             except Exception as e:  # noqa: BLE001 — CFG-1366: a failure inside AFOS answers with its reason, never a dropped line
                 why = f"{type(e).__name__}: {e}"[:200]
                 app.log_send(app.coord_key, "error", why, text)
@@ -4452,6 +4603,8 @@ def config_from_args(argv=None):
     ap.add_argument("--rp-id", default=os.environ.get("AOS_RP_ID", ""))   # default: the public host
     a = ap.parse_args(argv)
     ask_dir = os.path.join(os.environ["AFD_MSG_DIR"], ".ask") if os.environ.get("AFD_MSG_DIR") else ""   # the hooks' own override (CFG-1395)
+    lines_dir = os.path.join(os.environ["AFD_MSG_DIR"], ".lines") if os.environ.get("AFD_MSG_DIR") else ""   # the sessions' outboxes (CFG-1705 S3)
+    user_name = os.environ.get("AOS_USER_NAME") or (None if a.public else overlay.load().get("user_name")) or "the user"   # whose words a line is (CFG-1705)
     # the PC this host may call over the key (CFG-1302 S1): machines.json's "pc": true — read here so the platform can be
     # remote-windows on a host without a desktop of its own (the Z8); a test copy reads no machines file unless given one
     pc = machines.pc_of(machines.load_config(a.machines or (machines.DEFAULT_CONFIG if a.port == DEFAULT_PORT else ""))) or ""
@@ -4460,7 +4613,7 @@ def config_from_args(argv=None):
                   platform=detect_platform(remote_pc=bool(pc)),
                   host_actions=a.port == DEFAULT_PORT, local_context=a.local_context, voice_cmd=a.voice_cmd,
                   z8_key_file=a.z8_key_file, pplx_key_file=a.pplx_key_file, assistant_state=a.assistant_state, machines_file=a.machines,
-                  ask_dir=ask_dir, origins=a.origins, pc=pc, voice_host=a.voice_host, here_file=a.here_file, owner=not a.public,
+                  ask_dir=ask_dir, lines_dir=lines_dir, user_name=user_name, origins=a.origins, pc=pc, voice_host=a.voice_host, here_file=a.here_file, owner=not a.public,
                   neko_url=a.neko_url, neko_creds=a.neko_creds,
                   tls_cert=a.tls_cert, tls_key=a.tls_key, public_origin=a.public_origin, public_port=a.public_port, rp_id=a.rp_id)
 

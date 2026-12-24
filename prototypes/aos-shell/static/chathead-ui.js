@@ -122,7 +122,10 @@ function newTabMenu(anchor, where = "chat") {
   m.replaceChildren(el("div", { class: "dm-hd", text: "New tab" }), website, office, sub,
     field("session", "Project session…", "a project's name", session,
       el("datalist", { id: "nt-projects" }, projects.map((n) => el("option", { value: n })))),
-    ...Nyi.GROUPS.newTab.map((k) => nyi(k, { class: "dm", then: close })));
+    ...Nyi.GROUPS.newTab.map((k) => nyi(k, { class: "dm", then: close })),
+    // CFG-1713 (Q-1713-FILE): a new, empty scratchpad here — in the shown session's project, else ~/scratchpads (pad-ui.js padNew)
+    el("button", { class: "dm", "data-kind": "scratchpad", title: "a new, empty text file as a scratchpad tab here — in this session's project, else in ~/scratchpads",
+      onclick: (e) => { e.stopPropagation(); close(); padNew(where); } }, "Scratchpad"));
   m.hidden = false;
   const r = anchor.getBoundingClientRect();
   m.style.left = `${Math.max(8, Math.min(r.left, innerWidth - m.offsetWidth - 8))}px`;

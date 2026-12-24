@@ -49,6 +49,12 @@ LOGOUT_MSG = ("'/logout' (or a slash prefix Claude Code's command menu completes
               "only the user, at its own console, logs it out (CFG-1547); nothing sent")
 
 
+def logout_line(line):
+    """CFG-1547: is this a /logout line, or a slash prefix Claude Code's command menu would complete to it? Refused everywhere —
+    typed (deliver) or as mail (server.send_line, CFG-1705): no form of it reaches a session."""
+    return bool(_LOGOUT_LINE.match(" ".join(str(line or "").split())))
+
+
 def refusal(rc, err):
     """Why fleet-session.sh did not take a line: "dialog" (the session waits at a question or a prompt), "not-running",
     "logout" (a /logout line, refused by the typing path itself — CFG-1547), "timeout" (the driver has not answered yet —
@@ -162,6 +168,21 @@ class FleetClient:
 
     def send(self, text):
         return self.deliver(text)["ok"]
+
+    NUDGE_TIMEOUT = 8   # s: resolve, the gate, three reads and two writes — the script itself never waits (CFG-1705 S4)
+
+    def nudge(self, ordered):
+        """CFG-1705 S4: wake the IDLE session with one fixed word through `fleet-session.sh nudge` (remote-session-nudge.sh: two
+        writes, no clear, no transcript confirm — the line itself waits in the session's outbox for its hook), his line as the
+        gate's order. deliver()'s answer shape: a refusal's `detail` is the driver's reason (busy, a dialog, a held question, a box
+        with text, no pane), given at once; a script past NUDGE_TIMEOUT answers `timeout` and is never killed (CFG-1379)."""
+        words = " ".join(str(ordered or "").split()) or "afos"
+        timeout, self.timeout = self.timeout, self.NUDGE_TIMEOUT
+        try:
+            rc, _, err = self._call("nudge", self.project, "--ordered", words)
+        finally:
+            self.timeout = timeout
+        return self.verdict(rc, err)
 
     def read(self):
         out = self._run("read", self.project)

@@ -13,6 +13,8 @@
 #                            LibreOffice cannot stall AFOS) → {actual}
 #   hide {hwnd} · close {hwnd} (WM_CLOSE: LibreOffice asks about unsaved changes) · release {hwnd} (unowned, shown where it is)
 #   alive {hwnds}            → {windows: {hwnd: title or null}}
+#   front {hwnd}             (CFG-1729) the window to the foreground — restored if minimized, this thread's input attached to the
+#                            foreground window's thread (AttachThreadInput: Windows' foreground lock), SetForegroundWindow
 # The docked BROWSER's window too (CFG-1389, aos/dock.py — one helper process for every docked window). The DEV: "the bottom left
 # of afos shows a strange gray box when chrome windows are in background" — a minimized window AFOS owns has no taskbar
 # button, so Windows draws its caption stub there; hidden, it draws nothing:
@@ -49,6 +51,12 @@ public static class AfosOffice {
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern IntPtr SetWindowLongPtr(IntPtr h, int i, IntPtr v);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr(IntPtr h, int i);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int size);
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int size);
     const int GWLP_HWNDPARENT = -8, GWL_STYLE = -16, DWMWA_EXTENDED_FRAME_BOUNDS = 9, DWMWA_TRANSITIONS_FORCEDISABLED = 3;
@@ -140,6 +148,15 @@ public static class AfosOffice {
         return list;
     }
     public static bool Show(IntPtr h) { return ShowWindowAsync(h, SW_SHOWNOACTIVATE); }
+    public static bool Front(IntPtr h) {
+        if (!IsWindow(h)) return false;
+        if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+        IntPtr fg = GetForegroundWindow();
+        uint ignored, fgt = fg == IntPtr.Zero ? 0 : GetWindowThreadProcessId(fg, out ignored), me = GetCurrentThreadId();
+        bool attached = fgt != 0 && fgt != me && AttachThreadInput(me, fgt, true);
+        try { BringWindowToTop(h); return SetForegroundWindow(h); }
+        finally { if (attached) AttachThreadInput(me, fgt, false); }
+    }
 }
 "@
 [Console]::InputEncoding = [Text.Encoding]::UTF8
@@ -191,6 +208,7 @@ function Run($c) {
             return [ordered]@{ ok = [AfosOffice]::Show($h) }
         }
         "docked" { return [ordered]@{ ok = $true; windows = @([AfosOffice]::Docked()) } }
+        "front" { return [ordered]@{ ok = [AfosOffice]::Front((Hwnd $c.hwnd)) } }
         default { return [ordered]@{ ok = $false; error = "unknown command" } }
     }
 }

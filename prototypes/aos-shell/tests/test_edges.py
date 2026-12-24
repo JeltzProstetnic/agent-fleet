@@ -246,3 +246,65 @@ def test_edges_live_per_desktop_and_reset_layout_forgets_them(live):
     assert _state(base)["edges"] == {"right": "next"}   # the Mixed desktop kept its own
     _post(base + "/api/reset-layout", {})
     assert _state(base)["edges"] == {}
+
+
+# ---- CFG-1716 (UN-140): the folded left column's side buttons — which panels are pinned, and the ratio per set of pinned ----
+FOLDED = {"__edgecols__": {"left": "left"}}
+
+
+def test_pins_are_kept_per_folded_edge_and_only_valid_ones():
+    ok, out, why = edges.set_pins(FOLDED, "left", ["projects", "people"], KNOWN)
+    assert ok and why is None and edges.pins_of(out) == {"left": ["projects", "people"]}
+    assert "__sidepins__" not in FOLDED   # not mutated
+    ok, out2, _ = edges.set_pins(out, "left", [], KNOWN)
+    assert ok and edges.pins_of(out2) == {}
+    # an edge with no folded column, a non-list, the chat, an unknown widget: refused, nothing changes
+    for edge, keys in (("right", ["people"]), ("left", "people"), ("left", ["chat"]), ("left", ["nope"]), ("top", ["people"])):
+        ok, same, why = edges.set_pins(FOLDED, edge, keys, KNOWN)
+        assert not ok and same == FOLDED and why, (edge, keys)
+    # a hand edit never breaks the desk: duplicates and junk dropped, an unfolded edge's pins ignored
+    raw = dict(FOLDED, __sidepins__={"left": ["people", "people", 3, "projects"], "right": ["topics"]})
+    assert edges.pins_of(raw) == {"left": ["people", "projects"]}
+
+
+def test_a_ratio_is_kept_per_set_of_widgets_whatever_their_order():
+    ok, out, why = edges.set_ratio({}, ["projects", "people"], [0.7, 0.3], KNOWN)
+    assert ok and why is None
+    assert edges.ratios_of(out) == {"people|projects": [0.3, 0.7]}   # stored in the set's sorted order, normalised
+    ok, out, _ = edges.set_ratio(out, ["people", "entertainment", "projects"], [1, 1, 2], KNOWN)
+    assert ok
+    assert edges.ratios_of(out)["entertainment|people|projects"] == [0.25, 0.25, 0.5]   # entertainment 1, people 1, projects 2
+    assert edges.ratios_of(out)["people|projects"] == [0.3, 0.7]   # the other set keeps its own
+    for keys, shares in ((["people"], [1]), (["people", "people"], [0.5, 0.5]), (["people", "projects"], [1]),
+                         (["people", "projects"], [0, 1]), (["people", "nope"], [0.5, 0.5]), ("people", [1, 1])):
+        ok, same, why = edges.set_ratio({}, keys, shares, KNOWN)
+        assert not ok and same == {} and why, (keys, shares)
+    assert edges.ratios_of({"__sideratios__": {"a|b": [0.5], "people|projects": [-1, 2], "x": "y"}}) == {}
+
+
+def test_unfolding_the_column_forgets_its_pins_but_keeps_the_ratios():
+    _, l, _ = edges.set_pins(FOLDED, "left", ["people"], KNOWN)
+    _, l, _ = edges.set_ratio(l, ["people", "projects"], [0.4, 0.6], KNOWN)
+    ok, out = edges.unfold(l, "left")
+    assert ok and edges.pins_of(out) == {} and edges.ratios_of(out) == {"people|projects": [0.4, 0.6]}
+
+
+def test_side_pins_and_ratios_through_the_server_survive_a_restart_and_reset_layout_forgets_them(live):
+    base, cfg = live
+    assert _state(base)["sides"] == {"pins": {}, "ratios": {}}
+    assert _post(base + "/api/edges", {"op": "pins", "edge": "left", "keys": ["projects"]})["ok"] is False   # nothing folded there
+    assert _post(base + "/api/edges", {"op": "fold", "col": "left", "edge": "left"}) == {"ok": True}
+    assert _post(base + "/api/edges", {"op": "pins", "edge": "left", "keys": ["projects", "people"]}) == {"ok": True}
+    assert _post(base + "/api/edges", {"op": "ratio", "keys": ["projects", "people"], "shares": [0.65, 0.35]}) == {"ok": True}
+    assert _post(base + "/api/edges", {"op": "ratio", "keys": ["projects"], "shares": [1]})["ok"] is False
+    want = {"pins": {"left": ["projects", "people"]}, "ratios": {"people|projects": [0.35, 0.65]}}
+    assert _state(base)["sides"] == want
+    httpd2 = server.make_server(server.Config(fleet_root=cfg.fleet_root, home=cfg.home, state_dir=cfg.state_dir, port=0,
+                                              model_url="http://127.0.0.1:9", brain="openai"))
+    threading.Thread(target=httpd2.serve_forever, daemon=True).start()
+    try:
+        assert _state(f"http://127.0.0.1:{httpd2.server_address[1]}")["sides"] == want
+    finally:
+        httpd2.shutdown()
+    _post(base + "/api/reset-layout", {})
+    assert _state(base)["sides"] == {"pins": {}, "ratios": {}}

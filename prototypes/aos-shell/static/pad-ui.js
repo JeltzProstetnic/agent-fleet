@@ -23,7 +23,7 @@ let PAD_VERS = {};         // pad id → {etag, missing}: the files' versions fr
 const padRecs = () => (typeof S !== "undefined" && S && Array.isArray(S.pads) ? S.pads : []);
 const padRec = (id) => padRecs().find((p) => p.id === id) || null;
 const padState = () => ({ text: null, base: null, dirty: false, conflict: false, state: "loading", theirs: null, note: null, missing: false, error: null, major: null,
-  timer: 0, ta: null, inflight: null, loading: false });
+  timer: 0, ta: null, inflight: null, loading: false, naming: false, ti: null });
 const padUrl = (id, op, q = {}) => `/api/scratchpad/${encodeURIComponent(id)}?op=${op}` + Object.entries(q).map(([k, v]) => `&${k}=${encodeURIComponent(v ?? "")}`).join("");
 const PAD_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M6 2.5h8l4.5 4.5v14a.5.5 0 0 1-.5.5H6a.5.5 0 0 1-.5-.5V3A.5.5 0 0 1 6 2.5z" ' +
   'fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M14 2.5V7h4.5M8.5 12h7M8.5 15.5h4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
@@ -154,8 +154,8 @@ function padGone(id, redraw = true) {   // closed here or elsewhere: its button 
   delete PADS[id];
   if (S) S.pads = padRecs().filter((p) => p.id !== id);
   const tab = Pad.tabOf(id);
-  if (activeTab === tab) { activeTab = S.coordinator; saveTabs(); }
-  for (const k of chatwIds()) if (chatwRec(k).active === tab) { const r = chatwRec(k); chatwSet(k, { ...r, active: r.tabs[0] || null }, false); }
+  if (activeTab === tab) { activeTab = chatFallback(tab); saveTabs(); }   // Home, wherever it is (CFG-1720)
+  for (const k of chatwIds()) if (chatwRec(k).active === tab) { const r = chatwRec(k); chatwSet(k, { ...r, active: r.tabs.includes(S.coordinator) ? S.coordinator : r.tabs[0] || null }, false); }
   if (redraw) render();
 }
 function padOpened(o, place) {   // from opensShow (opens-ui.js): a text file a session opened, taken by this page — its record, its tab in its place
@@ -163,6 +163,50 @@ function padOpened(o, place) {   // from opensShow (opens-ui.js): a text file a 
   if (!rec) (S.pads ||= []).push({ id: o.key, name: o.name || "scratchpad", place, project: o.project || null, words: o.words || "", path: null, ts: 0 });
   else if ((rec.place || "chat") !== place) { rec.place = place; padPost(o.key, "place", "", { place }); }   // the widget chosen for it closed before this page took it: shown in the chat, its button follows
   padShow(o.key, place);
+}
+// CFG-1713 (the user: "the chat plus menu has an item alerady, which should bring up an empty scratchpad"; Q-1713-FILE): "+" ›
+// Scratchpad — a new, empty file as a scratchpad tab right here, the caret in it: in the project of the session this chat or chat
+// widget shows, else (Home, a persona or person chat) in ~/scratchpads — the server picks the folder, the page names none
+async function padNew(where = "chat") {
+  const place = isChatW(where) ? where : "chat";
+  const tab = place === "chat" ? activeTab : chatwRec(place).active;
+  const session = Pad.sessionOf(tab, (S.items.projects || []).map((p) => p.name), S.coordinator);
+  let r;
+  try { r = await api("/api/scratchpads", { op: "new", place, session }); } catch { r = { ok: false, error: "AFOS did not answer" }; }
+  if (!r || !r.ok) return toast((r && r.error) || "could not make a scratchpad", 4500);
+  if (!padRec(r.id)) (S.pads ||= []).push({ id: r.id, name: r.name, place: r.place, project: r.project, words: "", path: r.path, ts: 0, keep: false, made: true });
+  padShow(r.id, r.place);
+  const t = (PADS[r.id] ||= padState());
+  requestAnimationFrame(() => t.ta && t.ta.focus());
+}
+// "renamed when you give it a title" (Q-1713-FILE): a made pad's name in its head is a click away from a title box; Enter renames
+// the file in its folder (the server's slug, never over another file), Escape keeps the name
+function padTitleStart(id) {
+  const t = PADS[id], rec = padRec(id);
+  if (!t || !rec) return;
+  t.naming = true;
+  t.ti = el("input", { class: "pad-title", value: Pad.stem(rec.name), placeholder: "a title — the file takes its name", spellcheck: "false", "aria-label": "the scratchpad's title",
+    onkeydown: (e) => {
+      if (e.key === "Escape") { e.preventDefault(); padTitleEnd(id); }
+      else if (e.key === "Enter") { e.preventDefault(); padRename(id, t.ti.value); }
+    } });
+  render();
+  requestAnimationFrame(() => { t.ti && t.ti.focus(); t.ti && t.ti.select(); });
+}
+function padTitleEnd(id) {
+  const t = PADS[id];
+  if (!t) return;
+  t.naming = false; t.ti = null;
+  render();
+  requestAnimationFrame(() => t.ta && t.ta.focus());
+}
+async function padRename(id, title) {
+  if (!String(title || "").trim()) return padTitleEnd(id);
+  const r = await padPost(id, "rename", String(title));
+  if (!r.ok) return toast(r.error || "could not rename the scratchpad", 4500);
+  const rec = padRec(id);
+  if (rec) { rec.name = r.name; rec.path = r.path; }
+  padTitleEnd(id);
 }
 function padShow(id, place = (padRec(id) || {}).place || "chat") {   // its tab in its place — the chat, or the chat widget — as a document's (office-ui.js officeShow)
   if (isChatW(place) && chatwIds().includes(place)) chatwShow(place, Pad.tabOf(id), false); else openTab(Pad.tabOf(id));
@@ -188,8 +232,11 @@ function padBody(tab, place) {   // the editor: the file's name, its opener and 
   if (t.base == null) padLoad(id);
   const body = el("div", { class: "pad-body" + (t.conflict ? " conflict" : ""), "data-pad": id, "data-place": place },
     el("div", { class: "pad-head" },
-      el("span", { class: "pad-name", text: name, title: rec ? Pad.title(rec) : "" }),
-      el("span", { class: "pad-who", text: rec && rec.project ? `opened by ${rec.project}${rec.words ? ` — “${rec.words}”` : ""}` : "" }),
+      t.naming && t.ti ? t.ti
+        : rec && rec.made ? el("button", { class: "pad-name pad-rename", text: name, title: "give it a title — the file is renamed in its folder\n" + Pad.title(rec), onclick: () => padTitleStart(id) })
+        : el("span", { class: "pad-name", text: name, title: rec ? Pad.title(rec) : "" }),
+      el("span", { class: "pad-who", text: rec && rec.made ? (rec.project ? `new in ${rec.project}` : "new in ~/scratchpads")
+        : rec && rec.project ? `opened by ${rec.project}${rec.words ? ` — “${rec.words}”` : ""}` : "" }),
       el("span", { class: "pad-status", "data-state": t.state, text: Pad.status(t) }),
       el("button", { class: "mini pad-save", text: "Save", title: "save a version (Ctrl+S) — your saves are major versions; the autosaves are minor ones until your next save",
         onclick: () => padSave(id, true) })),

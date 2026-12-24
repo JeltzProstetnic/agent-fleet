@@ -241,7 +241,7 @@ class Office:
                 module = module_of(w.get("title")) or d["module"]
                 with self.lock:
                     if key in self.docs:
-                        self.docs[key].update(hwnd=w["hwnd"], module=module, before=set(),
+                        self.docs[key].update(hwnd=w["hwnd"], module=module, before=set(), front=True,   # CFG-1729: in front once shown
                                               name=self.docs[key]["name"] if d["path"] else _doc_name(w.get("title") or "", module))
                 return
             self.sleep(FIND_EVERY)
@@ -286,7 +286,21 @@ class Office:
         slot, inner, dpr = _rect(body.get("slot"), -2000), body.get("inner"), body.get("dpr")
         if not slot or not _num(dpr, 0.25, 10) or not isinstance(inner, dict) or not all(_num(inner.get(k), 50, 40000) for k in ("width", "height")):
             return 400, {"ok": False, "error": "the slot in CSS pixels and the devicePixelRatio, please"}
-        return 200, self._place(d["hwnd"], slot, inner, dpr)
+        r = self._place(d["hwnd"], slot, inner, dpr)
+        with self.lock:
+            front = r.get("ok") is True and d.pop("front", False)
+        if front:   # CFG-1729: its first placement after it came (or after a taskbar click on its app) — never a placement that follows a move
+            self.driver.call({"cmd": "front", "hwnd": d["hwnd"]})
+        return 200, r
+
+    def want_front(self, key):
+        """CFG-1729: the docked document's window takes the foreground at its next placement (a taskbar click on its app brought it
+        forward). True when there is such a document."""
+        with self.lock:
+            d = self.docs.get(key) if isinstance(key, str) else None
+            if d:
+                d["front"] = True
+            return bool(d)
 
     def _place(self, hwnd, slot, inner, dpr):
         m = self.driver.call({"cmd": "measure", "hwnd": hwnd, "owner": self.owner_title, "inner": inner, "dpr": dpr})

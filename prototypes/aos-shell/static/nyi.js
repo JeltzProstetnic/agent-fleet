@@ -17,10 +17,10 @@ const Nyi = (() => {
     "power-restart": P("UN-086", "CFG-1213", "Restart the PC — every agent-fleet session shuts down first, its progress shown", "Restart"),
     "power-sleep": P("UN-086", "CFG-1213", "Put the PC to sleep — every agent-fleet session shuts down first, its progress shown", "Sleep"),
     "power-hibernate": P("UN-086", "CFG-1213", "Hibernate the PC — every agent-fleet session shuts down first, its progress shown", "Hibernate"),
-    // the "+" right of the last chat tab (UN-090): Website… and Project session… are real since CFG-1219 (chathead-ui.js)
+    // the "+" right of the last chat tab (UN-090): Website… and Project session… are real since CFG-1219 (chathead-ui.js),
+    // Scratchpad since CFG-1713 (pad-ui.js padNew)
     "newtab-person": P("UN-076", "CFG-1219", "A chat with a person, to which AIs can be added", "Person chat"),
     "newtab-mixed": P("UN-076", "CFG-1219", "A mixed chat: people and personas together", "Mixed chat"),
-    "newtab-scratchpad": P("UN-087", "CFG-1214", "A scratchpad: a text file as a live tab, edited together with the session", "Scratchpad"),
     // widget headers: Projects' bins (UN-095), People's social media (UN-096), Documents' combined tab (UN-080); People's
     // messages and by time are real since CFG-1347 (msgs-ui.js)
     "projects-work": P("UN-095", "CFG-1231", "The {name} bin: {name} on top, its sub-projects as buttons", "work"),
@@ -115,7 +115,7 @@ const Nyi = (() => {
   const TOP_RIGHT = ["moon", "minimize", "repack", "power"];
   const GROUPS = {
     power: ["power-shutdown", "power-restart", "power-sleep", "power-hibernate"],
-    newTab: ["newtab-person", "newtab-mixed", "newtab-scratchpad"],
+    newTab: ["newtab-person", "newtab-mixed"],
     templates: ["tpl-two", "tpl-mural", "tpl-focus", "tpl-grid", "tpl-wide", "tpl-rows"],
     mosaicModes: ["mosaic-content", "mosaic-use", "mosaic-adaptive"],
     picker: ["pick-day", "pick-week", "pick-tasks", "pick-month", "pick-board", "pick-recent", "pick-topics", "pick-labels", "pick-folders"],

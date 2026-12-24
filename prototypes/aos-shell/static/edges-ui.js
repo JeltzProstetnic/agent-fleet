@@ -36,12 +36,134 @@ function renderEdges(off) {   // every edge holding a widget or a folded column:
   const host = $("#edges");
   if (!host) return;
   const E = off ? {} : S.edges || {}, C = off || mosaicMode() ? {} : S.edgecols || {};   // the mosaic draws no Columns column (CFG-1580)
-  const keyAt = (e) => E[e] || (C[e] ? "col:" + C[e] : null);
+  const keyAt = (e) => E[e] || (C[e] ? (e === SIDE.EDGE ? "side:" : "col:") + C[e] : null);
   for (const e of Object.keys(EDGE_CTL)) if (keyAt(e) !== EDGE_CTL[e].key) { EDGE_CTL[e].ctl.stop(); delete EDGE_CTL[e]; }
-  host.replaceChildren(...Edges.EDGES.filter(keyAt).map((e) => (E[e] ? edgeGroup(e, E[e]) : edgeColGroup(e, C[e]))));
+  const rail = !E[SIDE.EDGE] && C[SIDE.EDGE] ? sideKeys(C[SIDE.EDGE]) : [];
+  for (const k of Object.keys(SIDE_CTL)) if (!rail.includes(k)) { SIDE_CTL[k].stop(); delete SIDE_CTL[k]; }
+  if (!rail.length) SIDE.seen = null;
+  host.replaceChildren(...Edges.EDGES.filter(keyAt).map((e) => (E[e] ? edgeGroup(e, E[e])
+    : e === SIDE.EDGE ? sideGroup(e, C[e]) : edgeColGroup(e, C[e]))));
   // every panel's state before anything measures the page (render() syncs the docked browser afterwards): an open panel
   // redrawn stays where it is instead of sliding in again
   for (const e of Object.keys(EDGE_CTL)) edgeShow(e, EDGE_CTL[e].ctl.state(), false);
+  sideLay(false);
+}
+
+// ---------- CFG-1716 (UN-140): the folded left column as side buttons, one per widget ----------
+// the owner 2026-12-23: "the left yellow area for collapsing panels i want to use for side buttons, not a single collapsible edge.
+// the current leftmost columns widgets become separate side buttons that each collapse/uncollapse their respective side panel.
+// when more than one is pinned, they share vertical space by 50:50 by default or the last persisted value for the pairing."
+// The rail along the left edge holds one button per widget of the folded column (its title, written upwards); a click pins that
+// widget's panel open beside the rail — the desk steps aside by the panel's width — and a second click collapses it. Pinned panels
+// stack top to bottom in the column's order, sharing the height by the ratio stored for exactly that set (aos/edges.py
+// __sideratios__), else equally; the divider between two is dragged to change it. Pointing at an unpinned button peeks its panel
+// over the desk (the edge panels' 300/600 ms); a button dragged into the desk puts the column back (CFG-1580's gesture). Pins and
+// ratios live in the desktop's learned layout, so a reload and another browser show the same. A toggle moves panels by their
+// style alone: no widget is drawn again (CFG-1697).
+// seen: the server's pins last applied; quiet: until when a state read may predate this page's own toggle; ratios: the ratios
+// this page stored that the server's state does not carry yet; live: the shares while a divider is dragged
+const SIDE = { EDGE: "left", RAIL: 34, W: 380, GAP: 12, IN: 6, DIV: 10, MIN: 80, QUIET_MS: 4000, seen: null, quiet: 0, ratios: {}, live: null };
+const SIDE_CTL = {};   // widget → its controller (peek and pin), kept across the desk's redraws while it is on the rail
+const sideRatios = () => ({ ...(S.sides?.ratios || {}), ...SIDE.ratios });
+const sideKeys = (col) => (columnPlan()[col] || []).filter((k) => !isEmptyW(k));   // an empty widget holds nothing to open
+const sidePinnedNow = (keys) => keys.filter((k) => SIDE_CTL[k]?.state().pinned);
+function sideCtl(key) {
+  if (!SIDE_CTL[key]) SIDE_CTL[key] = Edges.controller(() => sideLay());
+  return SIDE_CTL[key];
+}
+function sideSet(ctl, want) {   // pinned open, or collapsed (not left peeking under the pointer)
+  if (want && !ctl.state().pinned) ctl.click();
+  else if (!want && ctl.state().pinned) { ctl.togglePin(); ctl.escape(); }
+}
+function sideGroup(edge, col) {
+  const keys = sideKeys(col), srv = S.sides?.pins?.[edge] || [], seen = JSON.stringify(srv);
+  // the server's pins: on load, or another browser's — not a state read before this page's own toggle reached the server
+  if (seen !== SIDE.seen && Date.now() >= SIDE.quiet) { SIDE.seen = seen; for (const k of keys) sideSet(sideCtl(k), srv.includes(k)); }
+  for (const [k, v] of Object.entries(SIDE.ratios)) if (JSON.stringify(S.sides?.ratios?.[k]) === JSON.stringify(v)) delete SIDE.ratios[k];
+  const buttons = keys.map((k) => el("button", { class: "sbtn", "data-w": k, "aria-pressed": "false", text: titleOf(k),
+    title: `${titleOf(k)}: click to open or collapse its panel, point to peek, drag into the desk to put the column back`,
+    onmouseenter: () => sideCtl(k).enter(), onmouseleave: () => sideCtl(k).leave(),
+    onmousedown: (e) => sideButtonPress(e, edge, col, k),
+    onclick: (e) => { if (e.detail === 0) sideToggle(edge, col, k); } }));   // the keyboard's Enter or Space; the mouse goes through the press
+  const panels = keys.map((k) => {
+    const a = area(k);
+    a.querySelector(":scope > h2")?.append(el("button", { class: "mini epin", "aria-pressed": "false", title: "collapse this panel",
+      onclick: (e) => { e.stopPropagation(); sideToggle(edge, col, k); } }, glyph(PIN_SVG)));
+    return el("aside", { class: "drawer epanel spanel " + edge, "data-w": k, "aria-hidden": "true",
+      onmouseenter: () => sideCtl(k).enter(), onmouseleave: () => sideCtl(k).leave() }, a);
+  });
+  return el("div", { class: "egroup eside", "data-edge": edge, "data-col": col },
+    el("div", { class: "srail " + edge, "data-col": col, role: "toolbar", "aria-label": `${colNames(col)}: side buttons` }, ...buttons),
+    el("div", { class: "sstack" }), ...panels);
+}
+function sideToggle(edge, col, key) {   // one panel pinned or collapsed; the others stay as they are; stored, nothing redrawn
+  const ctl = sideCtl(key);
+  sideSet(ctl, !ctl.state().pinned);
+  const pins = sidePinnedNow(sideKeys(col));
+  SIDE.seen = JSON.stringify(pins);
+  SIDE.quiet = Date.now() + SIDE.QUIET_MS;
+  api("/api/edges", { op: "pins", edge, keys: pins }).then((r) => { if (!r.ok) toast(r.error || "That panel could not stay pinned"); });
+}
+function sideButtonPress(e, edge, col, key) {   // a click toggles; a drag inward past Edges.PULL_PX unfolds the column (CFG-1580)
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const b = e.currentTarget, x0 = e.clientX, y0 = e.clientY, gest = (ev) => Edges.stripGesture(edge, ev.clientX - x0, ev.clientY - y0);
+  const move = (ev) => { b.classList.toggle("pulling", gest(ev) === "restore"); };
+  const up = (ev) => {
+    removeEventListener("mousemove", move); removeEventListener("mouseup", up);
+    b.classList.remove("pulling");
+    const g = gest(ev);
+    if (g === "click") sideToggle(edge, col, key); else if (g === "restore") edgeUnfold(edge, col);
+  };
+  addEventListener("mousemove", move); addEventListener("mouseup", up);
+}
+function sideLay(sync = true) {   // the controllers' state onto the rail, the panels, the dividers and the desk's left padding
+  const g = document.querySelector("#edges .egroup.eside"), desk = $("#desk");
+  const was = desk.style.paddingLeft;
+  if (!g) {
+    desk.style.paddingLeft = "";
+  } else {
+    const keys = [...g.querySelectorAll(".srail .sbtn")].map((b) => b.dataset.w), pinned = sidePinnedNow(keys);
+    const H = Math.max(0, $("#edges").clientHeight - 16), free = H - SIDE.DIV * Math.max(0, pinned.length - 1);
+    const shares = SIDE.live && SIDE.live.keys.join("|") === pinned.join("|") ? SIDE.live.shares : Edges.sideShares(pinned, sideRatios());
+    const rects = Edges.stackRects(shares, H, SIDE.DIV), x = SIDE.RAIL + SIDE.IN, peekX = pinned.length ? x + SIDE.W + SIDE.GAP : x;
+    for (const b of g.querySelectorAll(".srail .sbtn")) {
+      const s = SIDE_CTL[b.dataset.w]?.state() || Edges.idle();
+      b.setAttribute("aria-pressed", String(s.pinned)); b.classList.toggle("on", s.pinned); b.classList.toggle("peek", s.open && !s.pinned);
+    }
+    for (const p of g.querySelectorAll(":scope > .spanel")) {
+      const s = SIDE_CTL[p.dataset.w]?.state() || Edges.idle(), i = pinned.indexOf(p.dataset.w), r = rects[i];
+      p.classList.toggle("open", s.open); p.classList.toggle("pinned", s.pinned); p.setAttribute("aria-hidden", String(!s.open));
+      Object.assign(p.style, { left: `${s.pinned ? x : s.open ? peekX : x}px`, top: `${8 + (r ? r.top : 0)}px`, height: `${r ? r.h : H}px`, bottom: "auto", width: `${SIDE.W}px` });
+      const pin = p.querySelector(".area > h2 .epin");
+      if (pin) { pin.classList.toggle("on", s.pinned); pin.setAttribute("aria-pressed", String(s.pinned));
+        pin.title = s.pinned ? "collapse this panel" : "pin this panel open"; }
+    }
+    const stack = g.querySelector(":scope > .sstack");
+    stack.replaceChildren(...pinned.slice(0, -1).map((_, i) => el("div", { class: "sdiv", "data-i": String(i), title: "drag to share the height differently",
+      style: { left: `${x}px`, width: `${SIDE.W}px`, top: `${8 + rects[i].top + rects[i].h}px`, height: `${SIDE.DIV}px` },
+      onmousedown: (e) => sideDrag(e, i, pinned, free) })));
+    desk.style.paddingLeft = `${pinned.length ? x + SIDE.W + SIDE.GAP : SIDE.RAIL + SIDE.GAP}px`;
+  }
+  if (!sync) return;
+  if (desk.style.paddingLeft !== was) requestAnimationFrame(() => { fitFamilies(); fitTeam(); if (ctrlHeld()) ctrlShow(); dockFit(); dockSync(); });
+  else if (typeof dockSync === "function") dockSync();   // a docked browser under a peeking panel steps aside (CFG-1328)
+}
+function sideDrag(e, i, keys, free) {   // the divider between panel i and i+1: those two trade height; let go → that set's ratio stored
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const y0 = e.clientY, s0 = Edges.sideShares(keys, sideRatios());
+  SIDE.live = { keys, shares: s0 };
+  const move = (ev) => { SIDE.live = { keys, shares: Edges.dragShares(s0, i, ev.clientY - y0, free, SIDE.MIN) }; sideLay(false); };
+  const up = () => {
+    removeEventListener("mousemove", move); removeEventListener("mouseup", up);
+    const shares = SIDE.live.shares, st = Edges.sideStore(keys, shares);
+    SIDE.live = null;
+    SIDE.ratios[st.key] = st.shares;   // this page's until the server's state carries it (a poll read before the post would undo it)
+    sideLay(false);
+    api("/api/edges", { op: "ratio", keys, shares }).then((r) => { if (!r.ok) toast(r.error || "That height could not be kept"); });
+  };
+  addEventListener("mousemove", move); addEventListener("mouseup", up);
 }
 const pinBtn = (ctl) => el("button", { class: "mini epin", "aria-pressed": "false", title: "pin: it stays open",
   onclick: (e) => { e.stopPropagation(); ctl.togglePin(); } }, glyph(PIN_SVG));   // app.js's glyph: a constant, never user text
@@ -92,6 +214,7 @@ async function edgeFold(col, edge) {   // app.js's dragCols: the side column wen
     : r.error || "That column could not fold", 4000);
 }
 async function edgeUnfold(edge, col) {   // back at its minimum width; the columns on the desk give that width in proportion
+  if (edge === SIDE.EDGE) $("#desk").style.paddingLeft = "";   // the side buttons' room goes with them (CFG-1716): measure without it
   const vis = colKeys().filter((c) => colEl(c) && !colEl(c).hidden), px = Object.fromEntries(vis.map((c) => [c, colEl(c).getBoundingClientRect().width]));
   const gap = parseFloat(getComputedStyle($("#desk")).columnGap) || 0;   // one more column: one more gap out of the same desk
   const r = await api("/api/edges", { op: "unfold", edge, widths: Edges.restoreWidths(px, col, MIN_W, gap) });
@@ -193,4 +316,5 @@ document.addEventListener("keydown", (e) => {   // Esc: the menu first; else eve
   const m = document.getElementById("edgemenu");
   if (m && !m.hidden) { m.hidden = true; return; }
   for (const x of Object.values(EDGE_CTL)) x.ctl.escape();
+  for (const c of Object.values(SIDE_CTL)) c.escape();   // a peeking side panel (CFG-1716); a pinned one stays
 });

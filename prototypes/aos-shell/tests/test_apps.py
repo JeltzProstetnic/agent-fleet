@@ -28,16 +28,47 @@ def test_view_groups_marks_running_pinned_and_sends_no_paths():
             assert "lnk" not in x and "target" not in x and x["id"].split(":")[0] in ("app", "win")
 
 
+FRONT = "C:\\aos\\tools\\app-front.ps1"
+PS_FILE = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", FRONT]
+
+
 def test_launch_only_listed_ids_with_the_right_command():
+    """CFG-1729: a shortcut starts through tools/app-front.ps1, which waits for the new window and brings it to the foreground;
+    a running window's entry is brought to the foreground by its process id through the same script (no AppActivate)."""
     calls = []
-    a = make(calls)
+    a = make(calls, front_script=FRONT)
     chrome = a.view()["pinned"][0]["id"]
     assert a.launch(chrome) is True
-    assert calls[-1] == ["powershell.exe", "-NoProfile", "-Command", "Start-Process -FilePath 'C:\\P\\Chrome.lnk'"]
+    assert calls[-1] == PS_FILE + ["-Path", "C:\\P\\Chrome.lnk", "-Exe", "C:\\c\\chrome.exe"]
     assert a.launch("win:42") is True
-    assert calls[-1][-1] == "(New-Object -ComObject WScript.Shell).AppActivate(42) | Out-Null"
+    assert calls[-1] == PS_FILE + ["-ProcessId", "42"]
+    assert not any("AppActivate" in " ".join(c) for c in calls)
     assert a.launch("win:43") is False and a.launch("app:000000000000") is False and a.launch("") is False
     assert len(calls) == 2
+
+
+def test_a_shortcut_without_a_target_starts_without_the_exe_argument():
+    raw = json.dumps([{"group": "pinned", "name": "Store app", "lnk": "C:\\P\\Store.lnk", "target": "", "folder": "", "icon": ""}])
+    calls = []
+    a = apps.Apps(lister=lambda: apps.parse(raw), runner=lambda argv: calls.append(argv) or True, front_script=FRONT)
+    assert a.launch(a.view()["pinned"][0]["id"]) is True
+    assert calls[-1] == PS_FILE + ["-Path", "C:\\P\\Store.lnk"], "an empty argument would not survive Windows' command line"
+
+
+def test_the_front_script_waits_for_the_new_window_and_takes_the_foreground_lock():
+    """tools/app-front.ps1 (CFG-1729), read as text — it only runs on Windows: Start-Process, then the new top-level window of the
+    started program (its process id, else its exe), then AttachThreadInput to the foreground thread + SetForegroundWindow, a
+    minimized window restored; a process id alone fronts that program's window."""
+    import os
+    src = open(os.path.join(apps.HERE, "tools", "app-front.ps1"), encoding="utf-8").read()
+    assert "param(" in src and "$Path" in src and "$Exe" in src and "$ProcessId" in src
+    for api in ("AttachThreadInput", "SetForegroundWindow", "GetForegroundWindow", "GetWindowThreadProcessId", "GetCurrentThreadId", "BringWindowToTop"):
+        assert api in src, api
+    assert "SW_RESTORE = 9" in src and "IsIconic" in src
+    start = src.index("Start-Process -FilePath $Path")
+    assert "Start-Sleep" in src[start:] and start < src.rindex("[AfosFront]::Front($hit)"), "the window is fronted after the start, once it exists"
+    assert "AttachThreadInput(me, fgt, false)" in src, "the input queues are detached again"
+    assert "AppActivate" not in src
 
 
 # ---- CFG-1469 (the user 2026-12-12: "starting chrome or libreoffice apps through our duplicated taskbar should also launch the
@@ -70,12 +101,21 @@ def test_startup_is_chromes_own_on_startup_setting_pages_or_the_new_tab_page(tmp
     assert make(prefs_file=str(tmp_path / "missing")).startup() == {"blank": True} and make().startup() == {"blank": True}
 
 
-def test_single_quotes_in_shortcut_paths_are_escaped():
+def test_kinds_name_every_chrome_and_libreoffice_entry_for_the_remote_shell():
+    """CFG-1729: the PC's helper sends these with the taskbar list, so AFOS on the Z8 docks the same entries the PC's own AFOS does."""
+    a = make()
+    v = a.view()
+    chrome, writer, calc = v["pinned"][0]["id"], v["pinned"][1]["id"], v["start"][0]["id"]
+    assert a.kinds() == {chrome: ["chrome", None], writer: ["office", "writer"], calc: ["office", "calc"], "win:42": ["chrome", None]}
+    assert apps.Apps(lister=lambda: []).kinds() == {}
+
+
+def test_a_shortcut_path_with_a_quote_travels_as_one_argument():
     raw = json.dumps([{"group": "pinned", "name": "It", "lnk": "C:\\it's.lnk", "target": "", "folder": "", "icon": ""}])
     calls = []
-    a = apps.Apps(lister=lambda: apps.parse(raw), runner=lambda argv: calls.append(argv) or True)
+    a = apps.Apps(lister=lambda: apps.parse(raw), runner=lambda argv: calls.append(argv) or True, front_script=FRONT)
     a.launch(a.view()["pinned"][0]["id"])
-    assert "'C:\\it''s.lnk'" in calls[-1][-1]
+    assert calls[-1][-2:] == ["-Path", "C:\\it's.lnk"], "an argument of its own: no command text to quote"
 
 
 def test_lister_failure_and_garbage_give_empty_groups():

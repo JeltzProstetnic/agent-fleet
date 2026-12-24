@@ -83,6 +83,37 @@ def fork_path(path):
     return os.path.join(d, f"{stem}.fork-{n}{ext}")
 
 
+# CFG-1713 (Q-1713-FILE): a new, empty scratchpad from the chat's "+" — in <project>/scratchpads/ when the "+" belongs to a project's
+# session, else in ~/scratchpads/ — named by the minute, renamed in its own folder when it gets a title
+DIR = "scratchpads"
+NO_ROOT = "the scratchpads folder is not a folder"
+NO_TITLE = "a title, please — letters or digits"
+NOT_MADE = "only a scratchpad made from + is renamed — a file a session opened keeps its name"
+_SLUG = re.compile(r"[\W_]+")
+
+
+def _free(d, stem, ext):
+    """<stem><ext> in d, else <stem>-2<ext>, -3 …: the first name not taken."""
+    n, name = 1, stem + ext
+    while os.path.lexists(os.path.join(d, name)):
+        n += 1
+        name = f"{stem}-{n}{ext}"
+    return name
+
+
+def dated_name(d, t):
+    """YYYY-MM-DD-HHMM.md (local time t) in folder d, made unique by -2, -3 … when another pad took that minute."""
+    return _free(d, time.strftime("%Y-%m-%d-%H%M", time.localtime(t)), ".md")
+
+
+def title_slug(title):
+    """A title as a file stem: lower case, letters and digits joined by '-', at most 80 — never a path; None when nothing is left."""
+    if not isinstance(title, str):
+        return None
+    s = _SLUG.sub("-", _CLEAN.sub("", title).lower()).strip("-")[:80].strip("-")
+    return s or None
+
+
 def _read(path):
     """(text, etag) of the file, or (None, why): too large, not UTF-8, gone."""
     try:
@@ -135,7 +166,7 @@ def _clean_rec(pid, r):
     s = lambda k, n: _CLEAN.sub("", r[k])[:n] if isinstance(r.get(k), str) else ""   # noqa: E731
     return {"path": r["path"], "name": os.path.basename(r["path"]), "project": s("project", 80) or None, "words": s("words", 500),
             "place": s("place", 40) or CHAT, "ts": int(r["ts"]) if isinstance(r.get("ts"), (int, float)) else 0,
-            "keep": r.get("keep") is True, "open": r.get("open") is not False}
+            "keep": r.get("keep") is True, "open": r.get("open") is not False, "made": r.get("made") is True}
 
 
 class Pads:
@@ -182,7 +213,7 @@ class Pads:
     def _view(self, pid, live=True):
         r = self.items[pid]
         out = {"id": pid, "name": r["name"], "path": r["path"], "project": r["project"], "words": r["words"], "place": r["place"], "ts": r["ts"],
-               "keep": r["keep"]}
+               "keep": r["keep"], "made": r.get("made", False)}
         if live:
             out["etag"], out["missing"] = self._etag(r["path"])
         return out
@@ -265,7 +296,7 @@ class Pads:
             same = next((k for k, r in self.items.items() if r["path"] == path), None)
             pid = same or self.token()
             rec = self.items.get(pid) or {"path": path, "name": os.path.basename(path), "place": place if isinstance(place, str) and place else CHAT,
-                                          "keep": False, "open": False}
+                                          "keep": False, "open": False, "made": False}
             fresh = not rec["open"]
             rec.update(project=project or None, words=words or "", ts=int(self.clock()), keep=rec["keep"] or keep is True, open=True)
             self.items[pid] = rec
@@ -335,10 +366,76 @@ class Pads:
                 return 200, {"ok": False, "error": f"could not write the fork: {e.strerror or e}"}
             nid = self.token()
             self.items[nid] = {"path": dst, "name": os.path.basename(dst), "project": src["project"], "words": src["words"], "place": src["place"],
-                               "ts": int(self.clock()), "keep": src["keep"], "open": True}
+                               "ts": int(self.clock()), "keep": src["keep"], "open": True, "made": src.get("made", False)}
             self._record(nid, "opened", text)
             self._save()
             return 200, {"ok": True, "name": os.path.basename(dst), "path": dst, "pad": self._view(nid)}
+
+    def new(self, root, project, place):
+        """CFG-1713: a new, empty scratchpad — an empty file YYYY-MM-DD-HHMM.md in `root` (the caller's: ~/scratchpads or
+        <project>/scratchpads, made when missing) opened as a pad in `place`, `project` its session (None: Home's) → {ok, id, name,
+        place}; a root that is no folder is refused. Marked made: a title renames it (rename)."""
+        try:
+            os.makedirs(root, exist_ok=True)
+        except OSError:
+            return {"ok": False, "error": NO_ROOT}
+        if not os.path.isdir(root):
+            return {"ok": False, "error": NO_ROOT}
+        with self.lock:
+            for _ in range(20):   # another program took the name between the look and the create: the next one
+                path = os.path.join(root, dated_name(root, self.clock()))
+                try:
+                    with open(path, "xb"):
+                        break
+                except FileExistsError:
+                    continue
+                except OSError as e:
+                    return {"ok": False, "error": f"could not make the file: {e.strerror or e}"}
+            else:
+                return {"ok": False, "error": "could not find a free name"}
+            pid = self.token()
+            self.items[pid] = {"path": path, "name": os.path.basename(path), "project": project or None, "words": "",
+                               "place": place if isinstance(place, str) and place else CHAT, "ts": int(self.clock()),
+                               "keep": False, "open": True, "made": True}
+            self._record(pid, "opened", "")
+            self._save()
+            return {"ok": True, "id": pid, "name": self.items[pid]["name"], "place": self.items[pid]["place"], "path": path, "project": project or None}
+
+    def rename(self, pid, title):
+        """CFG-1713 ("renamed when you give it a title"): a made pad's file to <slug of the title>.md in the same folder, -2, -3 …
+        when that name is taken — never over another file; the text and the pad stay → {ok, name, path}. A file a session opened
+        keeps its name (refused)."""
+        slug = title_slug(title)
+        with self.lock:
+            r = self._open_rec(pid)
+            if not r:
+                return {"ok": False, "error": NO_PAD}
+            if not r.get("made"):
+                return {"ok": False, "error": NOT_MADE}
+            if not slug:
+                return {"ok": False, "error": NO_TITLE}
+            d, old = os.path.split(r["path"])
+            if old == slug + ".md":
+                return {"ok": True, "name": old, "path": r["path"]}
+            for _ in range(20):
+                dst = os.path.join(d, _free(d, slug, ".md"))
+                try:
+                    if os.path.exists(r["path"]):
+                        os.link(r["path"], dst)   # fails when dst exists: never over another file
+                        os.unlink(r["path"])
+                    break
+                except FileExistsError:
+                    continue
+                except OSError as e:
+                    return {"ok": False, "error": f"could not rename the file: {e.strerror or e}"}
+            else:
+                return {"ok": False, "error": "could not find a free name"}
+            had = self._ver.pop(r["path"], None)   # the same bytes, the same inode: its version is unchanged
+            if had:
+                self._ver[dst] = had
+            r.update(path=dst, name=os.path.basename(dst))
+            self._save()
+            return {"ok": True, "name": r["name"], "path": dst}
 
     def set_place(self, pid, place):
         """Its tab's place — the chat or a chat widget — as the page shows it (the widget chosen for it closed meanwhile)."""

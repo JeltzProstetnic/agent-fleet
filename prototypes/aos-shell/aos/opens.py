@@ -71,7 +71,7 @@ def _tabs(rec, key):
 
 def place_for(project, main, chatws, coordinator=None):
     """Q-1474-TAB: the place of the opening session's tab — the chat widget that SHOWS it (its active tab; the main chat first),
-    else the main chat when it holds the tab (the Coordinator's Home is always the main chat's own), else the first chat widget
+    else the main chat when it holds the tab (the Coordinator's Home is the main chat's while no chat widget holds it), else the first chat widget
     holding it, else the primary chat widget. main: aos/desktops.Desktops.view() (tabs, active_tab); chatws: aos/chatwidgets.of().
     A tab is the project's name exactly: another machine's session is `project@machine`, another tab."""
     if not isinstance(project, str) or not project:
@@ -82,7 +82,9 @@ def place_for(project, main, chatws, coordinator=None):
     for cid, rec in widgets:
         if rec.get("active") == project and project in _tabs(rec, "tabs"):
             return cid
-    if project == coordinator or project in _tabs(main, "tabs"):
+    # CFG-1720 (Q-HOME-DRAG "Home moves freely"): Home is the main chat's unless a chat widget holds it
+    home_away = project == coordinator and any(project in _tabs(rec, "tabs") for _, rec in widgets)
+    if (project == coordinator and not home_away) or project in _tabs(main, "tabs"):
         return CHAT
     for cid, rec in widgets:
         if project in _tabs(rec, "tabs"):

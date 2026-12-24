@@ -115,13 +115,89 @@ def fold(learned, col, edge, cols):
 
 
 def unfold(learned, edge):
-    """(ok, learned): the column on that edge is on the desk again."""
+    """(ok, learned): the column on that edge is on the desk again; its side buttons' pins go (CFG-1716), the ratios stay."""
     have = cols_of(learned)
     if edge not in have:
         return False, learned
-    return True, dict(learned, **{COLS_KEY: {e: c for e, c in have.items() if e != edge}})
+    out = dict(learned, **{COLS_KEY: {e: c for e, c in have.items() if e != edge}})
+    if PINS_KEY in out:
+        out[PINS_KEY] = {e: k for e, k in pins_of(learned).items() if e != edge}
+    return True, out
 
 
 def cols_view(learned, cols):
     """What the page draws: {edge: column} for the folded columns this desk has."""
     return {e: c for e, c in cols_of(learned).items() if c in cols}
+
+
+# ---- CFG-1716 (UN-140, the owner 2026-12-23: "the current leftmost columns widgets become separate side buttons that each
+# collapse/uncollapse their respective side panel. when more than one is pinned, they share vertical space by 50:50 by default
+# or the last persisted value for the pairing"). A folded column's strip is a rail of side buttons, one per widget (the page
+# draws it, static/edges-ui.js). learned.json __sidepins__ {edge: [widget]}: the panels pinned open, so a reload and another
+# browser show them again; __sideratios__ {"a|b": [share]}: the heights of each SET of pinned widgets (its keys sorted and
+# joined, the shares in that order), kept when the set changes so the same set comes back at its ratio. ----
+PINS_KEY = "__sidepins__"
+RATIOS_KEY = "__sideratios__"
+MAX_RATIOS = 64
+
+
+def _keys_ok(keys):
+    return isinstance(keys, list) and all(isinstance(k, str) and k and k not in NEVER for k in keys)
+
+
+def pins_of(learned):
+    """{edge: [widget]} for the edges holding a folded column, duplicates and junk dropped."""
+    raw = learned.get(PINS_KEY) if isinstance(learned, dict) else None
+    folded, out = cols_of(learned), {}
+    if isinstance(raw, dict):
+        for e, keys in raw.items():
+            if e in folded and isinstance(keys, list):
+                ks = list(dict.fromkeys(k for k in keys if isinstance(k, str) and k and k not in NEVER))
+                if ks:
+                    out[e] = ks
+    return out
+
+
+def set_pins(learned, edge, keys, known):
+    """(ok, learned, why not): the panels pinned open on that edge's side buttons, in the order the page draws them."""
+    if edge not in cols_of(learned):
+        return False, learned, "no column is folded onto that edge"
+    if not _keys_ok(keys) or any(k not in known for k in keys):
+        return False, learned, "those widgets cannot be pinned there"
+    pins = dict(pins_of(learned), **{edge: list(dict.fromkeys(keys))})
+    return True, dict(learned, **{PINS_KEY: {e: k for e, k in pins.items() if k}}), None
+
+
+def _shares_ok(v, n):
+    return isinstance(v, list) and len(v) == n and all(isinstance(x, (int, float)) and not isinstance(x, bool) and x > 0 for x in v)
+
+
+def ratios_of(learned):
+    """{set key: [share]}: every entry a set of two or more widgets with one positive share each."""
+    raw = learned.get(RATIOS_KEY) if isinstance(learned, dict) else None
+    out = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            parts = k.split("|") if isinstance(k, str) else []
+            if len(parts) >= 2 and len(set(parts)) == len(parts) and parts == sorted(parts) and _shares_ok(v, len(parts)):
+                out[k] = list(v)
+    return out
+
+
+def set_ratio(learned, keys, shares, known):
+    """(ok, learned, why not): the heights of that set of pinned widgets, shares in the drawn order → kept in sorted order."""
+    if not _keys_ok(keys) or len(keys) < 2 or len(set(keys)) != len(keys) or any(k not in known for k in keys):
+        return False, learned, "a ratio needs two or more widgets"
+    if not _shares_ok(shares, len(keys)):
+        return False, learned, "one positive share per widget"
+    total, order = float(sum(shares)), sorted(keys)
+    have = ratios_of(learned)
+    key = "|".join(order)
+    have.pop(key, None)
+    have[key] = [round(shares[keys.index(k)] / total, 4) for k in order]
+    return True, dict(learned, **{RATIOS_KEY: dict(list(have.items())[-MAX_RATIOS:])}), None
+
+
+def sides_view(learned):
+    """What the page draws on the side buttons: {"pins": {edge: [widget]}, "ratios": {set key: [share]}}."""
+    return {"pins": pins_of(learned), "ratios": ratios_of(learned)}

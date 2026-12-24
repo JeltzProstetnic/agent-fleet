@@ -205,8 +205,11 @@ img[src^="/api/art/person"] { object-fit: cover; object-position: 50% 30%; }
 .extnote { display: flex; align-items: center; gap: 8px; border-color: #e3b341; white-space: nowrap; }
 .extnote[hidden] { display: none; }
 .extnote::before { content: "⟳"; color: #e3b341; font-weight: 700; }
-html.extnote-on #desk { padding-bottom: 102px; }   /* its band (bottom 62 px, ~38 px tall) stays free: it covers nothing while it stays
-   (the desk reaches to 4 px above the window's bottom since the taskbar auto-hides, CFG-1714) */
+/* its band (bottom 62 px, ~38 px tall) stays free: it covers nothing while it stays. Only in the column(s) it lies over
+   (build-ui.js noteBand): since the taskbar auto-hides (CFG-1714) the desk reaches to 4 px above the window's bottom, and a
+   desk-wide band left 106 px of blank desk under every other column's last widget. 4 + 12 (the desk's own) + 90 = 106 px. */
+html.extnote-on #desk > .col.noteband { padding-bottom: 90px; }
+html.extnote-on #desk.mosaic { padding-bottom: 102px; }   /* the mosaic's cells are packed in one box: the band runs under all */
 html.phone .extnote { white-space: normal; max-width: 92vw; }
 .clstoast .ac-toast { background: none; border: 0; padding: 9px 18px; border-radius: 999px; color: var(--ink); font: inherit; font-size: 13.5px; cursor: pointer;
   animation: acpulse 1s ease-in-out infinite; font-variant-numeric: tabular-nums; }
@@ -272,6 +275,10 @@ html.tb-shown #taskbar { transform: none; box-shadow: 0 -20px 60px #0009; }
 .tb-app img { width: 24px; height: 24px; }
 .tb-app img.start-gif { width: 26px; height: 26px; object-fit: cover; border-radius: 5px; }   /* tron.gif cut to a centred square (CFG-1281) */
 .tb-app.run::after { content: ""; position: absolute; bottom: 2px; width: 6px; height: 3px; border-radius: 2px; background: var(--ink3); }
+/* CFG-1729: started from here, not running yet — the icon dimmed inside a spinning accent ring until the app runs */
+.tb-app.launching img, .tb-app.launching .tb-letter { opacity: .55; }
+.tb-app.launching::before { content: ""; position: absolute; inset: 4px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--acc);
+  border-right-color: var(--acc); animation: bgspin .8s linear infinite; pointer-events: none; }
 .tb-letter { width: 24px; height: 24px; border-radius: 6px; background: var(--bg2); color: var(--ink2); display: grid; place-items: center; font-size: 13px; font-weight: 600; }
 .tb-sep { width: 1px; height: 24px; background: #ffffff1c; margin: 0 5px; }
 .tb-tray { position: absolute; right: 16px; font-size: 12px; color: var(--ink2); text-align: right; line-height: 1.35; }
@@ -707,6 +714,8 @@ h2.favhead:hover .bmbar, h2.favhead.bm-open .bmbar { display: flex; }
 .pad-body { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 6px; margin-bottom: 6px; }
 .pad-head { display: flex; align-items: baseline; gap: 10px; font-size: 12px; color: var(--ink3); padding: 0 2px; }
 .pad-head .pad-name { color: var(--ink2); font-weight: 600; white-space: nowrap; }
+.pad-head .pad-rename { background: none; border: 0; padding: 0; font: inherit; cursor: text; border-bottom: 1px dashed var(--ink3); }   /* CFG-1713: a click gives it a title */
+.pad-head .pad-title { font: inherit; font-weight: 600; min-width: 220px; padding: 1px 6px; }
 .pad-head .pad-who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pad-head .pad-status { white-space: nowrap; }
 .pad-head .pad-save { font-size: 11px; padding: 1px 8px; border-radius: 999px; }
@@ -1405,6 +1414,27 @@ body.ctrl .hhandle { cursor: grab; outline: 1px dashed #1b1406; }
 .epanel.ecol > .area + .area { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
 .egroup.ecol .estrip { cursor: ew-resize; }
 .estrip.pulling { opacity: .9; }
+/* CFG-1716 (UN-140): the folded left column as side buttons — a rail in the accent's tint along the left edge, one button per
+   widget with its title written upwards, filled in the accent while its panel is pinned open, outlined while it peeks; pinned
+   panels stack beside the rail (edges-ui.js sets their place and height), a divider between two; the desk steps aside */
+.srail { position: absolute; left: 0; top: 0; bottom: 0; width: 34px; z-index: 2; display: flex; flex-direction: column; gap: 6px;
+  padding: 8px 4px; box-sizing: border-box; background: color-mix(in srgb, var(--acc) 14%, transparent); border-right: 1px solid color-mix(in srgb, var(--acc) 35%, transparent); }
+.sbtn { writing-mode: vertical-rl; transform: rotate(180deg); flex: none; width: 26px; min-height: 64px; padding: 10px 0; border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--acc) 45%, transparent); background: #131820d0; color: var(--ink2); font-size: 12px;
+  letter-spacing: .4px; cursor: pointer; white-space: nowrap; transition: background .15s, color .15s, border-color .15s; }
+.sbtn:hover, .sbtn.peek { border-color: var(--acc); color: var(--ink); }
+.sbtn.on { background: var(--acc); border-color: var(--acc); color: #1b1406; font-weight: 600; }
+.sbtn:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
+.sbtn.pulling { cursor: ew-resize; background: color-mix(in srgb, var(--acc) 60%, #131820); }
+.drawer.epanel.spanel { z-index: 1; }
+.drawer.epanel.spanel.pinned { box-shadow: none; border-color: var(--line); }
+.drawer.epanel.spanel.open:not(.pinned) { z-index: 3; }   /* a peek lies over the pinned ones and the desk */
+.sstack { position: absolute; inset: 0; pointer-events: none; }
+.sdiv { position: absolute; pointer-events: auto; cursor: row-resize; z-index: 2; }
+.sdiv::after { content: ""; position: absolute; left: 30%; right: 30%; top: 50%; height: 3px; margin-top: -1.5px; border-radius: 2px;
+  background: var(--acc); opacity: .35; transition: opacity .15s; }
+.sdiv:hover::after { opacity: .9; }
+@media (prefers-reduced-motion: reduce) { .drawer.epanel.spanel, .drawer.epanel.spanel.open, .sbtn { transition: none; } }
 .col.folding { opacity: .45; outline: 2px dashed var(--acc); outline-offset: 2px; transition: opacity .12s; }
 /* the Ctrl map in mosaic mode: the mosaic in miniature, "+" and the hover panels below it, the Columns | Mosaic switch in the header */
 .snap-mcol { display: flex; flex-direction: column; gap: 4px; }

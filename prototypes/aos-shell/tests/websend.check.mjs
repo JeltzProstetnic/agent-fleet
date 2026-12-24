@@ -8,12 +8,14 @@
 // way into the queue (one line, one POST); an entry its transcript never shows turns "not confirmed" with × and "send again".
 // CFG-1441: every line carries the page's view (what he looks at) — the server turns it into the "[AFOS view: …]" line at the
 // end of what the session gets — and his chat never draws that line. Prints one JSON line.
-// Usage: node websend.check.mjs <afos-base> <the Coordinator's project>
-import { mkdtempSync, existsSync, readdirSync } from "node:fs";
+// CFG-1705: a line is MAIL — it waits in the Coordinator's outbox ("unknown" on the page, the server's label on the tab) until the
+// session's hook takes it; here "arrival" is this script renaming the outbox files `.delivered`, as the hook does.
+// Usage: node websend.check.mjs <afos-base> <the Coordinator's project> <the server's home (its $AFD_MSG_DIR/.lines sits under it)>
+import { mkdtempSync, existsSync, readdirSync, renameSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 
-const [base, coord] = process.argv.slice(2);
+const [base, coord, home] = process.argv.slice(2);
 const npx = join(homedir(), ".npm/_npx");
 const pc = process.env.AOS_PLAYWRIGHT_CORE ||
   readdirSync(npx).map((d) => join(npx, d, "node_modules/playwright-core/index.mjs")).find(existsSync);
@@ -108,11 +110,15 @@ await step("on the Coordinator's tab the queue shows the lines — his words, ne
   await page.evaluate(() => refreshTab());
   await sleep(400);
   out.coordQueue = await shown();
-  const sent = await page.evaluate((c) => (SENDQ[c] || []).filter((x) => x.state === "sent").map((x) => x.sent), coord);
+  out.coordView = await page.evaluate((c) => ({ sends: views[c]?.sends ?? null, q: (SENDQ[c] || []).map((x) => ({ text: x.text, state: x.state, send: x.send, sid: x.sid, wait: x.wait, why: x.why })) }), coord);
+  const sent = await page.evaluate((c) => (SENDQ[c] || []).filter((x) => x.state === "unknown" || x.state === "sent").map((x) => x.sent), coord);
   out.sentLines = sent;
-  arrived = [...sent];   // the transcript shows them now, whole
+  // the session's hook takes the lines (the ack: `.json` → `.delivered`, CFG-1705); the server then shows them as his rows
+  const box = join(home, ".afd-msgs", ".lines", coord);
+  out.outbox = existsSync(box) ? readdirSync(box).sort() : null;
+  for (const f of out.outbox || []) if (f.endsWith(".json")) renameSync(join(box, f), join(box, f.slice(0, -5) + ".delivered"));
   await page.evaluate(() => refreshTab());
-  await sleep(400);
+  await sleep(600);
   out.coordArrived = await shown();
   out.logLines = await page.$$eval("#chat-log .msg.me", (ms) => ms.map((m) => m.textContent));
 });

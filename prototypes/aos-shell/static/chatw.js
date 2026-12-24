@@ -17,9 +17,11 @@ const ChatW = (() => {
   // a tab opened in a widget: added once, and shown
   const open = (r, t) => ({ tabs: (r.tabs || []).includes(t) ? [...r.tabs] : [...(r.tabs || []), t], active: t });
   // a tab closed: the shown one goes to its right-hand neighbour, else its left one; a website that shows keeps showing
-  function close(r, t) {
+  // CFG-1720 (Q-HOME-DRAG "Home moves freely"): home — the Coordinator's tab; a widget holding it falls back to it
+  function close(r, t, home = null) {
     const tabs = (r.tabs || []).filter((x) => x !== t);
     if (r.active !== t) return { tabs, active: r.active ?? null };
+    if (home && tabs.includes(home)) return { tabs, active: home };
     const i = (r.tabs || []).indexOf(t);
     return { tabs, active: tabs[i] ?? tabs[i - 1] ?? null };
   }

@@ -180,13 +180,17 @@ def test_the_viewers_verbs_need_the_z8_browser_and_a_chat_line_under_it_names_it
     st, r = _post(port, "/api/dock", {"op": "open", "blank": True, "browser": "z8"})
     assert st == 200 and r["ok"] is False and "Z8 browser" in r["error"] and "not paired" in r["error"], r
     assert _get(port, "/api/dock")["z8"] == {"tabs": [], "active": None, "paired": False, "stopped": [], "mode": "viewer", "stream": False}
-    lines = []
+    from test_mailbox_server import outbox_texts
     app.cfg.brain = "fleet"
-    app.fleet_client = type("F", (), {"read": lambda self: "", "deliver": lambda self, t, **kw: lines.append(t) or {"ok": True},
-                                      "_call": lambda self, *a, **kw: (0, "", "")})()
+    # CFG-1705: the Coordinator is a busy session with a known id; its lines are mail in its outbox — what the session gets is read there
+    app.fleet_client = type("F", (), {"read": lambda self: "", "_call": lambda self, *a, **kw: (0, "cfg-agent-fleet: busy, pid 11, context 40 %\n", ""),
+                                      "at": lambda self, p: self})()
+    app.session_record = lambda pid: {"status": "busy", "sessionId": "coord"}
+    app.transcript_for = lambda pid: None
+    lines = type("L", (), {"__getitem__": lambda self, i: outbox_texts(app.cfg.home, "coord")[i]})()
     app.viewer.event({"event": "dock.tabs", "windows": [{"id": 7, "tabs": [{"id": 70, "url": "https://web.whatsapp.com/", "title": "WhatsApp", "active": True}]}]})
     st, r = _post(port, "/api/chat", {"text": "read the newest message", "page": {"ztab": 70}})
-    assert st == 200 and r.get("pending") is True, r
+    assert st == 200 and r.get("why") == "queued", r
     assert lines[-1] == ("read the newest message [AFOS: he is looking at https://web.whatsapp.com/ (the Z8 browser's tab 70 — the hands act there: "
                          "tools/hands.py --browser z8 read 70)]"), lines[-1]
     _post(port, "/api/chat", {"text": "hello", "page": {"ztab": 71}})

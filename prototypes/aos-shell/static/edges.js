@@ -83,7 +83,50 @@ const Edges = (() => {
     return out;
   }
 
+  // ---- CFG-1716 (UN-140, the owner 2026-12-23: "the current leftmost columns widgets become separate side buttons that each
+  // collapse/uncollapse their respective side panel. when more than one is pinned, they share vertical space by 50:50 by default
+  // or the last persisted value for the pairing"): the folded left column's strip is a rail of side buttons, one per widget ----
+  const sideKey = (keys) => [...new Set(keys)].sort().join("|");   // a set of widgets, whatever the order they are drawn in
+  // the drawn panels' shares of the height: the ratio persisted for exactly this set (kept in the set's sorted order), else equal
+  function sideShares(keys, ratios) {
+    const n = keys.length, saved = (ratios || {})[sideKey(keys)], sorted = [...keys].sort();
+    if (!n) return [];
+    if (Array.isArray(saved) && saved.length === n && saved.every((x) => typeof x === "number" && Number.isFinite(x) && x > 0)) {
+      const sum = saved.reduce((a, x) => a + x, 0);
+      return keys.map((k) => saved[sorted.indexOf(k)] / sum);
+    }
+    return keys.map(() => 1 / n);
+  }
+  // what is stored: {key, shares} with the shares in the set's sorted order
+  function sideStore(keys, shares) {
+    const sorted = [...keys].sort();
+    return { key: sideKey(keys), shares: sorted.map((k) => +shares[keys.indexOf(k)].toFixed(4)) };
+  }
+  // divider i (between panel i and i+1) dragged dy px over panels H px tall: those two trade height, each keeps minPx
+  function dragShares(shares, i, dy, H, minPx = 80) {
+    if (i < 0 || i >= shares.length - 1 || !(H > 0)) return [...shares];
+    const a = shares[i] * H, b = shares[i + 1] * H, lo = Math.min(minPx, (a + b) / 2);
+    const na = Math.max(lo, Math.min(a + b - lo, a + dy)), out = [...shares];
+    out[i] = na / H; out[i + 1] = (a + b - na) / H;
+    return out;
+  }
+  // the panels' rectangles {top, h} in px within H px, gap px between two
+  function stackRects(shares, H, gap = 0) {
+    const free = Math.max(0, H - gap * (shares.length - 1));
+    let top = 0;
+    return shares.map((s, i) => {
+      const h = i === shares.length - 1 ? H - top : Math.round(free * s);
+      const r = { top, h };
+      top += h + gap;
+      return r;
+    });
+  }
+  const sidePinned = (order, pinned) => order.filter((k) => (pinned || []).includes(k));   // in the column's order
+  const sideToggle = (order, pinned, key) => sidePinned(order, (pinned || []).includes(key)
+    ? pinned.filter((k) => k !== key) : [...(pinned || []), key]);
+
   return { EDGES, NAMES, OPEN_MS, CLOSE_MS, idle, enter, leave, tick, pin, unpin, escape, show, wait, controller, edgeOf, choices,
-    FOLD_PX, PULL_PX, CLICK_PX, sideFold, stripGesture, restoreWidths };
+    FOLD_PX, PULL_PX, CLICK_PX, sideFold, stripGesture, restoreWidths,
+    sideKey, sideShares, sideStore, dragShares, stackRects, sidePinned, sideToggle };
 })();
 if (typeof module !== "undefined") module.exports = Edges;

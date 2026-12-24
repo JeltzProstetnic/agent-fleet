@@ -282,11 +282,14 @@ def test_server_chat_goes_to_the_fleet_and_reply_comes_back(tmp_path):
     def get(path):
         return json.loads(urllib.request.urlopen(base + path, timeout=10).read())
 
+    app = httpd.RequestHandlerClass.app
+    app.session_record = lambda pid: {"pid": pid, "status": "busy", "sessionId": "coord"} if pid == 1 else None   # CFG-1705: the line is mail for session "coord"
+    app.transcript_for = lambda pid: None
     try:
         r = post("/api/chat", {"text": "what should I do first today?"})
-        assert r["pending"] is True and "applied" not in r
-        assert ["send", "cfg-agent-fleet", "what should I do first today?", "--ordered",
-                "what should I do first today?"] in calls(tmp_path)
+        assert r["ok"] is False and r["why"] == "queued" and r["label"] == "queued — busy" and "applied" not in r and "pending" not in r, r
+        assert not any(c[0] == "send" for c in calls(tmp_path)), "nothing typed: the line is in the Coordinator's outbox (CFG-1705)"
+        assert sorted(os.listdir(tmp_path / ".afd-msgs" / ".lines" / "coord"))[0].endswith(f".{r['send']}.json")
         assert get("/api/chat/reply") == {"done": False}
         (tmp_path / "reply.txt").write_text("cfg-agent-fleet: busy, no finished reply yet")
         assert get("/api/chat/reply") == {"done": False}
@@ -300,8 +303,9 @@ def test_server_chat_goes_to_the_fleet_and_reply_comes_back(tmp_path):
         areas, flt = st["areas"], st["desktops"]["filter"]
         for line in ("make the team smaller", "people bigger", "only work"):
             r = post("/api/chat", {"text": line})
-            assert r["pending"] is True and r["sent"] == line and "applied" not in r, r
-            assert ["send", "cfg-agent-fleet", line, "--ordered", line] in calls(tmp_path), line
+            assert r["why"] == "queued" and r["sent"] == line and "applied" not in r, r
+            assert line in [json.loads(open(tmp_path / ".afd-msgs" / ".lines" / "coord" / f).read())["line"]
+                            for f in os.listdir(tmp_path / ".afd-msgs" / ".lines" / "coord")], line
         st = get("/api/state")
         assert st["areas"] == areas and st["desktops"]["filter"] == flt, "a chat line changed the layout or the desktop's filter"
     finally:

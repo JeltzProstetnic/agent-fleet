@@ -70,8 +70,10 @@ def test_every_value_is_one_clean_short_piece_and_the_line_stays_short():
 
 
 def _sends(tmp, project):
-    """The lines the fake fleet client was asked to type into `project` (remote-session.sh send <project> <line> --ordered …)."""
-    return [c[2] for c in _calls(tmp) if c[:2] == ["send", project]]
+    """The lines the session got: its outbox (CFG-1705 — nothing is typed; the fake driver's `send` is never called)."""
+    from test_mailbox_server import outbox_texts
+    assert not any(c[:1] == ["send"] for c in _calls(tmp)), "nothing typed"
+    return outbox_texts(tmp, {"waity": "waity", "cfg-agent-fleet": "coord"}[project])
 
 
 def test_a_session_send_with_the_pages_view_carries_the_view_line_at_its_very_end(shell):
@@ -83,7 +85,7 @@ def test_a_session_send_with_the_pages_view_carries_the_view_line_at_its_very_en
     ui = {"typed": "the chat", "chat": "waity", "panes": ["alpha"], "widget": "Projects"}
     r = _post(base + "/api/session/waity/send", {"text": "close this tab", "ui": ui})
     want = "close this tab [AFOS view: desktop Mixed · typed in the chat · chat tab waity · panes alpha · last widget Projects]"
-    assert r["ok"] is True and r["sent"] == want, r
+    assert r["why"] == "queued" and r["sent"] == want, r
     assert _sends(tmp, "waity")[-1] == want
     # without the page's view (an older page, a tool): the line as before
     r = _post(base + "/api/session/waity/send", {"text": "plain"})
@@ -95,11 +97,14 @@ def test_a_session_send_with_the_pages_view_carries_the_view_line_at_its_very_en
 
 def test_a_coordinator_send_puts_the_view_line_after_the_attachments_and_the_docked_pages_line(shell):
     app, base, tmp = shell["app"], shell["base"], shell["tmp"]
+    shell["trs"][11] = tmp / "coord.jsonl"   # the Coordinator's session id: its lines are mail (CFG-1705)
+    write_round(shell["trs"][11], answered=True)
+    app._cache.pop("sessions", None)
     app.dock.event({"event": "dock.tabs", "windows": [{"id": 10, "tabs": [{"id": 101, "url": "https://example.org/a", "title": "A", "active": True}]}],
                     "current": 10})
     ui = {"typed": "the chat", "chat": "browser"}
     r = _post(base + "/api/chat", {"text": "fill the rest of this form", "page": {"tab": 101}, "ui": ui})
-    assert r["pending"] is True, r
+    assert r["why"] == "queued", r
     line = _sends(tmp, "cfg-agent-fleet")[-1]
     page = "[AFOS: he is looking at https://example.org/a (the docked browser's tab 101 — the hands act there: tools/hands.py read 101)]"   # no title (CFG-1441)
     assert line == f"fill the rest of this form {page} [AFOS view: desktop Mixed · typed in the chat · chat tab browser]", line

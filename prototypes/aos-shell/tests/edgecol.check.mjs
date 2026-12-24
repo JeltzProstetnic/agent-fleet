@@ -35,11 +35,14 @@ const centre = (r) => [r.x + r.w / 2, r.y + r.h / 2];
 const col = (c) => page.evaluate((c) => { const e = document.querySelector("#col-" + c);
   return { hidden: !e || e.hidden, w: e ? Math.round(e.getBoundingClientRect().width) : 0,
     kids: e ? [...e.querySelectorAll(":scope > .area[data-w]")].map((a) => a.dataset.w) : [] }; }, c);
+// CFG-1716: on the left edge the folded column is a rail of side buttons, one panel per widget — the group's panels together
 const look = (edge) => page.evaluate((edge) => {
-  const g = document.querySelector(`#edges .egroup[data-edge='${edge}']`), p = g?.querySelector(".epanel");
-  return { group: !!g, col: g?.dataset.col || null, open: !!p?.classList.contains("open"), pinned: !!g?.classList.contains("pinned"),
-    holds: p ? [...p.querySelectorAll(":scope > .area[data-w]")].map((a) => a.dataset.w) : [] };
+  const g = document.querySelector(`#edges .egroup[data-edge='${edge}']`), ps = g ? [...g.querySelectorAll(".epanel")] : [];
+  return { group: !!g, col: g?.dataset.col || null, open: ps.some((p) => p.classList.contains("open")),
+    pinned: !!g?.classList.contains("pinned") || ps.some((p) => p.classList.contains("pinned")),
+    holds: ps.flatMap((p) => [...p.querySelectorAll(":scope > .area[data-w]")].map((a) => a.dataset.w)) };
 }, edge);
+const HOT = "#edges .egroup[data-edge='left'] .sbtn, #edges .egroup[data-edge='left'] .estrip";   // its first button, or the strip
 const away = async () => { const d = await rect("#desk"); await page.mouse.move(d.x + d.w * 0.5, d.y + d.h * 0.5); };
 const deskFill = () => page.evaluate(() => {   // the visible columns and the gaps between them fill the desk's inner width
   const d = document.querySelector("#desk"), cs = getComputedStyle(d), cols = [...d.querySelectorAll(":scope > .col:not([hidden])")];
@@ -66,27 +69,26 @@ out.before = await col("left");
 out.foldingCue = await sepDrag("#seps .sep.v[data-a='left']", -(out.before.w - 220 + 80),
   () => page.evaluate(() => [...document.querySelectorAll("#desk > .col.folding")].map((c) => c.dataset.col)));
 out.afterFold = { left: await col("left"), edge: await look("left"), edgecols: (await state()).edgecols, fill: await deskFill(),
-  strip: await rect("#edges .egroup[data-edge='left'] .estrip") };
+  strip: await rect("#edges .egroup[data-edge='left'] .srail, #edges .egroup[data-edge='left'] .estrip") };
 if (!out.afterFold.strip) { await ctx.close(); console.log(JSON.stringify(out)); process.exit(0); }   // the test says what is missing
 // 2. hover opens it with the column's widgets; leaving closes it
-await page.mouse.move(...centre(out.afterFold.strip)); await wait(700);
+await page.mouse.move(...centre(await rect(HOT))); await wait(700);
 out.hover = await look("left");
 await away(); await wait(1100);
 out.left = (await look("left")).open;
 // 3. a click on the strip pins it; the pin unpins
-await page.mouse.click(...centre(out.afterFold.strip)); await wait(100);
+await page.mouse.click(...centre(await rect(HOT))); await wait(100);
 out.clicked = await look("left");
-await page.click("#edges .epanel.left .epin"); await away(); await wait(1100);
+await page.click("#edges .epanel.left.open .epin"); await away(); await wait(1100);
 out.unpinned = await look("left");
 // 4. a reload keeps it folded
 await page.reload({ waitUntil: "domcontentloaded" }); await ready();
 out.afterReload = { left: await col("left"), edge: await look("left") };
 // 5. the strip dragged into the desk: back at its minimum width, with its widgets
-const s = await rect("#edges .egroup[data-edge='left'] .estrip");
-const [sx, sy] = centre(s);
+const [sx, sy] = centre(await rect(HOT));
 await page.mouse.move(sx, sy); await page.mouse.down();
 await page.mouse.move(sx + 120, sy, { steps: 12 }); await wait(100);
-out.pullWidth = Math.round((await rect("#edges .egroup[data-edge='left'] .estrip")).w);
+out.pulling = await page.evaluate(() => !!document.querySelector("#edges .egroup[data-edge='left'] .pulling"));
 await page.mouse.up(); await wait(1200);
 out.afterRestore = { left: await col("left"), edge: await look("left"), edgecols: (await state()).edgecols, fill: await deskFill() };
 // 6. the right edge holds a widget's panel: the rightmost column only stops at its minimum

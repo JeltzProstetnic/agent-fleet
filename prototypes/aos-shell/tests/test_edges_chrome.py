@@ -87,14 +87,14 @@ def test_a_side_column_dragged_below_its_minimum_folds_onto_its_edge_and_its_str
     f = out["afterFold"]
     assert f["edgecols"] == {"left": "left"} and f["left"]["hidden"] is True, f
     assert f["edge"]["group"] and f["edge"]["col"] == "left" and f["edge"]["holds"] == kids and not f["edge"]["open"], f
-    assert 4 <= f["strip"]["w"] <= 6, f["strip"]
+    assert 30 <= f["strip"]["w"] <= 40, f["strip"]   # CFG-1716: on the left edge the strip is a rail of side buttons
     assert abs(f["fill"]) <= 2, f"the remaining columns leave {f['fill']} px of the desk unused"
     assert out["hover"]["open"] and out["hover"]["holds"] == kids and out["left"] is False, (out["hover"], out["left"])
     assert out["clicked"]["open"] and out["clicked"]["pinned"], out["clicked"]
     assert not out["unpinned"]["open"] and not out["unpinned"]["pinned"], out["unpinned"]
     ar = out["afterReload"]
     assert ar["left"]["hidden"] and ar["edge"]["col"] == "left" and ar["edge"]["holds"] == kids, ar
-    assert out["pullWidth"] >= 100, f"the strip follows the pointer inward ({out['pullWidth']} px)"
+    assert out["pulling"] is True, "dragged inward far enough, the button says it will put the column back"
     a = out["afterRestore"]
     assert a["edgecols"] == {} and not a["edge"]["group"], a
     assert not a["left"]["hidden"] and a["left"]["kids"] == kids, a

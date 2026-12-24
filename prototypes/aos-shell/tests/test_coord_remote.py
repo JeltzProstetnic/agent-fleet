@@ -153,6 +153,11 @@ def test_without_the_key_home_is_this_machines_coordinator_as_before(home_here):
     assert app.coord_key == "cfg-agent-fleet"
     code, st = _get(home_here["base"] + "/api/state")
     assert st["coordinator"] == "cfg-agent-fleet"
+    from test_mailbox_server import outbox_texts
+    (home_here["tmp"] / "list.txt").write_text("lab: idle, pid 12, context 20 %\ncfg-agent-fleet: busy, pid 11, context 40 %\n")   # a Coordinator here
+    app.session_record = lambda pid: {"status": "busy", "sessionId": "coord"} if pid == 11 else None
+    app._cache.pop("sessions", None)
     code, r = _post(home_here["base"] + "/api/chat", {"text": "local"})
     assert not [c for c in home_here["fake"].calls if c[1] == "send"], "nothing over the hop"
-    assert any(c[0] == "send" and c[1] == "cfg-agent-fleet" for c in _local(home_here)), _local(home_here)
+    assert r["why"] == "queued" and outbox_texts(home_here["tmp"], "coord") == ["local"], (r, "the line is in this machine's Coordinator's outbox (CFG-1705)")
+    assert not any(c[0] == "send" for c in _local(home_here)), "nothing typed locally either"

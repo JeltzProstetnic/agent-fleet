@@ -128,6 +128,23 @@ test("changed: the buttons are redrawn when a pad came, went, moved or was renam
   assert.equal(P.changed(a, [{ id: "a", name: "a.md", place: "chat", project: "other" }]), false, "the opener's name is a tooltip, not a button");
 });
 
+test("CFG-1713 sessionOf: a '+' belongs to the project session its tab shows — never the coordinator (Home), a persona or a pad", () => {
+  const projects = ["alpha", "cfg-agent-fleet"];
+  assert.equal(P.sessionOf("alpha", projects, "cfg-agent-fleet"), "alpha");
+  assert.equal(P.sessionOf("cfg-agent-fleet", projects, "cfg-agent-fleet"), null, "Home: ~/scratchpads");
+  for (const t of ["Companion", "pad:ab12", "web:dock", "office:lo-1", null, undefined, ""]) assert.equal(P.sessionOf(t, projects, "cfg-agent-fleet"), null, String(t));
+  assert.equal(P.sessionOf("alpha", null, "x"), null);
+});
+
+test("CFG-1713 stem and title: the title box starts empty on a dated name, a made pad's tooltip says it is new", () => {
+  assert.equal(P.stem("2026-12-23-2351.md"), "");
+  assert.equal(P.stem("2026-12-23-2351-2.md"), "");
+  assert.equal(P.stem("plan-for-monday.md"), "plan-for-monday");
+  assert.match(P.title({ name: "a.md", path: "/h/alpha/scratchpads/a.md", project: "alpha", made: true }), /a new scratchpad in the alpha project/);
+  assert.match(P.title({ name: "a.md", path: "/h/scratchpads/a.md", project: null, made: true }), /a new scratchpad/);
+  assert.match(P.title({ name: "a.md", path: "/x/a.md", project: "alpha" }), /opened by the alpha session/);
+});
+
 test("placeOn: the pad's place while it is a chat widget on the desk, else the chat", () => {
   assert.equal(P.placeOn("chatw-1", ["chatw-1", "chatw-2"]), "chatw-1");
   assert.equal(P.placeOn("chatw-3", ["chatw-1"]), "chat");

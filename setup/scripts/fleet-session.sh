@@ -55,6 +55,7 @@ source "$SCRIPT_DIR/remote-session-launch.sh"  # headless_name: the tmux session
 source "$SCRIPT_DIR/fleet-session-read-lib.sh"  # the read verb and its reply judge (moved out at the 400-line limit, CFG-1451)
 
 FS_RS="${FLEET_SESSION_RS:-$SCRIPT_DIR/remote-session.sh}"
+FS_NUDGE="${FLEET_SESSION_NUDGE:-$SCRIPT_DIR/remote-session-nudge.sh}"   # the one-word wake of an idle session (CFG-1705 S4)
 FS_CARE="${FLEET_SESSION_CARE:-$SCRIPT_DIR/care.sh}"
 FS_AFD="${FLEET_SESSION_AFD:-$(command -v afd 2>/dev/null || echo "$HOME/.local/bin/afd")}"
 FS_MAX="${FLEET_SESSION_MAX_CHARS:-4000}"
@@ -67,7 +68,7 @@ VERB="" TARGET="" TEXT="" ORDERED="" WAIT="" END_WAIT="" WORDS=() FS_TMP="" HEAD
 FS_PID="" FS_CWD="" FS_HITS=0 FS_REASON="" FS_NAME="" RS_RC=0 RS_OUT="" RS_ERR=""
 
 die()   { echo "fleet-session: ${1:-failed with no reason recorded — a bug in fleet-session.sh}" >&2; exit "${2:-2}"; }
-usage() { die "usage: fleet-session.sh list | start <project> [--headless|--window] --ordered W | show <project> | send <project> \"<text>\" --ordered W | read <project|pid> [--wait S] | stop <project> --ordered W [--end-wait S] | interrupt <project> --ordered W | care on [<project>…] [<50-90>] [--headless|--window] --ordered W | care off --ordered W | care status${1:+ — $1}" 2; }
+usage() { die "usage: fleet-session.sh list | start <project> [--headless|--window] --ordered W | show <project> | send <project> \"<text>\" --ordered W | nudge <project> --ordered W | read <project|pid> [--wait S] | stop <project> --ordered W [--end-wait S] | interrupt <project> --ordered W | care on [<project>…] [<50-90>] [--headless|--window] --ordered W | care off --ordered W | care status${1:+ — $1}" 2; }
 
 parse_args() {
     local pos=()
@@ -88,9 +89,9 @@ parse_args() {
     VERB="${pos[0]}"; TARGET="${pos[1]:-}"
     case "$VERB" in
         list)  (( ${#pos[@]} == 1 )) || usage "list takes no argument"; (( ! ${#HOW[@]} )) || usage "--headless / --window belong to start and care on" ;;
-        start|stop|read|show|interrupt) (( ${#pos[@]} == 2 )) && [[ -n "$TARGET" ]] || usage "$VERB takes one project" ;;&
+        start|stop|read|show|interrupt|nudge) (( ${#pos[@]} == 2 )) && [[ -n "$TARGET" ]] || usage "$VERB takes one project" ;;&
         start) ;;
-        stop|read|show|interrupt) (( ! ${#HOW[@]} )) || usage "--headless / --window belong to start and care on" ;;
+        stop|read|show|interrupt|nudge) (( ! ${#HOW[@]} )) || usage "--headless / --window belong to start and care on" ;;
         send)  (( ${#pos[@]} == 3 )) || usage "send takes a project and ONE quoted text"; (( ! ${#HOW[@]} )) || usage "--headless / --window belong to start and care on"; take_text "${pos[2]}" ;;
         care)  WORDS=("${pos[@]:2}")
                case "$TARGET" in on) ;; off|status) (( ${#pos[@]} == 2 )) || usage "care $TARGET takes no words"
@@ -264,6 +265,14 @@ do_send() {
     else echo "sent to $TARGET (pid ${pid:-?})"; fi
 }
 
+# do_nudge — CFG-1705 S4: wake an idle session with one fixed word (remote-session-nudge.sh: two writes, no clear, no wait); the line waits in its outbox for its hook; a refusal passes through at once
+do_nudge() {
+    need_ordered nudge
+    RS_RC=0; RS_OUT=$(bash "$FS_NUDGE" "$TARGET" --ordered "$ORDERED" 2> "$FS_TMP") || RS_RC=$?; RS_ERR=$(sed 's/^remote-session: //' "$FS_TMP")
+    (( RS_RC == 0 )) || pass_through
+    echo "woke $TARGET ($(grep -o 'pid [0-9]*' <<<"$RS_OUT" | head -1)) with one word — its outbox holds the line"
+}
+
 # do_show — CFG-1152: a session started with `start --headless` as one Windows Terminal tab attached to its tmux
 # session fleet-<project>. Types nothing (no --ordered). Off WSL there is no tab to open: it names the attach command.
 # FLEET_SESSION_SHOW_OPENER (tests) replaces the tab opener and receives "<project> tmux attach -t=<name>".
@@ -377,6 +386,7 @@ main() {
         list)  do_list ;;
         start) do_start ;;
         send)  do_send ;;
+        nudge) do_nudge ;;
         read)  do_read ;;
         show)  do_show ;;
         stop)  do_stop ;;

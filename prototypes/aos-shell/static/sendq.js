@@ -18,15 +18,22 @@
 // CFG-1457 hold (decided on the user's "i should not need to press send again for something easily automatable and predictable"):
 // the lines queued behind a really refused one are `held` by the server — no button, never stale — and go in by themselves once
 // it went in: its "send again" carries its send id (`again`), its × lets them go (app.js).
+// CFG-1705 S1 (the owner, Q-1705-REDESIGN: exactly-once): every entry carries a PAGE-MINTED send id (`sid`, mintId) that goes
+// with each POST as `send` — the server dedupes by it on disk, so "send again" (retry) re-sends the SAME line, never a new copy
+// — and the server's `sends` name the lines by these ids and say what each waits on (`label`: "queued — 2 ahead", "waiting — at a
+// question"), which the queue shows in place of its own guesses (never "waits for the line before it" about a line it no longer shows).
 const SendQ = (() => {
   const STALE_MIN = 3;   // idle minutes without the line in the transcript before it is "not confirmed"
   let seq = 0;
   const norm = (t) => String(t ?? "").split(/\s+/).filter(Boolean).join(" ");
   const count = (seen, t) => (seen || []).reduce((n, s) => n + (norm(s) === t ? 1 : 0), 0);
   const find = (q, id) => (q || []).find((x) => x.id === id) || null;
+  // the page's own id for a line (CFG-1705 S1): time + random, [A-Za-z0-9_-] only, under 64 characters — the server's valid_id
+  const mintId = () => "pg-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
   // seen: the user lines the session's transcript shows right now (the earlier copies, never this one)
   function add(q, text, seen) {
-    const t = norm(text), it = { id: ++seq, text: t, sent: null, state: "sending", why: null, detail: null, seen0: [...(seen || [])], base: count(seen, t) };
+    const sid = mintId();
+    const t = norm(text), it = { id: ++seq, sid, send: sid, text: t, sent: null, state: "sending", why: null, detail: null, note: null, seen0: [...(seen || [])], base: count(seen, t) };
     q.push(it);
     return it;
   }
@@ -52,25 +59,26 @@ const SendQ = (() => {
     const it = find(q, id);
     if (!it) return null;
     const again = it.state === "refused" ? it.send ?? null : null;
-    Object.assign(it, { state: "sending", why: null, detail: null, sent: null, send: null, quiet: null, wait: null, unsure: false, again, seen0: [...(seen || [])], base: count(seen, it.text) });
+    // the same page id goes again (CFG-1705 S1): the server knows the line by it and never makes a second copy
+    Object.assign(it, { state: "sending", why: null, detail: null, sent: null, send: it.sid, note: null, quiet: null, wait: null, unsure: false, again, seen0: [...(seen || [])], base: count(seen, it.text) });
     return it;
   }
-  function unknown(q, id, send, sent) {   // the server's `timeout` (CFG-1379): the driver is still at work — `send` is its id there
+  function unknown(q, id, send, sent, note = null) {   // the server's `timeout` (CFG-1379): the driver is still at work — `send` is its id there (the page's own since CFG-1705)
     const it = find(q, id);
     if (!it) return null;
-    it.state = "unknown"; it.send = send; it.sent = norm(sent) || it.text; it.base = count(it.seen0, it.sent); it.wait = null;
+    it.state = "unknown"; it.send = send ?? it.sid; it.sent = norm(sent) || it.text; it.base = count(it.seen0, it.sent); it.wait = null; it.note = note || null; it.miss = 0;
     return it;
   }
   // CFG-1457 part 1: the server's `queued` — another line is being typed into that session; this one waits in AFOS's queue and
-  // the server sends it itself, in order. Followed like an unknown one (settle), "waits for the line before it" meanwhile
-  function queued(q, id, send, sent, wait = "queued", hold = null) {
-    const it = unknown(q, id, send, sent);
+  // the server sends it itself, in order. Followed like an unknown one (settle); `note`: the server's words for what it waits on (CFG-1705)
+  function queued(q, id, send, sent, wait = "queued", hold = null, note = null) {
+    const it = unknown(q, id, send, sent, note);
     if (it) { it.wait = wait; it.hold = hold || null; }
     return it;
   }
   // CFG-1457 hold: the server's `held` — the line before it was refused; it goes in by itself once that one went in.
   // CFG-1471: `hold: "question"` — the session waits at a question; the line goes in by itself once that is answered
-  const held = (q, id, send, sent, hold = null) => queued(q, id, send, sent, "held", hold);
+  const held = (q, id, send, sent, hold = null, note = null) => queued(q, id, send, sent, "held", hold, note);
   // the driver's late reason, as the immediate refusal would read (app.js deliver)
   const lateWhy = (s) => (s.why === "dialog" ? "waits for your answer" : s.why === "not-running" ? "not delivered — is the session running?" : "not delivered");
   // the view's `sends` (the driver's verdicts) applied to the unknown lines: typing keeps them, delivered makes them sent (the
@@ -81,11 +89,14 @@ const SendQ = (() => {
     for (const it of q || []) {
       if (it.state !== "unknown") continue;
       const s = sends.find((x) => x.id === it.send);
-      if (!s) refuse(q, it.id, "not confirmed", "AFOS lost track of this line (restarted?) — look at the session's console before you send it again", null, true);
-      else if (s.state === "queued" || s.state === "held") { it.wait = s.state; it.hold = s.hold || null; }   // still behind the line before it (CFG-1457), held behind a refused one or for a question (CFG-1471)
-      else if (s.state === "typing") { if (it.wait) it.wait = "typing"; it.hold = null; }   // a queued one's turn: being typed now
-      else if (s.state === "delivered") { it.state = "sent"; it.send = null; it.wait = null; }
-      else if (s.state === "refused") { it.wait = null; refuse(q, it.id, lateWhy(s), s.detail || null); }
+      // a view that was fetched before the POST answered has no entry for the line yet (CFG-1705: every line is one now, and
+      // the polls overlap the POST): one such view is nothing; the server has lost the line only when two in a row lack it
+      if (!s) { if ((it.miss = (it.miss || 0) + 1) >= 2) refuse(q, it.id, "not confirmed", "AFOS lost track of this line (restarted?) — look at the session's console before you send it again", null, true); continue; }
+      it.miss = 0;
+      if (s.state === "queued" || s.state === "held") { it.wait = s.state; it.hold = s.hold || null; it.note = s.label || null; }   // still behind the line before it (CFG-1457), held behind a refused one or for a question (CFG-1471); the server's words for it (CFG-1705)
+      else if (s.state === "typing") { if (it.wait) it.wait = "typing"; it.hold = null; it.note = s.label || null; }   // a queued one's turn: being typed now
+      else if (s.state === "delivered") { it.state = "sent"; it.wait = null; it.note = null; }   // its id stays: a repeat of it is a dup, never a new copy (CFG-1705)
+      else if (s.state === "refused") { it.wait = null; it.note = null; refuse(q, it.id, lateWhy(s), s.detail || null); }
     }
     return q;
   }
@@ -107,10 +118,12 @@ const SendQ = (() => {
     return q;
   }
   const dismiss = (q, id) => (q || []).filter((it) => it.id !== id);
-  const label = (it, busy) => (it.state === "refused" ? it.why : it.wait === "queued" ? "waits for the line before it"
+  // the server's own words for a waiting line first (CFG-1705 S1: what it waits on, counted there); the page's wording only
+  // where the server gave none (an older server)
+  const label = (it, busy) => (it.state === "refused" ? it.why : it.note && it.state === "unknown" ? it.note : it.wait === "queued" ? "waits for the line before it"
     : it.wait === "held" ? (it.hold === "question" ? "held — goes in by itself once the question is answered" : "held — goes in by itself after the line before it")
     : it.wait === "typing" ? "sending…" : it.state === "unknown" ? "unknown, checking…"
     : it.state === "sent" && busy ? "queued (session busy)" : "sending…");
-  return { STALE_MIN, add, took, refuse, retry, unknown, queued, held, settle, confirm, stale, dismiss, label, norm };
+  return { STALE_MIN, add, took, refuse, retry, unknown, queued, held, settle, confirm, stale, dismiss, label, norm, mintId };
 })();
 if (typeof module !== "undefined") module.exports = SendQ;

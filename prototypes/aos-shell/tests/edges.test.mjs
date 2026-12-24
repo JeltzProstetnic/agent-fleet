@@ -214,3 +214,71 @@ test("CFG-1714: show() opens at once (keyboard focus on the auto-hidden taskbar)
   s = E.show(s);
   assert.equal(s.open, true); assert.equal(s.due, null);
 });
+
+// ---- CFG-1716 (UN-140): the folded left column's strip becomes side buttons, one per widget; the pinned panels stack ----
+test("CFG-1716: a set of widgets is one key whatever their order", () => {
+  assert.equal(E.sideKey(["people", "projects"]), "people|projects");
+  assert.equal(E.sideKey(["projects", "people"]), "people|projects");
+  assert.equal(E.sideKey(["entertainment", "projects", "people"]), "entertainment|people|projects");
+});
+
+test("CFG-1716: two pinned share 50:50, three equally, unless that set has a persisted ratio", () => {
+  assert.deepEqual(E.sideShares(["projects", "people"], {}), [0.5, 0.5]);
+  assert.deepEqual(E.sideShares(["projects"], {}), [1]);
+  assert.deepEqual(E.sideShares([], {}), []);
+  const third = E.sideShares(["a", "b", "c"], undefined);
+  assert.ok(third.every((x) => Math.abs(x - 1 / 3) < 1e-9));
+  // persisted in the set's sorted order (people, projects): shown in the drawn order (projects above people)
+  const R = { "people|projects": [0.3, 0.7] };
+  assert.deepEqual(E.sideShares(["projects", "people"], R), [0.7, 0.3]);
+  assert.deepEqual(E.sideShares(["people", "projects"], R), [0.3, 0.7]);
+  // a different pair starts at 50:50
+  assert.deepEqual(E.sideShares(["projects", "entertainment"], R), [0.5, 0.5]);
+  // a broken entry (wrong length, a zero, not numbers) is ignored; a valid one is normalised
+  assert.deepEqual(E.sideShares(["projects", "people"], { "people|projects": [1] }), [0.5, 0.5]);
+  assert.deepEqual(E.sideShares(["projects", "people"], { "people|projects": [0, 1] }), [0.5, 0.5]);
+  assert.deepEqual(E.sideShares(["projects", "people"], { "people|projects": ["x", 1] }), [0.5, 0.5]);
+  assert.deepEqual(E.sideShares(["projects", "people"], { "people|projects": [1, 3] }), [0.75, 0.25]);
+});
+
+test("CFG-1716: what is stored for a set is its shares in the set's sorted order", () => {
+  assert.deepEqual(E.sideStore(["projects", "people"], [0.7, 0.3]), { key: "people|projects", shares: [0.3, 0.7] });
+  const s = E.sideStore(["c", "a", "b"], [0.2, 0.5, 0.3]);
+  assert.equal(s.key, "a|b|c"); assert.deepEqual(s.shares, [0.5, 0.3, 0.2]);
+  // round trip
+  assert.deepEqual(E.sideShares(["projects", "people"], { [s.key]: s.shares, "people|projects": [0.3, 0.7] }), [0.7, 0.3]);
+});
+
+test("CFG-1716: the divider between two panels trades their height, each keeping its minimum", () => {
+  // 1000 px of panels: 50:50, divider 0 dragged down 100 px → 60:40
+  let s = E.dragShares([0.5, 0.5], 0, 100, 1000, 80);
+  assert.ok(Math.abs(s[0] - 0.6) < 1e-9 && Math.abs(s[1] - 0.4) < 1e-9, String(s));
+  // dragged far: stops at the other's 80 px
+  s = E.dragShares([0.5, 0.5], 0, 900, 1000, 80);
+  assert.ok(Math.abs(s[1] - 0.08) < 1e-9 && Math.abs(s[0] - 0.92) < 1e-9, String(s));
+  s = E.dragShares([0.5, 0.5], 0, -900, 1000, 80);
+  assert.ok(Math.abs(s[0] - 0.08) < 1e-9, String(s));
+  // three: only the two beside divider 1 change
+  s = E.dragShares([0.4, 0.3, 0.3], 1, -50, 1000, 80);
+  assert.ok(Math.abs(s[0] - 0.4) < 1e-9 && Math.abs(s[1] - 0.25) < 1e-9 && Math.abs(s[2] - 0.35) < 1e-9, String(s));
+  // a divider that does not exist changes nothing
+  assert.deepEqual(E.dragShares([0.5, 0.5], 1, 50, 1000, 80), [0.5, 0.5]);
+});
+
+test("CFG-1716: the stacked panels' rectangles fill the height less the gaps", () => {
+  const r = E.stackRects([0.5, 0.5], 1000, 10);
+  assert.deepEqual(r, [{ top: 0, h: 495 }, { top: 505, h: 495 }]);
+  const one = E.stackRects([1], 800, 10);
+  assert.deepEqual(one, [{ top: 0, h: 800 }]);
+  const t = E.stackRects([0.25, 0.25, 0.5], 1020, 10);
+  assert.deepEqual(t.map((x) => x.h), [250, 250, 500]);
+  assert.equal(t[2].top + t[2].h, 1020);
+});
+
+test("CFG-1716: the pinned panels in the column's order; toggling one leaves the others", () => {
+  const order = ["projects", "people", "entertainment"];
+  assert.deepEqual(E.sidePinned(order, ["entertainment", "projects", "gone"]), ["projects", "entertainment"]);
+  assert.deepEqual(E.sideToggle(order, ["projects"], "people"), ["projects", "people"]);
+  assert.deepEqual(E.sideToggle(order, ["projects", "people"], "projects"), ["people"]);
+  assert.deepEqual(E.sideToggle(order, [], "entertainment"), ["entertainment"]);
+});

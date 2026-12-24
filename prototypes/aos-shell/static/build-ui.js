@@ -36,6 +36,23 @@ function handsCheck(h) {
   // chat's input box and Send underneath it for as long as the old extension runs
   document.documentElement.classList.toggle("extnote-on", !!text);
   noticeStack();
+  noteBand();
+}
+// the notice's band is kept free only in the columns it lies over (style.css .col.noteband): the others reach the desk's bottom.
+// Its horizontal span decides, which the band's own padding never changes — so the observer below cannot loop. Again on every
+// resize of the desk or a column (a window resize, a column's width dragged, a column drawn) — app.js renderColumns calls it too.
+let NOTE_RO = null;
+const NOTE_SEEN = new WeakSet();   // what the observer already watches
+function noteBand() {
+  const n = document.querySelector("#extnote"), on = !!n && !n.hidden, r = on ? n.getBoundingClientRect() : null;
+  const cols = [...document.querySelectorAll("#desk > .col")];
+  for (const c of cols) {
+    const b = c.getBoundingClientRect();
+    c.classList.toggle("noteband", on && b.left < r.right && b.right > r.left);
+  }
+  if (typeof ResizeObserver === "undefined") return;
+  if (!NOTE_RO) { NOTE_RO = new ResizeObserver(() => { if (document.documentElement.classList.contains("extnote-on")) noteBand(); }); }
+  for (const x of [document.querySelector("#desk"), ...cols]) if (x && !NOTE_SEEN.has(x)) { NOTE_SEEN.add(x); NOTE_RO.observe(x); }
 }
 // the notice spot from the bottom up: the automatic cls's countdown (autocls-ui.js), the extension's notice, an ordinary toast —
 // each shown one sits above the ones below it, none on another

@@ -971,15 +971,19 @@ def test_a_line_typed_on_the_browser_tab_tells_the_coordinator_which_page_he_is_
     with the docked Chrome tab he is viewing (its id — the hands broker's tab id — and its host), so "fill the rest of this
     form" has its target. The tab must be one of the docked window's; the host comes from the mirror, not from the page."""
     port, app, hands_dir = afos
-    lines = []
+    from test_mailbox_server import outbox_texts
     app.cfg.brain = "fleet"
-    app.fleet_client = type("F", (), {"read": lambda self: "", "deliver": lambda self, t, **kw: lines.append(t) or {"ok": True},
-                                      "_call": lambda self, *a, **kw: (0, "", "")})()   # `list`: no session waits (CFG-1471 asks before a send)
+    # CFG-1705: the Coordinator is a busy session with a known id; its lines are mail in its outbox — what the session gets is read there
+    app.fleet_client = type("F", (), {"read": lambda self: "", "_call": lambda self, *a, **kw: (0, "cfg-agent-fleet: busy, pid 11, context 40 %\n", ""),
+                                      "at": lambda self, p: self})()
+    app.session_record = lambda pid: {"status": "busy", "sessionId": "coord"}
+    app.transcript_for = lambda pid: None
+    lines = type("L", (), {"__getitem__": lambda self, i: outbox_texts(app.cfg.home, "coord")[i]})()
     app.dock.event({"event": "dock.tabs", "window": 3, "tabs": [
         {"id": 5, "url": "https://www.example.org/form?step=2", "title": "Order – Example", "active": True},
         {"id": 6, "url": "https://orf.at/", "title": "ORF", "active": False}]})
     st, r = _post(port, "/api/chat", {"text": "fill the rest of this form", "page": {"tab": 5}})
-    assert st == 200 and r.get("pending") is True, r
+    assert st == 200 and r.get("why") == "queued", r
     print(lines[-1])
     # CFG-1441 (the user: "also when i tell the chat to look at a paper or page and close the tab afterwards, if i see that correctly
     # it would be gone and unfindable because you seem to put internal id into the context instead of url"): the page's full address,

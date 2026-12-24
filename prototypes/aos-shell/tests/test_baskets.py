@@ -91,7 +91,7 @@ def test_the_picker_puts_a_drop_area_in_an_empty_widgets_place_and_the_count_is_
 # ---- through the server ----
 STUB = """#!/usr/bin/env bash
 case "$1" in
-  list) printf 'cfg-agent-fleet: idle, pid 11, context 40 %%\\n' ;;
+  list) printf 'cfg-agent-fleet: busy, pid 11, context 40 %%\\nalpha: busy, pid 12, context 10 %%\\n' ;;
   send) printf '%s\\x1f' "$@" >> "$STUB_SENT"; printf '\\n' >> "$STUB_SENT"; exit 0 ;;
   *) exit 2 ;;
 esac
@@ -117,6 +117,8 @@ def _serve(tmp_path, monkeypatch):
                         brain="fleet", fleet_session=str(script), remote_session=str(script))
     httpd = server.make_server(cfg)
     app = httpd.RequestHandlerClass.app
+    app.session_record = lambda pid: {"status": "busy", "sessionId": "alpha"} if pid == 12 else None   # CFG-1705: a line to alpha is mail in its outbox
+    app.transcript_for = lambda pid: None
     app.recent = Recent(lister=lambda: [{"id": "doc:0000aaaa1111", "target": "C:\\Users\\M\\plan.docx", "name": "plan.docx",
                                          "kind": "document", "app": "Writer", "when": ""}])
     threading.Thread(target=httpd.serve_forever, daemon=True).start()

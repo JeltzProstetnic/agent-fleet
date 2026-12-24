@@ -181,11 +181,11 @@ async function load(quiet) {   // quiet: the 60-s timer — no redraw when only 
   pcApply();   // each persona's reply colours, before anything is drawn (CFG-1396, pcolours-ui.js)
   setAliases(S.desktops?.aliases);   // this desktop's display aliases, before anything is drawn
   startIcon(S.start_gif);   // the taskbar's Start button: tron.gif when synced, else the Windows logo (CFG-1281)
-  const first = !activeTab, switched = syncDesk();   // another desktop: its own chat tabs (UN-079)
+  const first = !wasPanes, switched = syncDesk();   // another desktop: its own chat tabs (UN-079); first: no state before (CFG-1720: an empty main chat has no activeTab)
   if (wasPanes && !switched) panesGone(wasPanes);   // a pane removed elsewhere (a session through the API): its tab back here (CFG-1440)
   // a persona that is not on this desktop (UN-107, CFG-1252: e.g. a work-only member off private desktops, or the legal
   // advisor off work-only ones) has no tab here: its tabs stay in the desktop's list, undrawn, and the Coordinator's tab is the one shown
-  if (isPersonaTab(activeTab) && !byId(PChat.personaOf(activeTab))) activeTab = S.coordinator;
+  if (isPersonaTab(activeTab) && !byId(PChat.personaOf(activeTab))) activeTab = chatFallback();
   // the docked browser (CFG-1328): the first build's one-window-per-site tabs are gone with their windows (the DEV: "the websites
   // i already closed should not stay in the tabs"); the browser tab itself stays only while its window has tabs
   if (tabs.some(Dock.isLegacy)) { tabs = tabs.filter((t) => !Dock.isLegacy(t)); saveTabs(); }
@@ -198,7 +198,8 @@ async function load(quiet) {   // quiet: the 60-s timer — no redraw when only 
   if (Viewer.isViewer(activeTab) && !(S.dock && S.dock.z8 && (S.dock.z8.paired || S.dock.z8.stream))) activeTab = S.coordinator;   // no Z8 browser here (CFG-1302 S3)
   // CFG-1678: the Z8 browser lives in the central browser widget now — the chat's viewer tab hands it over there
   if (Viewer.isViewer(activeTab) && viewerHome()) { VIEW.on = viewerHome(); activeTab = S.coordinator; }
-  activeTab ||= S.coordinator;
+  // CFG-1720: Home moved into a chat widget is not the main chat's to show — its first tab left, else its empty state
+  if (!activeTab || (activeTab === S.coordinator && homeAway())) activeTab = chatFallback();
   const sig = stateSig(S), same = sig === lastSig, rest = restSig(S), restSame = rest === lastRest, proj = stateSig(S.items?.projects);
   const projSame = proj === lastProj;
   lastSig = sig; lastRest = rest; lastProj = proj;
@@ -347,6 +348,7 @@ function renderChat() {
     anchor: readerAt(oldLog), el: oldLog } : null;
   const imgs = imgPool();
   old.replaceWith(area("chat"));
+  sizeRows();   // the chat's dragged height below a stage, as renderArea keeps a widget's
   imgReuse(imgs);
   if (ctrlHeld()) ctrlShow();
   renderBadge();
@@ -367,10 +369,38 @@ function renderArea(key) {
   unpeek();
   const imgs = imgPool();
   old.replaceWith(area(key));
+  // the height the user dragged, in the same task: without it the new widget fell back to its content height until the next
+  // full redraw, and its column's neighbours jumped (People shrank and grew back)
+  sizeRows();
   imgReuse(imgs);
   if (ctrlHeld()) ctrlShow();
   decorateQuestionTiles();
   requestAnimationFrame(() => { fitFamilies(); });
+}
+// A chat widget redrawn in place (CFG-1455 widgets; the user 2026-12-24: "switching tabs in chat 2 reliably causes the vertical
+// resizing of the people widget AND the entertainment widget … switching tab in the main chat doesnt"): its tab switch and its
+// chat | console switch redraw that widget alone, as renderChat does the chat — People and every other widget stay the nodes
+// they are. The same bookkeeping: the field he types in, the logs' places (panes-ui.js paneLogsKeep), its pictures.
+function renderChatW(k) {
+  const old = [...document.querySelectorAll(".area.chatw[data-w]")].find((a) => a.dataset.w === k);
+  if (!old || DRAG || morphPending()) return render();
+  const ae = document.activeElement;
+  const KEEP = ae && /^(INPUT|TEXTAREA)$/.test(ae.tagName) && old.contains(ae) ? { el: ae, sel: textSel(ae) } : null;
+  unpeek();
+  paneLogsKeep();
+  const imgs = imgPool();
+  old.replaceWith(area(k));
+  sizeRows();   // its dragged height, in the same task
+  imgReuse(imgs);
+  if (ctrlHeld()) ctrlShow();
+  decorateQuestionTiles();
+  acTickSync();
+  paneTicks();
+  requestAnimationFrame(() => { dockFit(); dockSync(); });
+  if (KEEP && KEEP.el.isConnected && !KEEP.el.disabled && document.activeElement !== KEEP.el) {
+    KEEP.el.focus({ preventScroll: true });
+    if (KEEP.sel) KEEP.el.setSelectionRange(KEEP.sel[0], KEEP.sel[1], KEEP.sel[2]);
+  }
 }
 function textSel(t) {   // a text field's caret and selection; null for a box without one (a checkbox, a radio)
   try { return t.selectionStart == null ? null : [t.selectionStart, t.selectionEnd, t.selectionDirection || "none"]; } catch { return null; }
@@ -421,6 +451,7 @@ function renderColumns() {
   L.cols.forEach((c, i) => { colEl(c).style.order = String(i); colEl(c).style.flex = wsized ? `${(share(c) / sum).toFixed(4)} 1 0px` : ""; });
   sizeRows();
   fitTeam();
+  if (typeof noteBand === "function") noteBand();   // the extension notice's free band, in the column(s) under it (build-ui.js)
 }
 // A project tile with sub-projects gets exactly the grid rows its content needs, measured once it is drawn (the DEV
 // 2026-12-03: "the blank area below the subproject list adds no value and must go away"); the character estimate in
@@ -799,8 +830,25 @@ const appIcon = (x) => (x.icon ? el("img", { src: `/api/icon/${x.id}.png`, alt: 
 // the server says what to dock (`dock`: Chrome's own startup pages or its new-tab page, a new blank document) or which docked
 // window of that app to bring forward (`docked`); office-ui.js dockFromTaskbar / dockedFront. A running window's own entry (`win:`)
 // is brought forward as before
+// CFG-1729 (the user 2026-12-23: "applications started through the bottom afos taskbar dont get a loading indication visually on the
+// taskbar icon"): the clicked icon spins (.launching) until the app is reported running, its docked document has its window, or
+// LaunchCue.TIMEOUT_MS (launchcue.js) — then a toast says it did not start; the taskbar is reloaded once right after the call
+const LAUNCHING = {};
+let cueTimer = null;
+function cueCheck(draw = true) {
+  const { done, failed } = LaunchCue.settle(LAUNCHING, APPS, typeof officeDocs === "function" ? officeDocs() : [], Date.now());
+  failed.forEach((f) => toast(PcOff.toast({ pc: APPS.pc }, LaunchCue.message(f.name)), 5000));
+  if (draw && (done.length || failed.length)) renderTaskbar();
+  if (!Object.keys(LAUNCHING).length && cueTimer) { clearInterval(cueTimer); cueTimer = null; }
+}
 const launch = async (x) => {
-  const r = await api("/api/launch", { id: x.id, ...(x.win ? { win: x.win } : {}) });
+  const key = LaunchCue.begin(LAUNCHING, x, Date.now());
+  renderTaskbar();
+  if (!cueTimer) cueTimer = setInterval(cueCheck, 1000);
+  let r;
+  try { r = await api("/api/launch", { id: x.id, ...(x.win ? { win: x.win } : {}) }); } catch { r = { ok: false }; }
+  LaunchCue.answer(LAUNCHING, key, x, r);
+  loadApps();   // once, right after the call: the server dropped its cached list, so a started app shows as running
   if (!r.ok) return toast(PcOff.toast(r, `${x.name} could not be started`));   // PC off (CFG-1302 S1)
   if (r.docked) dockedFront(r.docked); else if (r.dock) dockFromTaskbar(r.dock);
 };
@@ -814,6 +862,7 @@ let appsArrived = false;   // Entertainment draws the taskbar's icons (UN-097): 
 async function loadApps() {
   const was = JSON.stringify(APPS.running || []);
   try { APPS = await (await fetch("/api/apps")).json(); } catch { /* keep the last list */ }
+  cueCheck(false);   // CFG-1729: an app the list reports running ends its icon's loading cue
   renderTaskbar(); renderTray();
   // a call app's window that appeared stops its meeting's blinking (CFG-1374) — looked at when the windows change, not by a tick (CFG-1392)
   if (JSON.stringify(APPS.running || []) !== was && typeof calNowApply === "function") calNowApply();
@@ -824,9 +873,10 @@ function renderTaskbar() {
   if (PcOff.off(APPS.pc)) { Quiet.kids($("#tb-apps"), el("span", { class: "tb-off", title: PcOff.note(APPS.pc), text: PcOff.short(APPS.pc) })); return; }
   const extra = APPS.running.filter((w) => !w.pinned);
   // only when an icon changed (CFG-1392): every 20 s. A kept button launches what its markup names (data-app: what launch sends)
-  Quiet.kids($("#tb-apps"), APPS.pinned.map((a) => el("button", { class: "tb-app" + (a.running ? " run" : ""), title: a.name, "data-app": a.win || a.id, onclick: () => launch(a) }, appIcon(a))),
+  const busy = (x) => (LaunchCue.on(LAUNCHING, x.win || x.id) ? " launching" : "");   // CFG-1729: its loading cue
+  Quiet.kids($("#tb-apps"), APPS.pinned.map((a) => el("button", { class: "tb-app" + (a.running ? " run" : "") + busy(a), title: a.name, "data-app": a.win || a.id, onclick: () => launch(a) }, appIcon(a))),
     extra.length ? el("span", { class: "tb-sep" }) : null,
-    extra.map((w) => el("button", { class: "tb-app run", title: w.title, "data-app": w.win || w.id, onclick: () => launch(w) }, appIcon(w))));
+    extra.map((w) => el("button", { class: "tb-app run" + busy(w), title: w.title, "data-app": w.win || w.id, onclick: () => launch(w) }, appIcon(w))));
 }
 const TRAY_SVG = (d) => `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const TRAY_GLYPH = { overflow: TRAY_SVG("M6 15l6-6 6 6"),
@@ -1210,6 +1260,9 @@ const BUILD = {
   team: () => teamList(),
   chat: () => {
     const coord = S.coordinator, tabbar = tabBar();   // the Coordinator, the hand-opened tabs, the ones that came by themselves (CFG-1333)
+    // CFG-1720 (Q-HOME-DRAG): Home moved into a chat widget and no tab left here — its row (to drop onto, "+") and an empty state
+    if (!activeTab) return chatWrap(el("div", { class: "chat", style: { display: "flex", flexDirection: "column", height: "100%" } }, tabbar,
+      el("div", { class: "chatw-none chat-none" }, el("p", { text: "No tab here — drop a tab here, or + opens a project's chat or console, or a website." }))));
     // the docked browser (CFG-1328 Q-1328-9): where the log would be, the slot its Chrome window covers (dock-ui.js); below it
     // the Coordinator's input (the DEV: "how would i tell you in afos that you should fill out a form on the page i am viewing")
     // a docked LibreOffice document (CFG-1348, office-ui.js) the same way
@@ -1741,6 +1794,7 @@ function openTab(p, here = false) {   // the docked browser (CFG-1328) and docke
   // Home stays the chat's own view beside a second Coordinator (the user 2026-12-10); so does the browser beside the browser's pane
   // (CFG-1440: the chat's websites are the chat's — "no more browser tabs can be opened in the chat tab" while the pane was there)
   // here: he chose the chat for it ("+" › Project session…, after the question when it is open elsewhere, CFG-1455)
+  if (p === S.coordinator && homeAway()) return chatwFocus(chatwOf(p), p);   // CFG-1720: Home in a chat widget is shown there — Home is open once
   const pane = here || p === S.coordinator || Dock.isDock(p) ? null : paneOfTab(p);
   if (pane) return paneFocus(pane);   // a tab that is a pane on the desk (CFG-1373): its pane, never a second view in the chat
   // CFG-1455: a session open in a chat widget and not in the chat's own row (a tile, a question's title): shown there
@@ -1777,7 +1831,7 @@ function hideTab(p) {   // the tab alone goes — a project with a live session 
   const rec = AutoTabs.closing(FS, p, S.coordinator);
   if (rec) closed[p] = rec; else delete closed[p];
   delete tabSeen[p]; tabLinger = tabLinger.filter((t) => t !== p);   // closed by him: it does not linger as an automatic tab (CFG-1391)
-  tabs = tabs.filter((t) => t !== p); if (activeTab === p) activeTab = S.coordinator; saveTabs(); render(); refreshTab();
+  tabs = tabs.filter((t) => t !== p); if (activeTab === p) activeTab = chatFallback(p); saveTabs(); render(); refreshTab();
 }
 // ---- CFG-1451: the × on a session tab ENDS the session (the user 2026-12-11: "click on close on a session tab should end the
 // session, not kill the window. and the user should be asked: do you want to end this session yes no"; "on yes the x should go red
@@ -1846,16 +1900,30 @@ async function jobsLeftAsk(p, hide) {
   if (r && r.ok) { hide(); if (typeof fsPollSoon === "function") fsPollSoon(); }
 }
 function tabGone(p) {   // the session has exited: its tab leaves the chat's row and every chat widget (as a closed tab: it comes back with the project's next session)
-  for (const k of chatwIds()) if (chatwRec(k).tabs.includes(p)) chatwSet(k, ChatW.close(chatwRec(k), p), false);
+  for (const k of chatwIds()) if (chatwRec(k).tabs.includes(p)) chatwSet(k, ChatW.close(chatwRec(k), p, S.coordinator), false);   // Home there: it shows Home (CFG-1720)
   hideTab(p);
 }
+// CFG-1720 (Q-HOME-DRAG "Home moves freely"): Home is the main chat's while no chat widget holds it. Wherever Home is, a closed
+// tab falls back to it; the main chat without Home falls back to its first tab left, and with none left shows "drop a tab here"
+const homeAway = () => !!(typeof S !== "undefined" && S && chatwOf(S.coordinator));
+function chatFallback(not = null) {   // the tab the main chat shows when its own goes (not: the one going)
+  const c = S.coordinator;
+  if (c !== not && !homeAway()) return c;
+  return mainTabsDrawn().find((t) => t !== not && t !== c) || null;
+}
+function openFallback(not = null) {   // the main chat back on its fallback tab — none: its empty state
+  const p = chatFallback(not);
+  if (p) return openTab(p);
+  activeTab = null; saveTabs(); render();
+}
 // the hand tabs, then the automatic ones (CFG-1333) and those that stopped a moment ago (CFG-1391)
-const tabList = () => AutoTabs.list(tabs, FS, closed, S.coordinator, tabLinger);
+const tabList =() => AutoTabs.list(tabs, FS, closed, S.coordinator, tabLinger);
 // the chat's tab row as drawn: Home first, then the hand-opened and the automatic tabs — never one that is a pane on the desk
 // (CFG-1373), nor one that only came by itself while a chat widget holds it (CFG-1455: it is there, not here)
+// CFG-1720 (Q-HOME-DRAG "Home moves freely"): Home drags like any session — while a chat widget holds it, it is not in this row
 function mainTabsDrawn(tl = tabList()) {
   const coord = S.coordinator;
-  return [coord, ...tl.tabs.filter((t) => t !== coord && (!isPersonaTab(t) || byId(PChat.personaOf(t))) && !Dock.isDock(t) && !Dock.isLegacy(t) && !Dock.isDoc(t)
+  return [...(homeAway() ? [] : [coord]), ...tl.tabs.filter((t) => t !== coord && (!isPersonaTab(t) || byId(PChat.personaOf(t))) && !Dock.isDock(t) && !Dock.isLegacy(t) && !Dock.isDoc(t)
     && !Pad.isTab(t) && !paneOfTab(t) && !(!tabs.includes(t) && chatwOf(t)))];
 }
 // chat | console: a switch of its own in the chat's row and in each chat widget's (Q-1455-B1, the user: "Switch per widget") — two
@@ -1870,7 +1938,7 @@ function setView(place, m) {   // one place's switch: its tabs drawn anew in tha
     chatwSetView(place, m);
     const t = chatwRec(place).active;
     if (t && !isPersonaTab(t)) delete VIEWS[m][t];
-    render();
+    renderChatW(place);   // that widget alone (renderChatW)
     if (t) paneFetch(t);
     return;
   }
@@ -1956,6 +2024,7 @@ function renderAutoTabs() {   // on every fleet-state poll (night-ui.js loadFS):
 let personaPoll = 0;
 async function refreshTab() {
   const p = activeTab;
+  if (!p) return;   // CFG-1720: the main chat without a tab (Home moved into a chat widget, nothing left here)
   if (Dock.isDock(p) || Dock.isDoc(p) || Msgs.isTab(p) || Viewer.isViewer(p) || Pad.isTab(p)) return;   // no transcript: the window is the page (CFG-1328, CFG-1348), the message comes from the store (CFG-1347), the file is the scratchpad's (CFG-1214)
   if (isPersonaTab(p)) {   // the chat, her brain, LM Studio's state while Gemma comes up, a work-AI warning
     const r = await fetch("/api/persona-chat/" + encodeURIComponent(PChat.chatOf(p)));
@@ -2495,7 +2564,7 @@ async function deliver(p, id, text, files) {   // → true once the session took
   const withFiles = files.length ? { files } : {}, coord = p === S.coordinator, mine = (SENDQ[p] || []).find((x) => x.id === id);
   // the entry's page (below a docked window) and his view (CFG-1441) go with it — "send again" too
   const extra = { ...(mine?.page ? { page: mine.page } : {}), ...(mine?.ui ? { ui: mine.ui } : {}),
-    ...(mine?.again != null ? { again: mine.again } : {}) }, chips = mine?.chips ?? p;   // again: the refused send's id (CFG-1457 hold)
+    ...(mine?.again != null ? { again: mine.again } : {}), ...(mine?.sid ? { send: mine.sid } : {}) }, chips = mine?.chips ?? p;   // again: the refused send's id (CFG-1457 hold); send: the page's id for this line (CFG-1705: a repeat is a dup, never a new copy)
   if (mine) mine.inflight = true;
   const r = await post(coord ? "/api/chat" : `/api/session/${encodeURIComponent(p)}/send`, { text, ...withFiles, ...extra });
   if (mine) mine.inflight = false;
@@ -2511,12 +2580,12 @@ async function deliver(p, id, text, files) {   // → true once the session took
     SendQ.took(q, id, r.sent || text);   // with attachments: the line the session got, paths and all
   } else if (r.why === "timeout") {   // CFG-1379: the driver is still typing — unknown, never refused; the transcript or its late verdict (settle) decides
     attClear(chips, files);   // the chips went with the line (it is most likely in); a late refusal resends them from the entry
-    SendQ.unknown(q, id, r.send, r.sent || text);
+    SendQ.unknown(q, id, r.send, r.sent || text, r.label);
   } else if (r.why === "queued" || r.why === "held") {   // CFG-1457: another line is being typed into it — this one waits in AFOS's queue and goes
     // in by itself, in order; held: behind a refused line, it goes in by itself once that one went in — or, CFG-1471, held for the
-    // question the session waits at (`hold: "question"`), and goes in once that is answered
+    // question the session waits at (`hold: "question"`), and goes in once that is answered; r.label: the server's words for it (CFG-1705)
     attClear(chips, files);
-    SendQ.queued(q, id, r.send, r.sent || text, r.why, r.hold);
+    SendQ.queued(q, id, r.send, r.sent || text, r.why, r.hold, r.label);
   } else if (coord && r.ok !== false && !r.waiting && S.brain?.kind !== "fleet") {   // no fleet: the model's own answer IS the reply
     SENDQ[p] = SendQ.dismiss(q, id);
     (notes[p] ||= []).push(r.reply); render(); return true;
@@ -2576,7 +2645,7 @@ async function toCoordinator(text, files, o) {
   const ok = await deliver(c, it.id, text, files);
   const now = (SENDQ[c] || []).find((x) => x.id === it.id);
   if (now?.state === "refused") toast(`Not sent — ${now.why}. The line waits in the Coordinator's tab with "send again"`, 6000);
-  else if (ok) toast(o.said, 4500);
+  else if (ok || now?.state === "unknown") toast(o.said, 4500);   // CFG-1705: in the Coordinator's outbox (queued) is on its way too
   return ok;
 }
 // CFG-1441 (the user 2026-12-10, after the Coordinator read "this tab" as a pane: "\"this tab\" is the tab right of yours" /

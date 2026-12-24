@@ -38,12 +38,14 @@ Object.assign(out, await page.evaluate(async (P) => {
   const imgs = [...document.querySelectorAll(`${P} .tile img`)];
   imgs.forEach((i, n) => { i.cfg1697 = n; });   // a property, not an attribute: the pool matches pictures by their HTML
   const body = document.querySelector(`${P} > .body`);
+  const tiles = [...document.querySelectorAll(`${P} .tile[data-id]`)];
   const sig = MSGV.sig;
   await msgsLoad();
   const now = [...document.querySelectorAll(`${P} .tile img`)];
   return { before: imgs.length, after: now.length, kept: now.filter((i) => i.cfg1697 != null).length,
     notLoaded: now.filter((i) => !i.complete).length, sigChanged: MSGV.sig !== sig,
-    bobDot: !!document.querySelector(`${P} .tile[data-id='person:bob-builder'] .mdot`), sameBody: document.querySelector(`${P} > .body`) === body };
+    bobDot: !!document.querySelector(`${P} .tile[data-id='person:bob-builder'] .mdot`), sameBody: document.querySelector(`${P} > .body`) === body,
+    sameTiles: tiles.length > 0 && tiles.every((t) => t.isConnected) };
 }, PEOPLE));
 console.log(JSON.stringify(out));
 await ctx.close();

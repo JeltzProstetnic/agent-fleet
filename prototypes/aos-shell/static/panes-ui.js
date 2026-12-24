@@ -199,8 +199,8 @@ async function paneOut(tab, target, want, from = "chat") {
   const r = await post("/api/panes", body);
   if (!r.ok) { toast(r.error || "That tab could not go there"); return; }
   const site = Dock.isDock(tab) && Number.isInteger(want);
-  if (!Dock.isDock(tab)) { if (from === "chat") tabs = tabs.filter((t) => t !== tab); else if (isChatW(from)) await chatwSet(from, ChatW.close(chatwRec(from), tab), false); }
-  if (activeTab === tab && !site && from === "chat") activeTab = S.coordinator;
+  if (!Dock.isDock(tab)) { if (from === "chat") tabs = tabs.filter((t) => t !== tab); else if (isChatW(from)) await chatwSet(from, ChatW.close(chatwRec(from), tab, S.coordinator), false); }
+  if (activeTab === tab && !site && from === "chat") activeTab = chatFallback(tab);   // Home itself may go (CFG-1720)
   saveTabs();
   // a website's button dragged out (CFG-1440; CFG-1449: always a browser widget of its own): that website lives there now, every
   // other one stays where it was

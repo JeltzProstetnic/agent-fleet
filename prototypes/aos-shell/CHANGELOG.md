@@ -119,6 +119,31 @@
   the primitive slice 2 types through — `padTypeIn(id, pos, text)`: text typed above his caret leaves his caret on the same
   text and scrolls the editor by exactly what grew, so his caret stays where it is on screen and he types on.
 
+### CFG-1705 S1–S4 — a chat line is mail, not keystrokes (2026-12-23; the owner, Q-1705-REDESIGN: "wtf is so hard about sending a fucking string from a website to a model via lan?!?!?")
+- Exactly once: the page mints each line's send id (`sendq.js mintId`) and every POST carries it; the server dedupes against
+  `state/sends.json` on disk — a repeat of an id is the same line (`dup`), "send again" re-sends the SAME id, never a new copy.
+- A line for a session on this machine is a file in that session's outbox (`$AFD_MSG_DIR/.lines/<sid>/<seq>.<id>.json`, 0700/0600,
+  the ask slot's shape); the session's own hooks (`global/hooks/afos-lines.sh`, UserPromptSubmit + PostToolUse) drain it in order
+  and hand the lines to the model under `=== AFOS from <who> (send <id>) ===` (global/CLAUDE.md: the user's own words); the rename
+  to `.delivered` is the acknowledgement. Nothing is typed, nothing is guessed from the transcript, an AFOS restart loses nothing.
+- Busy session: the line goes in at its next tool step. At a question (the owner, Q-1705-QUESTION "Hold it"): the hook leaves it in
+  the outbox until the answer and delivers it at the step right after; it can never close or answer the question. Idle session:
+  `fleet-session.sh nudge` types ONE fixed word (`afos`) + Enter through the gate — two writes, no clear, no wait — only when the
+  record says idle, the box is empty and no dialog or held question is up; otherwise the line waits and the tab says why at once.
+- Hardening (risk review 2026-12-24): the writer makes `.lines` itself 0700 too (os.makedirs' mode reached the leaf only; a
+  wider root or session dir is healed at every put), because the hook now reads only a genuine outbox — real 0700 directories
+  and real 0600 files of its own uid, no symlinks — names him from its own side (`AFD_USER_LABEL`, never the file's `from`),
+  never drains for a subagent's tool call, fails loud instead of silently, and explains the wake word `afos` as no order.
+- One record for the queue, the chat and the console: the delivered line is his user row in both views (from the `.delivered`
+  files), so a line shown on screen is never still listed as queued. The tab's text comes from the server: "queued — busy, 2
+  ahead", "waiting — at a question since 12:04 (Telegram)", "queued — idle, could not wake it: its input box is not empty".
+- `chat-sends.jsonl`: queued → nudged / nudge-refused → delivered with `ack_ms`; `unknown` rows are gone with the typing path.
+- Gone: `aos/sends.py` (the typing queue of CFG-1379/1457/1471 and its hold machinery). Kept: the page's transcript confirm /
+  stale (S6), the hop for sessions on another machine (S5), and TYPING for commands — a line that starts with `/` (a Claude Code
+  slash command) or is a quick command the session's hooks read off the prompt (`cls`, `end`, `afk`, `care`, `loop`, `dnd`)
+  goes through the driver as before (gate, dialog guard, `/logout` refusal), in the same ledger with its send id; as mail it
+  would be text the model reads and a hook would never see. A leading `!` is stripped in both paths (Q-1503-B6).
+
 ### CFG-1591 — a delivered line no longer sticks in the queue as "not confirmed" (2026-12-18; the user: "alrady sent messages get stuck in the queue showing as not confirmed even after a turn between happened")
 - A line typed while the session works gets its transcript row only when the turn takes it in, minutes later. If the
   queue marked it "not confirmed" meanwhile, it now leaves once the transcript shows it, as a sent line does. A line the

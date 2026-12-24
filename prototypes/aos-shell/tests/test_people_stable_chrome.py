@@ -19,3 +19,6 @@ def test_new_mail_never_reloads_the_people_pictures(desk):
     assert out["before"] >= 3 and out["after"] == out["before"], out
     assert out["kept"] == out["before"] and out["notLoaded"] == 0, out   # no picture rebuilt: nothing blinks
     assert out["bobDot"] is True, out   # the change he should see is drawn
+    # 23:2x, the owner: "as if the widget quickly resizes its contents from the bottom to its original height" — in the people view new
+    # mail changes only the dots, so the body is never rebuilt (no re-layout), only the dots are set in place
+    assert out["sameBody"] is True and out["sameTiles"] is True, out

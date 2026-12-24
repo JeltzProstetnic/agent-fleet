@@ -124,8 +124,9 @@ def test_a_confidential_sessions_worktree_is_a_flag_without_its_names(shell, mon
 
 
 def test_a_line_to_a_project_whose_session_runs_in_a_worktree_is_sent_to_it(shell):
+    from test_mailbox_server import outbox_texts
     r = _post(shell["base"] + "/api/session/alpha/send", {"text": "hello from the tab"})
     print(json.dumps(r))
-    assert r["ok"] is True, r
-    sent = calls(shell["tmp"], "send")
-    assert sent and sent[-1][:3] == ["send", "alpha", "hello from the tab"], sent
+    assert r["why"] == "queued" and r["label"] == "queued — busy", r
+    assert outbox_texts(shell["tmp"], "s-alpha") == ["hello from the tab"], "the line is mail in the worktree session's outbox (CFG-1705)"
+    assert not calls(shell["tmp"], "send"), "nothing typed"

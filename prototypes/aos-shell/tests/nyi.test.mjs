@@ -72,7 +72,7 @@ test("every group lists only registered placeholders, and each has a label", () 
     assert.ok(N.GROUPS[g]?.length, `group ${g} missing`);
   for (const [g, keys] of Object.entries(N.GROUPS))
     for (const k of keys) { assert.ok(N.ALL[k], `${g}: ${k} is not registered`); assert.equal(typeof N.label(k), "string", `${g}: ${k}`); }
-  assert.deepEqual(N.GROUPS.newTab.map(N.label), ["Person chat", "Mixed chat", "Scratchpad"]);
+  assert.deepEqual(N.GROUPS.newTab.map(N.label), ["Person chat", "Mixed chat"]);   // Scratchpad is real since CFG-1713
 });
 
 test("the picker's Website and Home Assistant are real widgets now (CFG-1230); the chat's '+' Website and Project session too (CFG-1219)", () => {
@@ -82,11 +82,13 @@ test("the picker's Website and Home Assistant are real widgets now (CFG-1230); t
     assert.ok(!N.GROUPS.picker.includes(k), `${k} is still in the picker's placeholders`);
   }
   assert.deepEqual(N.GROUPS.picker, ["pick-day", "pick-week", "pick-tasks", "pick-month", "pick-board", "pick-recent", "pick-topics", "pick-labels", "pick-folders"]);
-  for (const k of ["newtab-website", "newtab-session"]) {   // real since CFG-1219 (static/chathead-ui.js, the "+" menu's fields)
+  // real since CFG-1219 (static/chathead-ui.js, the "+" menu's fields); Scratchpad since CFG-1713 (static/pad-ui.js padNew)
+  for (const k of ["newtab-website", "newtab-session", "newtab-scratchpad"]) {
     assert.equal(N.ALL[k], undefined, `${k} is still registered as a placeholder`);
     assert.ok(!N.GROUPS.newTab.includes(k), `${k} is still in the "+" menu's placeholders`);
   }
-  for (const k of N.GROUPS.newTab) assert.equal(N.ALL[k].task, k === "newtab-scratchpad" ? "CFG-1214" : "CFG-1219", k);
+  assert.deepEqual(N.GROUPS.newTab, ["newtab-person", "newtab-mixed"]);
+  for (const k of N.GROUPS.newTab) assert.equal(N.ALL[k].task, "CFG-1219", k);
 });
 
 test("the account panel's parts still to come (UN-115, CFG-1263) and the full audit log (UN-118, CFG-1272)", () => {

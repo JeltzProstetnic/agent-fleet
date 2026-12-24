@@ -291,9 +291,10 @@ def test_on_lm_studio_a_persona_loads_gemma_and_answers_in_her_own_tab(shell):
 
 
 def test_the_coordinator_on_the_fleet_still_gets_the_line(shell):
+    from test_mailbox_server import outbox_texts
     code, r = _post(shell["base"] + "/api/chat", {"text": "how is the day"})
-    assert code == 200 and r.get("pending") is True and "tab" not in r, r
-    assert "send cfg-agent-fleet how is the day" in shell["sent"].read_text()
+    assert code == 200 and r.get("why") == "queued" and "tab" not in r, r
+    assert outbox_texts(shell["tmp"], "coord") == ["how is the day"] and shell["sent"].read_text() == "", "the line is mail in the Coordinator's outbox, nothing typed (CFG-1705)"
 
 
 # ---- the Z8: an OpenAI-compatible model server on the LAN (CFG-1297, aos/endpoint.py) ----

@@ -1,11 +1,14 @@
-// CFG-1457 hold in a real headless Chrome (tests/test_sendqueue_chrome.py). Decided on the user's "i should not need to press send
-// again for something easily automatable and predictable": the lines queued behind a really refused line are held, not refused,
-// and go in by themselves, in order, once the refused line went in. In the slowpoke session's tab: a 2,000-character line the
-// fake driver refuses (a dialog) while <stub>/refuse exists, 1 s later a short line (queued, then held); once refused, a third
-// line (held behind them). Then the dialog is gone, he clicks "send again" on the refused line — only that one — and every line
-// goes in by itself. Measured: each line's state and buttons, the "send again" request's body, the queue emptying, what was
-// typed. Prints one JSON line. Usage: node tests/sendhold.check.mjs <afos-base> <stub-dir> [screenshot.png]
-import { mkdtempSync, existsSync, readdirSync, unlinkSync } from "node:fs";
+// CFG-1705 behaviour 3 in a real headless Chrome (tests/test_sendqueue_chrome.py; the owner, Q-1705-QUESTION "Hold it"): lines
+// to a session that waits at a question are MAIL in its outbox — the tab says "waiting — at a question (its console)" on each,
+// with no button — and go in by themselves, in order, right after the answer; nothing is ever typed into the question. In the
+// slowpoke session's tab (its transcript holds an open AskUserQuestion): a 2,000-character line, 1 s later a short one, then a
+// third. Then the answer: this script copies <stub>/slowpoke.answered.jsonl over the transcript, as Claude Code writes the
+// result; the server's next poll wakes the idle session (the stub's nudge runs the real hook) and every line goes in. Measured:
+// each line's state and buttons while waiting, the queue emptying afterwards, every POST's body. Prints one JSON line.
+// (Before CFG-1705 this was the CFG-1457 "hold behind a refused line" flow, with a "send again" click; a refusal is gone with
+// the typing path — the only refusals left are a session that is not running and a /logout line.)
+// Usage: node tests/sendhold.check.mjs <afos-base> <stub-dir> [screenshot.png]
+import { mkdtempSync, existsSync, readdirSync, copyFileSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 
@@ -37,18 +40,19 @@ const send = async (t) => { await page.fill("#chat-in", t); await page.press("#c
 await send(LONG);
 await page.waitForTimeout(1000);
 await send("and the second line");
-out.queued = await until((v) => v.length === 2 && v[1].state !== "sending…", 2500);   // its POST answered: it waits
-// the driver refuses the long line (~3 s): the second is held, the refused one has send again and ×
-out.refused = await until((v) => v.length === 2 && v[0].again, 10000);
+await page.waitForTimeout(800);
 await send("a third one");
+// every POST answered: all three wait for the question, the tab saying so
+out.waiting = await until((v) => v.length === 3 && v.every((r) => r.state.startsWith("waiting")), 6000);
 await page.waitForTimeout(1500);
-out.held = await rows();
+out.stillWaiting = await rows();
 if (shot) await page.screenshot({ path: shot });
-// the dialog is gone; he sends the refused line again — one click
-unlinkSync(join(stub, "refuse"));
-await page.click("#sendq .sq-item .sq-again");
+const box = join(stub, ".afd-msgs", ".lines", "slowpoke");
+out.outboxBefore = existsSync(box) ? readdirSync(box).sort() : null;   // every line still a .json: nothing went in while the question was open
+// he answers the question in its console: the transcript gets the result — the server's next poll wakes the session, the hook drains
+copyFileSync(join(stub, "slowpoke.answered.jsonl"), join(stub, "slowpoke.jsonl"));
 const t0 = Date.now();
-out.after = await until((v) => v.length === 0, 20000);
+out.after = await until((v) => v.length === 0, 25000);
 out.emptyMs = out.after.length === 0 ? Date.now() - t0 : null;
 out.posts = posts.map((p) => ({ url: p.url, text: (p.body.text || "").slice(0, 16), again: p.body.again ?? null, send: p.body.send ?? null }));
 console.log(JSON.stringify(out));

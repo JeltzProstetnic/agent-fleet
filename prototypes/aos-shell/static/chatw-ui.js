@@ -27,7 +27,8 @@ function chatwSet(k, rec, redraw = true, extra = {}) {   // its tabs and the one
   // extra: `took` — a tab dropped onto this widget (chatwTake) leaves the desktop's tab list on the server in the same request (CFG-1494)
   const saved = [api("/api/chatw", { op: "tabs", id: k, tabs: S.chatw[k].tabs, active: S.chatw[k].active, ...extra })];
   if (rec.view && rec.view !== was) saved.push(api("/api/chatw", { op: "view", id: k, view: rec.view }));
-  if (redraw) render();
+  if (redraw === "self") renderChatW(k);   // a tab switch: this widget alone (app.js renderChatW)
+  else if (redraw) render();
   return Promise.all(saved);   // a caller about to reload the state waits for it (CFG-1494: a tab moved out of this widget)
 }
 // Q-1455-B1 (the user: "Switch per widget"): its own chat | console switch, kept with its tabs on the server; a widget that has
@@ -42,14 +43,20 @@ function chatwShow(k, t, focus) {   // a tab of the widget shown — his click p
   const r = chatwRec(k), docked = Dock.isDock(t) || Dock.isDoc(t) || Pad.isTab(t);   // its websites, its documents (CFG-1469), its scratchpads (CFG-1214): no hand tabs, shown all the same
   if (!r.tabs.includes(t) && !docked) return;
   if (!docked) touch(isPersonaTab(t) ? PChat.personaOf(t) : "project:" + Machines.project(t));
-  chatwSet(k, { ...r, active: t });
+  chatwSet(k, { ...r, active: t }, "self");   // only the tab it shows changed: the rest of the desk stays as it is
   if (focus) focusInput(chatwInput(k));
 }
-function chatwCloseTab(k, t) { chatwSet(k, ChatW.close(chatwRec(k), t)); }
+function chatwCloseTab(k, t) {   // Home there: it shows Home (CFG-1720); Home itself closed here is the main chat's again
+  const home = t === S.coordinator && !activeTab;
+  if (home) { activeTab = t; saveTabs(); }
+  chatwSet(k, ChatW.close(chatwRec(k), t, S.coordinator));
+  if (home) refreshTab();
+}
 async function chatwOpen(k, t) {   // "+" › Project session…, a live session's button: the question first when it is open elsewhere
   const r = chatwRec(k);
   if (r.tabs.includes(t)) return chatwShow(k, t, true);
   if (!(await askSecond(t, k))) return;
+  if (t === S.coordinator) return chatwTake(k, t, chatwOf(t) || "chat");   // CFG-1720: Home is open once — after the question it moves here
   touch(isPersonaTab(t) ? PChat.personaOf(t) : "project:" + Machines.project(t));
   chatwSet(k, ChatW.open(chatwRec(k), t));
   focusInput(chatwInput(k));
@@ -59,12 +66,13 @@ async function chatwOpen(k, t) {   // "+" › Project session…, a live session
 async function chatwLeave(from, t) {   // the tab leaves the place it came from: the chat's hand tabs, or another chat widget's row
   if (from === "chat") {
     tabs = tabs.filter((x) => x !== t);
-    if (activeTab === t) activeTab = S.coordinator;
+    if (activeTab === t) activeTab = chatFallback(t);   // CFG-1720: Home itself may leave — the chat's first tab left, else its empty state
     saveTabs();
-  } else if (isChatW(from)) await chatwSet(from, ChatW.close(chatwRec(from), t), false);
+  } else if (isChatW(from)) await chatwSet(from, ChatW.close(chatwRec(from), t, S.coordinator), false);
 }
+// CFG-1720 (Q-HOME-DRAG "Home moves freely"): Home drags like any session — onto a chat widget it is that widget's tab and leaves
+// the main chat's row; it still writes to the Coordinator (deliver's /api/chat); a widget's ✕ or a drag back gives it to the chat
 async function chatwTake(k, t, from) {   // a tab let go on chat widget k: its tab, shown, the caret in its input box — never a second widget
-  if (t === S.coordinator && from === "chat") return;   // Home stays the chat's own
   await chatwLeave(from, t);
   touch(isPersonaTab(t) ? PChat.personaOf(t) : "project:" + Machines.project(t));
   chatwSet(k, ChatW.open(chatwRec(k), t), true, { took: t });   // the server takes it off the desktop's tab list in the same request
@@ -82,6 +90,7 @@ async function chatwBack(k) {   // the deliberate move only — its header dragg
   if (back.length) { tabs.push(...back); saveTabs(); }
   if (r.active && r.tabs.includes(r.active) && r.active !== S.coordinator) openTab(r.active, true);   // before the close: one redraw shows both
   await closeWidget(k);
+  if (r.active === S.coordinator && !homeAway()) openTab(S.coordinator, true);   // CFG-1720: Home it showed is the chat's again, in front
 }
 // ---- its ✕ closes like a tab's × (the user, CFG-1494; Q-1494-X "Ask + end, like a tab") ----
 // The live sessions in its tabs are asked about ONCE — one: the tab's own question; N: "Do you want to end these N sessions?" —
@@ -175,6 +184,7 @@ function chatwTab(key, t, on, shorts) {
     el("span", { class: "dot " + paneDot(t) }), pr ? el("img", { src: art(pr.id), alt: "" }) : null,
     el("span", { class: "tname", text: t === S.coordinator ? "Home" : shorts[aliased(base)] || base }), mchip,
     tabMarks(t),   // the same live marks as the chat's row: ↻▾ loop, ☾ care, parked, the context ring, the ? (CFG-1494, night-ui.js)
+    // Home's × here only leaves the widget: Home is the main chat's again (CFG-1720)
     x(ends ? EndTab.xTitle(tabEnding(t), tabRestarting(t)) : xTitleJobs(t), ends && tabEnding(t)));   // restarting: gray, so titled (CFG-1477)
 }
 

@@ -331,7 +331,7 @@ function dockAnswer(r, body) {
 }
 function dockLeave() {   // the chat's website is gone: the chat goes back to the Coordinator, the buttons are redrawn
   for (const [w, s] of DOCK.shown) if (s.place === "chat") DOCK.shown.delete(w);
-  if (Dock.isDock(activeTab) && !(DOCK.opening && DOCK.opening.place === "chat")) openTab(S.coordinator);
+  if (Dock.isDock(activeTab) && !(DOCK.opening && DOCK.opening.place === "chat")) openFallback(activeTab);   // Home, wherever it is (CFG-1720)
   else dockRedraw();
 }
 let dockAsked = 0, dockTook = 0;   // the looks asked and the newest one taken: an older answer that comes after a newer one is dropped
@@ -351,10 +351,10 @@ async function dockTabsLoad(force) {   // the windows' tabs as the extension rep
   dockWatch();
   if (typeof calNowApply === "function") calNowApply();   // a call tab that opened stops its meeting's blinking (CFG-1374)
   const doc = Dock.docKey(activeTab);   // a docked document whose window he closed (CFG-1348): the chat goes back too
-  if (doc && !(v.docs || []).some((d) => d.key === doc)) { delete OFFICE.shown[doc]; return openTab(S.coordinator); }
+  if (doc && !(v.docs || []).some((d) => d.key === doc)) { delete OFFICE.shown[doc]; return openFallback(activeTab); }
   // a chat widget on a document whose window he closed (CFG-1469): back to its first tab, as the chat goes back to Home
   const docGone = chatwIds().filter((k) => Dock.isDoc(chatwRec(k).active) && !(v.docs || []).some((d) => d.key === Dock.docKey(chatwRec(k).active)));
-  for (const k of docGone) { const r = chatwRec(k); delete OFFICE.shown[Dock.docKey(r.active)]; chatwSet(k, { ...r, active: r.tabs[0] ?? null }, false); }
+  for (const k of docGone) { const r = chatwRec(k); delete OFFICE.shown[Dock.docKey(r.active)]; chatwSet(k, { ...r, active: r.tabs.includes(S.coordinator) ? S.coordinator : r.tabs[0] ?? null }, false); }   // Home where it is (CFG-1720)
   if (docGone.length) { render(); return; }
   // a window that closed is shown nowhere any more
   const live = new Set(dockWins().map((w) => w.id));
@@ -367,7 +367,7 @@ async function dockTabsLoad(force) {   // the windows' tabs as the extension rep
       (!dockHas("chat") || (chatWas !== null && !live.has(chatWas) && chat.length))) return dockLeave();
   // a chat widget on its website with none left: back to its first tab, as the chat goes back to Home (CFG-1455)
   const bare = chatwIds().filter((k) => dockOnBrowser(k) && !dockHas(k) && !(DOCK.opening && DOCK.opening.place === k));
-  for (const k of bare) { const r = chatwRec(k); chatwSet(k, { ...r, active: r.tabs[0] ?? null }, false); }
+  for (const k of bare) { const r = chatwRec(k); chatwSet(k, { ...r, active: r.tabs.includes(S.coordinator) ? S.coordinator : r.tabs[0] ?? null }, false); }   // Home where it is (CFG-1720)
   if (bare.length) { render(); return; }
   dockRedraw();
   requestAnimationFrame(() => { dockFit(); dockSync(); });   // a document that became ready is placed now

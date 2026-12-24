@@ -43,7 +43,7 @@ async function msgsOlder() {   // the page before the oldest loaded, however old
 function msgsChanged() {   // a mail tab in front: the whole desk; else the People widget and the tab row's message buttons
   if (typeof S === "undefined" || !S) return;
   if (Msgs.isTab(activeTab)) return pollRender();   // not under his selection (CFG-1368)
-  peopleRefresh();
+  if (MSGV.mode === "people") peopleDots(); else peopleRefresh();   // CFG-1697: the people view only changes its dots
   if (MSGV.tabs.length) document.querySelector(".area.chat .tabs")?.replaceWith(tabBar());
 }
 function msgMemo() {   // the unread counts the tab, the tiles and the names draw — once per change
@@ -77,6 +77,18 @@ function peopleRefresh() {   // the People widget in place — its tabs and its 
   // CFG-1697: the rebuilt body takes the faces back from the picture pool (as render() does) — fresh <img>s blinked on every mail
   const imgs = typeof imgPool === "function" ? imgPool() : null;
   try { peopleRebuild(); } finally { if (imgs) imgReuse(imgs); }
+}
+// CFG-1697 (the owner 23:2x: "as if the widget quickly resizes its contents from the bottom to its original height"): in the people
+// view new mail changes only the unread dots and the tab count — set them in place; rebuilding the body re-laid it out every time
+function peopleDots() {
+  for (const a of document.querySelectorAll(".area.people")) {
+    a.querySelector(":scope > h2 > .seg")?.replaceWith(peopleSeg());
+    for (const n of a.querySelectorAll(".tile[data-id], .more-people .p[data-id]")) {
+      n.querySelector(":scope > .mdot")?.remove();
+      const d = msgDot(n.dataset.id), pc = n.querySelector(":scope > .pc");
+      if (d) pc ? n.insertBefore(d, pc) : n.append(d);
+    }
+  }
 }
 function peopleRebuild() {
   for (const a of document.querySelectorAll(".area.people")) {
@@ -189,13 +201,13 @@ function msgOpen(t) {
 }
 function msgClose(t) {
   MSGV.tabs = MSGV.tabs.filter((x) => x !== t); msgSave("aos.msgTabs", MSGV.tabs);
-  if (activeTab === t) openTab(S.coordinator); else document.querySelector(".area.chat .tabs")?.replaceWith(tabBar());
+  if (activeTab === t) openFallback(t); else document.querySelector(".area.chat .tabs")?.replaceWith(tabBar());
 }
 function msgTabsPrune() {   // after a reload: a tab whose message is no longer loaded goes
   const keep = MSGV.tabs.filter((t) => Msgs.tabMessages(t, MSGV.list).length);
   if (keep.length === MSGV.tabs.length) return;
   MSGV.tabs = keep; msgSave("aos.msgTabs", keep);
-  if (typeof S !== "undefined" && S && Msgs.isTab(activeTab) && !keep.includes(activeTab)) openTab(S.coordinator);
+  if (typeof S !== "undefined" && S && Msgs.isTab(activeTab) && !keep.includes(activeTab)) openFallback(activeTab);   // Home, or the chat's first tab while a chat widget holds Home (CFG-1720)
 }
 function msgButtons() {   // in the chat's tab row, after the docked windows' buttons: the face, a short name, ×
   const ctx = msgCtx();

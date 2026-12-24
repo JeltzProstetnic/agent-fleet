@@ -199,10 +199,19 @@ def _run(argv):
         return False
 
 
+def _tool(name):
+    """A tools/ script as Windows sees it; the Linux path where wslpath is not there (a test copy: nothing runs it)."""
+    path = os.path.join(HERE, "tools", name)
+    try:
+        return winshare.prefer(subprocess.run(["wslpath", "-w", path], capture_output=True, text=True).stdout.strip()) or path
+    except (OSError, subprocess.SubprocessError):
+        return path
+
+
 class Apps:
     def __init__(self, lister=_powershell_list, runner=_run, icon_dir=None, bookmark_file=None, favicon_file=None, tray_script=None,
-                 prefs_file=None):
-        self.lister, self.runner, self.tray_script = lister, runner, tray_script
+                 prefs_file=None, front_script=None):
+        self.lister, self.runner, self.tray_script, self.front_script = lister, runner, tray_script, front_script
         self.icon_dir, self.bookmark_file, self.favicon_file, self.prefs_file = icon_dir, bookmark_file, favicon_file, prefs_file
         self._items, self._favs, self._favicons = [], [], {}
 
@@ -210,6 +219,16 @@ class Apps:
         """CFG-1469: ("chrome", None) | ("office", module) | None for a listed id — a shortcut's target, a running window's program."""
         hit = next((i for i in self._items if i["id"] == ident), None) if ident else None
         return kind(hit.get("target")) if hit else None
+
+    def kinds(self):
+        """CFG-1729: {id: [kind, module]} for every listed Chrome or LibreOffice entry — what the PC's helper sends with the list, so
+        AFOS on another machine (the Z8) docks the same entries this one would (it has the ids, never the targets)."""
+        out = {}
+        for i in self._items:
+            k = kind(i.get("target")) if i.get("id") and i.get("group") in ("pinned", "start", "running") else None
+            if k:
+                out[i["id"]] = list(k)
+        return out
 
     def startup(self):
         """Chrome's own "On startup" setting, read when asked (CFG-1469): {"urls"} or {"blank": True}."""
@@ -273,11 +292,13 @@ class Apps:
                                                          capture_output=True, text=True).stdout.strip())
             return self.runner(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
                                 "-Tip", hit["name"], "-Exe", hit["exe"]])
+        # CFG-1729 (the user 2026-12-23: "... dont come to forground at or after launch"): tools/app-front.ps1 starts the shortcut, waits
+        # for the window that came for it and brings it to the foreground (Windows' foreground lock: AttachThreadInput to the
+        # foreground thread, SetForegroundWindow, a minimized window restored); a running window's entry: that program's window
+        front = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", self.front_script or _tool("app-front.ps1")]
         if hit["group"] == "running":
-            return self.runner(["powershell.exe", "-NoProfile", "-Command",
-                                f"(New-Object -ComObject WScript.Shell).AppActivate({int(hit['pid'])}) | Out-Null"])
-        return self.runner(["powershell.exe", "-NoProfile", "-Command",
-                            "Start-Process -FilePath '" + hit["lnk"].replace("'", "''") + "'"])
+            return self.runner(front + ["-ProcessId", str(int(hit["pid"]))])
+        return self.runner(front + ["-Path", hit["lnk"]] + (["-Exe", hit["target"]] if hit.get("target") else []))
 
     def icon(self, ident):
         if ident in self._favicons:

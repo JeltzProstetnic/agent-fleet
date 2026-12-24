@@ -116,8 +116,9 @@ def test_chat_header_short_names_bookmark_favicons_and_the_docked_browsers_butto
     assert out["bookmark_open"]["text"] == site and out["geo_ok"] is True, out["bookmark_open"]
     assert "AFOS hands" in out["slot_note"], out["slot_note"]   # no extension in this browser: the slot says so
     # CFG-1469: "Office document ▸" with its kinds folded below it (Writer, Calc, Impress, Draw), between Website and Project session…
-    assert out["menu"] == ["New tab", "website", "office", "office-kinds", "session", "Person chat", "Mixed chat", "Scratchpad"], out["menu"]
-    assert out["menu_nyi"] == ["newtab-person", "newtab-mixed", "newtab-scratchpad"], out["menu_nyi"]
+    # CFG-1713: Scratchpad is real — the last row, where its placeholder was
+    assert out["menu"] == ["New tab", "website", "office", "office-kinds", "session", "Person chat", "Mixed chat", "scratchpad"], out["menu"]
+    assert out["menu_nyi"] == ["newtab-person", "newtab-mixed"], out["menu_nyi"]
     assert out["website_open"]["blank"] is True and "text" not in out["website_open"] and out["menu_after"] is True, out["website_open"]
     assert out["session_tab"] == "alpha" and "not yet implemented" in out["person_toast"], (out["session_tab"], out["person_toast"])
     assert out["youtube_opens"] == ["https://www.youtube.com/", "https://www.youtube.com/"], out["youtube_opens"]
@@ -144,7 +145,7 @@ def test_chat_header_short_names_bookmark_favicons_and_the_docked_browsers_butto
     lay = out["layout"]
     assert lay and lay["bar_height"] > 20 and lay["slot_bottom"] <= lay["bar_top"], lay
     # … and his view (CFG-1441: typed in the chat, the browser its tab; tests/test_websend_chrome.py covers the rest)
-    assert {k: v for k, v in out["chat"].items() if k != "ui"} == {"text": "fill the rest of this form", "page": {"tab": 101}}, out["chat"]
+    assert {k: v for k, v in out["chat"].items() if k not in ("ui", "send")} == {"text": "fill the rest of this form", "page": {"tab": 101}}, out["chat"]   # send: the page's id (CFG-1705)
     # CFG-1441 B3 (the user: "Name them"): the browser by the page it shows — its host, then its title
     assert out["chat"]["ui"]["typed"] == "the chat" and out["chat"]["ui"]["chat"] == "browser www.youtube.com: Video 1 – YouTube", out["chat"]
     # CFG-1409: AFOS's area between its bars travels with every placement (CSS px, full width)

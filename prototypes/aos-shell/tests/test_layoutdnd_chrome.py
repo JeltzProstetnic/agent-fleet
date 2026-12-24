@@ -134,7 +134,7 @@ def test_a_tab_dragged_out_is_a_chat_widget_beside_the_chat_and_goes_back(desk, 
     assert p2 and p2["col"] == p["col"] and p2["colKids"] == [p["key"], p2["key"]], p2
     assert p2["card"] and out["pinnedWaity"] is False, "waity's question is in its pane, not pinned over the chat"
     hello = [s for s in out["sent"] if s["url"] == "/api/session/alpha/send" and s["body"]["text"] == "hello from the pane"]
-    assert len(hello) == 1 and set(hello[0]["body"]) == {"text", "ui"}, out["sent"]
+    assert len(hello) == 1 and set(hello[0]["body"]) == {"text", "ui", "send"}, out["sent"]   # send: the page's id for the line (CFG-1705)
     assert hello[0]["body"]["ui"]["typed"] == "Chat 2, tab alpha" and {"alpha", "waity"} <= set(hello[0]["body"]["ui"]["panes"]), hello   # CFG-1441: typed in this widget
     r = out["reload"]
     assert r["alpha"]["col"] == p["col"] and r["waity"]["col"] == p["col"] and "alpha" not in r["strip"], r

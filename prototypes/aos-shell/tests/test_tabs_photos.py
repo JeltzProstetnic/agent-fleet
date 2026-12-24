@@ -130,8 +130,10 @@ def test_unknown_project_is_404(live):
 
 def test_send_and_start_go_through_fleet_session_with_the_users_words(live):
     base, tmp = live
-    _post(base + "/api/session/demo/send", {"text": "run the tests"})
-    assert ["send", "demo", "run the tests", "--ordered", "run the tests"] in calls(tmp)
+    from test_mailbox_server import outbox_texts
+    r = _post(base + "/api/session/demo/send", {"text": "run the tests"})
+    assert r["why"] == "queued" and outbox_texts(tmp, "demo") == ["run the tests"], (r, "the line is mail in demo's outbox (CFG-1705)")
+    assert not any(c[0] == "send" for c in calls(tmp)), "nothing typed"
     _post(base + "/api/session/idle/start", {})
     assert ["start", "idle", "--ordered", "start idle (clicked in aos-shell)"] in calls(tmp)
 
@@ -285,7 +287,7 @@ def test_taskbar_endpoints_list_launch_and_serve_icons_by_id_only(live, tmp_path
     assert e.value.code == 404
     assert _post(base + "/api/launch", {"id": v["pinned"][0]["id"]}) == {"ok": True}
     assert _post(base + "/api/launch", {"id": "C:\\Windows\\System32\\cmd.exe"}) == {"ok": False}
-    assert len(launched) == 1 and launched[0][-1] == "Start-Process -FilePath 'C:\\P\\Chrome.lnk'"
+    assert len(launched) == 1 and launched[0][-4:] == ["-Path", "C:\\P\\Chrome.lnk", "-Exe", "C:\\c.exe"], launched   # tools/app-front.ps1 (CFG-1729)
 
 
 def test_folder_tree_endpoints_expand_and_open_by_id_only(live, tmp_path):

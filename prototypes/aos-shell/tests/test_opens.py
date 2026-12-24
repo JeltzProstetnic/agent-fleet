@@ -64,6 +64,9 @@ def test_place_for_the_opening_sessions_tab_else_the_primary_chat_widget():
     # the Coordinator's tab (Home) is the main chat's own, never listed in its tabs; a widget showing it wins as for any session
     assert opens.place_for("cfg-agent-fleet", main, none, "cfg-agent-fleet") == "chat"
     assert opens.place_for("cfg-agent-fleet", main, {"chatw-3": {"tabs": ["cfg-agent-fleet"], "active": "cfg-agent-fleet"}}, "cfg-agent-fleet") == "chatw-3"
+    # CFG-1720 (Q-HOME-DRAG: Home moves freely): Home moved into a chat widget is that widget's, shown or not
+    held = {"chatw-2": {"tabs": ["alpha", "cfg-agent-fleet"], "active": "alpha"}}
+    assert opens.place_for("cfg-agent-fleet", {"tabs": ["beta"], "active_tab": "beta"}, held, "cfg-agent-fleet") == "chatw-2"
     # another machine's session with the same project is another tab (project@machine): no match
     assert opens.place_for("beta", {"tabs": ["beta@z8"], "active_tab": "beta@z8"}, none, "cfg-agent-fleet") == "chat"
 

@@ -134,7 +134,7 @@ def test_a_picture_over_the_image_cap_is_not_sent(tmp_path):
 # ---- through the server: a stub fleet-session.sh, a fake Azure and a fake local model ----
 STUB = """#!/usr/bin/env bash
 case "$1" in
-  list) printf 'cfg-agent-fleet: idle, pid 11, context 40 %%\\n' ;;
+  list) printf 'cfg-agent-fleet: busy, pid 11, context 40 %%\\nalpha: busy, pid 12, context 10 %%\\n' ;;
   read) echo "a reply" ;;
   send) printf '%s\\x1f' "$@" >> "$STUB_SENT"; printf '\\n' >> "$STUB_SENT"; exit 0 ;;
   *) exit 2 ;;
@@ -178,6 +178,8 @@ def shell(tmp_path, monkeypatch):
                         brain="fleet", fleet_session=str(script), remote_session=str(script))
     httpd = server.make_server(cfg)
     app = httpd.RequestHandlerClass.app
+    app.session_record = lambda pid: {"status": "busy", "sessionId": {11: "coord", 12: "alpha"}[pid]} if pid in (11, 12) else None   # CFG-1705: the lines are mail
+    app.transcript_for = lambda pid: None
     app.spawn = lambda f: f()
     model, az = FakeModel(), []
     app.local = lmstudio.LocalModel(lms=lambda *a: (0, lmstudio.MODEL), lease=None, probe=lambda: True, spawn=lambda f: f(),
@@ -217,7 +219,10 @@ def _upload(base, name, data, ctype="application/octet-stream", extra=None):
 
 
 def _sent(s):
-    return [l.rstrip("\x1f").split("\x1f") for l in s["sent"].read_text().splitlines() if l]
+    """The lines the sessions got: their outboxes (CFG-1705 — nothing is typed, the stub's `send` log stays empty)."""
+    from test_mailbox_server import outbox_texts
+    assert s["sent"].read_text() == "", "nothing is typed any more"
+    return outbox_texts(s["tmp"])
 
 
 def test_an_upload_is_saved_under_state_attachments_and_answers_a_ref(shell):
@@ -261,14 +266,14 @@ def test_a_session_tab_gets_the_paths_in_its_line(shell):
     code, r = _post(shell["base"] + "/api/session/alpha/send", {"text": "read these",
                     "files": [up["ref"], {"doc": "doc:0000aaaa1111"}, {"fs": kid["id"]}]})
     want = f"read these [attached: `{abs_up}`, `/mnt/c/Users/M/Documents/plan b.docx`, `{shell['docs'] / 'plan.md'}`]"
-    assert code == 200 and r["ok"] and r["sent"] == want, r
-    assert _sent(shell)[-1][:3] == ["send", "alpha", want]
+    assert code == 200 and r["why"] == "queued" and r["sent"] == want, r
+    assert _sent(shell)[-1] == want
 
 
 def test_attachments_alone_are_a_message(shell):
     _, up = _upload(shell["base"], "a.txt", b"hi")
     code, r = _post(shell["base"] + "/api/session/alpha/send", {"text": "", "files": [up["ref"]]})
-    assert code == 200 and r["ok"] and r["sent"].startswith("[attached: `"), r
+    assert code == 200 and r["why"] == "queued" and r["sent"].startswith("[attached: `"), r
 
 
 @pytest.mark.parametrize("ref", [{"path": "/etc/passwd"}, {"up": "../../etc/passwd"}, {"doc": "doc:ffffffffffff"},
@@ -288,8 +293,8 @@ def test_too_many_attachments_are_refused(shell):
 def test_the_coordinator_gets_the_paths_and_a_layout_word_with_a_file_is_not_a_layout_command(shell):
     _, up = _upload(shell["base"], "people bigger.txt", b"hi")
     code, r = _post(shell["base"] + "/api/chat", {"text": "people bigger", "files": [up["ref"]]})
-    assert code == 200 and r.get("pending") is True and "applied" not in r, r
-    assert _sent(shell)[-1][2].startswith("people bigger [attached: `") and r["sent"] == _sent(shell)[-1][2]
+    assert code == 200 and r.get("why") == "queued" and "applied" not in r, r
+    assert _sent(shell)[-1].startswith("people bigger [attached: `") and r["sent"] == _sent(shell)[-1]
 
 
 def test_a_local_model_gets_a_text_file_inline_and_hears_that_a_picture_could_not_go(shell):

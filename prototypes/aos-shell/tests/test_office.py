@@ -369,7 +369,7 @@ def test_a_taskbar_click_on_chrome_or_a_libreoffice_app_docks_it_in_the_chat_or_
     monkeypatch.setattr(app.dock, "front_of", lambda place=None: (77, "chat"))
     assert app.launch(chrome, "win:42") == {"ok": True, "docked": {"kind": "web", "window": 77, "place": "chat"}}
     # LibreOffice: no helper here → the app starts as before (the shortcut)
-    assert app.launch(writer)["ok"] is True and ran[-1][-1] == "Start-Process -FilePath 'C:\\P\\Writer.lnk'"
+    assert app.launch(writer)["ok"] is True and ran[-1][-4:-2] == ["-Path", "C:\\P\\Writer.lnk"]
     d = FakeDriver()
     starts = []
     app.office = office.Office(d, launcher=lambda p: True, owner_title=TITLE, spawn=lambda f: f(), sleep=lambda s: None)
@@ -381,3 +381,57 @@ def test_a_taskbar_click_on_chrome_or_a_libreoffice_app_docks_it_in_the_chat_or_
     # any other app: as before (the shortcut, or the running window's pid)
     assert app.launch("win:42") == {"ok": True} or app.launch("win:42")["ok"] is True
     assert app.launch("app:000000000000") == {"ok": False}
+
+
+# ---- CFG-1729 (the user 2026-12-23: "applications started through the bottom afos taskbar ... dont come to forground at or after
+# launch"): a docked document's window takes the foreground the first time it is shown after it was adopted — and again after a
+# taskbar click on its app brought it forward — never on the placements that follow ----
+def test_a_new_docked_window_takes_the_foreground_once_at_its_first_placement(tmp_path):
+    o, d, _ = _office(tmp_path)
+    o.launcher_new = lambda module: d.windows.__setitem__("0x3c", "Untitled 1 - LibreOffice Writer") or True
+    key = o.new("writer", "chat")["key"]
+    assert not [c for c in d.calls if c["cmd"] == "front"], "not while it is hidden, before AFOS placed it"
+    assert o.op({"op": "show", "key": key, **GEO}) == (200, {"ok": True})
+    fronts = [c for c in d.calls if c["cmd"] == "front"]
+    assert fronts == [{"cmd": "front", "hwnd": "0x3c"}]
+    assert d.calls.index(fronts[0]) > max(i for i, c in enumerate(d.calls) if c["cmd"] == "setpos"), "after it was placed"
+    o.op({"op": "show", "key": key, **GEO})
+    assert len([c for c in d.calls if c["cmd"] == "front"]) == 1, "a placement that follows a move does not steal the focus"
+    assert o.want_front(key) is True and o.want_front("lo-9") is False
+    o.op({"op": "show", "key": key, **GEO})
+    assert len([c for c in d.calls if c["cmd"] == "front"]) == 2
+
+
+def test_a_taskbar_launch_drops_the_cached_taskbar_list_and_a_docked_app_comes_forward(afos):
+    """CFG-1729: the page reloads the taskbar right after a launch — the server's 15-s copy of the list goes, so the reload shows
+    the app running; a click on a LibreOffice app whose document is docked arms its foreground for the page's next show."""
+    port, app = afos
+    from aos import apps as A
+    from test_apps import RAW
+    app.apps = A.Apps(lister=lambda: A.parse(RAW), runner=lambda argv: True, front_script="C:\\f.ps1")
+    v = app.apps.view()
+    writer = v["pinned"][1]["id"]
+    app._cache["apps"] = (9e12, {"cached": True})
+    assert app.office.driver is None
+    assert app.launch(writer) == {"ok": True} and "apps" not in app._cache, "a started app (no office helper: its shortcut): the next /api/apps asks the PC"
+    app._cache["apps"] = (9e12, {"cached": True})
+    assert app.launch("app:000000000000") == {"ok": False} and "apps" in app._cache, "nothing started: the copy stays"
+    d = FakeDriver()
+    app.office = office.Office(d, launcher=lambda p: True, owner_title=TITLE, spawn=lambda f: f(), sleep=lambda s: None)
+    app.office.launcher_new = lambda module: d.windows.__setitem__("0x5e", "Untitled 1 - LibreOffice Writer") or True
+    app._cache["apps"] = (9e12, {"cached": True})
+    assert app.launch(writer)["dock"]["office"] == "lo-1" and "apps" not in app._cache
+    app.office.op({"op": "show", "key": "lo-1", **GEO})
+    n = len([c for c in d.calls if c["cmd"] == "front"])
+    assert app.launch(writer)["docked"]["key"] == "lo-1"
+    app.office.op({"op": "show", "key": "lo-1", **GEO})
+    assert len([c for c in d.calls if c["cmd"] == "front"]) == n + 1, "the docked Writer comes to the foreground with its button"
+
+
+def test_the_office_helper_has_a_front_command_that_takes_the_foreground_lock():
+    """tools/office-dock.ps1's `front` (CFG-1729), read as text — it only runs on Windows."""
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(office.__file__))), "tools", "office-dock.ps1"), encoding="utf-8").read()
+    assert '"front" { return [ordered]@{ ok = [AfosOffice]::Front((Hwnd $c.hwnd)) } }' in src
+    for api in ("AttachThreadInput", "SetForegroundWindow", "GetForegroundWindow", "GetWindowThreadProcessId", "GetCurrentThreadId"):
+        assert api in src, api
+    assert "AttachThreadInput(me, fgt, false)" in src and "if (IsIconic(h)) ShowWindow(h, SW_RESTORE)" in src

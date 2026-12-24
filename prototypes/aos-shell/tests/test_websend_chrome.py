@@ -32,7 +32,7 @@ def desk(tmp_path, monkeypatch):
               "AFD_URL", "AFD_TOKEN", "CARE_DEFAULT_THRESHOLD"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("STUB", str(tmp_path))
-    fs = _exe(tmp_path / "fs.sh", FS_STUB)
+    fs = _exe(tmp_path / "fs.sh", FS_STUB.replace("  send|start) echo ok ;;", "  send|start|nudge) echo ok ;;"))   # the wake word is typed; nothing drains (CFG-1705)
     (tmp_path / "list.txt").write_text("cfg-agent-fleet: idle, pid 11, context 40 %\nwaity: idle, pid 14, context 30 %\n")
     fleet = tmp_path / "fleet"
     for d in ("cross-project", "setup/config", "global/foundation"):
@@ -49,19 +49,19 @@ def desk(tmp_path, monkeypatch):
                         fleet_session=str(fs), remote_session=str(fs))
     httpd = server.make_server(cfg)
     app = httpd.RequestHandlerClass.app
-    app.session_record = lambda pid: {"status": "idle", "sessionId": f"s-{pid}"}   # never the host's /proc
+    app.session_record = lambda pid: {"status": "idle", "sessionId": {11: cfg.coordinator, 14: "waity"}.get(pid, f"s-{pid}")}   # never the host's /proc
     app.transcript_for = lambda pid: None
     app.home = lambda: {"automation": {"connected": False, "note": "not here"}, "devices": []}   # no LAN probe
     app.dock.event({"event": "dock.tabs", "current": 10,
                     "windows": [{"id": 10, "tabs": [{"id": 101, "url": "https://example.org/form", "title": "A form", "active": True}]}]})
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     open(os.path.join(cfg.state_dir, "onboarded"), "w").close()
-    yield {"base": f"http://127.0.0.1:{httpd.server_address[1]}", "coord": cfg.coordinator}
+    yield {"base": f"http://127.0.0.1:{httpd.server_address[1]}", "coord": cfg.coordinator, "tmp": tmp_path}
     httpd.shutdown()
 
 
 def test_a_web_tab_line_leaves_the_box_at_once_waits_in_the_coordinators_queue_and_every_line_carries_the_view(desk):
-    r = subprocess.run(["node", os.path.join(HERE, "websend.check.mjs"), desk["base"], desk["coord"]], capture_output=True, text=True, timeout=240)
+    r = subprocess.run(["node", os.path.join(HERE, "websend.check.mjs"), desk["base"], desk["coord"], str(desk["tmp"])], capture_output=True, text=True, timeout=240)
     assert r.returncode == 0, r.stderr[-3000:]
     out = json.loads(r.stdout.strip().splitlines()[-1])
     print(json.dumps(out, indent=1)[:8000])
@@ -77,7 +77,7 @@ def test_a_web_tab_line_leaves_the_box_at_once_waits_in_the_coordinators_queue_a
     assert w["shown"]["visible"] is False, w["shown"]
     assert out["webEnabled"]["disabled"] is False, out["webEnabled"]
     t = out["webTaken"]
-    assert t["queue"][0]["state"] == "sent" and t["shown"]["visible"] is False, t
+    assert t["queue"][0]["state"] == "unknown" and t["shown"]["visible"] is False, t   # CFG-1705: in the Coordinator's outbox, awaiting its hook
     assert t["toast"].startswith("Sent to the Coordinator — about the page you are viewing"), t["toast"]
     assert t["body"]["text"] == "fill the rest of this form" and t["body"]["page"] == {"tab": 101}, t["body"]
     # Send off (grey) and Enter ignored while the line is on its way into the queue; one entry, one POST
@@ -97,6 +97,7 @@ def test_a_web_tab_line_leaves_the_box_at_once_waits_in_the_coordinators_queue_a
     assert not any("[AFOS" in (i["text"] or "") for i in q["items"]), q["items"]
     # CFG-1441 B3 (the user: "Name them"): the browser by the page it shows — its host, then its title
     assert all(s.endswith("]") and "[AFOS view: desktop Mixed · typed in the chat · chat tab browser example.org: A form" in s for s in out["sentLines"]), out["sentLines"]
+    assert out["outbox"] and len([f for f in out["outbox"] if f.endswith(".json")]) == 2, out["outbox"]   # both lines in the Coordinator's outbox (CFG-1705)
     assert [i["text"] for i in out["coordArrived"]["items"]] == ["a refused one"], out["coordArrived"]
     assert "fill the rest of this form" in out["logLines"] and not any("[AFOS" in x for x in out["logLines"]), out["logLines"]
 

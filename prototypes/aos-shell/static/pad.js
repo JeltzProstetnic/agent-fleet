@@ -27,7 +27,8 @@ const Pad = (() => {
   const label = (rec) => (rec && rec.name ? `scratchpad ${rec.name}` : "scratchpad");
   // the button's tooltip: the file, where it lives, who opened it (slice 2's LLM is that session's) and with what words
   function title(rec) {
-    const who = rec.project ? `opened by the ${rec.project} session` : "opened by a shell";
+    const who = rec.made ? (rec.project ? `a new scratchpad in the ${rec.project} project` : "a new scratchpad")
+      : rec.project ? `opened by the ${rec.project} session` : "opened by a shell";
     return `${rec.name}\n${rec.path || ""}\n${who}${rec.words ? ` — “${rec.words}”` : ""}`;
   }
   const STATUS = { saved: "saved", dirty: "unsaved — saving shortly", saving: "saving …", outside: "updated from disk",
@@ -71,6 +72,12 @@ const Pad = (() => {
   const changed = (a, b) => sig(a) !== sig(b);   // the buttons: a pad came, went, moved or was renamed
   // the server's place while it is a chat widget on the desk now, else the chat
   const placeOn = (place, chatws) => (typeof place === "string" && Array.isArray(chatws) && chatws.includes(place) ? place : CHAT);
-  return { PREFIX, CHAT, isTab, keyOf, tabOf, norm, next, label, title, status, isSaveKey, applyInsert, scrollFor, split, changed, placeOn };
+  // CFG-1713 (Q-1713-FILE: "if opened by or fromwithin a session then in the sesions project, else" ~/scratchpads): the session a
+  // "+" belongs to — the tab its chat or chat widget shows, when that is a project's session and not the coordinator (Home); else null
+  const sessionOf = (tab, projects, coordinator) =>
+    (typeof tab === "string" && tab !== coordinator && Array.isArray(projects) && projects.includes(tab) ? tab : null);
+  // the title box's first text: a made pad's file name without .md, empty while it is still the dated name
+  const stem = (name) => { const s = String(name || "").replace(/\.md$/i, ""); return /^\d{4}-\d{2}-\d{2}-\d{4}(-\d+)?$/.test(s) ? "" : s; };
+  return { PREFIX, CHAT, isTab, keyOf, tabOf, norm, next, label, title, status, isSaveKey, applyInsert, scrollFor, split, changed, placeOn, sessionOf, stem };
 })();
 if (typeof module !== "undefined") module.exports = Pad;

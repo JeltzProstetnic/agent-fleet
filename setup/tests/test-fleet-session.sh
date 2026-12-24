@@ -779,4 +779,35 @@ test_structure() {
 }
 run_test "structure: under 400 lines, functions at most 50 lines, syntax ok" test_structure
 
+# CFG-1705 S4: `nudge <project> --ordered W` wakes an idle session with one word through remote-session-nudge.sh (the stub
+# here records the call); the gate's --ordered is required as for send; its refusal reason passes through with its exit 3.
+test_nudge_verb() {
+    f_setup
+    export FLEET_SESSION_NUDGE="$TEST_TMPDIR/nudge-stub" NUDGE_LOG="$TEST_TMPDIR/nudge-calls"; : > "$NUDGE_LOG"
+    cat > "$FLEET_SESSION_NUDGE" << 'EOF'
+#!/usr/bin/env bash
+printf '%s|' "$@" >> "$NUDGE_LOG"; echo >> "$NUDGE_LOG"
+if [[ -f "$NUDGE_LOG.rc" ]]; then echo "remote-session: not woken: pid 777's input box is not empty — the line waits in its outbox until the box is clear" >&2; exit "$(cat "$NUDGE_LOG.rc")"; fi
+echo "woke pid 777 with 'afos' (2 writes, no clear)"
+EOF
+    chmod +x "$FLEET_SESSION_NUDGE"
+    local out rc=0
+    out=$(bash "$FS_RUN" nudge alpha --ordered "please run the suite" 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 0 "$rc" "nudge → rc 0 (err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "alpha|--ordered|please run the suite|" "$(cat "$NUDGE_LOG")" "the nudge script gets the project and the order"
+    assert_contains "$out" "woke alpha" "stdout names the project (out: $out)"
+    rc=0; out=$(bash "$FS_RUN" nudge alpha 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 3 "$rc" "without --ordered: exit 3 (the gate)"
+    assert_eq 1 "$(grep -c . "$NUDGE_LOG")" "the nudge script was not run"
+    echo 3 > "$NUDGE_LOG.rc"; rc=0
+    out=$(bash "$FS_RUN" nudge alpha --ordered "x" 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 3 "$rc" "a refusal passes its exit 3 through"
+    assert_file_contains "$TEST_TMPDIR/err" "input box is not empty" "with its reason, without the remote-session prefix"
+    rc=0; out=$(bash "$FS_RUN" nudge 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 2 "$rc" "nudge without a project → usage"
+    unset FLEET_SESSION_NUDGE NUDGE_LOG
+    f_teardown
+}
+run_test "nudge: one project + --ordered → remote-session-nudge.sh; refusals pass through with exit 3" test_nudge_verb
+
 suite_summary

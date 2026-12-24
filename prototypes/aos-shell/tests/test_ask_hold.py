@@ -283,7 +283,7 @@ def test_the_card_never_routes_an_answer_to_typing(shell):
         assert r["ok"] is False and r["why"] == "console", (body, r)
     assert not any(c[0] in ("14", "send") for c in _calls(shell["tmp"])), f"typed or sent: {_calls(shell['tmp'])}"
     r = _post(shell["base"] + "/api/session/waity/send", {"text": "1"})   # a chat line that is exactly an option: answers a HELD question only
-    assert r["ok"] is False and r["why"] == "held" and not r.get("answered"), r
+    assert r["ok"] is False and r["why"] == "queued" and r.get("hold") == "question" and not r.get("answered"), r   # mail for after the answer (CFG-1705)
     assert not any(c[0] in ("14", "send") for c in _calls(shell["tmp"])), "nothing typed for an unheld question's option either"
 
 
@@ -367,20 +367,24 @@ def test_the_hook_going_mid_wait_is_changed_and_leaves_no_answer(shell):
 
 # ---- a chat line while the card holds the answer path ----
 def test_a_chat_send_is_held_while_the_hook_holds_the_question_and_goes_in_once_it_is_answered(shell):
-    """Before CFG-1471 the line was refused ("waits for your answer", send again); now it is held for the question and goes in by
-    itself once the hook's slot is gone and the round answered."""
+    """Before CFG-1471 the line was refused ("waits for your answer", send again); CFG-1471 held it and typed it after the answer;
+    since CFG-1705 S3 it is MAIL: in the session's outbox at once, the tab saying 'waiting — at a question … (AFOS)', its own hook
+    leaving it there while the slot is live and delivering it at the step right after the answer — nothing typed, ever."""
+    from test_mailbox_server import _hook
     hold(shell)
-    r = _post(shell["base"] + "/api/session/waity/send", {"text": "go on"})
-    assert r["ok"] is False and r["why"] == "held" and r["hold"] == "question" and isinstance(r["send"], int), r
+    r = _post(shell["base"] + "/api/session/waity/send", {"text": "go on", "send": "pg-goon"})
+    assert r["ok"] is False and r["why"] == "queued" and r["hold"] == "question" and r["send"] == "pg-goon", r
+    assert r["label"].startswith("waiting — at a question") and r["label"].endswith("(AFOS)"), r["label"]
     assert not any(c[0] == "send" for c in _calls(shell["tmp"])), "nothing typed: the line would have become the question's console answer"
+    h = _hook(shell, sid="sid-waity", tool="Bash", transcript=str(shell["trs"][14]))
+    assert h.ctx == "", "the hook holds the line while the question is held"
     os.remove(shell["ask"] / "sid-waity.json")
     write_round(shell["trs"][14], answered=True)
     shell["app"]._cache.pop("sessions", None)
-    _get(shell["base"] + "/api/session/waity")   # the tab's poll: the session no longer waits — the held line goes in
-    end = time.monotonic() + 10
-    while time.monotonic() < end and not any(c[0] == "send" for c in _calls(shell["tmp"])):
-        time.sleep(0.1)
-    sent = [c for c in _calls(shell["tmp"]) if c[0] == "send"]
-    assert sent and sent[-1][:3] == ["send", "waity", "go on"], _calls(shell["tmp"])
-    r = _post(shell["base"] + "/api/session/waity/send", {"text": "go on"})
-    assert r["ok"] is True and _calls(shell["tmp"])[-1][:2] == ["send", "waity"], r
+    h = _hook(shell, sid="sid-waity", tool="AskUserQuestion", transcript=str(shell["trs"][14]))   # the question's own PostToolUse
+    assert "(send pg-goon) ===\ngo on\n" in h.ctx, h.ctx
+    v = _get(shell["base"] + "/api/session/waity")
+    assert [(s["id"], s["state"]) for s in v["sends"]] == [("pg-goon", "delivered")] and "go on" in [m["text"] for m in v["messages"] if m.get("role") == "user"], v["sends"]
+    assert not any(c[0] == "send" for c in _calls(shell["tmp"])), "still nothing typed"
+    r = _post(shell["base"] + "/api/session/waity/send", {"text": "go on", "send": "pg-goon"})
+    assert r["ok"] is True and r["dup"] is True, r

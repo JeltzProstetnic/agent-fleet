@@ -33,6 +33,14 @@ test("opening a tab adds it once and shows it; closing shows its neighbour", () 
   assert.deepEqual(C.close({ tabs: ["alpha"], active: "web:dock" }, "alpha"), { tabs: [], active: "web:dock" }, "its website still shows");
 });
 
+test("CFG-1720 (Q-HOME-DRAG: Home moves freely): a widget holding Home falls back to Home when its shown tab closes", () => {
+  const r = { tabs: ["coord", "alpha", "beta"], active: "alpha" };
+  assert.deepEqual(C.close(r, "alpha", "coord"), { tabs: ["coord", "beta"], active: "coord" }, "Home, not the neighbour");
+  assert.deepEqual(C.close(r, "beta", "coord"), { tabs: ["coord", "alpha"], active: "alpha" }, "not the shown one: the shown one stays");
+  assert.deepEqual(C.close({ tabs: ["coord", "alpha"], active: "coord" }, "coord", "coord"), { tabs: ["alpha"], active: "alpha" }, "Home itself gone: its neighbour");
+  assert.deepEqual(C.close({ tabs: ["alpha", "beta"], active: "beta" }, "beta", "coord"), { tabs: ["alpha"], active: "alpha" }, "no Home here: the neighbour");
+});
+
 test("where a tab is already open: the first place that holds it, its tab number counted from 1 as drawn", () => {
   const places = [{ place: "chat", name: "the main chat", tabs: ["cfg-agent-fleet", "alpha", "waity"] },
     { place: "chatw-1", name: "Chat 2", tabs: ["beta", "waity"] }, { place: "pane-2", name: "the pane \"gamma\"", tabs: ["gamma"] }];
