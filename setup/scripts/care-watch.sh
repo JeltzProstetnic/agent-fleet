@@ -6,7 +6,12 @@
 #   standby (care armed)  CARE_START               AFK on (the flag exists), from any channel — switched on after
 #                                                  `care`, or already on when it armed (CFG-1078). This watch is the
 #                                                  ONLY writer of armed → active, under the care lock: once in total.
-#   active (the shift)    CARE_CTX_<label>_<pct>   a session reached the stored restart threshold (once per
+#                                                  Followed at once by CARE_MODE (below): the shift's work mode
+#   active (the shift)    CARE_MODE <t>+<c> …      CFG-1761: the work mode — tokens burn|save, compute warm|cold — with its
+#                                                  recipe, who set it and when (or "default: no mode was ever set"); at the
+#                                                  shift's start and once per change of ~/.afd-care.mode (afx care mode,
+#                                                  or the user's typed words through the prompt hook; lib-care-mode.sh)
+#                         CARE_CTX_<label>_<pct>   a session reached the stored restart threshold (once per
 #                                                  session id)
 #                         CARE_GONE_<label>        a watched session's process is gone, or a scoped project has none
 #                         CARE_BACK_<label>_<pid>  a GONE label has a live session again
@@ -20,11 +25,18 @@
 #                         CARE_7D_RESET <account>  the 7-day window of an account that is active (or CARE_ACCOUNT's)
 #                                                  or reached CARE_7D_PCT has reset (first poll ≥ CARE_7D_GRACE s after
 #                                                  its resetsAt; once per account and window, by the clock — CFG-1376)
-#                         CARE_IDLE_<label>_<min>  the session is idle — its own record says so (status "idle": not busy, not
+#                         CARE_IDLE_<label>_<min> <mode>   the session is idle — its own record says so (status "idle": not busy, not
 #                                                  "waiting" at a dialog), or (CFG-1700, F13) its record says "shell" (a background
 #                                                  Bash, Monitor or agent runs) while its transcript's last turn has ended, idle
-#                                                  since the transcript's last write — for CARE_IDLE_MIN minutes or more; once per
-#                                                  idle stretch (CFG-1410)
+#                                                  since the transcript's last write — for CARE_IDLE_MIN minutes or more, and again
+#                                                  every CARE_IDLE_MIN while it stays idle, <min> growing (30, 60, 90 …; CFG-1410,
+#                                                  Q-CFG-IDLE — the night of 2026-12-25 one line per stretch left every session
+#                                                  idle for hours; lib-care-idle.sh); <mode> = the work mode, "burn+warm" …
+#                                                  (CFG-1761), so the caretaker's recipe (session-care.md §Work modes) needs
+#                                                  no lookup — under save+cold the session is still reported
+#                         CARE_JOB_DONE_<label>_<job> <rc> (log <path>)   Q-CFG-IDLE: a tmux-launch.sh job that session launched
+#                                                  (session_id in the job's .meta) ended while it sits idle — once per launch; the
+#                                                  caretaker wakes it with the result (lib-care-idle.sh)
 #                         CARE_LEDGER_DUE <id> <trigger>  an open item of the caretaker's ledger (the `## Ledger`
 #                                                  section of the care pending file, lib-care-ledger.sh) whose
 #                                                  machine-checkable trigger holds — the clock, an account's 7-day or
@@ -63,8 +75,8 @@
 #   always                CARE_OFF                 the arming this watch started under ended (`care off`, or a
 #                                                  new arming replaced it); exit 0
 #   refusals              CARE_WATCH_FOREIGN (exit 3: run in a session that is not the caretaker),
-#                         CARE_WATCH_BROKEN (exit 2: lib-care.sh, lib-care-ledger.sh, lib-care-restart.sh or lib-care-peer.sh not
-#                         found, or flock missing)
+#                         CARE_WATCH_BROKEN (exit 2: lib-care.sh, lib-care-ledger.sh, lib-care-restart.sh, lib-care-peer.sh,
+#                         lib-care-idle.sh or lib-care-mode.sh not found, or flock missing)
 # <label> = the session's project directory basename (a worktree counts as its project), the name
 # remote-session.sh resolves. Sessions by discovery, never a list: every live process whose argv0 is
 # claude or claude.exe (Claude Code's ugrep helpers share its comm, not its argv0) with an interactive
@@ -84,8 +96,8 @@
 # "rate_limit" / apiErrorStatus 429, quotaLimits) as the last user/assistant line in the transcript's last 64 KB.
 # Idle time runs from the record's statusUpdatedAt (else updatedAt), Claude Code's own idle-since: it writes it
 # only when the status changes, and its fleet view counts idle time from it; a transcript's last write cannot tell
-# a long tool call from idling. A stretch is "idle <session id> <since ms>", marked when reported and pruned
-# once it is no longer that live session's current stretch.
+# a long tool call from idling. A stretch is marked "idle <session id> <since ms> <half hours told>" (lib-care-idle.sh)
+# and pruned once it is no longer that live session's current stretch; a job's wake is marked "job <launch id>".
 # The ledger (CFG-1467) is read every poll from the file lib-care-ledger.sh resolves (the newest
 # docs/pending-care-*.md with Action: present in the caretaker project's dir — CARE_LEDGER_DIR, else its registry
 # row — or CARE_LEDGER_FILE outright); a fired item is "ledger due <id>", the reminder "ledger open <epoch>", both
@@ -101,10 +113,12 @@
 # loop, then exit), CARE_CC_DIR, CARE_PROC, CARE_SIDECAR_DIR, CARE_STATUS_FILE (absent dir = no account
 # watching), CARE_ACCOUNT (alias or number; default the active account), CARE_ACCOUNT_PCT (95), CARE_5H_PCT
 # (95), CARE_5H_GRACE (s, 60), CARE_7D_PCT (95), CARE_7D_GRACE (s, 60), CARE_CTX_WINDOW (1000000), CARE_IDLE_MIN
-# (min, 30), CARE_LEDGER_FILE, CARE_LEDGER_DIR, CARE_LEDGER_REMIND (s, 1800), CARE_JOBS_DIR (tmux-launch's
-# TMUX_LAUNCH_JOBS_DIR), CARE_RESTART_IDLE_MIN (min, 15), CARE_RESTART_RETRY (s, 600), CARE_RESTART_LAUNCH (the job
+# (min, 30; the idle line's period too), CARE_LEDGER_FILE, CARE_LEDGER_DIR, CARE_LEDGER_REMIND (s, 1800), CARE_JOBS_DIR
+# (tmux-launch's TMUX_LAUNCH_JOBS_DIR: the ledger's job triggers and the idle sessions' finished jobs), CARE_RESTART_IDLE_MIN
+# (min, 15), CARE_RESTART_RETRY (s, 600), CARE_RESTART_LAUNCH (the job
 # launcher, default tmux-launch.sh beside this script; tests pass a stand-in), CARE_RS_CMD (remote-session.sh beside
 # this script), CARE_TURN_PY (lib-rs-turn.py beside this script; CFG-1700), CARE_BG_MIN_AGE (s, 30),
+# CARE_MODE_FILE (the work mode, default ~/.afd-care.mode; CFG-1761),
 # CARE_LIB (lib-care-ledger.sh and lib-care-restart.sh are read beside it), CARE_TEST_HOLD (tests only: seconds to
 # hold the lock between reading armed and writing active), CARE_NOW (tests only: the epoch the 5-hour, 7-day, idle
 # and ledger checks take as now), plus lib-care.sh's CARE_FILE, CARE_STATE_DIR, CARE_AFK_FILE, CARE_LOG,
@@ -120,18 +134,12 @@ if [[ -z "$LIB_DIR" ]]; then
     echo "CARE_WATCH_BROKEN: lib-care.sh not found ($CARE_LIB); the watch cannot run"
     exit 2
 fi
-if ! source "$LIB_DIR/lib-care-ledger.sh" 2>/dev/null; then
-    echo "CARE_WATCH_BROKEN: lib-care-ledger.sh not found beside $LIB_DIR/lib-care.sh (redeploy: sync.sh deploy); the watch cannot run"
+# the libs beside lib-care.sh, in this order: idle (Q-CFG-IDLE) after restart, whose job readers it uses; mode (CFG-1761) last
+for _l in ledger restart peer idle mode; do
+    source "$LIB_DIR/lib-care-$_l.sh" 2>/dev/null && continue
+    echo "CARE_WATCH_BROKEN: lib-care-$_l.sh not found beside $LIB_DIR/lib-care.sh (redeploy: sync.sh deploy); the watch cannot run"
     exit 2
-fi
-if ! source "$LIB_DIR/lib-care-restart.sh" 2>/dev/null; then
-    echo "CARE_WATCH_BROKEN: lib-care-restart.sh not found beside $LIB_DIR/lib-care.sh (redeploy: sync.sh deploy); the watch cannot run"
-    exit 2
-fi
-if ! source "$LIB_DIR/lib-care-peer.sh" 2>/dev/null; then
-    echo "CARE_WATCH_BROKEN: lib-care-peer.sh not found beside $LIB_DIR/lib-care.sh (redeploy: sync.sh deploy); the watch cannot run"
-    exit 2
-fi
+done
 CARE_SCRIPTS="$SCRIPT_DIR"   # CFG-1638: the restart jobs run tmux-launch.sh and remote-session.sh from beside this script
 CARE_TURN_PY="${CARE_TURN_PY:-$SCRIPT_DIR/lib-rs-turn.py}"   # CFG-1700: the turn judgement (CFG-1752's one rule)
 [[ -f "$CARE_TURN_PY" ]] || { echo "CARE_WATCH_BROKEN: lib-rs-turn.py not found ($CARE_TURN_PY; beside care-watch.sh) — a shell record could not be judged idle; the watch cannot run"; exit 2; }
@@ -147,7 +155,6 @@ ACCT_PCT="${CARE_ACCOUNT_PCT:-95}"
 H5_PCT="${CARE_5H_PCT:-95}" H5_GRACE="${CARE_5H_GRACE:-60}" H5_KEEP=21600   # 5-hour marks kept 6 h past their reset
 D7_PCT="${CARE_7D_PCT:-95}" D7_GRACE="${CARE_7D_GRACE:-60}" D7_KEEP=21600   # 7-day marks likewise (done marks only outlive a stale file)
 WINDOW="${CARE_CTX_WINDOW:-1000000}"
-IDLE_MIN="${CARE_IDLE_MIN:-30}"; [[ "$IDLE_MIN" =~ ^[0-9]+$ ]] || IDLE_MIN=30   # Q-1410-IDLE (the owner 2026-12-09)
 LEDGER_REMIND="${CARE_LEDGER_REMIND:-1800}"; [[ "$LEDGER_REMIND" =~ ^[0-9]+$ ]] || LEDGER_REMIND=1800   # CFG-1467
 LEDGER_JOBS_DIR="${CARE_JOBS_DIR:-${TMUX_LAUNCH_JOBS_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/cfg-agent-fleet/tmux-jobs}}"
 CARE_LOCK_WAIT="${CARE_LOCK_WAIT:-30}"   # a busy lock skips this loop; the next one retries
@@ -175,6 +182,7 @@ try_start() {
     CARE_STATE=active
     care_log "care-active by=watch project=$CARE_PROJECT"
     echo CARE_START
+    care_mode_start_line   # CFG-1761: the shift's work mode (the default said so), marked so emit repeats nothing for it
 }
 
 is_claude() {   # <pid> — argv0 is claude or claude.exe
@@ -445,7 +453,9 @@ emit() {
         gone_once "$label"
     done
     for label in $CARE_SCOPE; do gone_once "$label"; done
-    idle_events
+    care_mode_events      # CFG-1761 (lib-care-mode.sh): CARE_MODE once per change of the work mode; first, so the idle lines' mode is the one told
+    care_idle_events      # Q-CFG-IDLE (lib-care-idle.sh): CARE_IDLE every CARE_IDLE_MIN while a session stays idle …
+    care_job_events       # … and CARE_JOB_DONE once per tmux-launch job that ended while the session that launched it sits idle
     care_peer_events      # CFG-1634 S2: another machine's caretaker's messages, once each (told= in the message, lib-care-peer.sh); first, so a peer's restart-request is queued for this poll's restarts
     care_restart_events   # CFG-1638: asks, finished restart jobs, and the restarts to launch after the lock (RESTART_QUEUE)
     case "$1" in
@@ -502,21 +512,6 @@ forget_unscoped() {
         case "$k" in "pid "*) label="${k##* }" ;; "gone "*) label="${k#gone }" ;; *) continue ;; esac
         [[ " $CARE_SCOPE " == *" $label "* ]] || unset 'S[$k]'
     done
-}
-
-# idle_events — (S is emit's) CARE_IDLE_<label>_<min> once per idle stretch of a watched session idle for
-# CARE_IDLE_MIN minutes or more; the marks of stretches that ended (busy again, new session id, gone) are pruned
-idle_events() {
-    local now l sid label since min k cur=" "
-    printf -v now '%(%s)T' -1; now="${CARE_NOW:-$now}"
-    for l in ${LIVE[@]+"${LIVE[@]}"}; do
-        read -r _ sid label since _ <<< "$l"
-        [[ "$since" =~ ^[0-9]+$ ]] || continue
-        k="idle $sid $since"; cur="$cur$k "; min=$(( (now - since / 1000) / 60 ))
-        (( now >= since / 1000 && min >= IDLE_MIN )) && [[ -z "${S[$k]+x}" ]] && { echo "CARE_IDLE_${label}_$min"; S[$k]=1; }
-    done
-    for k in "${!S[@]}"; do [[ "$k" == "idle "* && "$cur" != *" $k "* ]] && unset 'S[$k]'; done
-    return 0
 }
 
 gone_once() {   # <label> — GONE once while no live session has the label (S is emit's)

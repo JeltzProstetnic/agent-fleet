@@ -43,6 +43,15 @@
 # caller's cwd). A pane otherwise inherits the tmux SERVER's value — whichever project started the
 # server — and jobs and GPU leases were filed under that project (measured: proj-stale for proj-a).
 #
+# Q-CFG-IDLE (the owner 2026-12-25): with --log the .meta also names the Claude Code SESSION the launch came from —
+# claude_pid, session_id and session_project — read from the nearest claude above this shell (comm or argv0 claude /
+# claude.exe, as open-file.sh and remote-session-lib.sh find it) and its own session record (<its CLAUDE_CONFIG_DIR, else
+# ours>/sessions/<pid>.json; the project is the record's cwd, a `.claude/worktrees/…` checkout as its project). The care
+# watch (lib-care-idle.sh) wakes that session when the job ends while it sits idle: the night of 2026-12-25 a session
+# ended its turn waiting on gate jobs whose EXIT_CODE went to a log nobody read. A launch from a plain shell, or in a
+# container where the claude is not in /proc, records no session lines. Tests: TMUX_LAUNCH_PROC, TMUX_LAUNCH_START_PID,
+# TMUX_LAUNCH_CC_DIR (test-tmux-launch-session.sh).
+#
 # Example:
 #   tmux-launch.sh chaos-scan "Scanning _chaos" --log /tmp/scan.log "bash scan.sh"
 
@@ -260,7 +269,39 @@ precreate_log() {
         echo "launch_id: $LAUNCH_ID"
         echo "command: $cmd"
         echo "caller: $(caller_chain)"
+        launcher_session   # Q-CFG-IDLE: the Claude Code session this launch came from, when there is one (an if: set -e is on)
+        if [[ -n "$LAUNCH_SID" ]]; then printf 'claude_pid: %s\nsession_id: %s\nsession_project: %s\n' "$LAUNCH_CPID" "$LAUNCH_SID" "$LAUNCH_SPROJECT"; fi
     } > "${log}.meta"
+}
+
+# Q-CFG-IDLE: LAUNCH_CPID / LAUNCH_SID / LAUNCH_SPROJECT = the Claude Code session above this shell — the nearest ancestor whose
+# comm or argv0 is claude / claude.exe (open-file.sh _afos_project's walk), its session record read from its own CLAUDE_CONFIG_DIR
+# (/proc/<pid>/environ, readable: same user), else ours; empty when no claude is above us or it has no record. The project is the
+# record's cwd, a `.claude/worktrees/…` checkout as its project (fleet-session.sh fs_label). Nothing is signalled or typed.
+launcher_session() {
+    local proc="${TMUX_LAUNCH_PROC:-/proc}" p="${TMUX_LAUNCH_START_PID:-$$}" i s comm a0 kv cfg="" rec out
+    LAUNCH_CPID="" LAUNCH_SID="" LAUNCH_SPROJECT=""
+    for i in $(seq 1 32); do   # every read tolerates a pid that vanished mid-walk: set -e is on, and a launch must never fail here
+        [[ "$p" =~ ^[0-9]+$ ]] && (( p > 1 )) || return 0
+        comm=$(cat "$proc/$p/comm" 2>/dev/null || true); a0=""; { IFS= read -r -d '' a0 < "$proc/$p/cmdline"; } 2>/dev/null || true; a0="${a0##*/}"
+        case "$comm" in claude|claude.exe) break ;; esac
+        case "$a0" in claude|claude.exe) break ;; esac
+        s=$(cat "$proc/$p/stat" 2>/dev/null) || return 0; s="${s##*) }"; set -- $s; p="${2:-}"
+    done
+    (( i < 32 )) || return 0
+    if [[ -r "$proc/$p/environ" ]]; then
+        while IFS= read -r -d '' kv; do [[ "$kv" == CLAUDE_CONFIG_DIR=* ]] && { cfg="${kv#*=}"; break; }; done < "$proc/$p/environ" || true
+    fi
+    rec="${cfg:-${TMUX_LAUNCH_CC_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}}/sessions/$p.json"
+    out=$(python3 -I -c 'import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    print(d.get("sessionId", "")); print(d.get("cwd", ""))
+except Exception:
+    pass' "$rec" 2>/dev/null) || return 0
+    LAUNCH_SID="${out%%$'\n'*}"; [[ -n "$LAUNCH_SID" && "$out" == *$'\n'* ]] || { LAUNCH_SID=""; return 0; }
+    LAUNCH_CPID="$p"; LAUNCH_SPROJECT="${out#*$'\n'}"; LAUNCH_SPROJECT="${LAUNCH_SPROJECT%%/.claude/worktrees/*}"; LAUNCH_SPROJECT="${LAUNCH_SPROJECT##*/}"
+    return 0
 }
 
 # CFG-1757: who started this launch — this shell's pid, then each parent up to pid 1 as "pid:command", joined by

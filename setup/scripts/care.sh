@@ -32,6 +32,15 @@
 #                                    script as `out <machine> <kind> --text "<the words>" …`, its exit code and JSON answer
 #                                    through; `peer retry` resends its outbox. Nothing is typed anywhere; never arms or ends
 #                                    anything; a going-down needs --ordered "<the user's words>"
+#   care.sh mode [<burn|save>] [<warm|cold>]
+#                                    CFG-1761: the caretaker's work mode — tokens burn|save × compute warm|cold (lib-care-mode.sh,
+#                                    ~/.afd-care.mode, persists until changed; none ever set = save+warm, said so). No words:
+#                                    read it (one CARE_MODE line). Words, in any order and case, each axis at most once (also
+#                                    burn+warm): set the named axes, the other kept; under the care lock, logged. Never arms or
+#                                    ends anything; needs no Claude Code ancestor. The user's typed words ('burn tokens', 'save
+#                                    tokens', 'keep the GPUs warm', 'free the GPUs') set it through the prompt hook by themselves
+#   care.sh gpu                      CFG-1761: a READ-ONLY summary of the fleet's GPU resources (care-gpu.sh beside this script):
+#                                    one CARE_GPU line per registered GPU, then CARE_GPU_SUMMARY with the mode's GPU recipe
 # It does exactly what that typed message does in the calling session: "care <words>" goes through
 # lib-care.sh's own care_on_prompt, as a turn that is never harness-delivered — the same match, care
 # lock, state file, owner and CARE_ARMED / CARE_ACTIVE / CARE_HELD / CARE_OFF / FAILED line on
@@ -52,7 +61,7 @@
 # Tests: setup/tests/test-care-cmd.sh
 
 usage() {
-    echo "usage: care.sh [off | <project>... [<50-90>] | status | address | ask \"<request>\" | takeover | ledger add|done|list … | peer <machine> <kind> [text…] [--ordered <words>] [--sessions <json>] | peer retry] — the words after a typed care: registry projects (a unique prefix works) and one restart threshold 50-90 (default: the machine's care default, else 75); off ends caretaking; status / address are read-only (the caretaker's state / its current SendMessage name); ask queues a request for the caretaker (\"restart\" = this session's restart at its next idle moment); ledger … keeps the caretaker's ledger (care-ledger.sh); peer … sends one message to another machine's caretaker (care-peer.sh)" >&2
+    echo "usage: care.sh [off | <project>... [<50-90>] | status | address | ask \"<request>\" | takeover | ledger add|done|list … | peer <machine> <kind> [text…] [--ordered <words>] [--sessions <json>] | peer retry | mode [<burn|save>] [<warm|cold>] | gpu] — the words after a typed care: registry projects (a unique prefix works) and one restart threshold 50-90 (default: the machine's care default, else 75); off ends caretaking; status / address are read-only (the caretaker's state / its current SendMessage name); ask queues a request for the caretaker (\"restart\" = this session's restart at its next idle moment); ledger … keeps the caretaker's ledger (care-ledger.sh); peer … sends one message to another machine's caretaker (care-peer.sh); mode reads or sets the work mode, tokens burn|save and compute warm|cold, each axis at most once (CFG-1761); gpu is the read-only GPU summary (care-gpu.sh)" >&2
     exit 2
 }
 
@@ -119,7 +128,7 @@ status_eval() {   # STATUS_LINE + status's exit code, in THIS shell (care_read's
     if care_alive "$CARE_OWNER"; then
         # CFG-1635: the caretaker's current SendMessage address, read now — never the name it had when it briefed you
         read_record "$CARE_OWNER"
-        STATUS_LINE="CARE_ALIVE pid $CARE_OWNER $CARE_PROJECT threshold $CARE_THRESHOLD scope ${CARE_SCOPE:-all}${REC_NAME:+ address \"$REC_NAME\"}$(fleet_lead_note)"; return 0
+        STATUS_LINE="CARE_ALIVE pid $CARE_OWNER $CARE_PROJECT threshold $CARE_THRESHOLD scope ${CARE_SCOPE:-all}${REC_NAME:+ address \"$REC_NAME\"}$(fleet_lead_note)$(mode_note)"; return 0
     fi
     STATUS_LINE="CARE_DEAD pid $CARE_OWNER ($CARE_PROJECT) is gone — no caretaker; ask the user and send one Telegram line"
     return 1
@@ -133,6 +142,36 @@ fleet_lead_note() {
     { read -r st since th lead < "$HOME/.afd-care.fleet"; } 2>/dev/null || return 0
     [[ -n "$lead" && "$lead" != - ]] && printf ' fleet-lead %s' "$lead"
     return 0
+}
+
+# mode_note — CFG-1761: " mode <tag>" for the status line, "(default)" added while no mode was ever set; "" without the lib
+mode_note() {
+    declare -F care_mode_read >/dev/null || return 0
+    care_mode_read || { printf ' mode %s+%s (default)' "$CARE_MODE_T" "$CARE_MODE_C"; return 0; }
+    printf ' mode %s+%s' "$CARE_MODE_T" "$CARE_MODE_C"
+}
+
+# mode [<burn|save>] [<warm|cold>] — CFG-1761: read (no words) or set the work mode (lib-care-mode.sh care_mode_set, under the
+# care lock, logged); words in any order and case, `burn+warm` split on +, each axis at most once, anything else is usage
+mode() {
+    local w p t="" c=""
+    load_lib
+    if ! declare -F care_mode_set >/dev/null; then
+        echo "CARE_CMD_BROKEN: lib-care-mode.sh not found beside $CARE_LIB (redeploy: sync.sh deploy); nothing changed." >&2
+        return 4
+    fi
+    care_paths; care_mode_paths
+    if (( $# == 0 )); then care_mode_read || true; echo "CARE_MODE $(care_mode_text)"; return 0; fi
+    for w in "$@"; do
+        for p in ${w//+/ }; do
+            case "${p,,}" in
+                burn|save) [[ -z "$t" ]] || usage; t="${p,,}" ;;
+                warm|cold) [[ -z "$c" ]] || usage; c="${p,,}" ;;
+                *) usage ;;
+            esac
+        done
+    done
+    care_mode_set "$t" "$c" cmd
 }
 
 # ask <request> — CFG-1638: queue the request for the caretaker (care_ask_add, lib-care-restart.sh beside lib-care.sh): the
@@ -225,6 +264,8 @@ main() {
     # CFG-1467: `care ledger …` is the ledger command, never a care word; its exit code is ours
     if [[ "${1-}" == ledger ]]; then shift; exec "${BASH:-bash}" "$(dirname "${BASH_SOURCE[0]}")/care-ledger.sh" "$@"; fi
     if [[ "${1-}" == peer ]]; then shift; peer "$@"; fi   # CFG-1634 S2: execs care-peer.sh, or usage (exit 2)
+    if [[ "${1-}" == mode ]]; then shift; mode "$@"; exit $?; fi   # CFG-1761: the work mode
+    if [[ "${1-}" == gpu ]]; then (( $# == 1 )) || usage; exec "${BASH:-bash}" "$(dirname "${BASH_SOURCE[0]}")/care-gpu.sh"; fi
     if [[ "${1-}" == status && $# -eq 1 ]]; then status; exit $?; fi
     if [[ "${1-}" == address && $# -eq 1 ]]; then address; exit $?; fi
     if [[ "${1-}" == ask ]]; then shift; ask "$*"; exit $?; fi   # CFG-1638: the words after ask are the request

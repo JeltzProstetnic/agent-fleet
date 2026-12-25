@@ -182,8 +182,11 @@ rs_clear_input() {
 # after the prompt (spaces or no-break spaces) and sits alone between two rules (Q-1670-FLOOR, the user 2026-12-22 "Fix + skip
 # empty clear"). Text, a placeholder (capture-pane drops its dim colour), a second line, no box, or a failed capture: 1,
 # and the caller clears as before.
-rs_tmux_box_empty() {
-    "$RS_TMUX" capture-pane -p -t "$1" 2>/dev/null | python3 -I -c 'import sys
+rs_tmux_box_empty() { "$RS_TMUX" capture-pane -p -t "$1" 2>/dev/null | rs_box_empty_text; }
+# rs_box_empty_text — the same judgement on screen text from stdin (CFG-1765: remote-session-nudge.sh reads the pane ONCE and
+# hands that text to every check instead of capturing per check)
+rs_box_empty_text() {
+    python3 -I -c 'import sys
 rule = lambda l: len(l.strip()) >= 10 and set(l.strip()) <= set("─━")
 lines = sys.stdin.read().splitlines()
 for i in range(len(lines) - 1, 0, -1):

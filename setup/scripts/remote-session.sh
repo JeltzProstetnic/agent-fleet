@@ -543,7 +543,7 @@ main() {
         return 0
     fi
     rs_safety_check "$PID" "$CALLER" "$SELF" "$ORDERED" "$CARETAKER" || die "$RS_REASON" 3   # incl. the typing gate (CFG-1028)
-    local tty dir name; tty=$(rs_tty "$PID"); dir=$(rs_cwd "$PID")
+    local tty="$RS_SAFE_TTY" dir="$RS_SAFE_CWD" name   # read by the safety check's probe (CFG-1738)
     if [[ "$ACTION" == relaunch ]]; then   # everything the new session needs is recorded BEFORE anything is typed
         [[ -n "$dir" ]] || dir=$(rs_session_field "$PID" cwd)
         [[ -n "$dir" ]] || die "cannot read the project dir of pid $PID — nothing done" 4

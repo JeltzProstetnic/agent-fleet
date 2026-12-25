@@ -81,6 +81,10 @@ with os.fdopen(fd, "w", encoding="utf-8") as fh:
 run() { OUT=$(printf '%s' "$1" | bash "$HOOK" 2>"$TEST_TMPDIR/err"); RC=$?; ERR=$(cat "$TEST_TMPDIR/err"); }
 ctx() { printf '%s' "$OUT" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["hookSpecificOutput"].get("additionalContext",""))' 2>/dev/null; }
 event() { printf '%s' "$OUT" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["hookSpecificOutput"].get("hookEventName",""))' 2>/dev/null; }
+# decision / reason — Claude Code's UserPromptSubmit block ({"decision": "block", "reason": "…"}: the prompt is erased, the reason
+# shown to the user, nothing reaches the model); empty when the output carries none (CFG-1765)
+decision() { printf '%s' "$OUT" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("decision",""))' 2>/dev/null; }
+reason() { printf '%s' "$OUT" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("reason",""))' 2>/dev/null; }
 files() { ls "$(LINES "$1")" 2>/dev/null | tr '\n' ' '; }
 # transcript <sid> [open|answered] — a transcript whose tail holds an AskUserQuestion with or without its result
 transcript() {
@@ -386,14 +390,19 @@ test_wake_word_is_explained_as_no_order() {
     assert_contains "$(printf '%s\n' "$c" | head -1)" "no order" "as no order"
     assert_contains "$c" "=== AFOS from Anna (send pg-woken) ===" "then the line"
     assert_eq "00000001.pg-woken.delivered " "$(files s22)" "acked"
+    # CFG-1765 (the user 2026-12-25: "why is "afos" being injected into sessions without apparent reason???"): a second wake for a
+    # line this hook had already drained finds an empty outbox — the prompt is BLOCKED (Claude Code erases it, no model turn),
+    # the one-line reason goes to the console alone, nothing reaches the model
     run "$(ups_json s22 afos)"   # the outbox is empty now
-    assert_eq 0 "$RC" "exit 0"
-    assert_eq "UserPromptSubmit" "$(event)" "a bare wake word with nothing waiting still gets the one-line envelope (out: $OUT)"
-    assert_contains "$(ctx)" "no order" "the word carries no order"
-    assert_eq "0" "$(ctx | grep -c '^=== AFOS from')" "and no line"
-    assert_eq "1" "$(ctx | grep -c .)" "one line"
+    assert_eq 0 "$RC" "exit 0 (err: $ERR)"
+    assert_eq "block" "$(decision)" "a bare wake word with nothing waiting is blocked (out: $OUT)"
+    assert_contains "$(reason)" "afos" "the reason names the word"
+    assert_contains "$(reason)" "empty" "and the empty outbox"
+    assert_eq "1" "$(reason | grep -c .)" "one line"
+    assert_eq "" "$(ctx)" "no additionalContext: nothing for the model"
+    assert_eq "" "$ERR" "nothing on stderr"
     run "$(ups_json s-nodir afos)"   # no outbox at all
-    assert_contains "$(ctx)" "no order" "a session without an outbox: the same one line (out: $OUT)"
+    assert_eq "block" "$(decision)" "a session without an outbox: blocked the same way (out: $OUT)"
     run "$(ups_json s22 "afos please")"
     assert_eq "" "$OUT" "any other prompt: nothing"
     run "$(ptu_json s22)"
@@ -406,8 +415,35 @@ test_wake_word_is_explained_as_no_order() {
     OUT=$(printf '%s' "$(ups_json s22 wakey)" | AFOS_WAKE_WORD=wakey bash "$HOOK" 2>"$TEST_TMPDIR/err"); RC=$?
     assert_contains "$(ctx)" '"wakey"' "AFOS_WAKE_WORD names the word (out: $OUT)"
     assert_contains "$(ctx)" "send pg-held" "and the line goes in"
+    assert_eq "" "$(decision)" "a wake word WITH lines is never blocked"
 }
-run_test "19: the wake word 'afos' is explained to the model as AFOS's wake-up and no order — with the lines, or alone when nothing waits" test_wake_word_is_explained_as_no_order
+run_test "19: the wake word 'afos' is explained to the model as AFOS's wake-up and no order — with the lines; alone it is blocked" test_wake_word_is_explained_as_no_order
+
+test_bare_wake_word_is_blocked_through_safe_run_and_never_at_a_tool_step() {
+    setup_env
+    for f in safe-run.sh afos-lines.sh lib-afos-lines.sh lib-portable.sh; do ln -sf "$REPO_ROOT/global/hooks/$f" "$HOME/.claude/hooks/$f"; done
+    mkdir -p "$(LINES s23)"   # an outbox that exists and is empty: the drained-already case
+    OUT=$(printf '%s' "$(ups_json s23 afos)" | bash "$SAFE_RUN" afos-lines.sh 2>"$TEST_TMPDIR/err"); RC=$?; ERR=$(cat "$TEST_TMPDIR/err")
+    assert_eq 0 "$RC" "safe-run.sh: exit 0 (err: $ERR)"
+    assert_eq "block" "$(decision)" "the block decision reaches Claude Code through safe-run.sh unchanged (out: $OUT)"
+    assert_eq "" "$ERR" "no HOOK FAILED, nothing on stderr"
+    run "$(ups_json s23 "afos")"
+    local reason1; reason1=$(reason)
+    OUT=$(printf '%s' "$(ups_json s23 afos)" | AFOS_WAKE_WORD=afos bash "$HOOK" 2>/dev/null)
+    assert_eq "$reason1" "$(reason)" "the same one-line reason every time"
+    run "$(ptu_json s23)"
+    assert_eq "" "$OUT" "a tool step is never blocked, whatever the outbox holds (out: $OUT)"
+    put s23 1 pg-x "a line"; run "$(ptu_json s23)"
+    assert_eq "" "$(decision)" "a tool step with a line: the envelope, no decision (out: $OUT)"
+    assert_contains "$(ctx)" "send pg-x" "the line goes in"
+    run "$(ups_json s23 "afos")"
+    assert_eq "block" "$(decision)" "and the next bare wake word, with the outbox drained, is blocked"
+    # the fast path stays pure bash: with no python3 on PATH a bare wake word is still answered (the block needs no python)
+    local nopy="$TEST_TMPDIR/nopy"; mkdir -p "$nopy"; printf '#!/usr/bin/env bash\nexit 127\n' > "$nopy/python3"; chmod +x "$nopy/python3"
+    OUT=$(printf '%s' "$(ups_json s23 afos)" | PATH="$nopy:$PATH" bash "$HOOK" 2>&1); RC=$?
+    assert_eq "0 block" "$RC $(decision)" "blocked without python (rc=$RC out=$OUT)"
+}
+run_test "20: CFG-1765: a bare wake word at an empty outbox is blocked through safe-run.sh, costs no python, and a tool step never is" test_bare_wake_word_is_blocked_through_safe_run_and_never_at_a_tool_step
 
 # ── wiring ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 

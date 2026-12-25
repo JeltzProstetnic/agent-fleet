@@ -50,105 +50,35 @@ RS_REASON=""           # last refusal reason, set by rs_resolve / rs_safety_chec
 RS_RESOLVED=""         # the pid rs_resolve resolved (also on its stdout)
 RS_BG_DIALOG=0         # set by rs_wait_gone when CC's background-work selector appeared
 
-# ── /proc primitives ─────────────────────────────────────────────────────────
-# /proc/<pid>/{stat,comm,cmdline} are world-readable even for another session, so ppid/comm
-# and the ancestry walks work unprivileged. But fd/0, exe and cwd are ptrace-gated: under
-# yama ptrace_scope=1 a process that is NOT an ancestor of the target (one project's session
-# reaching another's, say) cannot read them. rs_inspect reads those through the root probe on
-# WSL (CFG-878).
-rs_ppid()  { local s; s=$(cat "$RS_PROC/$1/stat" 2>/dev/null) || return 1; s="${s##*) }"; set -- $s; echo "$2"; }
-rs_comm()  { cat "$RS_PROC/$1/comm" 2>/dev/null; }
-rs_alive() { kill -0 "$1" 2>/dev/null; }
-
-rs_is_wsl() {
-    case "${RS_WSL:-}" in 1) return 0 ;; 0) return 1 ;; esac
-    [[ -e /proc/sys/fs/binfmt_misc/WSLInterop || -n "${WSL_DISTRO_NAME:-}" ]]
-}
-
-# rs_inspect <pid> — echo "tty|exe|cwd|comm|alive". On WSL via the root probe (so a
-# non-ancestor target is readable); off WSL by direct readlink (fixtures, ancestor targets).
-rs_inspect() {
-    local pid="$1" tty="" exe="" cwd="" comm="" alive=0 out e
-    if rs_is_wsl; then
-        out=$($RS_INJECT "$RS_PROBE" inspect "$pid" 2>/dev/null)
-        alive=$(sed -n 's/^alive=//p' <<<"$out"); [[ -z "$alive" ]] && alive=0
-        tty=$(sed -n 's/^tty=//p' <<<"$out"); exe=$(sed -n 's/^exe=//p' <<<"$out")
-        cwd=$(sed -n 's/^cwd=//p' <<<"$out"); comm=$(sed -n 's/^comm=//p' <<<"$out")
-    else
-        rs_alive "$pid" && alive=1
-        tty=$(readlink "$RS_PROC/$pid/fd/0" 2>/dev/null)
-        e=$(readlink "$RS_PROC/$pid/exe" 2>/dev/null); e="${e% (deleted)}"; [[ -n "$e" ]] && exe=$(basename "$e")
-        cwd=$(readlink "$RS_PROC/$pid/cwd" 2>/dev/null); comm=$(rs_comm "$pid")
-    fi
-    printf '%s|%s|%s|%s|%s' "$tty" "$exe" "$cwd" "$comm" "$alive"
-}
-
-rs_tty()      { local r; r=$(rs_inspect "$1"); IFS='|' read -r r _ <<<"$r"; echo "$r"; }
-rs_exe_base() { local r; r=$(rs_inspect "$1"); IFS='|' read -r _ r _ <<<"$r"; echo "$r"; }
-rs_cwd()      { local r t e c; r=$(rs_inspect "$1"); IFS='|' read -r t e c _ <<<"$r"; echo "$c"; }
-rs_is_claude() {
-    local b; b=$(rs_exe_base "$1")
-    local x; for x in "${RS_CLAUDE_EXES[@]}"; do [[ "$b" == "$x" ]] && return 0; done
-    return 1
-}
-
-# rs_tty_sharers <tty> — "<pid> <comm>" per process whose fd 0 is <tty> (root probe on WSL,
-# so another session's fd table is visible; direct /proc scan off WSL).
-rs_tty_sharers() {
-    local tty="$1" q
-    if rs_is_wsl; then
-        $RS_INJECT "$RS_PROBE" sharers "$tty" 2>/dev/null
-    else
-        for q in "$RS_PROC"/[0-9]*; do
-            [[ "$(readlink "$q/fd/0" 2>/dev/null)" == "$tty" ]] && echo "${q##*/} $(rs_comm "${q##*/}")"
-        done
-    fi
-}
-
-# rs_ancestors <pid> — " pid ppid ... " up to init
-rs_ancestors() {
-    local p="$1" out=" " i
-    for i in $(seq 1 32); do
-        [[ -z "$p" || "$p" -le 1 ]] && break
-        out+="$p "; p=$(rs_ppid "$p") || break
-    done
-    echo "$out"
-}
-
-# rs_descendants <pid> — " pid child grandchild ... " (the subtree rooted at pid)
-rs_descendants() {
-    local root="$1" set=" $1 " changed=1 d pid pp
-    while (( changed )); do
-        changed=0
-        for d in "$RS_PROC"/[0-9]*; do
-            pid="${d#$RS_PROC/}"; [[ "$set" == *" $pid "* ]] && continue
-            pp=$(rs_ppid "$pid") || continue
-            if [[ "$set" == *" $pp "* ]]; then set+="$pid "; changed=1; fi
-        done
-    done
-    echo "$set"
-}
-
-# rs_script_log <pid> — the script(1) log of the session: walk ancestors to the nearest
-# `script` process, echo the last argument of its cmdline (the log path). Return 1 if none.
-rs_script_log() {
-    local p i last
-    for p in $(rs_ancestors "$1"); do
-        [[ "$(rs_comm "$p")" == script ]] || continue
-        last=""
-        while IFS= read -r -d '' a; do last="$a"; done < "$RS_PROC/$p/cmdline"
-        [[ -n "$last" ]] && { echo "$last"; return 0; }
-    done
-    return 1
-}
+# ── /proc primitives (CFG-878; CFG-1765: moved out at the 600-line split) ─────
+# rs_ppid, rs_comm, rs_alive, rs_is_wsl, rs_inspect, rs_tty, rs_exe_base, rs_cwd, rs_is_claude, rs_tty_sharers,
+# rs_ancestors, rs_descendants, rs_script_log — the variables above are theirs; nothing here runs before they are read.
+# The walks there read /proc once per call with builtin reads and fork nothing per process (CFG-1738 and CFG-1765 made the
+# same change on their own; merged in batch 5):
+# shellcheck source=remote-session-proc-lib.sh
+source "$RS_LIB_DIR/remote-session-proc-lib.sh"
 
 # ── CC session registry ──────────────────────────────────────────────────────
 # A claude records itself in ITS OWN config dir (rs_cc_dir_of): the mclaude mirror's sessions in the mirror, an
 # `af --account` session's in its claude-swap profile. So a pid's record is read from that dir, never the caller's.
+# rs_record_plain <record file> <field> — RS_PLAIN = a FLAT record's PLAIN string, read in bash: no python, no fork (CFG-1765: an idle
+# wake read six fields; the resolve by name one per live session). Flat: no nested value (`:{` / `:[`); plain: no backslash in the
+# value; the key after `{` or `,` (inside a string a quote is `\"`, so a key-shaped text there never matches). 1 for any other shape
+# — an escaped string, a number, a nested record, a missing key or file — and the caller reads it by python as before.
+rs_record_plain() {
+    local js="" re
+    RS_PLAIN=""
+    { IFS= read -r -d '' js < "$1"; } 2>/dev/null
+    re='[{,][[:space:]]*"'"$2"'"[[:space:]]*:[[:space:]]*"([^"\\]*)"[[:space:]]*[,}]'
+    [[ -n "$js" && ! "$js" =~ :[[:space:]]*[\[\{] && "$js" =~ $re ]] || return 1
+    RS_PLAIN="${BASH_REMATCH[1]}"
+}
 rs_session_field() {  # <pid> <field> [config-dir, default: the pid's own, rs_cc_dir_of]
+    local f="${3:-$(rs_cc_dir_of "$1")}/sessions/$1.json"
+    if rs_record_plain "$f" "$2"; then echo "$RS_PLAIN"; return 0; fi
     python3 -I -c 'import json,sys
 try: print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))
-except Exception: pass' "${3:-$(rs_cc_dir_of "$1")}/sessions/$1.json" "$2" 2>/dev/null
+except Exception: pass' "$f" "$2" 2>/dev/null
 }
 
 # rs_record_current <pid> — 0 when the record in its own config dir is THIS process's and interactive (care-watch.sh's
@@ -162,7 +92,7 @@ rs_record_current() {
     # a headless `claude -p` (entrypoint sdk-*) records kind interactive but has no terminal either (CFG-1131)
     [[ "$js" =~ \"entrypoint\"[[:space:]]*:[[:space:]]*\"sdk ]] && return 1
     [[ "$js" =~ \"procStart\"[[:space:]]*:[[:space:]]*\"?([0-9]+) ]] || return 0
-    ps="${BASH_REMATCH[1]}"; s=$(cat "$RS_PROC/$1/stat" 2>/dev/null); s="${s##*) }"; read -r -a st <<<"$s"
+    ps="${BASH_REMATCH[1]}"; s=""; IFS= read -r s 2>/dev/null < "$RS_PROC/$1/stat"; s="${s##*) }"; read -r -a st <<<"$s"
     [[ "${st[19]-}" == "$ps" ]]   # stat field 22: start time, what procStart holds
 }
 
@@ -183,16 +113,18 @@ rs_live_claudes() {
 # CURRENT shell when the reason matters (inside $(...) RS_REASON is lost). A number is taken as a pid; anything else
 # matches live sessions by working directory (each record's cwd, so no ptrace-gated read); 0 or >1 is refused by name.
 rs_resolve() {
-    local want="$1" p cwd hits=() names=()
+    local want="$1" p cwd f hits=() names=() recs=() plain=()
     RS_REASON="" RS_RESOLVED=""
     if [[ "$want" =~ ^[0-9]+$ ]]; then RS_RESOLVED="$want"; echo "$want"; return 0; fi
+    # a flat record's cwd in bash, no python per live session (CFG-1765); every other shape in ONE python for the call (CFG-1738)
     for p in $(rs_live_claudes); do
-        cwd=$(rs_session_field "$p" cwd)
-        [[ -z "$cwd" ]] && cwd=$(rs_cwd "$p"); sw_info "$cwd"   # in a worktree: SW_ROOT is its project's dir (CFG-1531)
-        if [[ "$(basename "$cwd")" == "$want" || "$cwd" == "$HOME/$want" || "${SW_ROOT##*/}" == "$want" ]]; then
-            hits+=("$p"); names+=("$p@$cwd")
-        fi
+        f="$(rs_cc_dir_of "$p")/sessions/$p.json"
+        if rs_record_plain "$f" cwd; then plain+=("$p" "$RS_PLAIN"); else recs+=("$p" "$f"); fi
     done
+    while IFS= read -r -d '' p && IFS= read -r -d '' cwd; do
+        [[ -z "$cwd" ]] && cwd=$(rs_cwd "$p"); sw_info "$cwd"   # in a worktree: SW_ROOT is its project's dir (CFG-1531)
+        [[ "$cwd" =~ ([^/]*)/*$ && "${BASH_REMATCH[1]}" == "$want" || "$cwd" == "$HOME/$want" || "${SW_ROOT##*/}" == "$want" ]] && { hits+=("$p"); names+=("$p@$cwd"); }
+    done < <(rs_json_fields cwd ${recs[@]+"${recs[@]}"}; (( ${#plain[@]} )) && printf '%s\0' "${plain[@]}")
     if (( ${#hits[@]} == 0 )); then RS_REASON="no live claude session has project '$want'"; return 2; fi
     if (( ${#hits[@]} > 1 )); then
         RS_REASON="project '$want' matches ${#hits[@]} live sessions (${names[*]}) — pass a pid"; return 2
@@ -228,15 +160,17 @@ rs_safety_check() {
         return 3
     done < <(rs_tty_sharers "$tty")
     rs_gate_arm "$pid"   # the key primitives type into this pid, and into no other
+    RS_SAFE_TTY="$tty" RS_SAFE_CWD="$cwd"   # what the probe read, for the caller: no second probe for them (CFG-1738)
     return 0
 }
 
-# rs_caller_pid — nearest claude at or above the shell that launched us (RS_START_PID/PPID)
+# rs_caller_pid — nearest claude at or above the shell that launched us (RS_START_PID/PPID). On WSL each exe read is a root
+# probe (a wsl.exe start), so only an ancestor whose comm or argv0 names claude is probed (CFG-1738: one probe per ancestor was most of a call)
 rs_caller_pid() {
     local p="${RS_START_PID:-$PPID}" i
-    for i in $(seq 1 32); do
+    for (( i = 0; i < 32; i++ )); do
         [[ -z "$p" || "$p" -le 1 ]] && return 1
-        rs_is_claude "$p" && { echo "$p"; return 0; }
+        { ! rs_is_wsl || rs_named_claude "$p"; } && rs_is_claude "$p" && { echo "$p"; return 0; }
         p=$(rs_ppid "$p") || return 1
     done
     return 1
@@ -460,15 +394,9 @@ rs_wait_shutdown() {
 # cmdline and environ of another session are readable as the same user (cwd/exe are not), so
 # discovery needs no root. A claude records itself in ITS OWN config dir: a cswap session-mode claude (a bare `cswap run`,
 # or an `af --account` session from before CFG-1635) writes <profile>/sessions/<pid>.json, not RS_CC_DIR.
-rs_env_var() { tr '\0' '\n' 2>/dev/null < "$RS_PROC/$1/environ" | sed -n "s/^$2=//p" | head -1; }
+rs_env_var() { local kv; while IFS= read -r -d '' kv || [[ -n "$kv" ]]; do [[ "$kv" == "$2="* ]] && { printf '%s\n' "${kv#"$2="}"; break; }; kv=""; done 2>/dev/null < "$RS_PROC/$1/environ"; return 0; }   # no fork (CFG-1738)
 rs_cc_dir_of() { local c; c=$(rs_env_var "$1" CLAUDE_CONFIG_DIR); echo "${c:-$RS_CC_DIR}"; }
-
-# rs_argv0_claude <pid> — 0 when its argv[0] is a claude binary (from the world-readable cmdline: no root needed)
-rs_argv0_claude() {
-    local a0="" x; { IFS= read -r -d '' a0 < "$RS_PROC/$1/cmdline"; } 2>/dev/null
-    for x in "${RS_CLAUDE_EXES[@]}"; do [[ -n "$a0" && "${a0##*/}" == "$x" ]] && return 0; done
-    return 1
-}
+# rs_argv0_claude <pid> (0 when its argv[0] is a claude binary): remote-session-record-lib.sh, moved at the 600-line limit (CFG-1738)
 
 # rs_claude_pids_in <dir> — live pids whose argv[0] is a claude binary and whose PWD is <dir>
 rs_claude_pids_in() {

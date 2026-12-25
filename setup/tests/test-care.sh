@@ -519,7 +519,8 @@ test_lock_busy_changes_nothing() {
     assert_contains "$OUT" "CARE_ARMED: FAILED" "a care that cannot take the lock says so (out: $OUT)"
     assert_success cmp -s "$TEST_TMPDIR/before" "$CARE_F"
     wait "$wpid" || true
-    assert_eq "CARE_START" "$(cat "$TEST_TMPDIR/watch.out")" "the watch that held the lock finished its own start"
+    assert_eq "CARE_START" "$(head -n 1 "$TEST_TMPDIR/watch.out")" "the watch that held the lock finished its own start (out: $(cat "$TEST_TMPDIR/watch.out"))"
+    assert_contains "$(sed -n 2p "$TEST_TMPDIR/watch.out")" "CARE_MODE save+warm (default: no mode was ever set)" "and said the work mode after it (CFG-1761)"
     rm -f "$CARE_F"
     OUT=$(payload "care" | CARE_FLOCK=/nonexistent/flock bash "$HOOK" 2>&1)
     assert_contains "$OUT" "CARE_ARMED: FAILED" "without flock nothing is armed (out: $OUT)"

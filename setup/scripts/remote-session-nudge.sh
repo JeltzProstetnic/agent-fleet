@@ -49,6 +49,18 @@ rs_nudge_held() {
     return 1
 }
 
+# rs_nudge_screen <pid> [target…] — RS_NUDGE_SCREEN = the session's screen NOW: the resolved tmux pane when the caller has it
+# (rs_input_target's answer), else rs_screen_text; 1 when nothing could be read. CFG-1765: the ONE read every check of a wake
+# shares — the status read's (busy: the workflow wait), the box check's — re-read only right before the keys (L1).
+RS_NUDGE_SCREEN=""
+rs_nudge_screen() {
+    if [[ "${2:-}" == tmux ]]; then RS_NUDGE_SCREEN=$("$RS_TMUX" capture-pane -p -t "$3" 2>/dev/null) || return 1
+    else RS_NUDGE_SCREEN=$(rs_screen_text "$1" 2>/dev/null) || return 1; fi
+    [[ -n "$RS_NUDGE_SCREEN" ]]
+}
+rs_nudge_workflow_shown() { printf '%s\n' "$RS_NUDGE_SCREEN" | python3 -I "${RS_SCREEN_PY:-$RS_LIB_DIR/lib-rs-screen.py}" workflow 2>/dev/null; }
+rs_nudge_box_empty() { printf '%s\n' "$RS_NUDGE_SCREEN" | rs_box_empty_text; }
+
 # rs_workflow_wait <pid> — 0 when pid's record says busy but Claude Code has handed its prompt back while a Workflow runs
 # (CFG-1752): its screen shows "Waiting for N dynamic workflow(s) to finish" at an idle input box with no spinner hint
 # (lib-rs-screen.py workflow) AND its transcript's turn is over but for the Workflow call (lib-rs-turn.py over). Either alone is
@@ -57,7 +69,7 @@ rs_nudge_held() {
 rs_workflow_wait() {
     local tr why seen
     RS_WORKFLOW_WAIT=""   # CFG-1756: the wait as lib-rs-screen.py reads it (its JSON line 2) — what --probe hands AFOS for the label
-    if ! seen=$(rs_screen_text "$1" 2>/dev/null | python3 -I "${RS_SCREEN_PY:-$RS_LIB_DIR/lib-rs-screen.py}" workflow 2>/dev/null); then
+    if ! rs_nudge_screen "$1" || ! seen=$(rs_nudge_workflow_shown); then
         RS_REASON="its screen does not show Claude Code waiting for a workflow at an idle input box"; return 1
     fi
     RS_WORKFLOW_WAIT=$(sed -n '2{/^{.*}$/p}' <<<"$seen")
@@ -73,7 +85,7 @@ rs_workflow_wait() {
 # Workflow runs), busy, or "" without a record. Reads the record, the dialog guard and — for a busy record only — the screen and
 # the transcript, once each.
 rs_nudge_status() {
-    RS_NUDGE_STATUS=""
+    RS_NUDGE_STATUS="" RS_NUDGE_SCREEN=""
     if rs_dialog_up "$1"; then RS_NUDGE_STATUS=waiting; return 0; fi
     RS_NUDGE_STATUS=$(rs_session_field "$1" status "$(rs_cc_dir_of "$1")")
     [[ "$RS_NUDGE_STATUS" == busy ]] && rs_workflow_wait "$1" && RS_NUDGE_STATUS=workflow
@@ -83,7 +95,8 @@ rs_nudge_status() {
 # rs_nudge <pid> [word] — 0 once the word and Enter went in (two writes); 3 + RS_REASON when nothing was typed: not idle (idle,
 # shell and the workflow wait are idle here), a dialog, a held question or permission, no tmux pane (the box cannot be seen), a box
 # with text, a write that failed. Reads the record, the dialog guard, the slots and the pane ONCE each — the workflow case reads the
-# pane once more right before the keys (L1) — never a poll, never a wait.
+# pane once more right before the keys (L1) — never a poll, never a wait. CFG-1765: the pane read is shared — the status read's
+# text (busy) serves the box check too; an idle record reads the pane once, for the box.
 rs_nudge() {
     local pid="$1" word="${2:-$RS_NUDGE_WORD}" t
     rs_nudge_status "$pid"
@@ -100,12 +113,13 @@ rs_nudge() {
     if [[ "$2" != tmux ]]; then
         RS_REASON="not woken: pid $pid has no tmux pane, so its input box cannot be seen — the line waits in its outbox for the session's next step"; return 3
     fi
-    if ! rs_tmux_box_empty "$3"; then
+    [[ -n "$RS_NUDGE_SCREEN" ]] || rs_nudge_screen "$@" || RS_NUDGE_SCREEN=""   # idle: the one read; busy: the status read's text
+    if ! rs_nudge_box_empty; then
         RS_REASON="not woken: pid $pid's input box is not empty — the line waits in its outbox until the box is clear"; return 3
     fi
-    # CFG-1752 L1: for the workflow case the screen is read ONCE MORE right before the keys — the wait line at the box, no spinner
-    # hint, no spinner timer — so a turn that began since the status read (a notification, his own line) is never typed into
-    if [[ "$RS_NUDGE_STATUS" == workflow ]] && ! rs_screen_text "$pid" 2>/dev/null | python3 -I "${RS_SCREEN_PY:-$RS_LIB_DIR/lib-rs-screen.py}" workflow >/dev/null 2>&1; then
+    # CFG-1752 L1: for the workflow case the screen is read ONCE MORE right before the keys — the wait line at an EMPTY box, no
+    # spinner hint, no spinner timer — so a turn that began since the status read (a notification, his own line) is never typed into
+    if [[ "$RS_NUDGE_STATUS" == workflow ]] && ! { rs_nudge_screen "$@" && rs_nudge_workflow_shown >/dev/null && rs_nudge_box_empty; }; then
         RS_REASON="not woken: pid $pid's screen no longer shows Claude Code waiting for a workflow at an idle box — a turn began; the line waits in its outbox for its next step"; return 3
     fi
     if ! rs_type_text "$pid" "$word" "$t"; then

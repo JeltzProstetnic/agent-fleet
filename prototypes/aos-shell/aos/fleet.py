@@ -98,7 +98,10 @@ class FleetClient:
         if not os.path.isfile(self.script):
             return None, "", f"{os.path.basename(self.script)} not found at {self.script}"
         try:
-            proc = subprocess.Popen(["bash", self.script, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            # FLEET_SESSION_PEERS=off (CFG-1731): AFOS reaches the other machines through its own hop (machines.py), so the
+            # script's own reach to them stays off — no ssh per list poll, no session shown twice
+            proc = subprocess.Popen(["bash", self.script, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    env={**os.environ, "FLEET_SESSION_PEERS": "off"})
         except OSError as e:
             return None, "", f"{os.path.basename(self.script)} could not run ({e})"
         try:
@@ -171,15 +174,17 @@ class FleetClient:
 
     NUDGE_TIMEOUT = 8   # s: resolve, the gate, three reads and two writes — the script itself never waits (CFG-1705 S4)
 
-    def nudge(self, ordered):
+    def nudge(self, ordered, late=None):
         """CFG-1705 S4: wake the IDLE session with one fixed word through `fleet-session.sh nudge` (remote-session-nudge.sh: two
         writes, no clear, no transcript confirm — the line itself waits in the session's outbox for its hook), his line as the
         gate's order. deliver()'s answer shape: a refusal's `detail` is the driver's reason (busy, a dialog, a held question, a box
-        with text, no pane), given at once; a script past NUDGE_TIMEOUT answers `timeout` and is never killed (CFG-1379)."""
+        with text, no pane), given at once; a script past NUDGE_TIMEOUT answers `timeout` and is never killed (CFG-1379) — that is
+        UNKNOWN, not refused: the word may be on its way in, and `late(verdict)` (CFG-1765) gets the driver's answer once it ends."""
         words = " ".join(str(ordered or "").split()) or "afos"
+        done = (lambda rc, out, err: late(self.verdict(rc, err))) if late else None
         timeout, self.timeout = self.timeout, self.NUDGE_TIMEOUT
         try:
-            rc, _, err = self._call("nudge", self.project, "--ordered", words)
+            rc, _, err = self._call("nudge", self.project, "--ordered", words, late=done)
         finally:
             self.timeout = timeout
         return self.verdict(rc, err)

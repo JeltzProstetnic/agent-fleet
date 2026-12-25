@@ -24,15 +24,19 @@ elif out: print(out)'
 
 # do_read — read-only: nothing is typed, so no --ordered. The confidential family (D6) → status only (E49).
 do_read() {
-    fs_resolve "$TARGET" || die "$FS_REASON" 2
-    local label status tr text; label=$(fs_label "$FS_CWD"); fs_conf
-    [[ -z "$WAIT" ]] || fs_wait_idle "$FS_PID" "$WAIT" || true
-    status=$(rs_session_field "$FS_PID" status); status="${status:-unknown}"
+    if ! fs_resolve "$TARGET"; then   # none here: the machine where it runs answers (CFG-1731)
+        (( FS_HITS == 0 )) && fp_reach read ${WAIT:+wait="$WAIT"} && { fp_answer; return 0; }
+        die "$FS_REASON$FP_NOTE" 2
+    fi
+    local label status="$FS_STATUS" tr text; fs_label_into "$FS_CWD"; label="$FS_LABEL"; fs_conf
+    # the status fs_resolve read moments ago; after a wait the record is read again (CFG-1738)
+    [[ -z "$WAIT" ]] || { fs_wait_idle "$FS_PID" "$WAIT" || true; status=$(rs_session_field "$FS_PID" status); FS_SID=""; }
+    status="${status:-unknown}"
     if fs_confidential "$FS_CWD"; then echo "$label: $status (a confidential session: its content stays there, status only)"; return 0; fi
     if [[ "$status" == busy ]]; then
         echo "$label: ${WAIT:+still }busy${WAIT:+ after $WAIT s}, no finished reply yet"; return 0
     fi
-    tr=$(rs_transcript_of "$FS_PID") && text=$(FS_MAX="$FS_MAX" python3 -I -c "$FS_READ_PY" "$tr" 2>/dev/null) || text=""
+    tr=$(fs_transcript_of "$FS_PID" "$FS_SID") && text=$(FS_MAX="$FS_MAX" python3 -I -c "$FS_READ_PY" "$tr" 2>/dev/null) || text=""
     [[ "$status" != waiting ]] || echo "$label: waiting at a dialog (a question or a permission prompt is up); its last finished reply:"
     if [[ -n "$text" ]]; then echo "$text"; else echo "$label: $status, no reply yet"; fi
 }

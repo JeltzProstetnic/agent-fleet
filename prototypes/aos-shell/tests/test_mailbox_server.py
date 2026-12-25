@@ -163,7 +163,9 @@ def _hook(sh, sid="waity", event="PostToolUse", tool="Bash", transcript=None):
     r = subprocess.run(["bash", str(HOOK)], input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=30)
     r.ms = int((time.monotonic() - t0) * 1000)
     assert r.returncode == 0, (r.returncode, r.stderr)
-    r.ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"] if r.stdout.strip() else ""
+    out = json.loads(r.stdout) if r.stdout.strip() else {}
+    r.blocked = out.get("decision") == "block"   # CFG-1765: a bare wake word at an empty outbox — the prompt erased, no turn
+    r.ctx = out.get("hookSpecificOutput", {}).get("additionalContext", "")
     return r
 
 
@@ -215,8 +217,9 @@ def drain(home, sid=None, transcript=""):
                    "hook_event_name": "UserPromptSubmit", "prompt": "afos", "session_title": d.name}
         env = {**os.environ, "HOME": str(home), "AFD_MSG_DIR": str(Path(home) / ".afd-msgs")}
         r = subprocess.run(["bash", str(HOOK)], input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=30)
-        if r.stdout.strip():
-            got.append(json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"])
+        out = json.loads(r.stdout) if r.stdout.strip() else {}
+        if "hookSpecificOutput" in out:   # a block decision (CFG-1765: the word at an empty outbox) carries nothing for the model
+            got.append(out["hookSpecificOutput"]["additionalContext"])
     return got
 
 

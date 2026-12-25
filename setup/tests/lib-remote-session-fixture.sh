@@ -67,6 +67,35 @@ a_spawn_in() {
     echo "$p"
 }
 
+# a_crowd <n> — <n> unrelated processes in the fixture /proc (pids from 100000; stat with a ppid chain, comm, cmdline, fd/0 on
+# their own ttys, exe, cwd), written by ONE python run. CFG-1765: a live machine has hundreds to thousands of processes, and
+# every /proc walk a driver makes (rs_descendants, rs_tty_sharers, rs_live_claudes) is paid per process — the small fixture
+# /proc hid a 9.7-s idle nudge. No fixture pid of a_spawn is touched.
+a_crowd() {
+    python3 - "$PROC" "$1" <<'PY'
+import os, sys
+proc, n = sys.argv[1], int(sys.argv[2])
+for i in range(n):
+    pid = 100000 + i
+    d = os.path.join(proc, str(pid)); os.makedirs(os.path.join(d, "fd"), exist_ok=True)
+    open(os.path.join(d, "comm"), "w").write("worker\n")
+    open(os.path.join(d, "stat"), "w").write(f"{pid} (worker) S {100000 + (i // 7)} 0 0\n")
+    os.symlink(f"/dev/pts/{200 + i % 50}", os.path.join(d, "fd", "0"))
+    os.symlink("/usr/bin/worker", os.path.join(d, "exe"))
+    os.symlink("/home/user/w", os.path.join(d, "cwd"))
+    open(os.path.join(d, "cmdline"), "wb").write(b"/usr/bin/worker\0")
+PY
+}
+# a_count_python <dir> — put a python3 shim first on PATH that counts every spawn in <dir>/spawns (then runs the real one);
+# a_python_spawns prints the count. For tests that bound what a driver run costs (CFG-1765).
+a_count_python() {
+    local real; real=$(command -v python3); mkdir -p "$1/shim"
+    printf '#!/usr/bin/env bash\necho "py $*" >> "%s/spawns"\nexec "%s" "$@"\n' "$1" "$real" > "$1/shim/python3"
+    chmod +x "$1/shim/python3"; : > "$1/spawns"
+    export A_SPAWNS="$1/spawns" PATH="$1/shim:$PATH"
+}
+a_python_spawns() { local n; n=$(grep -c '^py' "$A_SPAWNS" 2>/dev/null); echo "${n:-0}"; }   # grep -c prints 0 AND exits 1 on no match
+
 # a_root_stub <path> — a fake root-exec prefix for RS_INJECT under RS_WSL=1: it answers tty-probe.py
 # (inspect / sharers) from the fixture /proc and appends every other call — an injection — to
 # <path>.calls. A dry-run canary that can fire: the WSL typing path calls it (unlike a word-split
@@ -446,7 +475,7 @@ d_filler()   { local i; for (( i = 0; i < $1; i++ )); do d_words lorem ipsum dol
 n_stage_layer() {
     local d="$TEST_TMPDIR/nolib/setup/scripts" f
     mkdir -p "$d"
-    for f in remote-session-lib.sh remote-session-gate-lib.sh remote-session-follow-lib.sh \
+    for f in remote-session-lib.sh remote-session-proc-lib.sh remote-session-gate-lib.sh remote-session-follow-lib.sh \
              remote-session-submit-lib.sh shutdown-follow.sh tty-inject.py tty-probe.py; do
         cp "$REPO_ROOT/setup/scripts/$f" "$d/$f"
     done

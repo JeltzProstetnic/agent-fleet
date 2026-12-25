@@ -108,6 +108,38 @@ def _lib():
     return lib
 
 
+# CFG-1765: did a prompt reach the session since a moment (the wake whose verdict never came in time)? A prompt — his line, the
+# wake word, a harness notice the hook also runs on — counts; a tool result, Claude Code's own local-command bookkeeping, a row
+# without a time, and everything before the moment do not.
+def _at(row, t):
+    from datetime import datetime, timezone
+    return dict(row, timestamp=datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + f"{int((t % 1) * 1000):03d}Z")
+
+
+def test_a_prompt_since_the_wake_is_seen_and_results_bookkeeping_and_older_rows_are_not(tmp_path):
+    t0 = 1766680000.0
+    p = tmp_path / "t.jsonl"
+    assert turn.prompt_since(None, t0) is False and turn.prompt_since(str(tmp_path / "none.jsonl"), t0) is False
+    write_rows(p, [_at(prompt("earlier"), t0 - 5), _at(reply("ok"), t0 - 4), _at(ended(), t0 - 3)])
+    assert turn.prompt_since(str(p), t0) is False, "everything before the moment"
+    write_rows(p, [_at(prompt("earlier"), t0 - 5), _at(result("b1"), t0 + 1)])
+    assert turn.prompt_since(str(p), t0) is False, "a tool result is the model's turn, not a prompt"
+    write_rows(p, [_at(prompt("earlier"), t0 - 5), _at(meta_cmd(), t0 + 1), _at(meta_stdout(), t0 + 1)])
+    assert turn.prompt_since(str(p), t0) is False, "a slash command's bookkeeping rows are no prompt"
+    write_rows(p, [_at(prompt("earlier"), t0 - 5), dict(prompt("afos"), timestamp=None)])
+    assert turn.prompt_since(str(p), t0) is False, "a row without a time cannot be placed"
+    write_rows(p, [_at(prompt("earlier"), t0 - 5), _at(prompt("afos"), t0 + 1)])
+    assert turn.prompt_since(str(p), t0) is True, "the wake word went in"
+    write_rows(p, [_at(reply("ok"), t0 - 5), _at(notice(), t0 + 2)])
+    assert turn.prompt_since(str(p), t0) is True, "a harness notice is a turn the hook also runs on"
+    row = prompt("x"); row["message"]["content"] = [{"type": "text", "text": "his line"}]
+    write_rows(p, [_at(row, t0 + 0.5)])
+    assert turn.prompt_since(str(p), t0) is True, "text blocks are a prompt too"
+    assert turn.prompt_since(str(p), t0 + 1) is False, "and not before it"
+    p.write_text("not json\n{\"type\":\"user\"}\n", encoding="utf-8")
+    assert turn.prompt_since(str(p), t0) is False, "unreadable rows: nothing seen"
+
+
 @pytest.mark.parametrize("name", sorted(OVER))
 def test_the_turn_is_over_when_only_a_workflow_call_is_open_or_the_turn_ended(tmp_path, name):
     over, why = _lib().state(write_rows(tmp_path / "t.jsonl", OVER[name]))

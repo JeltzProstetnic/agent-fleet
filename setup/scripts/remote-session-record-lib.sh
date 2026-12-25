@@ -14,8 +14,34 @@ RS_RECORD_CACHE="${RS_RECORD_CACHE:-${XDG_RUNTIME_DIR:-/tmp}/fleet-session-recor
 
 # rs_start_time <pid> — the process start time (/proc/<pid>/stat field 22); empty when not readable
 rs_start_time() {
-    local s st=(); s=$(cat "$RS_PROC/$1/stat" 2>/dev/null) || return 0
+    local s="" st=(); IFS= read -r s 2>/dev/null < "$RS_PROC/$1/stat" || [[ -n "$s" ]] || return 0   # no cat (CFG-1738)
     s="${s##*) }"; read -r -a st <<< "$s"; echo "${st[19]-}"
+}
+
+# rs_argv0_claude <pid> — 0 when its argv[0] is a claude binary (from the world-readable cmdline: no root needed)
+rs_argv0_claude() {
+    local a0="" x; { IFS= read -r -d '' a0 < "$RS_PROC/$1/cmdline"; } 2>/dev/null
+    for x in "${RS_CLAUDE_EXES[@]}"; do [[ -n "$a0" && "${a0##*/}" == "$x" ]] && return 0; done
+    return 1
+}
+
+# rs_named_claude <pid> — 0 when its comm or argv0 names claude (world-readable, no root): the cheap filter before an exe read
+# that costs a root probe on WSL (CFG-1738)
+rs_named_claude() {
+    local a0="" c=""; IFS= read -r -d '' a0 2>/dev/null < "$RS_PROC/$1/cmdline"; IFS= read -r c 2>/dev/null < "$RS_PROC/$1/comm"
+    [[ "${a0##*/} $c" == *[Cc]laude* ]]
+}
+
+# rs_json_fields <field> <pid> <record file> … — "<pid>\0<value>\0" per pair, the value as rs_session_field gives it (empty
+# when the file is missing or does not parse): ONE python for every record of a call instead of one per pid (CFG-1738)
+rs_json_fields() {
+    (( $# > 2 )) || return 0
+    python3 -I -c 'import json, sys
+k, a = sys.argv[1], sys.argv[2:]
+for i in range(0, len(a) - 1, 2):
+    try: v = str(json.load(open(a[i + 1])).get(k, "")).rstrip("\n")
+    except Exception: v = ""
+    sys.stdout.write(a[i] + "\0" + v + "\0")' "$@" 2>/dev/null
 }
 
 # rs_record_keep <pid> <record text> — keep it as the process's last whole record (written only when it changed)

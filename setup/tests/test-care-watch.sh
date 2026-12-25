@@ -2,9 +2,10 @@
 # Tests for setup/scripts/care-watch.sh (CFG-1021): the caretaker's Monitor watch. Standby prints
 # only CARE_START (the first AFK switch-on after `care`, any channel, exactly once, under the care
 # lock) and CARE_OFF; the active shift prints CARE_CTX_/CARE_GONE_/CARE_BACK_/CARE_ACCOUNT_AT_/
-# CARE_STATUS_UNREADABLE/CARE_5H_RESET/CARE_7D_RESET/CARE_IDLE_ from session discovery, each once, so a
-# re-armed watch repeats nothing. CARE_NOW fixes the clock the 5-hour, 7-day and idle checks read (CFG-1335,
-# CFG-1376, CFG-1410).
+# CARE_STATUS_UNREADABLE/CARE_5H_RESET/CARE_7D_RESET/CARE_IDLE_/CARE_JOB_DONE_ from session discovery, each once
+# (CARE_IDLE_ again every CARE_IDLE_MIN while the session stays idle, Q-CFG-IDLE), so a re-armed watch repeats
+# nothing; CARE_MODE with CARE_START and once per change of the work mode, the idle lines ending with it (CFG-1761).
+# CARE_NOW fixes the clock the 5-hour, 7-day, idle and job checks read (CFG-1335, CFG-1376, CFG-1410).
 # Every case runs in a temp HOME with a fixture /proc (CARE_PROC), fixture Claude Code config dirs,
 # sidecars and account status, and CARE_ONCE=1 (one loop) unless it tests the loop: no real
 # session, transcript, AFK flag, afd server or account state is read or written.
@@ -16,7 +17,7 @@ suite_header "care-watch.sh (the caretaker's Monitor watch, CFG-1021)"
 
 setup_env() {
     export HOME="$TEST_TMPDIR/home"
-    unset CARE_FILE CARE_STATE_DIR CARE_AFK_FILE CARE_LOG CARE_LIB CARE_ONCE CARE_TEST_HOLD CARE_ACCOUNT \
+    unset CARE_FILE CARE_STATE_DIR CARE_AFK_FILE CARE_LOG CARE_LIB CARE_ONCE CARE_TEST_HOLD CARE_ACCOUNT CARE_MODE_FILE \
           CARE_ACCOUNT_PCT CARE_CTX_WINDOW CARE_LOCK_WAIT CARE_SCOPE AFD_PROJECT_ROOTS \
           CARE_5H_PCT CARE_5H_GRACE CARE_NOW CARE_IDLE_MIN CARE_LEDGER_FILE CARE_LEDGER_REMIND CARE_REGISTRY
     mkdir -p "$HOME/.claude/logs" "$HOME/.local/bin"
@@ -55,6 +56,9 @@ status_json() {   # <main pct> [spare pct] [main resetsAt] — the account statu
 }
 gate_afk() { mkdir -p "$CARE_DIR"; : > "$CARE_DIR/start-at-afk"; }   # 'care … afk': the shift waits for AFK (standby)
 watch_once() { RC=0; OUT=$(CARE_ONCE=1 bash "$WATCH" 2>"$TEST_TMPDIR/err") || RC=$?; }
+# CFG-1761: the shift's start says the work mode too — CARE_START, then CARE_MODE; with no mode ever set, the default and that it is one
+R_SW="no new agents, sessions do only due items, GPU batch jobs (renders, training) kept running"
+START_DEFAULT=$'CARE_START\nCARE_MODE save+warm (default: no mode was ever set) — '"$R_SW"$'; the user\'s words set it (burn tokens / save tokens / keep the GPUs warm / free the GPUs), or afx care mode <burn|save> <warm|cold>'
 field() { awk -v n="$1" '{ print $n }' "$CARE_F" 2>/dev/null; }
 count() { grep -c -- "$2" <<< "$1" || true; }
 
@@ -63,7 +67,7 @@ test_armed_starts_at_once() {   # the owner 2026-12-20: "care on means the shift
     setup_env
     arm armed
     watch_once
-    assert_eq "CARE_START" "$OUT" "a plain arming starts the shift at the first poll, AFK off (out: $OUT; err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "$START_DEFAULT" "$OUT" "a plain arming starts the shift at the first poll, AFK off, and says the work mode (out: $OUT; err: $(cat "$TEST_TMPDIR/err"))"
     assert_eq "active" "$(field 1)" "the care file is active"
     assert_file_not_exists "$AFK" "AFK stays off"
 }
@@ -102,7 +106,7 @@ test_real_afk_on_starts_once() {
     AFD_URL="http://127.0.0.1:9" AFD_TOKEN="sandbox-not-a-token" node "$REPO_ROOT/afd/client/afd" afk on >/dev/null 2>&1
     assert_file_exists "$AFK" "the real afd client wrote the AFK flag in the sandbox HOME"
     watch_once
-    assert_eq "CARE_START" "$OUT" "the first AFK switch-on after arming prints exactly one CARE_START"
+    assert_eq "$START_DEFAULT" "$OUT" "the first AFK switch-on after arming prints exactly one CARE_START (and the mode)"
     assert_eq "active" "$(field 1)" "and the shift is active"
     assert_file_contains "$AFKLOG" "care-active by=watch project=cfg-agent-fleet" "logged by the watch"
     watch_once
@@ -121,7 +125,7 @@ test_afk_on_before_care_starts_at_once() {
     arm armed "$e"
     touch -d "@$(( e - 100 ))" "$AFK"
     watch_once
-    assert_eq "CARE_START" "$OUT" "AFK switched on BEFORE 'care' starts the shift at the first poll (out: $OUT)"
+    assert_eq "$START_DEFAULT" "$OUT" "AFK switched on BEFORE 'care' starts the shift at the first poll (out: $OUT)"
     assert_eq "active" "$(field 1)" "the care file is active"
     watch_once
     assert_eq "" "$OUT" "and only once (out: $OUT)"
@@ -137,7 +141,7 @@ test_afk_off_at_arming_waits() {
     assert_eq "armed" "$(field 1)" "it stays armed"
     touch "$AFK"
     watch_once
-    assert_eq "CARE_START" "$OUT" "the next AFK switch-on starts it (out: $OUT)"
+    assert_eq "$START_DEFAULT" "$OUT" "the next AFK switch-on starts it (out: $OUT)"
 }
 run_test "14b: with AFK off the shift waits for the next AFK switch-on" test_afk_off_at_arming_waits
 
@@ -145,7 +149,7 @@ test_toggles_never_repeat_start() {
     setup_env
     arm armed; touch "$AFK"
     watch_once
-    assert_eq "CARE_START" "$OUT" "the shift starts"
+    assert_eq "$START_DEFAULT" "$OUT" "the shift starts"
     local before; before=$(cat "$CARE_F")
     rm -f "$AFK"; watch_once
     assert_eq "" "$OUT" "afk off changes nothing (out: $OUT)"
@@ -168,7 +172,7 @@ EOF
     local tok; tok=$(AFD_MSG_DIR="$HOME/.afd-msgs" bash -c 'source "$1"; afd_route_messages cfg-agent-fleet' _ "$REPO_ROOT/global/hooks/lib-afd-msg.sh")
     assert_eq "afk:on" "$tok" "the real routing switched AFK on from Telegram"
     watch_once
-    assert_eq "CARE_START" "$OUT" "a Telegram-only afk starts the shift"
+    assert_eq "$START_DEFAULT" "$OUT" "a Telegram-only afk starts the shift"
 }
 run_test "16: a Telegram-only 'afk' (real afd_route_messages) starts the shift" test_telegram_afk_starts_shift
 
@@ -760,33 +764,40 @@ rec() {
         "$pid" "$sid" "$cwd" "$(( pid * 10 ))" "$st" "$f" > "${cfg:-$CARE_CC_DIR}/sessions/$pid.json"
 }
 
-test_idle_once_per_stretch() {
+test_idle_repeats_every_period() {   # Q-CFG-IDLE (the owner 2026-12-25): told again every CARE_IDLE_MIN while it stays idle, <min> growing
     setup_env
     arm active 1700000000
     rec 2001 sess-a "$TEST_TMPDIR/alpha" idle "$TI" "$TI"
     CARE_NOW=$(( TI + 29 * 60 + 59 )) watch_once
     assert_eq "" "$OUT" "idle 29 min 59 s is below CARE_IDLE_MIN (30): nothing (out: $OUT)"
     CARE_NOW=$(( TI + 31 * 60 + 5 )) watch_once
-    assert_eq "CARE_IDLE_alpha_31" "$OUT" "idle 31 min: one line with its whole minutes (rc $RC, err: $(cat "$TEST_TMPDIR/err"))"
-    CARE_NOW=$(( TI + 90 * 60 )) watch_once
-    assert_eq "" "$OUT" "once per stretch: a re-armed watch (new process) never repeats it (out: $OUT)"
+    assert_eq "CARE_IDLE_alpha_31 save+warm" "$OUT" "idle 31 min: one line with its whole minutes and the work mode (CFG-1761) (rc $RC, err: $(cat "$TEST_TMPDIR/err"))"
+    CARE_NOW=$(( TI + 45 * 60 )) watch_once
+    assert_eq "" "$OUT" "45 min: told for this half hour already — a re-armed watch (new process) repeats nothing (out: $OUT)"
+    CARE_NOW=$(( TI + 60 * 60 )) watch_once
+    assert_eq "CARE_IDLE_alpha_60 save+warm" "$OUT" "60 min, still idle: told again, the minutes growing (out: $OUT)"
+    CARE_NOW=$(( TI + 61 * 60 )) watch_once
+    assert_eq "" "$OUT" "61 min: not again within the same half hour (out: $OUT)"
+    CARE_NOW=$(( TI + 90 * 60 + 30 )) watch_once
+    assert_eq "CARE_IDLE_alpha_90 save+warm" "$OUT" "90 min: a third time — the night of 2026-12-25 every session was told once, then never again (out: $OUT)"
+    assert_eq "1" "$(seen_count '^idle sess-a ')" "one mark per stretch, carrying the last half hour told (seen: $(cat "$CARE_DIR/seen"))"
     rec 2001 sess-a "$TEST_TMPDIR/alpha" busy $(( TI + 95 * 60 )) $(( TI + 95 * 60 ))
     CARE_NOW=$(( TI + 200 * 60 )) watch_once
     assert_eq "|0" "$OUT|$(seen_count '^idle ')" "a busy session (here a 105-minute turn) prints nothing, and the ended stretch's mark is pruned (seen: $(cat "$CARE_DIR/seen"))"
     rec 2001 sess-a "$TEST_TMPDIR/alpha" idle $(( TI + 201 * 60 )) $(( TI + 201 * 60 ))
     CARE_NOW=$(( TI + 231 * 60 )) watch_once
-    assert_eq "CARE_IDLE_alpha_30" "$OUT" "idle again after work: a new stretch, reported at exactly 30 min (out: $OUT)"
+    assert_eq "CARE_IDLE_alpha_30 save+warm" "$OUT" "idle again after work: a new stretch, reported at exactly 30 min (out: $OUT)"
     rec 2001 sess-a "$TEST_TMPDIR/alpha" idle $(( TI + 240 * 60 )) $(( TI + 240 * 60 ))   # busy between two polls
     CARE_NOW=$(( TI + 275 * 60 )) watch_once
-    assert_eq "CARE_IDLE_alpha_35" "$OUT" "a turn the watch never saw still ends the stretch: its record's idle-since moved (out: $OUT)"
+    assert_eq "CARE_IDLE_alpha_35 save+warm" "$OUT" "a turn the watch never saw still ends the stretch: its record's idle-since moved (out: $OUT)"
     rec 2001 sess-a2 "$TEST_TMPDIR/alpha" idle $(( TI + 240 * 60 )) $(( TI + 240 * 60 ))  # cls: same pid, new session id
     CARE_NOW=$(( TI + 276 * 60 )) watch_once
-    assert_eq "CARE_IDLE_alpha_36" "$OUT" "a new session id is a new stretch (out: $OUT)"
+    assert_eq "CARE_IDLE_alpha_36 save+warm" "$OUT" "a new session id is a new stretch (out: $OUT)"
     rm -rf "${CARE_PROC:?}/2001"
     CARE_NOW=$(( TI + 280 * 60 )) watch_once
     assert_eq "CARE_GONE_alpha|0" "$OUT|$(seen_count '^idle ')" "a gone session leaves no idle mark behind (seen: $(cat "$CARE_DIR/seen"))"
 }
-run_test "CARE_IDLE_<label>_<min>: once per idle stretch at CARE_IDLE_MIN; busy again or a new session id starts a new one" test_idle_once_per_stretch
+run_test "CARE_IDLE_<label>_<min>: at CARE_IDLE_MIN and again every CARE_IDLE_MIN while the session stays idle, <min> growing; busy again or a new session id starts a new stretch" test_idle_repeats_every_period
 
 test_idle_which_sessions() {
     setup_env
@@ -801,7 +812,7 @@ test_idle_which_sessions() {
     rec 2007 sess-g "$TEST_TMPDIR/gamma" idle $(( TI - 2400 )) $(( TI - 60 )) "$TEST_TMPDIR/profiles/acct2"
     rec 2008 sess-w "$TEST_TMPDIR/hotel/.claude/worktrees/agent-z" idle $(( TI - 1800 )) $(( TI - 1800 ))
     CARE_NOW=$TI watch_once
-    assert_eq "$(printf 'CARE_IDLE_foxtrot_60\nCARE_IDLE_gamma_40\nCARE_IDLE_hotel_30')" "$(sort <<< "$OUT")" "only idle records count: an af --account profile measured from statusUpdatedAt though updatedAt is newer, an older record by its updatedAt, a worktree by its project; never the caretaker, a session at a dialog, one with a background shell, a busy, an untimed or a future one (rc $RC, err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "$(printf 'CARE_IDLE_foxtrot_60 save+warm\nCARE_IDLE_gamma_40 save+warm\nCARE_IDLE_hotel_30 save+warm')" "$(sort <<< "$OUT")" "only idle records count: an af --account profile measured from statusUpdatedAt though updatedAt is newer, an older record by its updatedAt, a worktree by its project; never the caretaker, a session at a dialog, one with a background shell, a busy, an untimed or a future one (rc $RC, err: $(cat "$TEST_TMPDIR/err"))"
 }
 run_test "CARE_IDLE: only the record's own idle; never the caretaker, a dialog, a background shell or an untimed record" test_idle_which_sessions
 
@@ -816,7 +827,7 @@ test_idle_standby_scope_knob() {
     CARE_IDLE_MIN=45 CARE_NOW=$(( TI - 7200 + 44 * 60 )) watch_once
     assert_eq "" "$OUT" "CARE_IDLE_MIN=45: 44 min is not yet long idle (out: $OUT)"
     CARE_IDLE_MIN=45 CARE_NOW=$(( TI - 7200 + 46 * 60 )) watch_once
-    assert_eq "CARE_IDLE_alpha_46" "$OUT" "46 min is, and only for the scoped project (out: $OUT)"
+    assert_eq "CARE_IDLE_alpha_46 save+warm" "$OUT" "46 min is, and only for the scoped project (out: $OUT)"
 }
 run_test "CARE_IDLE: silent in standby; the scope and CARE_IDLE_MIN apply" test_idle_standby_scope_knob
 
@@ -852,8 +863,76 @@ test_missing_lib_is_reported() {
     RC=0; OUT=$(CARE_ONCE=1 CARE_LIB="$TEST_TMPDIR/libs/lib-care.sh" bash "$WATCH" 2>&1) || RC=$?
     assert_eq "2" "$RC" "lib-care.sh without lib-care-peer.sh beside it: exit 2 (out: $OUT)"
     assert_contains "$OUT" "CARE_WATCH_BROKEN: lib-care-peer.sh" "naming the missing lib"
+    # Q-CFG-IDLE: lib-care-idle.sh (the idle sessions and the jobs they wait for) is deployed beside them too
+    cp "$REPO_ROOT/global/hooks/lib-care-peer.sh" "$TEST_TMPDIR/libs/"
+    RC=0; OUT=$(CARE_ONCE=1 CARE_LIB="$TEST_TMPDIR/libs/lib-care.sh" bash "$WATCH" 2>&1) || RC=$?
+    assert_eq "2" "$RC" "lib-care.sh without lib-care-idle.sh beside it: exit 2 (out: $OUT)"
+    assert_contains "$OUT" "CARE_WATCH_BROKEN: lib-care-idle.sh" "naming the missing lib"
+    # CFG-1761: lib-care-mode.sh (the work mode the idle lines and CARE_MODE carry) is deployed beside them too
+    cp "$REPO_ROOT/global/hooks/lib-care-idle.sh" "$TEST_TMPDIR/libs/"
+    RC=0; OUT=$(CARE_ONCE=1 CARE_LIB="$TEST_TMPDIR/libs/lib-care.sh" bash "$WATCH" 2>&1) || RC=$?
+    assert_eq "2" "$RC" "lib-care.sh without lib-care-mode.sh beside it: exit 2 (out: $OUT)"
+    assert_contains "$OUT" "CARE_WATCH_BROKEN: lib-care-mode.sh" "naming the missing lib"
 }
-run_test "a missing lib-care.sh (or lib-care-ledger.sh, lib-care-restart.sh, lib-care-peer.sh) is an event, not silence" test_missing_lib_is_reported
+run_test "a missing lib-care.sh (or lib-care-ledger.sh, lib-care-restart.sh, lib-care-peer.sh, lib-care-idle.sh, lib-care-mode.sh) is an event, not silence" test_missing_lib_is_reported
+
+# ── active: the work mode (CFG-1761) ─────────────────────────────────────────────
+# The owner 2026-12-25: "caretakers must try to keep sessions busy with unattended work from backlog if ordered to burn
+# tokens, just as it has to keep the gpus warm if ordered to make good use of compute … for all combinations … a better
+# recipe than just letting everything idle." The mode lives in its own file beside ~/.afd-care (every arming wipes the
+# state dir); the watch says CARE_MODE at the shift's start and whenever the file changes, once each; the idle lines carry it.
+test_mode_at_start_and_on_change() {
+    setup_env
+    arm armed
+    watch_once
+    assert_eq "$START_DEFAULT" "$OUT" "the shift's start: CARE_START, then the default mode, said to be one (out: $OUT)"
+    watch_once
+    assert_eq "" "$OUT" "the next poll repeats nothing (out: $OUT)"
+    printf 'burn warm 1797000000 cmd\n' > "$HOME/.afd-care.mode"   # afx care mode burn warm, in any session
+    watch_once
+    assert_eq "1" "$(wc -l <<< "$OUT")" "a changed mode: one line (out: $OUT)"
+    assert_contains "$OUT" "CARE_MODE burn+warm — every idle session gets backlog work, parallel builders allowed, GPU queues kept full; set " "naming the mode and its recipe (out: $OUT)"
+    assert_contains "$OUT" " by afx care mode" "and who set it (out: $OUT)"
+    assert_eq "1" "$(seen_count '^mode burn+warm$')" "marked, so a re-armed watch repeats nothing (seen: $(cat "$CARE_DIR/seen"))"
+    watch_once
+    assert_eq "" "$OUT" "once (out: $OUT)"
+    printf 'burn cold 1797000100 hook\n' > "$HOME/.afd-care.mode"   # the user's words 'free the GPUs' in some session
+    watch_once
+    assert_contains "$OUT" "CARE_MODE burn+cold — builders yes, no GPU jobs started; set " "the next change is told (out: $OUT)"
+    assert_contains "$OUT" " by the user's words" "(out: $OUT)"
+    assert_eq "1|0" "$(seen_count '^mode burn+cold$')|$(seen_count '^mode burn+warm$')" "the old mark replaced (seen: $(cat "$CARE_DIR/seen"))"
+    printf 'burn cold 1797000100 hook\n' > "$HOME/.afd-care.mode"   # rewritten, same mode
+    watch_once
+    assert_eq "" "$OUT" "the same mode written again is no change (out: $OUT)"
+}
+run_test "CARE_MODE: at the shift's start (the default, said so) and once per change of the mode file" test_mode_at_start_and_on_change
+
+test_mode_set_before_the_shift_and_idle_lines() {
+    setup_env
+    printf 'save cold 1797000000 cmd\n' > "$HOME/.afd-care.mode"   # set during an earlier shift: it persists
+    arm armed
+    watch_once
+    assert_eq "CARE_START" "$(sed -n 1p <<< "$OUT")" "CARE_START first (out: $OUT)"
+    assert_contains "$(sed -n 2p <<< "$OUT")" "CARE_MODE save+cold — only due items and the user's messages, nothing started; set " "then the mode that persisted from before — a fresh shift defaults to the last mode set (out: $OUT)"
+    assert_eq "2" "$(wc -l <<< "$OUT")" "(out: $OUT)"
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" idle "$TI" "$TI"
+    CARE_NOW=$(( TI + 31 * 60 )) watch_once
+    assert_eq "CARE_IDLE_alpha_31 save+cold" "$OUT" "under save+cold an idle session is still reported, the line carrying the mode — the recipe (§Work modes) says leave it alone unless a due item exists (out: $OUT)"
+    # a fixture already active with a mode file but no CARE_START seen (a watch re-armed after a deploy): told at its first poll
+    setup_env; rm -rf "$CARE_DIR"   # a clean state dir: the first part's idle mark would read as told
+    printf 'burn warm 1797000000 cmd\n' > "$HOME/.afd-care.mode"
+    arm active 1700000000
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" idle "$TI" "$TI"
+    CARE_NOW=$(( TI + 31 * 60 )) watch_once
+    assert_eq "CARE_MODE burn+warm|CARE_IDLE_alpha_31 burn+warm" "$(sed -n 1p <<< "$OUT" | cut -d' ' -f1-2)|$(sed -n 2p <<< "$OUT")" "the mode first, then the idle line with it (out: $OUT)"
+    # with no mode file and no start seen, nothing: the default was said at CARE_START, the idle lines carry it
+    setup_env; rm -rf "$CARE_DIR" "$HOME/.afd-care.mode"
+    arm active 1700000000
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" idle "$TI" "$TI"
+    CARE_NOW=$(( TI + 31 * 60 )) watch_once
+    assert_eq "CARE_IDLE_alpha_31 save+warm" "$OUT" "no mode file, no CARE_MODE line of its own; the idle line names the default (out: $OUT)"
+}
+run_test "CARE_MODE: a mode set before the shift is the shift's mode; CARE_IDLE lines carry it, under save+cold too" test_mode_set_before_the_shift_and_idle_lines
 
 # ── active: the ledger (CFG-1467) ────────────────────────────────────────────────
 # The owner 2026-12-12: "keep a caretaking ledger that tracks caretaking jobs, like a scratchpad that you check with
@@ -1311,14 +1390,86 @@ test_shell_turn_over_is_idle_for_care_idle() {   # F13 (fleet-care lrn round 5, 
     tr_rows sess-b prompt bash; touch -d "@$(( TI - 7200 ))" "$(tr_path sess-b)"       # mid-turn by its transcript
     rec 2003 sess-c "$TEST_TMPDIR/charlie" shell $(( TI - 7200 )) $(( TI - 7200 ))    # no transcript at all
     CARE_NOW=$TI watch_once
-    assert_eq "CARE_IDLE_alpha_31" "$OUT" "F13: a shell record whose last turn has ended is idle since the transcript's last write; a mid-turn one is not, nor one without a transcript (rc $RC; out: $OUT; err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "CARE_IDLE_alpha_31 save+warm" "$OUT" "F13: a shell record whose last turn has ended is idle since the transcript's last write; a mid-turn one is not, nor one without a transcript (rc $RC; out: $OUT; err: $(cat "$TEST_TMPDIR/err"))"
     CARE_NOW=$(( TI + 120 )) watch_once
-    assert_eq "" "$OUT" "once per stretch (out: $OUT)"
+    assert_eq "" "$OUT" "not again within the same half hour (out: $OUT)"
+    CARE_NOW=$(( TI + 29 * 60 )) watch_once
+    assert_eq "CARE_IDLE_alpha_60 save+warm" "$OUT" "60 min since the transcript's last write: told again (Q-CFG-IDLE; out: $OUT)"
     tr_rows sess-a prompt reply ended; touch -d "@$(( TI + 200 ))" "$(tr_path sess-a)"   # a later turn ended: a new stretch
     CARE_NOW=$(( TI + 200 + 31 * 60 )) watch_once
-    assert_eq "CARE_IDLE_alpha_31" "$OUT" "a new transcript write starts a new stretch (out: $OUT)"
+    assert_eq "CARE_IDLE_alpha_31 save+warm" "$OUT" "a new transcript write starts a new stretch (out: $OUT)"
 }
 run_test "CFG-1700 F13: CARE_IDLE counts a shell record whose turn is over, idle since the transcript's last write" test_shell_turn_over_is_idle_for_care_idle
+
+# ── active: a finished tmux-launch job of an idle session (Q-CFG-IDLE) ──────────────────────────────
+# The owner 2026-12-25 (the Z8 night): cfg ended its turn waiting on tmux-launch gate jobs; their end wrote EXIT_CODE to a log
+# nobody read, so cfg was never woken. tmux-launch.sh now records the launching Claude session in the job's .meta (session_id:,
+# session_project:); the watch tells the caretaker once per launch when such a job ended while that session sits idle — by the
+# jobs record ($CARE_JOBS_DIR/<name>.log-path → the log, <log>.meta, <log>.exit), the end at or after the idle stretch began.
+job_rec() {   # <name> <log> [sid] [launch id] — a tmux-launch record, log and .meta as the launcher writes them at a launch (session lines only with a sid)
+    mkdir -p "$CARE_JOBS_DIR" "$(dirname "$2")"
+    rm -f "$2.exit"   # a launch clears an earlier run's exit file (CFG-1437)
+    printf '%s\n%s.exit\npane 4242 123\n' "$2" "$2" > "$CARE_JOBS_DIR/$1.log-path"
+    { printf 'session: %s\nstarted: 2026-12-25T03:00:00+01:00\nlaunch_id: %s\ncommand: bash gate.sh\ncaller: 7:bash\n' "$1" "${4:-1766628000000000000-7}"
+      [[ -n "${3:-}" ]] && printf 'claude_pid: 2001\nsession_id: %s\nsession_project: alpha\n' "$3"; true; } > "$2.meta"
+    printf '=== tmux-launch ===\nSession: %s\n\nrunning\n' "$1" > "$2"
+}
+job_done_at() {   # <log> <rc> <epoch> — the job ended then: the log's EXIT_CODE line and <log>.exit, both dated
+    printf 'EXIT_CODE: %s\n' "$2" >> "$1"; printf 'exit %s\n' "$2" > "$1.exit"; touch -d "@$3" "$1" "$1.exit"
+}
+
+test_job_done_for_an_idle_launcher() {
+    setup_env
+    export CARE_IDLE_MIN=600   # no CARE_IDLE lines among these
+    arm active 1700000000 75
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" idle $(( TI - 600 )) $(( TI - 600 ))   # idle for 10 min when the job runs
+    local log="$TEST_TMPDIR/logs/gate1.log"
+    job_rec gate1 "$log" sess-a
+    CARE_NOW=$TI watch_once
+    assert_eq "" "$OUT" "the job runs: nothing (rc $RC; out: $OUT; err: $(cat "$TEST_TMPDIR/err"))"
+    job_done_at "$log" 0 $(( TI + 100 ))
+    CARE_NOW=$(( TI + 120 )) watch_once
+    assert_eq "CARE_JOB_DONE_alpha_gate1 0 (log $log)" "$OUT" "the job ended while its launcher sits idle: one line with the exit code and the log (out: $OUT)"
+    CARE_NOW=$(( TI + 240 )) watch_once
+    assert_eq "" "$OUT" "once per launch: a re-armed watch (new process) repeats nothing (out: $OUT)"
+    job_rec gate1 "$log" sess-a 1766628999000000000-9   # relaunched under the same name: a new launch
+    CARE_NOW=$(( TI + 360 )) watch_once
+    assert_eq "" "$OUT" "relaunched and running: nothing (out: $OUT)"
+    job_done_at "$log" 3 $(( TI + 400 ))
+    CARE_NOW=$(( TI + 480 )) watch_once
+    assert_eq "CARE_JOB_DONE_alpha_gate1 3 (log $log)" "$OUT" "the relaunch's end: told once more, with its own exit code (out: $OUT)"
+    assert_eq "1" "$(seen_count '^job ')" "the old launch's mark is pruned (seen: $(cat "$CARE_DIR/seen"))"
+}
+run_test "Q-CFG-IDLE: CARE_JOB_DONE_<label>_<job> <rc> (log <path>) once per launch of a tmux-launch job that ended while the session that launched it sits idle" test_job_done_for_an_idle_launcher
+
+test_job_done_not_for_busy_unknown_or_earlier() {
+    setup_env
+    export CARE_IDLE_MIN=600
+    arm active 1700000000 75
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" busy $(( TI - 600 )) $(( TI - 600 )); tr_rows sess-a prompt bash   # mid-turn
+    rec 2002 sess-b "$TEST_TMPDIR/bravo" idle $(( TI - 600 )) $(( TI - 600 ))
+    rec 2003 sess-c "$TEST_TMPDIR/charlie" idle $(( TI - 600 )) $(( TI - 600 ))
+    local L="$TEST_TMPDIR/logs"
+    job_rec job-a "$L/a.log" sess-a; job_done_at "$L/a.log" 0 $(( TI - 60 ))       # its launcher is busy
+    job_rec job-b "$L/b.log" ""; job_done_at "$L/b.log" 0 $(( TI - 60 ))           # no session id: a launch from a plain shell
+    job_rec job-c "$L/c.log" sess-gone; job_done_at "$L/c.log" 0 $(( TI - 60 ))    # its session is gone (or restarted: a new id)
+    job_rec job-d "$L/d.log" sess-b; job_done_at "$L/d.log" 0 $(( TI - 900 ))      # ended before bravo's idle stretch began: bravo had a turn since
+    job_rec job-e "$L/e.log" sess-own; job_done_at "$L/e.log" 0 $(( TI - 60 ))     # the caretaker's own job
+    job_rec job-f "$L/f.log" sess-c                                                 # charlie's, still running
+    CARE_NOW=$TI watch_once
+    assert_eq "" "$OUT" "nothing for a busy launcher, a job no session launched, a gone session, an end before the idle stretch, the caretaker's own job or a running one (rc $RC; out: $OUT; err: $(cat "$TEST_TMPDIR/err"))"
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" idle $(( TI + 300 )) $(( TI + 300 ))   # alpha's turn ended after job-a did: it had its turn to read the log
+    CARE_NOW=$(( TI + 420 )) watch_once
+    assert_eq "" "$OUT" "a launcher that went idle after its job ended had its turn to read the log: nothing (out: $OUT)"
+    job_done_at "$L/f.log" 1 $(( TI + 500 ))
+    CARE_NOW=$(( TI + 600 )) watch_once
+    assert_eq "CARE_JOB_DONE_charlie_job-f 1 (log $L/f.log)" "$OUT" "charlie's job ending while charlie is idle: told (out: $OUT)"
+    arm armed; gate_afk
+    job_rec job-g "$L/g.log" sess-c; job_done_at "$L/g.log" 0 $(( TI + 700 ))
+    CARE_NOW=$(( TI + 720 )) watch_once
+    assert_eq "|armed" "$OUT|$(field 1)" "standby: silent (out: $OUT)"
+}
+run_test "Q-CFG-IDLE: no CARE_JOB_DONE for a busy launcher, a job without a session id, a gone session, an end before the idle stretch, the caretaker's own job, or in standby" test_job_done_not_for_busy_unknown_or_earlier
 
 test_missing_turn_lib_is_reported() {
     setup_env

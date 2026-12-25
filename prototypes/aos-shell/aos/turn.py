@@ -21,9 +21,60 @@ import importlib.util
 import json
 import os
 import subprocess
+from datetime import datetime, timezone
 
 PROBE_TIMEOUT = 8   # s: the driver's resolve, the dialog guard, one pane read and one transcript read — it never waits
 _LIBS = {}
+TAIL = 262144   # bytes of a transcript's tail read by prompt_since (lib-rs-turn.py's RS_TURN_TAIL)
+# Claude Code's own bookkeeping of a slash command typed at the console (lib-rs-turn.py LOCAL_COMMAND): no turn, no prompt
+_LOCAL_COMMAND = ("<local-command-", "<command-name>", "<command-message>", "<command-args>")
+
+
+def _epoch(ts):
+    try:
+        return datetime.fromisoformat(str(ts).replace("Z", "+00:00")).astimezone(timezone.utc).timestamp()
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def prompt_since(path, since, tail=TAIL):
+    """CFG-1765: did a PROMPT reach the session after `since` (epoch seconds)? True for a `user` row timestamped after it whose
+    content is not a tool result — his line, the wake word, a harness notice (the UserPromptSubmit hook runs on those too,
+    CFG-911) — and not a slash command's local-command bookkeeping. False without a transcript, when it cannot be read, or when
+    no such row is in its tail. The question server._wake_due asks about a wake whose verdict never came in time: a prompt since
+    it means the word (or his own line) went in and the hook had its step; none means the wake was lost."""
+    if not path or since is None:
+        return False
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            fh.seek(max(0, size - tail))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return False
+    if size > tail and lines:
+        lines = lines[1:]
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict) or e.get("type") != "user":
+            continue
+        at = _epoch(e.get("timestamp"))
+        if at is None or at <= float(since):
+            continue
+        content = (e.get("message") or {}).get("content") if isinstance(e.get("message"), dict) else None
+        if isinstance(content, list):
+            if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+                continue
+            text = " ".join(str(b.get("text") or "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+        else:
+            text = content if isinstance(content, str) else ""
+        if e.get("isMeta") and text.lstrip().startswith(_LOCAL_COMMAND):
+            continue
+        return True
+    return False
 
 
 def load_lib(path):

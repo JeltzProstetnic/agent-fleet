@@ -662,6 +662,10 @@ class App:
         self.colours = chatcolours.Store(cfg.state_dir)   # each persona's chat colours: text and reply background (CFG-1396)
         if cfg.platform and cfg.host_actions:
             threading.Thread(target=self._tick_autocls, daemon=True).start()
+        # CFG-1765: the outboxes with lines waiting are looked at every MAIL_TICK s on the live shell, page or no page (mail_tick)
+        self._mail_stop = threading.Event()
+        if cfg.platform:
+            self.start_mail_tick()
         self.init_voices()
 
     def init_voices(self):
@@ -750,6 +754,28 @@ class App:
                 self.autocls_tick()
             except Exception as e:  # noqa: BLE001 — the ticker must outlive one unreadable record or list
                 print(f"automatic cls tick failed: {type(e).__name__}: {e}", flush=True)
+
+    MAIL_TICK = 3   # s between two looks at the outboxes with lines waiting (CFG-1765)
+
+    def start_mail_tick(self):
+        threading.Thread(target=self._tick_mail, daemon=True).start()
+
+    def _tick_mail(self):
+        """CFG-1765 (measured 2026-12-25: a line queued for the busy cfg session at 14:24:43 was delivered 14:41:56, five minutes
+        after its turn had ended with only background agents left — record "shell"): mail_poll ran only when a page polled, and a
+        hidden page polls once a minute at best. On the live shell the outboxes with lines waiting are looked at every MAIL_TICK s,
+        page or no page, so a session whose turn ends is woken within seconds. `_mail_stop` ends the ticker (tests)."""
+        while not self._mail_stop.wait(self.MAIL_TICK):
+            try:
+                self.mail_tick()
+            except Exception as e:  # noqa: BLE001 — the ticker must outlive one bad list or record
+                print(f"mail tick failed: {type(e).__name__}: {e}", flush=True)
+
+    def mail_tick(self):
+        """One look at every project with a queued outbox line (mailbox.pending_projects): its acks, a due wake, the lines nobody
+        will read — mail_poll, as a page poll runs it. Nothing waiting: nothing read, no list run."""
+        for project in self.mailbox.pending_projects():
+            self.mail_poll(project, self._mail_ctx(project))
 
     def _tick_messages(self):
         """Background refresh of the message store (CFG-1347): fetch from Gmail every 2 min while configured."""
@@ -3615,38 +3641,97 @@ class App:
         n = int(rec.get("nudges") or 0)   # idle (S4): woken with one word, or why it could not be
         if n >= self.NUDGE_MAX:
             return f"queued — woken {n} times and not read: is afos-lines.sh deployed for that session?"
+        if rec.get("nudge_late"):   # CFG-1765: the driver's verdict did not come in time — the word may be on its way in
+            return f"queued — idle, woken ({n}×), the driver's verdict is late — waiting for its hook, no second wake for {self.NUDGE_LATE_GAP:.0f} s" + tail
         if rec.get("nudge_why"):
-            return f"queued — idle, could not wake it: {rec['nudge_why']}"
+            return f"queued — idle, could not wake it: {rec['nudge_why']}" + tail
         if n:
-            return f"queued — idle, woken ({n}×), waiting for its hook"
-        return "queued — idle, waking it"
+            return f"queued — idle, woken ({n}×), waiting for its hook" + tail
+        return "queued — idle, waking it" + tail
 
-    NUDGE_GAP = 10.0   # s between two wakes of the same idle session (its hook answers within a second; longer = not deployed)
-    NUDGE_MAX = 3      # wakes a line gets before the tab says the session does not read its outbox
+    NUDGE_GAP = 10.0        # s between two wakes of the same idle session (its hook answers within a second; longer = not deployed)
+    NUDGE_MAX = 3           # wakes a line gets before the tab says the session does not read its outbox
+    NUDGE_LATE_GAP = 30.0   # s a line waits after a wake whose verdict did not come in time before it may be woken again (CFG-1765)
 
     def _wake(self, client, project, rec):
         """The idle session gets its prompt (behaviour 5): ONE fixed word and Enter through the gate with his line as the order
         (fleet-session.sh nudge → remote-session-nudge.sh: two writes, no clear, no wait). The driver refuses AT ONCE when the box
         is not empty, a dialog or a held question is up, or no pane shows the box — the line waits and the label says why.
-        One wake per project at a time: the tab's poll and the fleet state's run on their own threads."""
+        One wake per project at a time: the tab's poll and the fleet state's run on their own threads.
+        CFG-1765 (2026-12-25: a 9.7-s driver, the client's 8-s wait, the word typed again while the first went in — "why is
+        "afos" being injected into sessions without apparent reason???"): a driver past NUDGE_TIMEOUT is UNKNOWN, not refused —
+        counted as a wake with `nudge_late` set; its late verdict (_wake_late) or the poll after NUDGE_LATE_GAP (_wake_due) settles it."""
         with self._wake_lock:
             if project in self._waking:
                 return False
             self._waking.add(project)
         try:
-            v = client.nudge(rec["line"])
+            v = client.nudge(rec["line"], late=lambda verdict: self._wake_late(project, rec["id"], rec["line"], verdict))
         finally:
             with self._wake_lock:
                 self._waking.discard(project)
-        now = time.time()
+        now, n = time.time(), int(rec.get("nudges") or 0)
         if v["ok"]:
-            self.mailbox.update(rec["id"], nudges=int(rec.get("nudges") or 0) + 1, nudged_at=now, nudge_why=None)
+            self.mailbox.update(rec["id"], nudges=n + 1, nudged_at=now, nudge_why=None, nudge_late=False)
             self.log_send(project, "nudged", None, rec["line"], send=rec["id"])
+        elif v.get("why") == "timeout":
+            self.mailbox.update(rec["id"], nudges=n + 1, nudged_at=now, nudge_why=v.get("detail") or "no verdict in time", nudge_late=True)
+            self.log_send(project, "nudge-unknown", "timeout", rec["line"], send=rec["id"])
         else:
             why = re.sub(r"^not woken: ", "", v.get("detail") or v.get("why") or "refused")
-            self.mailbox.update(rec["id"], nudged_at=now, nudge_why=why)
+            self.mailbox.update(rec["id"], nudged_at=now, nudge_why=why, nudge_late=False)
             self.log_send(project, "nudge-refused", why, rec["line"], send=rec["id"])
         return v["ok"]
+
+    def _wake_late(self, project, pid, line, verdict):
+        """The driver's verdict for a wake that outlived the client's wait (CFG-1765), on the reaper's thread: ok settles the
+        unknown as the wake it was; a refusal takes the attempt back (the word never went in) and says why. A record the poll has
+        settled already is left alone."""
+        rec = self.mailbox.known(pid)
+        if not rec or not rec.get("nudge_late"):
+            return
+        if verdict["ok"]:
+            self.mailbox.update(pid, nudge_late=False, nudge_why=None)
+            self.log_send(project, "nudged", None, line, late=True, send=pid)
+        else:
+            why = re.sub(r"^not woken: ", "", verdict.get("detail") or verdict.get("why") or "refused")
+            self.mailbox.update(pid, nudges=max(0, int(rec.get("nudges") or 0) - 1), nudge_late=False, nudge_why=why)
+            self.log_send(project, "nudge-refused", why, line, late=True, send=pid)
+
+    def _wake_due(self, project, rec, ctx):
+        """Is a wake for the oldest queued line due at this poll? Never past NUDGE_MAX. A wake whose verdict is still unknown
+        (CFG-1765) holds the line for NUDGE_LATE_GAP; then — the caller has synced the acks — a prompt in the session's transcript
+        since that wake means the word (or his own line) went in and the hook had its step (nudge-taken: the wake stands, the
+        normal gap runs from now); none means the wake was lost and the line is woken again. Otherwise NUDGE_GAP since the last wake."""
+        n, at = int(rec.get("nudges") or 0), float(rec.get("nudged_at") or 0)
+        if n >= self.NUDGE_MAX:
+            return False
+        if rec.get("nudge_late"):
+            if time.time() - at < self.NUDGE_LATE_GAP:
+                return False
+            if turn.prompt_since(ctx.get("path"), at):
+                self.mailbox.update(rec["id"], nudge_late=False, nudge_why=None, nudged_at=time.time())
+                self.log_send(project, "nudge-taken", None, rec["line"], late=True, send=rec["id"])
+                return False
+            self.mailbox.update(rec["id"], nudge_late=False)
+            self.log_send(project, "nudge-lost", "timeout", rec["line"], late=True, send=rec["id"])
+            return True
+        return time.time() - at >= self.NUDGE_GAP
+
+    def _wake_pending(self, project, sid, pid):
+        """Is a wake already on its way for another queued line of session `sid` (CFG-1765)? Woken within NUDGE_GAP, or woken
+        with the verdict still unknown within NUDGE_LATE_GAP: the hook's next drain takes this line too, so no second driver runs
+        (a refused wake typed nothing and holds nothing)."""
+        now = time.time()
+        for r in self.mailbox.pending(project):
+            if r["id"] == pid or r.get("sid") != sid or not r.get("nudged_at"):
+                continue
+            if r.get("nudge_late"):
+                if now - float(r["nudged_at"]) < self.NUDGE_LATE_GAP:
+                    return True
+            elif not r.get("nudge_why") and now - float(r["nudged_at"]) < self.NUDGE_GAP:
+                return True
+        return False
 
     def _acked(self, project, sid):
         """The acknowledgements the session's hook left (`.delivered`): delivered, logged with ack_ms — the ids."""
@@ -3657,10 +3742,11 @@ class App:
         return out
 
     def mail_poll(self, project, ctx):
-        """On every look at `project` (its tab's poll, the fleet state): the acknowledgements its hook left; an IDLE session whose
-        oldest line has waited NUDGE_GAP since its last wake gets woken again (NUDGE_MAX times at most); and the lines nobody
-        will read any more — their session ended or came back under a new id — are refused with "send again" (only when the
-        session list answered: a list that failed says nothing)."""
+        """On every look at `project` (its tab's poll, the fleet state): the acknowledgements its hook left — synced BEFORE any
+        wake; an IDLE session whose oldest line is due a wake (_wake_due: NUDGE_GAP since the last one, NUDGE_LATE_GAP and no prompt
+        since one whose verdict never came, NUDGE_MAX times at most) gets woken again; and the lines nobody will read any more —
+        their session ended or came back under a new id — are refused with "send again" (only when the session list answered: a
+        list that failed says nothing)."""
         sid, lv = ctx.get("sid"), ctx.get("live")
         if time.time() - self._pruned_at > 3600:   # housekeeping: delivered files older than KEEP, once an hour
             self._pruned_at = time.time()
@@ -3670,8 +3756,8 @@ class App:
             pend = [r for r in self.mailbox.pending(project) if r.get("sid") == sid]
             if pend and lv and lv["status"] in IDLE and not ctx.get("question"):
                 r0 = pend[0]
-                if int(r0.get("nudges") or 0) < self.NUDGE_MAX and time.time() - float(r0.get("nudged_at") or 0) >= self.NUDGE_GAP:
-                    self._wake(self.fleet_client.at(project), project, r0)
+                if self._wake_due(project, r0, ctx):
+                    self._wake(self.fleet_client.at(project), project, self.mailbox.known(r0["id"]) or r0)
                     self._acked(project, sid)
         if not self.sessions_read:
             return
@@ -3719,7 +3805,8 @@ class App:
         rec = self.mailbox.put(pid, project, ctx["sid"], norm, wait=wait)
         self.log_send(project, "queued", wait, line, send=pid)
         if wait == "idle":
-            self._wake(client, project, rec)
+            if not self._wake_pending(project, ctx["sid"], pid):   # CFG-1765: one wake per session — the hook's drain takes every line
+                self._wake(client, project, rec)
             if pid in self._acked(project, ctx["sid"]):
                 return {"ok": True, "why": None, "rc": 0, "detail": ""}, {"sent": norm, "send": pid, "label": "delivered"}
             rec = self.mailbox.known(pid)

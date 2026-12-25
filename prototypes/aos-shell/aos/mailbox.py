@@ -223,6 +223,11 @@ class Mailbox:
             return sorted((dict(r) for r in self._st["sends"].values() if r.get("project") == project and r.get("state") == "queued"
                            and r.get("file")), key=lambda r: r.get("seq", 0))
 
+    def pending_projects(self):
+        """The projects with an outbox line not yet acknowledged (CFG-1765: what the server's mail ticker looks at — nothing else)."""
+        with self._lock:
+            return sorted({r["project"] for r in self._st["sends"].values() if r.get("state") == "queued" and r.get("file") and r.get("project")})
+
     def sync(self, sid):
         """The outbox of `sid` read back into the ledger: every queued record whose file is now `.delivered` turns delivered
         (`delivered_at` = the file's mtime, `ack_ms` since it was sent); `.bad` → refused (unreadable); gone → refused (lost).

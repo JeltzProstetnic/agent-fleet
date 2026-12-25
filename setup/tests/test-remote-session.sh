@@ -251,6 +251,44 @@ test_safety_shared_tty() {
 }
 run_test "safety: another process on the target tty -> refuse" test_safety_shared_tty
 
+# CFG-1765: the /proc walks (rs_descendants, rs_tty_sharers) on a crowded /proc are tested in test-remote-session-proc-lib.sh
+
+
+# CFG-1765: rs_session_field reads a flat record's plain string in bash — no python per call (an idle wake read the record six
+# times; the resolve by name once per live session). Anything else — an escaped string, a number, a nested record — is read by
+# python exactly as before. The oracle here IS that python.
+test_session_field_fast_path_matches_python() {
+    a_setup
+    local p f oracle got k oldpath="$PATH"
+    p=$(a_spawn claude /dev/pts/40 /home/user/x claude); f="$CC/sessions/$p.json"
+    oracle() { python3 -I -c 'import json,sys
+try: print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))
+except Exception: pass' "$f" "$1" 2>/dev/null; }
+    printf '{"pid":%s,"sessionId":"sid-%s","cwd":"/home/user/x y","startedAt":1766680000,"procStart":"12345","kind":"interactive","status":"idle","name":"a \\"quoted\\" name \\u00e4","nameSource":"auto","title":"{\\"status\\":\\"busy\\"}"}\n' "$p" "$p" > "$f"
+    for k in status sessionId cwd kind procStart startedAt pid name title nameSource missing; do
+        got=$(rs_session_field "$p" "$k"); oracle=$(oracle "$k")
+        assert_eq "$oracle" "$got" "field $k: as python reads it ('$got')"
+    done
+    a_count_python "$TEST_TMPDIR/count"
+    for k in status sessionId cwd kind; do rs_session_field "$p" "$k" >/dev/null; done
+    assert_eq 0 "$(a_python_spawns)" "plain strings of a flat record: no python spawned ($(a_python_spawns))"
+    : > "$A_SPAWNS"; rs_session_field "$p" name >/dev/null; rs_session_field "$p" startedAt >/dev/null; rs_session_field "$p" missing >/dev/null
+    assert_eq 3 "$(a_python_spawns)" "an escaped string, a number, a missing field: python, as before ($(a_python_spawns))"
+    : > "$A_SPAWNS"; rs_session_field "$p" title >/dev/null; rs_session_field "$p" procStart >/dev/null
+    assert_eq 1 "$(a_python_spawns)" "a string holding a key-shaped text goes to python; a quoted number is a plain string ($(a_python_spawns))"
+    PATH="$oldpath"; unset A_SPAWNS
+    printf '{"pid":%s,"meta":{"status":"nested"},"status":"idle"}\n' "$p" > "$f"
+    assert_eq "idle" "$(rs_session_field "$p" status)" "a nested record: the top-level field, through python"
+    printf '{"pid":%s,"meta":{"status":"nested"}}\n' "$p" > "$f"
+    assert_eq "" "$(rs_session_field "$p" status)" "a key that exists only nested is not the top-level field"
+    printf '{"pid":%s, "status" : "idle" ,"sessionId":"s"}' "$p" > "$f"   # spaces around the colon, no newline
+    assert_eq "idle s" "$(rs_session_field "$p" status) $(rs_session_field "$p" sessionId)" "whitespace around the colon, no trailing newline"
+    printf 'not json' > "$f"; assert_eq "" "$(rs_session_field "$p" status)" "garbage: nothing, as before"
+    rm -f "$f"; assert_eq "" "$(rs_session_field "$p" status)" "no record: nothing"
+    a_teardown
+}
+run_test "records (CFG-1765): rs_session_field answers as python does, in bash for a flat record's plain strings" test_session_field_fast_path_matches_python
+
 test_safety_descendant_ok() {
     a_setup
     local p; p=$(a_spawn claude /dev/pts/40 /home/user/x claude)

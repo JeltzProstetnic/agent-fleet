@@ -65,16 +65,24 @@ afos_lines_wake_note() {
         "${2:-nothing waits in its AFOS outbox right now.}"
 }
 
-# afos_lines_drain <sid> <payload json> — the hook's output (the JSON envelope) on stdout when lines went in, or when the
-# prompt was the wake word (AFOS_LINES_WAKE = the word: the note, then the lines if any); nothing when none did (nothing
-# waiting, a question up, every rename failed). Returns 0 then; 1 with the reason on stderr when the outbox could not be read
-# (not a genuine outbox, python failed) — the hook turns that into its exit 1, which safe-run.sh reports as HOOK FAILED.
+# afos_lines_block <word> — CFG-1765 (the user 2026-12-25: "why is "afos" being injected into sessions without apparent reason???"):
+# the wake word with NOTHING in the outbox is a stray — a second wake for a line this hook had already drained — and costs no
+# model turn: Claude Code's UserPromptSubmit `decision: block` erases the prompt and shows the reason in the console alone (never
+# to the model). Pure bash; the word was checked to be a plain token, so it needs no escaping.
+afos_lines_block() {
+    printf '{"decision":"block","reason":"afos-lines: \\"%s\\" is AFOS'"'"'s wake word and this session'"'"'s outbox is empty — nothing to read, the prompt is dropped (CFG-1765)"}\n' "$1"
+}
+
+# afos_lines_drain <sid> <payload json> — the hook's output on stdout: the JSON envelope when lines went in (with the wake note
+# first when the prompt was the wake word, AFOS_LINES_WAKE = the word), the note alone when the word met lines held at a
+# question, the BLOCK when the word met an empty outbox (CFG-1765); nothing otherwise (nothing waiting on an ordinary prompt
+# or tool step, every rename failed). Returns 0 then; 1 with the reason on stderr when the outbox could not be read (not a
+# genuine outbox, python failed) — the hook turns that into its exit 1, which safe-run.sh reports as HOOK FAILED.
 afos_lines_drain() {
     local sid="$1" ev tr wake="${AFOS_LINES_WAKE:-}" rc
     ev=$(afos_lines_field "$2" hook_event_name); [[ -n "$ev" ]] || ev=UserPromptSubmit
     if ! afos_lines_pending "$sid"; then
-        [[ -n "$wake" ]] && printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"%s"}}\n' \
-            "$(afos_lines_wake_note "$wake" | sed 's/"/\\"/g')"
+        [[ -n "$wake" ]] && afos_lines_block "$wake"
         return 0
     fi
     tr=$(afos_lines_field "$2" transcript_path)
@@ -196,6 +204,9 @@ for p, new, tag in ready:   # phase 2 — the claim: the rename IS the acknowled
 # which is the worse failure (a repeated order), so the rename stays first.
 if skipped:
     print("afos-lines: %d entr%s in %s skipped and left untouched — not a regular 0600 file of uid %d: %s" % (len(skipped), "y" if len(skipped) == 1 else "ies", d, uid, "; ".join(skipped)), file=sys.stderr)
+if wake and not parts and not held and not skipped:   # CFG-1765: the outbox emptied under the bash check (another drain took it) — a stray word, blocked like one
+    print(json.dumps({"decision": "block", "reason": "afos-lines: \"%s\" is AFOS%ss wake word and this session%ss outbox is empty — nothing to read, the prompt is dropped (CFG-1765)" % (wake, chr(39), chr(39))}))
+    sys.exit(0)
 ctx = []
 if wake:
     tail = ("the AFOS lines below are the message." if parts else

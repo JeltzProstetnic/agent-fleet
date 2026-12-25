@@ -90,6 +90,16 @@ def test_read_returns_reply_text(tmp_path):
     assert calls(tmp_path)[-1] == ["read", "cfg-agent-fleet"]
 
 
+def test_every_call_switches_the_scripts_own_machine_hop_off(tmp_path, monkeypatch):
+    # CFG-1731: fleet-session.sh reaches the other machine's sessions by itself; AFOS reaches them through its own hop
+    # (aos/machines.py), so its calls run with FLEET_SESSION_PEERS=off — no ssh per list poll, no session listed twice
+    script = tmp_path / "fleet-session.sh"
+    script.write_text('#!/usr/bin/env bash\necho "peers=${FLEET_SESSION_PEERS:-unset}"\n')
+    monkeypatch.delenv("FLEET_SESSION_PEERS", raising=False)
+    rc, out, _ = FleetClient(str(script), "alpha")._call("list")
+    assert (rc, out.strip()) == (0, "peers=off")
+
+
 def test_live_reads_the_list(tmp_path):
     s = str(make_stub(tmp_path))
     assert FleetClient(s, "cfg-agent-fleet").live() is True

@@ -26,6 +26,8 @@
 #                                    tmux session fleet-<project> (CFG-1152; types nothing, no --ordered; off WSL: names the attach)
 #   fleet-session.sh send <project> "<text>" --ordered "<words>"   one line (newlines become spaces)
 #   fleet-session.sh read <project|pid> [--wait S]             its latest finished reply (read-only, no --ordered)
+#                                    list / send / read reach a session on the fleet's OTHER machine when this one has none
+#                                    (fleet-session-peers-lib.sh, CFG-1731); FLEET_SESSION_PEERS=off keeps them on this machine
 #   fleet-session.sh stop <project> --ordered "<words>" [--end-wait S]   remote-session.sh end-exit
 #   fleet-session.sh interrupt <project> --ordered "<words>"   remote-session.sh interrupt: stop its running shutdown (CFG-1451)
 #   fleet-session.sh care on [<project>…] [<50-90>] --ordered "<words>"   + afd afk on
@@ -53,6 +55,10 @@ source "$SCRIPT_DIR/afleet-lib.sh"           # parse_registry: the rows af resol
 source "$SCRIPT_DIR/remote-session-launch.sh"  # headless_name: the tmux session a --headless start made (CFG-1151)
 # shellcheck source=fleet-session-read-lib.sh
 source "$SCRIPT_DIR/fleet-session-read-lib.sh"  # the read verb and its reply judge (moved out at the 400-line limit, CFG-1451)
+# shellcheck source=fleet-session-list-lib.sh
+source "$SCRIPT_DIR/fleet-session-list-lib.sh"  # the live sessions and the registry, read once per call (CFG-1738)
+# shellcheck source=fleet-session-peers-lib.sh
+source "$SCRIPT_DIR/fleet-session-peers-lib.sh"  # send / read / list reach the other machine's sessions (CFG-1731)
 
 FS_RS="${FLEET_SESSION_RS:-$SCRIPT_DIR/remote-session.sh}"
 FS_NUDGE="${FLEET_SESSION_NUDGE:-$SCRIPT_DIR/remote-session-nudge.sh}"   # the one-word wake of an idle session (CFG-1705 S4)
@@ -128,42 +134,13 @@ run_rs() {
 pass_through() {
     local msg; msg=$(grep -v '^$' <<< "$RS_ERR" | tail -1)
     [[ -n "$msg" ]] || msg="${RS_OUT:-remote-session exited $RS_RC with no message}"
+    msg+="$FP_NOTE"   # the other machines that could not be asked (CFG-1731)
     case "$RS_RC" in 2|3|4) die "$msg" "$RS_RC" ;; *) die "$msg (remote-session exit $RS_RC)" 4 ;; esac
 }
 
 # ── sessions ─────────────────────────────────────────────────────────────────
-# fs_sessions — "<pid>|<cwd>|<status>|<sessionId>" per live interactive session (rs_live_claudes: every config dir),
-# minus headless SDK processes (entrypoint sdk-*: a `claude -p` is not a session, CFG-1131). Claude Code deletes and
-# rewrites the record while it runs (CFG-1593): a record that parses is kept (rs_record_keep), and while the file is
-# missing or half-written the kept one stands in — the session leaves the list with its process, not with its file.
-fs_sessions() {
-    local p f js
-    for p in $(rs_live_claudes); do
-        js=""; { IFS= read -r -d '' js < "$(rs_cc_dir_of "$p")/sessions/$p.json"; } 2>/dev/null
-        if f=$(fs_record_fields <<< "$js"); then rs_record_keep "$p" "$js"
-        else js=$(rs_record_cached "$p") && f=$(fs_record_fields <<< "$js") || continue; fi
-        [[ -n "$f" ]] && echo "$p|$f"
-    done
-}
-# fs_record_fields — "<cwd>|<status>|<sessionId>" of the record on stdin; nothing for an SDK record; 1 when it does not parse
-fs_record_fields() {
-    python3 -I -c 'import json,sys
-d = json.load(sys.stdin)
-if not str(d.get("entrypoint", "")).startswith("sdk"):
-    print("|".join(str(d.get(k, "")) for k in ("cwd", "status", "sessionId")))' 2>/dev/null
-}
-
-# fs_registry_row <dir> — "<name>|<parent>" of the registry project whose path is <dir> (a worktree counts as its
-# project: Claude Code's .claude/worktrees/<name> or a linked git worktree anywhere, CFG-1531); nothing when none
-fs_registry_row() {
-    local d; sw_info "$1"; d="$SW_ROOT"
-    [[ -f "$FS_REG" ]] || return 0
-    awk -F'|' -v d="$d" -v h="$HOME" '/^\|/ && match($5, /`[^`]+`/) {
-        p = substr($5, RSTART + 1, RLENGTH - 2); sub(/^~/, h, p); sub(/\/$/, "", p)
-        if (p == d) { n = $2; q = $4; gsub(/^ +| +$/, "", n); gsub(/^ +| +$/, "", q); print n "|" q; exit } }' "$FS_REG"
-}
-# fs_label <cwd> — how a session is named: its registry project, else its (worktree-stripped) dir basename
-fs_label() { local r d; d=$(sw_root "$1"); r=$(fs_registry_row "$1"); echo "${r%%|*}"; [[ -n "$r" ]] || echo "${d##*/}"; }
+# fs_load_sessions / fs_sessions (the live sessions, read once per call), fs_registry_row / fs_label (the registry, read
+# once per call): fleet-session-list-lib.sh (CFG-1738: one python and one registry read per call, not one per session)
 # fs_conf — FS_CONFIDENTIAL_ROOT / FS_CONFIDENTIAL_PARENT from the conf (`key=value` lines, # comments, ~ allowed); the env wins (D6)
 fs_conf() {
     local k v
@@ -178,7 +155,7 @@ fs_conf() {
 # fs_confidential <cwd> — 0 when the session belongs to the confidential family (D6): under confidential_root, or its registry project
 # is confidential_parent or has it as Parent. Nothing configured → never.
 fs_confidential() {
-    local d r; d=$(sw_root "$1")
+    local d r; d=$(sw_root "$1"); fs_load_registry   # loaded here, so the $(…) below reads the table (CFG-1738)
     [[ -n "$FS_CONFIDENTIAL_ROOT" ]] && [[ "$d" == "$FS_CONFIDENTIAL_ROOT" || "$d" == "$FS_CONFIDENTIAL_ROOT"/* ]] && return 0
     [[ -n "$FS_CONFIDENTIAL_PARENT" ]] || return 1
     r=$(fs_registry_row "$1"); [[ "${r%%|*}" == "$FS_CONFIDENTIAL_PARENT" || "${r#*|}" == "$FS_CONFIDENTIAL_PARENT" ]]
@@ -194,15 +171,17 @@ fs_ctx() {
 # fs_resolve <project|pid> — FS_PID / FS_CWD of the ONE live session for <want>: a pid, or a name matching the
 # session's registry project, its dir basename or ~/<name> (case-insensitive). FS_HITS = matches; else FS_REASON, 1.
 fs_resolve() {
-    local want="$1" pid cwd _ hits=() where=()
-    FS_PID="" FS_CWD="" FS_REASON="" FS_HITS=0
-    while IFS='|' read -r pid cwd _; do
+    local want="$1" pid cwd st sid hits=() where=() rows=()
+    FS_PID="" FS_CWD="" FS_STATUS="" FS_SID="" FS_REASON="" FS_HITS=0
+    fs_load_sessions
+    while IFS='|' read -r pid cwd st sid; do
+        [[ -n "$pid" ]] || continue
         if [[ "$want" =~ ^[0-9]+$ ]]; then [[ "$pid" == "$want" ]] || continue
-        elif [[ "${cwd##*/}" != "$want" && "$cwd" != "$HOME/$want" && "$(fs_label "$cwd")" != "${want,,}" ]]; then continue; fi
-        hits+=("$pid"); where+=("$pid in $cwd")
-    done < <(fs_sessions)
+        elif [[ "${cwd##*/}" != "$want" && "$cwd" != "$HOME/$want" ]]; then fs_label_into "$cwd"; [[ "$FS_LABEL" == "${want,,}" ]] || continue; fi
+        hits+=("$pid"); where+=("$pid in $cwd"); rows+=("$cwd|$st|$sid")
+    done <<< "$FS_ROWS"
     FS_HITS=${#hits[@]}
-    (( FS_HITS == 1 )) && { FS_PID="${hits[0]}"; FS_CWD=$(rs_session_field "$FS_PID" cwd); return 0; }
+    (( FS_HITS == 1 )) && { FS_PID="${hits[0]}"; IFS='|' read -r FS_CWD FS_STATUS FS_SID <<< "${rows[0]}"; return 0; }
     if (( FS_HITS == 0 )); then FS_REASON="no live session for '$want'"
     else FS_REASON="'$want' has $FS_HITS live sessions ($(printf '%s; ' "${where[@]}")) — name a pid"; fi
     return 1
@@ -235,12 +214,16 @@ fs_wait_idle() {
 # ── verbs ────────────────────────────────────────────────────────────────────
 do_list() {
     local pid cwd status sid ctx lines=()
+    fs_load_sessions
     while IFS='|' read -r pid cwd status sid; do
-        ctx=$(fs_ctx "$sid")
-        lines+=("$(fs_label "$cwd"): ${status:-unknown}, pid $pid${ctx:+, context $ctx %}$(sw_list_note "$cwd")")   # in a worktree: noted (CFG-1531)
-    done < <(fs_sessions)
-    (( ${#lines[@]} )) || { echo "no live sessions"; return 0; }
-    printf '%s\n' "${lines[@]}" | sort
+        [[ -n "$pid" ]] || continue
+        ctx=$(fs_ctx "$sid"); fs_label_into "$cwd"
+        lines+=("$FS_LABEL: ${status:-unknown}, pid $pid${ctx:+, context $ctx %}$(sw_list_note "$cwd")")   # in a worktree: noted (CFG-1531)
+    done <<< "$FS_ROWS"
+    local far=(); mapfile -t far < <(fp_list)   # the other machines' sessions, "on <label>: …" (CFG-1731)
+    (( ${#lines[@]} )) && printf '%s\n' "${lines[@]}" | sort
+    (( ${#lines[@]} )) || [[ "${far[*]-}" == *", pid "* ]] || echo "no live sessions"
+    (( ! ${#far[@]} )) || printf '%s\n' "${far[@]}"
 }
 
 do_start() {
@@ -259,6 +242,10 @@ do_start() {
 do_send() {
     need_ordered send
     run_rs "$TARGET" send "$TEXT" --ordered "$ORDERED"
+    # none here: the machine where it runs (CFG-1731); "no live session" only when no machine has one
+    if (( RS_RC == 2 )) && [[ "$RS_ERR" == *"no live claude session has project"* ]] && fp_reach send text="$TEXT" ordered="$ORDERED"; then
+        fp_answer mark; return 0
+    fi
     (( RS_RC == 0 )) || pass_through
     local pid=""; [[ "$RS_ERR" =~ pid\ ([0-9]+) ]] && pid="${BASH_REMATCH[1]}"
     if [[ "$RS_ERR" == *queued* ]]; then echo "queued in $TARGET (pid ${pid:-?}): it is busy, the line has not run yet"

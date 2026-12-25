@@ -24,12 +24,18 @@
 # `afk off` / `afk on` never change care state; harness-delivered turns never arm or disarm.
 #
 # Sourced by afk-deactivate.sh (§1b), lib-afd-msg.sh (Telegram `care off`) and care-watch.sh; needs
-# bash 4.2+ (callers check) and lib-care-match.sh beside it. Fast path (no state file, no tombstone,
-# no care command): pure bash, no subprocess — it runs on every Enter. Paths come from the
-# environment on every public call. Knobs: CARE_FILE, CARE_STATE_DIR, CARE_AFK_FILE, CARE_LOG,
-# CARE_PROC (a /proc root), CARE_CLAUDE_PID (tests), CARE_LOCK_WAIT, CARE_FLOCK, plus the match lib's.
+# bash 4.2+ (callers check) and lib-care-match.sh beside it; lib-care-mode.sh beside it (CFG-1761: the
+# work mode tokens × compute, the user's words for it, the "; work mode …" clause of the CARE_ARMED /
+# CARE_ACTIVE / CARE_TAKEOVER lines) is sourced softly — absent, care works and the mode is unsaid.
+# Fast path (no state file, no tombstone, no care command, no mode words): pure bash, no subprocess —
+# it runs on every Enter. Paths come from the environment on every public call. Knobs: CARE_FILE,
+# CARE_STATE_DIR, CARE_AFK_FILE, CARE_LOG, CARE_PROC (a /proc root), CARE_CLAUDE_PID (tests),
+# CARE_LOCK_WAIT, CARE_FLOCK, plus the match lib's and the mode lib's CARE_MODE_FILE.
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib-care-match.sh" 2>/dev/null || return 1
+# CFG-1761: the work mode (tokens × compute) and the user's words for it; soft — without the file care works, the mode is unsaid
+source "$(dirname "${BASH_SOURCE[0]}")/lib-care-mode.sh" 2>/dev/null || true
+_care_mode_note() { declare -F care_mode_brief >/dev/null && echo "; work mode $(care_mode_brief)"; return 0; }   # "" without the lib
 
 # The bare-`care` threshold: the number set in AFOS Settings (~/.afd-care-default — CARE_DEFAULT_FILE; CFG-1242, the
 # owner 2026-12-03 "that number goes under settings in afos") when its first line is an integer 50–90, else the machine's
@@ -209,7 +215,7 @@ _care_arm_locked() {
     [[ -n "${CARE_NEW_AT_AFK:-}" && -f "$CARE_AFK" ]] && note=" AFK is already on: the shift starts at once — CARE_START comes from the watch's first poll (§Prepare step 6)."
     ct=" $(care_caretakers) "
     [[ "${ct,,}" == *" ${me,,} "* ]] || note="$note WARNING: $me is not the ideal context for caretaking (intended:${ct%% }); tell the user once."
-    echo "CARE_ARMED: ${prev}this session ($me, pid $owner) is the caretaker; $(_care_scope_text "$s" "$t"). Once the work in flight is done, load $CARE_DOC and run §Prepare; $(_care_start_text); type care off to stop.$note"
+    echo "CARE_ARMED: ${prev}this session ($me, pid $owner) is the caretaker; $(_care_scope_text "$s" "$t")$(_care_mode_note). Once the work in flight is done, load $CARE_DOC and run §Prepare; $(_care_start_text); type care off to stop.$note"
 }
 
 # care_takeover <me> <sid> — CFG-1634: this session takes over the running (or armed) caretaking WITHOUT ending it (a
@@ -233,7 +239,7 @@ _care_takeover_locked() {
         || { echo "CARE_TAKEOVER: FAILED — $CARE_F could not be written; nothing changed."; return 1; }
     rm -f "$CARE_D/beat" 2>/dev/null || true
     care_log "care-takeover by=hook project=$me pid=${CARE_MY_PID:--} from=$CARE_PROJECT/$CARE_OWNER state=$CARE_STATE"
-    echo "CARE_TAKEOVER: this session ($me, pid ${CARE_MY_PID:--}) holds the running shift from $prev — $CARE_STATE; $(_care_scope_text "$CARE_SCOPE" "$CARE_THRESHOLD"). Load $CARE_DOC: arm the watch (§Watch) and take over the ledger from the old caretaker's care file; the sessions need nothing — their hook and afx care ask read the care file, which names you now."
+    echo "CARE_TAKEOVER: this session ($me, pid ${CARE_MY_PID:--}) holds the running shift from $prev — $CARE_STATE; $(_care_scope_text "$CARE_SCOPE" "$CARE_THRESHOLD")$(_care_mode_note). Load $CARE_DOC: arm the watch (§Watch) and take over the ledger from the old caretaker's care file; the sessions need nothing — their hook and afx care ask read the care file, which names you now."
 }
 
 # _care_at_afk_mark — after an arming's words were resolved: the AFK gate (`care … afk`) set, or lifted when the words lack it
@@ -260,6 +266,7 @@ _care_rearm() {
     printf -v since '%(%H:%M)T' "$CARE_EPOCH"
     text=$(_care_scope_text "$s" "$t")
     [[ -n "$CARE_SCOPE" && -z "$s" ]] && text="scope widened to every live session; restart threshold $t %"
+    text="$text$(_care_mode_note)"
     if [[ "$CARE_STATE" == armed ]]; then
         local note=""
         [[ -n "${CARE_NEW_AT_AFK:-}" && -f "$CARE_AFK" ]] && note=" AFK is already on: the shift starts at once — CARE_START comes from the watch's first poll (§Prepare step 6)."
@@ -380,10 +387,15 @@ care_notice_check() {
     echo "CARETAKER_NOTICE: caretaking is on ($CARE_PROJECT): past $CARE_THRESHOLD % context it restarts you by cls once you have been idle ${CARE_RESTART_IDLE_MIN:-15} min (a CARETAKER_LIMIT line comes at the threshold). At the limit, once your handover is pushed, or for an early restart: afx care ask restart. For anything else it offers — reaching another session or machine, a boot, … — afx care ask \"<what you need>\"."
 }
 
+# _care_turn_synth <fn> — the turn is harness-delivered (the caller's test fn says so)
+_care_turn_synth() { [[ -n "${1-}" ]] && declare -F "$1" >/dev/null && "$1"; }
+
 # care_on_prompt <prompt> <me> <sid> <synthetic-test-fn> [cwd] — afk-deactivate.sh §1b. A care command
 # from a harness-delivered turn (the fn returns 0) arms or ends nothing; the tombstone, the stale
 # reminder and the one-time notice (CFG-1638; <cwd> gives the session's label, else <me>) run on every
-# turn except the one that armed or disarmed.
+# turn except the one that armed or disarmed. CFG-1761: any other typed line that carries the user's
+# mode words ('burn tokens', 'save tokens', 'keep the GPUs warm', 'free the GPUs') sets the work mode
+# (lib-care-mode.sh care_mode_match, pure bash) — never a harness-delivered one.
 care_on_prompt() {
     local prompt="${1-}" me="${2-}" sid="${3-}" synth="${4-}" cwd="${5-}" rc=0 label
     CARE_PUSH="" CARE_PUSH_T="" CARE_PUSH_S=""
@@ -392,7 +404,7 @@ care_on_prompt() {
     if [[ "$CARE_MATCH" == arm ]]; then
         care_resolve_words ${CARE_WORDS[@]+"${CARE_WORDS[@]}"} || CARE_MATCH=""
     fi
-    if [[ -n "$CARE_MATCH" && -n "$synth" ]] && declare -F "$synth" >/dev/null && "$synth"; then
+    if [[ -n "$CARE_MATCH" ]] && _care_turn_synth "$synth"; then
         CARE_MATCH=""
     fi
     case "$CARE_MATCH" in
@@ -400,7 +412,10 @@ care_on_prompt() {
         arm) care_locked _care_arm_locked "$me" "$sid" || rc=$?
              (( rc != CARE_LOCK_BUSY )) || echo "CARE_ARMED: FAILED — the care lock is busy (or flock is missing); nothing changed. Type care again."
              [[ "$CARE_PUSH" == on ]] && care_fleet_push on hook "$CARE_PUSH_T" "$CARE_PUSH_S" ;;   # CFG-1667: after the lock
-        *)   compgen -G "$CARE_F.off.*" >/dev/null && care_tombstone_check "$sid"
+        *)   if declare -F care_mode_match >/dev/null && care_mode_match "$prompt" && ! _care_turn_synth "$synth"; then
+                 care_mode_set "$CARE_MODE_WORDS_T" "$CARE_MODE_WORDS_C" hook
+             fi
+             compgen -G "$CARE_F.off.*" >/dev/null && care_tombstone_check "$sid"
              if [[ -f "$CARE_F" ]] && care_read; then
                  care_stale_check "$sid"
                  label="${cwd:-$me}"; label="${label%/}"; label="${label%%/.claude/worktrees/*}"; label="${label##*/}"

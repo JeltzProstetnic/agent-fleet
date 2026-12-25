@@ -270,10 +270,65 @@ test_workflow_final_capture_sees_a_turn_begin_refused() {   # L1 (the CFG-1752 r
     assert_eq 3 "${r%% *}" "the status read saw the wait, the final capture a running turn: refused ($r; err: $(cat "$TEST_TMPDIR/err"))"
     assert_eq "" "$(n_keys)" "nothing typed"
     assert_file_contains "$TEST_TMPDIR/err" "no longer" "the reason says the screen changed"
-    assert_eq 3 "$(grep -c '^capture-pane' "$N_LOG" || true)" "three reads: the status read's, the box's, the final one right before the keys"
+    assert_eq 2 "$(grep -c '^capture-pane' "$N_LOG" || true)" "two reads: the status read's (shared with the box check, CFG-1765), the final one right before the keys"
     n_teardown
 }
 run_test "14: CFG-1752 L1: the workflow wait is re-read in the final capture right before the keys — a turn that began meanwhile refuses" test_workflow_final_capture_sees_a_turn_begin_refused
+
+test_workflow_final_capture_sees_text_in_the_box_refused() {   # CFG-1765: the final read judges the box too — a draft typed since the shared read is never typed over
+    n_setup
+    n_status busy; n_wf_screen; n_transcript prompt reply workflow
+    n_screen_next "$WF_LINE" "" "$WF_ROW" "" "$RULE" "❯ half a draft" "$RULE"
+    local r; r=$(n_nudge)
+    assert_eq 3 "${r%% *}" "the wait still shown, but text in the box at the final read: refused ($r; err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "" "$(n_keys)" "nothing typed over his draft"
+    n_teardown
+}
+run_test "14b: CFG-1765: the final read before the keys refuses a box that got text since the shared read" test_workflow_final_capture_sees_text_in_the_box_refused
+
+# ---- CFG-1765 (the user 2026-12-25 14:0x: "message doesnt go through to p0 for several seconds despite session being 100% idle …
+# no confirmation within 8 s — the driver is still at work"): the driver's verdict must come fast. Measured here before the fix,
+# with 1,200 unrelated processes in the fixture /proc (a live machine's size): 9.7 s for an idle wake — rs_safety_check's
+# rs_descendants forked a `cat` per process per round and rs_tty_sharers a `readlink` per process; AFOS's 8-s NUDGE_TIMEOUT
+# passed while the word was still on its way, and the line was woken again. The whole idle wake, by pid or by name, must stay
+# well under 2 s there, with ONE screen capture and no more than two python3 spawns (the transcript's open-picker read and the
+# box check); the busy record's probe reads the screen once and the transcript once.
+test_idle_wake_is_fast_on_a_crowded_proc() {
+    n_setup
+    a_crowd 1200
+    for i in 1 2 3; do p=$(a_spawn claude "/dev/pts/5$i" "/home/user/other$i" claude); printf 'PWD=/home/user/other%s\0' "$i" > "$PROC/$p/environ"; done
+    mkdir -p "$CC/projects/-x"; n_transcript prompt reply ended
+    local oldpath="$PATH"; a_count_python "$TEST_TMPDIR/count"
+    local t0 ms rc=0 out
+    t0=$(date +%s%N); out=$(bash "$NUDGE" "$N_PID" --ordered "please run the suite" 2>"$TEST_TMPDIR/err") || rc=$?
+    ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+    echo "  measured: idle wake by pid with $(ls "$PROC" | grep -c '^[0-9]') /proc entries: $ms ms, python3 spawns $(a_python_spawns), captures $(grep -c '^capture-pane' "$N_LOG" || true)"
+    assert_eq 0 "$rc" "woken (err: $(cat "$TEST_TMPDIR/err"))"
+    [[ "$ms" -lt 2000 ]]; assert_eq 0 $? "under 2 s by pid ($ms ms)"
+    # three here: the open-picker read of the transcript, the box check, and the tty-sharer read — the fixture's /dev/pts/40 does
+    # not exist in a test box, so rs_tty_sharers reads the links in one python; live, the pty exists and bash compares inodes
+    # (test-remote-session-proc-lib.sh 4: 0 spawns, ~40 ms), so an idle wake there costs two
+    [[ "$(a_python_spawns)" -le 3 ]]; assert_eq 0 $? "at most three python3 spawns by pid ($(a_python_spawns): $(cut -c1-60 "$A_SPAWNS" | tr '\n' ';'))"
+    assert_eq 1 "$(grep -c '^capture-pane' "$N_LOG" || true)" "one screen capture for an idle wake"
+    assert_eq "send-keys -t %7 -l -- afos|send-keys -t %7 Enter|" "$(n_keys)" "two writes"
+    : > "$N_LOG"; : > "$A_SPAWNS"; rc=0
+    t0=$(date +%s%N); out=$(bash "$NUDGE" x --ordered "please run the suite" 2>"$TEST_TMPDIR/err") || rc=$?
+    ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+    echo "  measured: idle wake by project name (4 live sessions): $ms ms, python3 spawns $(a_python_spawns)"
+    assert_eq 0 "$rc" "woken by name (err: $(cat "$TEST_TMPDIR/err"))"
+    [[ "$ms" -lt 2000 ]]; assert_eq 0 $? "under 2 s by name ($ms ms)"
+    [[ "$(a_python_spawns)" -le 3 ]]; assert_eq 0 $? "no python per live session in the resolve ($(a_python_spawns) spawns)"
+    : > "$N_LOG"; : > "$A_SPAWNS"; n_status busy; n_wf_screen; n_transcript prompt reply workflow
+    t0=$(date +%s%N); out=$(bash "$NUDGE" "$N_PID" --probe 2>"$TEST_TMPDIR/err"); rc=$?
+    ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+    echo "  measured: --probe on a busy record (workflow wait): $ms ms, python3 spawns $(a_python_spawns)"
+    assert_eq "workflow" "$(tail -n 1 <<<"$out")" "the probe still reads the workflow wait"
+    [[ "$ms" -lt 2000 ]]; assert_eq 0 $? "the probe under 2 s ($ms ms)"
+    assert_eq 1 "$(grep -c '^capture-pane' "$N_LOG" || true)" "the probe reads the screen once"
+    PATH="$oldpath"; unset A_SPAWNS
+    n_teardown
+}
+run_test "15: CFG-1765: an idle wake stays under 2 s with 1,200 processes in /proc — one capture, at most two python3 spawns" test_idle_wake_is_fast_on_a_crowded_proc
 
 test_structure() {
     bash -n "$NUDGE"; assert_eq 0 "$?" "bash -n passes"

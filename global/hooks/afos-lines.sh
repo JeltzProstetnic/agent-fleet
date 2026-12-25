@@ -10,9 +10,12 @@
 # Hardening (risk review 2026-12-24): a SUBAGENT's call (payload with `agent_id`, the check of subagent-box.sh) is never a
 # delivery — the owner's lines reach the main session only; the session id must be a plain token (^[A-Za-z0-9_-]{1,128}$)
 # before it names a directory; the wake word AFOS types into an idle session (`afos`, AFOS_WAKE_WORD — the nudge's RS_NUDGE_WORD
-# default) is explained to the model as no order, with the lines or alone.
-# Protocol: exit 0 with no output = nothing; exit 0 with the JSON envelope = the lines (and/or the wake note); exit 1 with the
-# reason on stderr = the outbox could not be read (safe-run.sh shows HOOK FAILED). Never exit 2.
+# default) is explained to the model as no order, with the lines or alone at a held question; at an EMPTY outbox the word is a
+# stray (a second wake for a line already drained, CFG-1765) and the prompt is BLOCKED — Claude Code erases it, no model turn,
+# the one-line reason shows in the console alone.
+# Protocol: exit 0 with no output = nothing; exit 0 with the JSON envelope = the lines (and/or the wake note); exit 0 with
+# {"decision":"block","reason":…} = the stray wake word; exit 1 with the reason on stderr = the outbox could not be read
+# (safe-run.sh shows HOOK FAILED). Never exit 2.
 
 INPUT=""
 [[ -t 0 ]] || INPUT=$(timeout 2 cat 2>/dev/null)
