@@ -217,3 +217,46 @@ test("CFG-1531: a session in a worktree carries 'worktree: <name>' (its branch w
   assert.equal(c.text, "worktree");
   assert.doesNotMatch(c.title, /null|branch/);
 });
+
+test("CFG-1751 (Q-1751-ROUTE: 'Caretaker when care is on'): a web-tab line goes to the live caretaker while care is on, else to the Coordinator", () => {
+  const coord = "cfg-agent-fleet";
+  const fs = (care, sessions) => ({ coordinator: coord, care, sessions });
+  const on = { state: "active", project: "fleet-care", threshold: 80, scope: [] };
+  const live = { live: true, caretaker: true }, off = { live: false };
+  const cases = {
+    careOnLive: N.lineTo(fs(on, { [coord]: { live: true }, "fleet-care": live }), coord),
+    careOff: N.lineTo(fs(null, { [coord]: { live: true }, "fleet-care": { live: true } }), coord),
+    armed: N.lineTo(fs({ ...on, state: "armed" }, { "fleet-care": live }), coord),
+    notLive: N.lineTo(fs(on, { [coord]: { live: true }, "fleet-care": off }), coord),
+    absent: N.lineTo(fs(on, { [coord]: { live: true } }), coord),
+    localOverRemote: N.lineTo(fs(on, { "fleet-care": live, "fleet-care@nuc": { live: true } }), coord),
+    onlyRemote: N.lineTo(fs(on, { "fleet-care": off, "fleet-care@nuc": { live: true } }), coord),
+    twoRemotes: N.lineTo(fs(on, { "fleet-care@nuc": { live: true }, "fleet-care@z8": { live: true } }), coord),
+    deadRemote: N.lineTo(fs(on, { "fleet-care@nuc": { live: false } }), coord),
+    otherPrefix: N.lineTo(fs(on, { "fleet-care-x@nuc": { live: true } }), coord),
+    coordIsCaretaker: N.lineTo(fs({ ...on, project: coord }, { [coord]: { live: true, caretaker: true } }), coord),
+    noFs: N.lineTo(null, coord),
+  };
+  console.log("line targets:", JSON.stringify(Object.fromEntries(Object.entries(cases).map(([k, v]) => [k, v.to]))));
+  assert.deepEqual(cases.careOnLive, { to: "fleet-care", caretaker: true });
+  assert.deepEqual(cases.careOff, { to: coord, caretaker: false });
+  assert.deepEqual(cases.armed, { to: coord, caretaker: false });
+  assert.deepEqual(cases.notLive, { to: coord, caretaker: false });
+  assert.deepEqual(cases.absent, { to: coord, caretaker: false });
+  assert.deepEqual(cases.localOverRemote, { to: "fleet-care", caretaker: true });
+  assert.deepEqual(cases.onlyRemote, { to: "fleet-care@nuc", caretaker: true });
+  assert.deepEqual(cases.twoRemotes, { to: coord, caretaker: false });
+  assert.deepEqual(cases.deadRemote, { to: coord, caretaker: false });
+  assert.deepEqual(cases.otherPrefix, { to: coord, caretaker: false });
+  assert.deepEqual(cases.coordIsCaretaker, { to: coord, caretaker: false });
+  assert.deepEqual(cases.noFs, { to: coord, caretaker: false });
+  // the toast and the refusal name the session the line went to, never "the Coordinator" when it went elsewhere
+  const care = N.lineSaid("fleet-care", true, " — about the page you are viewing"), home = N.lineSaid(coord, false, "");
+  const refused = N.lineRefused("fleet-care", true, "waits for your answer"), refusedHome = N.lineRefused(coord, false, "waits for your answer");
+  console.log("said:", care, "|", home, "|", refused, "|", refusedHome);
+  assert.equal(care, "Sent to the caretaker fleet-care — about the page you are viewing; its answer comes in its tab");
+  assert.equal(home, "Sent to the Coordinator; its answer comes in its tab");
+  assert.equal(refused, `Not sent — waits for your answer. The line waits in fleet-care's tab with "send again"`);
+  assert.equal(refusedHome, `Not sent — waits for your answer. The line waits in the Coordinator's tab with "send again"`);
+  assert.doesNotMatch(care + refused, /Coordinator/);
+});

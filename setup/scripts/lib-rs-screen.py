@@ -21,7 +21,9 @@
                                      selector | ask), with the input's length after `size`; exit 1 when none
   lib-rs-screen.py workflow  < log   CFG-1752: exit 0 + the line when Claude Code waits for a dynamic workflow it has handed the
                                      prompt back from ("Waiting for N dynamic workflow(s) to finish" above an input box, no
-                                     spinner hint "esc to interrupt" anywhere); exit 1 otherwise
+                                     spinner hint "esc to interrupt" anywhere); exit 1 otherwise. Line 2 (CFG-1756): the wait
+                                     as JSON — {"kind": "workflow", "count", "name", "phase", "phases", "runtime", "tokens"}
+                                     from the wait line and the first progress row; a field the screen does not show is null
 
 Input is a script(1) log (what remote-session reads on WSL, often only its tail) or already-rendered text (tmux
 capture-pane, Konsole getAllDisplayedText), which passes through unchanged. Claude Code 2.1.280 draws with relative
@@ -45,6 +47,7 @@ and the 2.1.348 binary holds none of the five exact hints this lib once anchored
 (its own words: `NAMED`; the picker's structure: `_ask`) and a hint row by its SHAPE (`HINT_RE`: a row opening with a key
 word and "to <verb>"), never by an exact hint string. Both binaries' real screens: setup/tests/fixtures/cc348/, cc280/.
 """
+import json
 import re
 import sys
 import unicodedata
@@ -528,6 +531,27 @@ def workflow_wait(rows):
     return None
 
 
+# CFG-1756: what the screen says about the wait, for AFOS's label ("waiting on workflow <name> · <phase>/<n> · <runtime>"). The
+# progress row Claude Code 2.1.348 draws under the status row, one per running workflow: `◯ <name>  ▰▰▰▱▱ 1/2 · 55m50s · ↓
+# 340.3k tokens` — a state glyph, the name (two spaces before the bar), the bar, phase/phases, the runtime, the tokens (optional).
+WORKFLOW_COUNT = re.compile(r"Waiting for (\d+) dynamic workflows? to finish")
+WORKFLOW_ROW = re.compile(r"^\s*\S\s+(?P<name>\S(?:.*?\S)?)\s{2,}[▰▱]+\s+(?P<phase>\d+)/(?P<phases>\d+)"
+                          r"(?:\s*·\s*(?P<runtime>(?:\d+h\s*)?(?:\d+m\s*)?\d+s))?(?:\s*·\s*↓\s*(?P<tokens>[\d.]+[kKmM]?)\s*tokens)?\s*$")
+
+
+def workflow_detail(rows, wait_line):
+    """{kind, count, name, phase, phases, runtime, tokens} for a wait `workflow_wait` found: the count from its line, the rest
+    from the first progress row on the screen; a field the screen does not show is None."""
+    m = WORKFLOW_COUNT.search(wait_line or "")
+    out = {"kind": "workflow", "count": int(m.group(1)) if m else None, "name": None, "phase": None, "phases": None,
+           "runtime": None, "tokens": None}
+    row = next((r for r in (WORKFLOW_ROW.match(x) for x in rows) if r), None)
+    if row:
+        out.update(name=row.group("name"), phase=int(row.group("phase")), phases=int(row.group("phases")),
+                   runtime=(row.group("runtime") or "").replace(" ", "") or None, tokens=row.group("tokens"))
+    return out
+
+
 def main(argv):
     size, pinned = argv[1:] == ["dialog", "size"], len(argv) == 3 and argv[1] == "pinned"
     if not size and not pinned and (len(argv) != 2 or argv[1] not in ("render", "options", "questions", "question", "norm", "pin", "dialog", "workflow")):
@@ -547,6 +571,7 @@ def main(argv):
         if hit is None:
             return 1
         print(hit)
+        print(json.dumps(workflow_detail(rows, hit), ensure_ascii=False))   # CFG-1756: line 2, what the screen says about it
         return 0
     if pinned:   # CFG-1377: the screen's question against the pin — 0 match, 3 near (read again), 1 another question, 2 none
         qrows = question_rows(rows)

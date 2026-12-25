@@ -30,7 +30,7 @@ function paneTitle(k) {
 }
 function paneDot(t) {   // a session's dot as its tab shows it (the desk's live state, else the fleet state's)
   const lv = liveOf(t), fs = !lv && FS?.sessions?.[t]?.live ? FS.sessions[t] : null;
-  return lv ? liveDot(lv) : fs ? (LIVE_DOT[fs.state] || (fs.state === "idle" ? "idle" : "busy")) : "off";
+  return lv ? liveDot(lv) : fs ? fsDot(fs) : "off";
 }
 function paneArea(key) {
   const tab = paneTab(key), dock = Dock.isDock(tab), persona = isPersonaTab(tab);
@@ -94,8 +94,7 @@ function paneDockBody(key) {   // the slot its Chrome window covers (dock-ui.js 
   // a chat widget on one of its documents (CFG-1469): the line below names the document, not a page
   const tab = typeof isChatW === "function" && isChatW(key) && Dock.isDoc(chatwRec(key).active) ? chatwRec(key).active : Dock.TAB;
   requestAnimationFrame(() => { dockSlotFill(); dockSync(); });
-  const input = paneInput(Dock.TAB, Dock.isDoc(tab) ? `Tell ${coordName()} what to do with this document …`
-    : `Tell ${coordName()} what to do on this page — fill the form, find, compare …`, () => paneSend(input, tab, null), draft);
+  const input = webInput(paneInput(Dock.TAB, "", () => paneSend(input, tab, null), draft), Dock.isDoc(tab) ? "doc" : "page");   // CFG-1751: names its target
   return el("div", { class: "chat site" }, slot, el("div", { class: "chatbar" }, input, sendButton(draft, () => paneSend(input, tab, null))));
 }
 function fillPaneLog(log, p) {   // the tab's log as the chat draws it: its lines, its work, its question card
@@ -157,7 +156,8 @@ function paneTicks() {
   if (on && !paneTimer) paneTimer = Quiet.every(4000, () => { for (const t of paneShown()) paneFetch(t); });
   else if (!on && paneTimer) { paneTimer.stop(); paneTimer = null; }
 }
-// Enter / Send in a pane: to its session, its persona chat, or (the browser) the Coordinator. CFG-1442: as in the chat — Send is
+// Enter / Send in a pane: to its session, its persona chat, or (the browser) the Coordinator — the caretaker while care is on
+// (CFG-1751, app.js toWebQueue). CFG-1442: as in the chat — Send is
 // grey and Enter does nothing while the line moves into the queue, and the line leaves the box once it is there (the persona
 // chat's when she took it); CFG-1441: it carries his view, typed in this pane
 async function paneSend(input, p, sq) {

@@ -26,7 +26,7 @@ const personaDots = (id) => FS?.personas?.[id]?.dots || [];
 function dotsRow(dots, max = 6) {   // the most urgent first, then +N; the hover lists every session with its state
   const { shown, more } = PState.cut(dots, max);
   return el("span", { class: "pdots", title: PState.title(dots, nowS()) },
-    shown.map((d) => el("span", { class: "sdot", "data-state": d.state, title: PState.line(d, nowS()) })),
+    shown.map((d) => el("span", { class: "sdot", "data-state": d.state, "data-wait": d.wait || null, title: PState.line(d, nowS()) })),   // CFG-1756: a workflow wait's ring
     more ? el("span", { class: "pmore", text: `+${more}` }) : null);
 }
 function qButton(dots, who, key) {   // the amber "?": a click opens the question waited on longest, the next click the next

@@ -1162,7 +1162,9 @@ function area(key) {
 // A live session's dot on its tile, sub-tile and tab is its persona dot's state (CFG-1344, the server's live.state from
 // aos/pstate.py): error, a question, the GPU queue and the automatic cls over the record's status; the tooltip says why.
 const LIVE_DOT = { error: "error", question: "waiting", gpu: "gpu", restarting: "restarting" };
-const liveDot = (lv) => LIVE_DOT[lv.state] || (lv.status === "shell" ? "idle" : lv.status);   // CFG-1736: a background job only — idle
+// CFG-1736: a background job only — idle; CFG-1756: a Workflow waited on — its own ring (Busy.dot), not the idle blink
+const liveDot = (lv) => LIVE_DOT[lv.state] || Busy.dot(lv.status === "shell" ? "idle" : lv.status, lv.wait);
+const fsDot = (f) => LIVE_DOT[f.state] || (f.state === "idle" ? Busy.dot("idle", f.wait) : "busy");   // a fleet-state entry's dot
 const liveWhy = (name, lv) => (lv?.why ? `${name} · ${lv.state} — ${lv.why}\n` : "");
 function tile(it, children) {
   const fam = children && children.length;
@@ -1356,11 +1358,24 @@ const BUILD = {
         svc("ent-stremio", /^stremio$/i), svc("ent-8ball", null, EIGHT_BALL), svc("ent-x4", /^x4\b/i), svc("ent-rsi", /^rsi launcher$/i)));
   },
 };
+// CFG-1751: a web-tab box's placeholder names the session its line goes to (Night.lineTo) — the caretaker while care is on and
+// it is live, else the Coordinator — and follows care switching on or off: loadFS calls webPhSync on every fleet-state poll
+const webWho = () => { const t = Night.lineTo(typeof FS !== "undefined" ? FS : null, S.coordinator); return t.caretaker ? t.to : coordName(); };
+const WEB_PH = { page: (w) => `Tell ${w} what to do on this page — fill the form, find, compare …`, doc: (w) => `Tell ${w} what to do with this document …`,
+  z8: (w) => `Tell ${w} what to do on this page in the Z8 browser …`, mail: (w) => `Ask ${w} for help — the message is not shown to the team yet` };
+const webPh = (kind) => WEB_PH[kind](webWho());
+function webInput(input, kind) { input.dataset.webph = kind; input.placeholder = webPh(kind); return input; }   // a box drawn as a web-tab box
+function webPhSync() {   // a box a session's "off" note covers keeps that note; the placeholder it gets back is the new one
+  for (const i of document.querySelectorAll("input[data-webph]")) {
+    const p = webPh(i.dataset.webph);
+    if (i.dataset.ph) i.dataset.ph = p; else if (i.placeholder !== p) i.placeholder = p;
+  }
+}
 function dockChat() {   // below the docked browser: the Coordinator's input; its line names the page he views (send → sendFromDock)
   const tab = Dock.TAB;
-  const go = () => goSend(input, tab);   // out of the box at once, into the Coordinator's queue (CFG-1442, toCoordinator)
-  const input = keptInput(tab, { id: "chat-in", autocomplete: "off", "data-draft": tab, placeholder: `Tell ${coordName()} what to do on this page — fill the form, find, compare …`,
-    oninput: () => { drafts[tab] = input.value; }, onkeydown: (e) => { if (e.key === "Enter") go(); } });   // the same box across redraws (CFG-1592)
+  const go = () => goSend(input, tab);   // out of the box at once, into the Coordinator's queue — the caretaker's while care is on (CFG-1442, CFG-1751, toWebQueue)
+  const input = webInput(keptInput(tab, { id: "chat-in", autocomplete: "off", "data-draft": tab,
+    oninput: () => { drafts[tab] = input.value; }, onkeydown: (e) => { if (e.key === "Enter") go(); } }), "page");   // the same box across redraws (CFG-1592)
   return el("div", { class: "chatbar" }, input, micButton(), sendButton(tab, go));
 }
 function chatWrap(main) {   // the chat with the team strip beside it — on a phone the team is behind the top bar's button (CFG-1310, Q-1310-TEAM)
@@ -1766,7 +1781,7 @@ function keptInput(key, attrs) {
 function tabDotOf(p) {
   if (isPersonaTab(p)) return views[p]?.pending ? "busy" : "idle";
   const f = typeof FS !== "undefined" && FS ? FS.sessions?.[p] : null;
-  if (f?.live) return LIVE_DOT[f.state] || (f.state === "idle" ? "idle" : "busy");
+  if (f?.live) return fsDot(f);
   const lv = liveOf(p);
   return lv ? liveDot(lv) : "off";
 }
@@ -2530,7 +2545,7 @@ async function send(text) {   // → true once the line was accepted; the input 
   const p = activeTab, files = await attTake(p);   // the chips above the input go with the line (CFG-1265), uploads done first
   if (!text && !files.length) return false;
   if (isPersonaTab(p)) return sendPersona(p, text, files);
-  if (Dock.isDock(p) || Dock.isDoc(p)) return sendFromDock(text, files);   // below a docked window: to the Coordinator, about it (CFG-1328/1348)
+  if (Dock.isDock(p) || Dock.isDoc(p)) return sendFromDock(text, files);   // below a docked window: to the Coordinator (the caretaker while care is on, CFG-1751), about it (CFG-1328/1348)
   if (Viewer.isViewer(p)) return sendFromViewer(text, files);   // below the Z8 browser: to the Coordinator, about its tab (CFG-1302 S3)
   if (Msgs.isTab(p)) return sendFromMail(text, files);   // below a message: to the Coordinator, without the message (CFG-1347)
   const q = (SENDQ[p] ||= []), same = q.find((x) => x.text === SendQ.norm(text) && x.state !== "sent");
@@ -2636,16 +2651,20 @@ function clearSent(key, t) {   // in the queue: out of its input box and draft �
 // the queue visible on browser tabs … the queue can be seen on the coordinator anyways, and the websites need the vertical
 // space"): a line typed below a docked window or a message leaves its box at once and waits in the Coordinator's queue — drawn
 // on the Coordinator's tab and its panes, never here; a toast says it went, or that it waits there with "send again".
-// o: key (the input box's draft key), chips (whose attachments), page (the docked tab or document), area (where he typed), said
-async function toCoordinator(text, files, o) {
-  const c = S.coordinator, q = (SENDQ[c] ||= []);
+// CFG-1751 (Q-1751-ROUTE, the user 2026-12-24: "Caretaker when care is on"): while a care shift is active and its caretaker's
+// session is live, the line goes into the CARETAKER's queue instead (Night.lineTo picks) — drawn on its tab, never here — and
+// every toast names the session it went to.
+// o: key (the input box's draft key), chips (whose attachments), page (the docked tab or document), area (where he typed),
+// about (the toast's " — about …", or "")
+async function toWebQueue(text, files, o) {
+  const { to: c, caretaker } = Night.lineTo(typeof FS !== "undefined" ? FS : null, S.coordinator), q = (SENDQ[c] ||= []);
   const it = Object.assign(SendQ.add(q, text, seenOf(c)), { files, page: o.page || null, chips: o.chips, ui: uiView(o.area || "chat") });
   renderQueues(c);
   clearSent(o.key, text);
   const ok = await deliver(c, it.id, text, files);
   const now = (SENDQ[c] || []).find((x) => x.id === it.id);
-  if (now?.state === "refused") toast(`Not sent — ${now.why}. The line waits in the Coordinator's tab with "send again"`, 6000);
-  else if (ok || now?.state === "unknown") toast(o.said, 4500);   // CFG-1705: in the Coordinator's outbox (queued) is on its way too
+  if (now?.state === "refused") toast(Night.lineRefused(c, caretaker, now.why), 6000);
+  else if (ok || now?.state === "unknown") toast(Night.lineSaid(c, caretaker, o.about), 4500);   // CFG-1705: in its outbox (queued) is on its way too
   return ok;
 }
 // CFG-1441 (the user 2026-12-10, after the Coordinator read "this tab" as a pane: "\"this tab\" is the tab right of yours" /

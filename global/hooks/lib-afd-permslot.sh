@@ -24,6 +24,7 @@ type _python3 >/dev/null 2>&1 || _python3() { python3 "$@"; }
 [[ "${_LIB_AFD_PERMSLOT_LOADED:-}" == "true" ]] && return 0
 _LIB_AFD_PERMSLOT_LOADED="true"
 source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-askslot.sh" || return 1   # _afd_ask_dir, afd_afos_alive, _afd_askslot_pid
+source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-permwf.sh" 2>/dev/null || true   # a Workflow call's summary (CFG-1744); absent: today's text
 
 _afd_permslot_file() { echo "$(_afd_ask_dir)/${1:-}.perm.json"; }
 
@@ -86,7 +87,15 @@ afd_permslot_deny() { MESSAGE="$1" _python3 -I -c "$_AFD_PERMSLOT_PY" deny < /de
 afd_permslot_allow() { printf '%s' "$1" | ALWAYS="${2:-}" _python3 -I -c "$_AFD_PERMSLOT_PY" allow; }
 
 # afd_permslot_summary <hook input json> — one line for Telegram and the record: "Bash: echo x > y (Write the marker)".
-afd_permslot_summary() { printf '%s' "$1" | _python3 -I -c "$_AFD_PERMSLOT_PY" summary 2>/dev/null; }
+# A Workflow call (CFG-1744): lib-afd-permwf.sh's lines — meta name, description, phases, agent() count, where the script is —
+# never its code; when that python fails, "Workflow (could not read its meta)". Every other tool: the text above, unchanged.
+afd_permslot_summary() {
+    if [[ -n "${_AFD_PERMWF_PY:-}" && "$1" =~ $_AFD_PERMWF_RE ]]; then
+        local s; s=$(printf '%s' "$1" | _python3 -I -c "$_AFD_PERMWF_PY"$'\n'"$_AFD_PERMSLOT_PY" summary 2>/dev/null)
+        printf '%s\n' "${s:-Workflow (could not read its meta)}"; return 0
+    fi
+    printf '%s' "$1" | _python3 -I -c "$_AFD_PERMSLOT_PY" summary 2>/dev/null
+}
 
 # afd_permslot_always_label <hook input json> — what "always allow" would grant, in words; empty when the binary offers none.
 afd_permslot_always_label() { printf '%s' "$1" | _python3 -I -c "$_AFD_PERMSLOT_PY" always-label 2>/dev/null; }
@@ -126,6 +135,12 @@ if mode == "deny":
     emit({"behavior": "deny", "message": os.environ.get("MESSAGE") or denied("afos")}); sys.exit(0)
 d = json.load(sys.stdin)
 t = d.get("tool_input") or {}
+if mode == "summary" and d.get("tool_name") == "Workflow" and "wf_summary" in globals():   # CFG-1744, lib-afd-permwf.sh
+    try:
+        print(wf_summary(d))
+    except Exception:
+        print("Workflow (could not read its meta)")
+    sys.exit(0)
 if mode == "summary":
     desc = t.get("description") if isinstance(t, dict) else None
     print("%s: %s%s" % (d.get("tool_name", "?"), what(d.get("tool_name"), t), " (%s)" % " ".join(str(desc).split()) if desc else "")); sys.exit(0)

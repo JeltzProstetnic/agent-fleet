@@ -530,6 +530,98 @@ test_parallel_launches_serialised() {
 run_test "CFG-1452: three simultaneous launches (one message): two pass, the third is refused" \
     test_parallel_launches_serialised
 
+# ── CFG-1759: TASK-STOPPED AND EARLIER-SESSION AGENTS ───────────────────────
+# 2026-12-24: a builder started before /clear survived as an inherited background task; TaskStop ended
+# it but the gate still counted it because (a) TaskStop writes toolUseResult.task_id, not agentId, so
+# the existing detector missed it, and (b) agents from the old session sit beside the old transcript
+# but were still found (same process, same subagents directory after /clear).
+
+# task_stop <id> [epoch] — the TaskStop tool result that Claude Code writes into the session's transcript
+# when an agent is stopped (measured from cc_real_pairs fixture: toolUseResult.task_id, not agentId).
+task_stop() {
+    python3 - "$(TR)" "$1" "${2:-$(date +%s)}" <<'PY'
+import datetime, json, sys
+tr, tid, ep = sys.argv[1], sys.argv[2], float(sys.argv[3])
+ts = datetime.datetime.fromtimestamp(ep, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+# Assistant calls TaskStop
+with open(tr, "a") as fh:
+    fh.write(json.dumps({"type": "assistant", "timestamp": ts, "message": {"role": "assistant",
+        "content": [{"type": "tool_use", "id": "toolu_stop_" + tid, "name": "TaskStop",
+                      "input": {"task_id": tid}}]}}) + "\n")
+# The tool result with toolUseResult.task_id (NOT agentId — the bug)
+with open(tr, "a") as fh:
+    fh.write(json.dumps({"type": "user", "timestamp": ts, "message": {"role": "user",
+        "content": [{"type": "tool_result", "tool_use_id": "toolu_stop_" + tid,
+                      "content": json.dumps({"message": "Successfully stopped task: " + tid, "task_id": tid,
+                                             "task_type": "agent", "command": ""})}]},
+        "toolUseResult": {"message": "Successfully stopped task: " + tid, "task_id": tid,
+                          "task_type": "agent", "command": ""}}) + "\n")
+PY
+}
+
+test_taskstop_agent_does_not_count() {
+    write_status 20
+    mkagent a1 "Build slice A"; mkagent a2 "Build taskbar autohide (CFG-1714)"
+    task_stop a2
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new payload "Build slice C")"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "a2 was stopped with TaskStop (toolUseResult.task_id): only a1 runs, the launch passes"
+}
+run_test "CFG-1759(a): an agent stopped with TaskStop (task_id in toolUseResult) no longer counts" \
+    test_taskstop_agent_does_not_count
+
+test_taskstop_plus_one_running_still_counts() {
+    write_status 20
+    mkagent a1 "Build slice A"; mkagent a2 "Build slice B"; mkagent a3 "Build slice D"
+    task_stop a3
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new payload "Build slice C")"
+    measured
+    assert_eq "2" "$RC" "a3 stopped but a1 and a2 still run: the third launch is refused" || return 1
+    assert_not_contains "$ERR" "Build slice D" "the stopped agent is not named"
+}
+run_test "CFG-1759(a): TaskStop stops one of three; the other two still block a launch" \
+    test_taskstop_plus_one_running_still_counts
+
+test_earlier_session_agents_do_not_count() {
+    write_status 20
+    # Simulate /clear: the subagents directory is shared across sessions; old agents' files persist.
+    # Write a fresh transcript with a known start timestamp, then create agents:
+    # old ones (timestamped before the transcript's first entry) and a new one (timestamped after).
+    local sub="$(TR_DIR)/$SID/subagents"
+    mkdir -p "$(TR_DIR)"
+    python3 - "$(TR)" <<'PY'
+import datetime, json, sys
+ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+with open(sys.argv[1], "w") as fh:
+    fh.write(json.dumps({"type": "user", "timestamp": ts, "message": {"role": "user", "content": "hi"}}) + "\n")
+PY
+    # Old agents: created in an earlier session, files predate the transcript start
+    mkagent old1 "Build taskbar autohide (CFG-1714)"
+    mkagent old2 "Earlier builder"
+    touch -d "1 hour ago" "$sub/agent-old1.meta.json" "$sub/agent-old1.jsonl"
+    touch -d "1 hour ago" "$sub/agent-old2.meta.json" "$sub/agent-old2.jsonl"
+    # New agent: created after the session started, its files are recent
+    mkagent new1 "Build slice A"
+    # Launch: only new1 should count (1 running), old agents belong to the old session
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new payload "Build slice C")"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "old-session agents do not count toward the new session: one runs, the launch passes"
+}
+run_test "CFG-1759(b): agents from an earlier session (before /clear) do not count toward the new session" \
+    test_earlier_session_agents_do_not_count
+
+test_genuinely_running_agent_still_counts() {
+    write_status 20
+    mkagent a1 "Build slice A"; mkagent a2 "Build slice B"
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new payload "Build slice C")"
+    measured
+    assert_eq "2" "$RC" "two genuinely running agents still block a third launch" || return 1
+    assert_contains "$ERR" "Build slice A" "names the first running agent" || return 1
+    assert_contains "$ERR" "Build slice B" "names the second running agent"
+}
+run_test "CFG-1759 control: two genuinely running agents still block a third launch" \
+    test_genuinely_running_agent_still_counts
+
 # ── PASS SILENTLY ────────────────────────────────────────────────────────────
 
 test_below_90_passes() {

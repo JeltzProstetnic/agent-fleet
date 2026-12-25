@@ -119,3 +119,29 @@ def test_a_web_tab_line_leaves_the_box_at_once_waits_in_the_coordinators_queue_a
     pm, ps = out["personaMoving"], out["personaSent"]
     assert pm["btn"]["disabled"] is True and pm["input"] == "hello companion", pm
     assert ps["posted"] == [{"text": "hello companion"}] and ps["input"] == "" and ps["draft"] == "" and ps["btn"]["disabled"] is False, ps
+
+    # CFG-1751 (Q-1751-ROUTE, the user 2026-12-24: "Caretaker when care is on"): care on and its caretaker (waity) live — the
+    # web-tab line goes into the caretaker's queue with the page it is about, never the Coordinator's; the toast names waity
+    assert out["careFs"] == {"care": "waity", "live": True, "to": {"to": "waity", "caretaker": True}}, out["careFs"]
+    on = out["careOn"]
+    assert on["input"] == "" and on["chats"] == [] and on["coordQ"] == [], on
+    assert on["sends"] == [{"text": "caretaker please look", "page": {"tab": 101}}], on["sends"]
+    assert len(on["caretakerQ"]) == 1 and on["caretakerQ"][0]["state"] in ("unknown", "sent"), on["caretakerQ"]
+    assert "https://example.org/form" in (on["caretakerQ"][0]["sent"] or ""), on["caretakerQ"]   # the page reaches the caretaker too
+    assert on["shown"]["visible"] is False, on["shown"]   # CFG-1442 kept: no queue drawn on the web tab
+    assert on["toast"].startswith("Sent to the caretaker waity — about the page you are viewing"), on["toast"]
+    assert "Coordinator" not in on["toast"], on["toast"]
+    rf = out["careRefused"]
+    assert rf["input"] == "" and rf["caretakerQ"] == [{"state": "refused", "sent": None}] and rf["chats"] == [], rf
+    assert "waity's tab" in rf["toast"] and "send again" in rf["toast"] and "Coordinator" not in rf["toast"], rf["toast"]
+    # the box's placeholder names where the line will go, and follows care switching on and off without a click
+    page_ph = "what to do on this page — fill the form, find, compare …"
+    assert out["phOn"] == f"Tell waity {page_ph}", out["phOn"]
+    for k in ("phBefore", "phOff", "phGone"):
+        assert out[k].startswith("Tell ") and out[k].endswith(page_ph) and "waity" not in out[k], (k, out[k])
+    assert out["phBefore"] == out["phOff"] == out["phGone"], (out["phBefore"], out["phOff"], out["phGone"])
+    # care off, or its caretaker not live: the Coordinator, as before
+    for k in ("careOff", "careGone"):
+        x = out[k]
+        assert x["sends"] == [] and len(x["chats"]) == 1 and x["caretakerQ"] == [] and len(x["coordQ"]) == 1, (k, x)
+        assert x["toast"].startswith("Sent to the Coordinator — about the page you are viewing"), (k, x["toast"])

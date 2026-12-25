@@ -1062,6 +1062,24 @@ textarea.pad-theirs { opacity: .75; }
   .cl.busy .bglyph::before { animation: none; content: "✻"; }
   .cl.idle .icur { animation: none; opacity: 1; }
 }
+/* CFG-1756 (the user 2026-12-24 19:1x: "in the real console this is recognizable, in afos console mode it looks too similar to
+   idling"): a session waiting on a Workflow. The console: in place of the idle cursor, Claude Code's ◯ of its progress row in
+   its "claude" orange, breathing, then "waiting on workflow <name> · 1/2 · 55m50s" and, dim, what a send does now. The chat: the
+   same line at the log's end, right above the input. The tab's and tile's dot: a green ring with a turning gap — reachable, but
+   something runs — never the idle blink; a persona dot: the same ring. Reduced motion: all still. */
+.cl.wfwait { margin-top: 1.45em; }
+.cl.wfwait .wglyph, .chat .log .busy-wf .wglyph { color: rgb(215, 119, 87); display: inline-block; animation: wfbreathe 2.4s ease-in-out infinite; }
+.cl.wfwait .wlabel { color: rgb(215, 119, 87); }
+.cl.wfwait .whint, .busy-wf .whint { color: rgb(153, 153, 153); }
+.chat .log .busy-wf { align-self: flex-start; margin: -6px 0 0 6px; flex: none; font-size: 12px; line-height: 16px; color: var(--ink2, #c9d1d9); }
+@keyframes wfbreathe { 50% { opacity: .35; } }
+.dot.workflow { background: transparent; border: 2px solid #6fbf73; border-top-color: transparent; box-sizing: border-box; animation: wfturn 1.6s linear infinite; }
+.sdot[data-state='idle'][data-wait='workflow'] { background: transparent; border: 1.5px solid #3fb950; border-top-color: transparent; animation: wfturn 1.6s linear infinite; }
+.tile.live-workflow .st, .cloud .sub.live-workflow { color: #9fe0a5; }
+@keyframes wfturn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .cl.wfwait .wglyph, .chat .log .busy-wf .wglyph, .dot.workflow, .sdot[data-wait='workflow'] { animation: none; }
+}
 /* CFG-1366: the lines sent from this tab that its console does not show yet — right above the input box; a refused one in red
    with its reason, "send again" and ×. CFG-1405 (the DEV 2026-12-09: "should be same color and size in chat mode as the input box
    itself"): the input box's text colour and size (its font is inherited from here too, the phone's 16 px below); "the queued

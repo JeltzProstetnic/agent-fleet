@@ -12,7 +12,9 @@ turn is over, the screen shows the empty `❯` prompt under "✻ Waiting for 1 d
 taken exactly as when idle (measured 2026-12-24 ~18:5x; the user: "session appears idle but messages queue up"). The
 record alone cannot tell that state from a turn in flight; the transcript can — and it is the FIRST of two signals (the second
 is the screen, lib-rs-screen.py `workflow`), both read by the typing driver (remote-session-nudge.sh rs_workflow_wait) and by
-AFOS (prototypes/aos-shell/aos/turn.py loads this file in process). This is the ONE place the rule lives.
+AFOS (prototypes/aos-shell/aos/turn.py loads this file in process). The care watch reads it too (global/hooks/lib-care-restart.sh
+care_turn_state, CFG-1700): a record that says "shell" (a background shell, Monitor or agent runs on after the turn) is idle for
+the caretaker's restarts once `over` says so. This is the ONE place the rule lives.
 
 Mid-turn, never typed into: his prompt or a harness notice (a background task's notification, an agent's report, a slash
 command's rows) without its reply yet; a tool result the model is answering; any tool call but a Workflow still open; a queued

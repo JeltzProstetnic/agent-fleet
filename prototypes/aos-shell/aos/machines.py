@@ -333,7 +333,8 @@ class Machines:
                 "sid": s.get("sid"), "_status": s.get("status"), "machine": mid, "reachable": up, "drivable": bool(s.get("drivable")),
                 "project": s.get("project"), "pid": s.get("pid"), "status": s.get("status"), "context": s.get("context"),
                 "confidential": bool(s.get("confidential")), "dialog": s.get("dialog"), "statusline": s.get("statusline"),
-                "worktree": s.get("worktree")}   # CFG-1531: runs in a worktree of its project there
+                "worktree": s.get("worktree"),   # CFG-1531: runs in a worktree of its project there
+                "wait": s.get("wait") if isinstance(s.get("wait"), dict) else None}   # CFG-1756: its workflow wait, as read there
 
     @staticmethod
     def remote_live(entries):

@@ -67,6 +67,39 @@ elif shape == "ask":   # measured 2026-12-17: both binaries raise PermissionRequ
                  "options": [{"label": "Alpha", "description": "a"}, {"label": "Beta", "description": "b"}]}]}})
 elif shape == "plan":
     base.update({"tool_name": "ExitPlanMode", "tool_input": {"plan": "do it"}})
+elif shape.startswith("wf-"):   # CFG-1744: a Workflow call's tool_input is a whole JS script (inline or a scriptPath)
+    script = """// fix the flaky tests
+import { helper } from './x.js'
+export const meta = {
+  name: 'fix-flaky',   // the id
+  description: "Find the flaky tests and\\n fix them, one agent per package",
+  phases: [{ title: 'Scan' }, { title: `Fix` , detail: 'x' }, { title: 'Verify', }],
+  version: 2, enabled: true,
+}
+const note = 'agent( in a string is no call'
+/* agent(commented) */
+export default async function run() {
+  const found = await agent({ prompt: `scan ${pkg} for flaky tests` })
+  for (const p of found) { await agent({ prompt: 'fix ' + p }) }
+  return wf.agent({ prompt: 'verify' })
+}
+"""
+    ti = {}
+    if shape == "wf-inline":
+        ti = {"script": script}
+    elif shape == "wf-path":
+        open(cwd + "/flaky.wf.js", "w").write(script.replace("fix-flaky", "fix-flaky-file"))
+        ti = {"scriptPath": "flaky.wf.js"}
+    elif shape == "wf-missing":
+        ti = {"scriptPath": cwd + "/nope.wf.js"}
+    elif shape == "wf-big":
+        open(cwd + "/big.wf.js", "w").write(script + "//" + "x" * (600 * 1024) + "\n")
+        ti = {"scriptPath": cwd + "/big.wf.js"}
+    elif shape == "wf-named":
+        ti = {"name": "nightly-audit"}
+    elif shape == "wf-bad":   # meta is not a pure literal (a spread, a call) — never the raw code
+        ti = {"script": "const base = {}\nexport const meta = { ...base, name: mk('x'), description: 'SECRET_CODE_LINE' }\nawait agent({prompt: 'a'})\nawait agent({prompt: 'b'})\n"}
+    base.update({"tool_name": "Workflow", "tool_input": ti, "permission_suggestions": []})
 print(json.dumps(base))
 PY
 }
@@ -364,5 +397,45 @@ test_lib_helpers_and_hook_size() {
     assert_eq "0" "$ok" "afd-permission.sh has $n lines (hard limit 300)"
 }
 run_test "13: the lib's always-allow label and summary; the hook stays under 300 lines" test_lib_helpers_and_hook_size
+
+# summary_of <shape> <sid> — the lib's Telegram summary for one payload shape
+summary_of() { bash -c 'source "$1" && afd_permslot_summary "$2"' x "$LIB" "$(payload "$1" "$2")"; }
+
+test_workflow_summary_never_shows_code() {   # CFG-1744 (#3438: "garbled partial code" on the phone)
+    setup_env
+    local s nl=$'\n'
+    s=$(summary_of wf-inline s30)
+    assert_eq "Workflow: fix-flaky${nl}Find the flaky tests and fix them, one agent per package${nl}Phases: Scan → Fix → Verify${nl}agent() calls: 3${nl}script: inline" "$s" "an inline script: meta name, description, phases, the agent() count, 'script: inline'"
+    s=$(summary_of wf-path s31)
+    assert_contains "$s" "Workflow: fix-flaky-file" "a scriptPath: the meta read from the file (got: $s)"
+    assert_contains "$s" "agent() calls: 3" "the agent() count from the file"
+    assert_contains "$s" "script: flaky.wf.js" "the path as given"
+    s=$(summary_of wf-missing s32)
+    assert_eq "Workflow (could not read its meta)${nl}script: $HOME/proj-a/nope.wf.js" "$s" "a missing scriptPath file: no meta, no count"
+    s=$(summary_of wf-big s33)
+    assert_eq "Workflow (could not read its meta)${nl}script: $HOME/proj-a/big.wf.js" "$s" "a scriptPath file of 512 KB or more is not read"
+    s=$(summary_of wf-named s34)
+    assert_eq "Workflow: nightly-audit (a named workflow)" "$s" "a named workflow call: its name"
+    s=$(summary_of wf-bad s35)
+    assert_eq "Workflow (could not read its meta)${nl}agent() calls: 2${nl}script: inline" "$s" "an unparseable meta: the could-not-read line plus the count"
+    assert_not_contains "$s" "SECRET_CODE_LINE" "never the raw code"
+    s=$(summary_of bash s36)
+    assert_eq "Bash: echo PROBE_PERMISSION_LINE > probe-permission.txt (Write the probe marker)" "$s" "a non-Workflow tool: today's text, unchanged"
+}
+run_test "14: a Workflow permission's summary is its meta, phases and agent() count, never the script (CFG-1744)" test_workflow_summary_never_shows_code
+
+test_workflow_on_telegram() {   # CFG-1744: the AFK path carries the summary; the answer path is unchanged
+    setup_env; touch "$HOME/.afd-afk"
+    ( sleep 1; echo approved > "$HOME/poll.reply" ) &
+    perm wf-inline s37
+    rm -f "$HOME/poll.reply" "$HOME/.afd-afk"
+    assert_eq "allow" "$(decision behavior)" "y on Telegram still allows a Workflow call once (out: $OUT, err: $ERR)"
+    local m; m=$(sent 1)
+    assert_contains "$m" "Workflow: fix-flaky" "the Telegram text names the workflow (got: $m)"
+    assert_contains "$m" "Phases: Scan → Fix → Verify" "and its phases"
+    assert_not_contains "$m" "export const" "and carries no code"
+    assert_not_contains "$m" "await agent" "no code at all"
+}
+run_test "15: a Workflow permission on Telegram (AFK): the summary, no code; y allows (CFG-1744)" test_workflow_on_telegram
 
 suite_summary

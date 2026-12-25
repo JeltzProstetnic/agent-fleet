@@ -180,6 +180,119 @@ test_file_resolution() {
 }
 run_test "which file: newest present pending-care in CARE_LEDGER_DIR; CARE_LEDGER_FILE outright; the dir from the caretaker's registry row, else the working repo" test_file_resolution
 
+# pending_machine <basename> <action> <machine> [item lines…] — a care pending file with a Machine tag
+pending_machine() {
+    local f="$PROJ/docs/$1" action="$2" machine="$3"; shift 3
+    {
+        printf '<!-- Action: %s -->\n<!-- Work: stage=care; status=open; next=watch; approved=2026-12-12 owner -->\n<!-- Machine: %s -->\n\n' "$action" "$machine"
+        printf '# Care fixture (caretaker: cfg-agent-fleet)\n\n'
+        if (( $# )); then
+            printf '## Ledger — conditional orders\nCheck this list at every expiry.\n'
+            printf '%s\n' "$@"
+            printf '\n'
+        fi
+        printf '## Orders\n- fixture order\n\n## Log\n- [x] armed\n'
+    } > "$f"
+}
+
+# ── machine-tagged file resolution (CFG-1742) ──────────────────────────────────
+test_machine_tag_prefers_own_machine() {
+    setup_env
+    local this_host; this_host=$(hostname)
+    # Newer file tagged for another machine, older for this machine → pick the older
+    pending_machine pending-care-2026-12-20.md present "other-host" \
+        '- L-1 · trigger: at 10:00 2026-12-20 · action: other · order: other: other'
+    pending_machine pending-care-2026-12-18.md present "$this_host" \
+        '- L-1 · trigger: at 09:00 2026-12-18 · action: mine · order: mine: mine'
+    local got; got=$(lib care_ledger_file "$PROJ")
+    assert_eq "$PROJ/docs/pending-care-2026-12-18.md" "$got" \
+        "the older file tagged for this machine is picked over a newer one tagged for another (got: $got)"
+}
+run_test "CFG-1742: machine tag — prefers own machine's file over a newer file tagged for another" test_machine_tag_prefers_own_machine
+
+test_machine_tag_untagged_fallback() {
+    setup_env
+    # Only an untagged file — it is picked, with a stderr note
+    pending pending-care-2026-12-15.md present \
+        '- L-1 · trigger: at 08:00 2026-12-15 · action: untagged · order: untagged: o'
+    local got err_out
+    got=$(lib care_ledger_file "$PROJ" 2>"$TEST_TMPDIR/tag-err") || true
+    err_out=$(cat "$TEST_TMPDIR/tag-err")
+    assert_eq "$PROJ/docs/pending-care-2026-12-15.md" "$got" \
+        "an untagged file is picked when no tagged file exists for this machine (got: $got)"
+    assert_contains "$err_out" "untagged" \
+        "stderr mentions the file is untagged (err: $err_out)"
+}
+run_test "CFG-1742: machine tag — untagged file is a fallback with stderr note" test_machine_tag_untagged_fallback
+
+test_machine_tag_env_override_wins() {
+    setup_env
+    local this_host; this_host=$(hostname)
+    pending_machine pending-care-2026-12-20.md present "other-host" \
+        '- L-1 · trigger: at 10:00 2026-12-20 · action: other · order: other: other'
+    pending_machine pending-care-2026-12-18.md present "$this_host"
+    local got
+    export CARE_LEDGER_FILE="$PROJ/docs/pending-care-2026-12-20.md"
+    got=$(lib care_ledger_file "$PROJ")
+    assert_eq "$CARE_LEDGER_FILE" "$got" \
+        "CARE_LEDGER_FILE wins over machine-tag logic (got: $got)"
+    unset CARE_LEDGER_FILE
+}
+run_test "CFG-1742: machine tag — CARE_LEDGER_FILE env override wins" test_machine_tag_env_override_wins
+
+test_recorded_path_wins_over_newer_file() {
+    setup_env
+    mkdir -p "$CARE_STATE_DIR"
+    pending pending-care-2026-12-10.md present \
+        '- L-1 · trigger: at 09:00 2026-12-10 · action: old · order: old: o'
+    pending pending-care-2026-12-15.md present \
+        '- L-1 · trigger: at 09:00 2026-12-15 · action: new · order: new: o'
+    # Record the older file as this shift's ledger
+    printf '%s\n' "$PROJ/docs/pending-care-2026-12-10.md" > "$CARE_STATE_DIR/ledger-file"
+    local got; got=$(lib care_ledger_file "$PROJ" 2>/dev/null)
+    assert_eq "$PROJ/docs/pending-care-2026-12-10.md" "$got" \
+        "a recorded path wins over a newer file (got: $got)"
+}
+run_test "CFG-1742: recorded path wins over a newer file" test_recorded_path_wins_over_newer_file
+
+test_no_record_picks_and_records() {
+    setup_env
+    mkdir -p "$CARE_STATE_DIR"
+    pending pending-care-2026-12-15.md present \
+        '- L-1 · trigger: at 09:00 2026-12-15 · action: only · order: only: o'
+    # No recorded path — should pick and record
+    local got; got=$(lib care_ledger_file "$PROJ" 2>/dev/null)
+    assert_eq "$PROJ/docs/pending-care-2026-12-15.md" "$got" "picks the file when no record exists (got: $got)"
+    assert_eq "$PROJ/docs/pending-care-2026-12-15.md" "$(cat "$CARE_STATE_DIR/ledger-file")" \
+        "the pick is recorded in CARE_STATE_DIR/ledger-file"
+}
+run_test "CFG-1742: no record — picks the file and records it" test_no_record_picks_and_records
+
+test_recorded_file_gone_repicks() {
+    setup_env
+    mkdir -p "$CARE_STATE_DIR"
+    printf '%s\n' "$PROJ/docs/pending-care-gone.md" > "$CARE_STATE_DIR/ledger-file"
+    pending pending-care-2026-12-15.md present \
+        '- L-1 · trigger: at 09:00 2026-12-15 · action: survivor · order: survivor: o'
+    local got; got=$(lib care_ledger_file "$PROJ" 2>/dev/null)
+    assert_eq "$PROJ/docs/pending-care-2026-12-15.md" "$got" \
+        "a recorded file that is gone causes a re-pick (got: $got)"
+    assert_eq "$PROJ/docs/pending-care-2026-12-15.md" "$(cat "$CARE_STATE_DIR/ledger-file")" \
+        "the re-pick is recorded"
+}
+run_test "CFG-1742: recorded file gone — re-picks and re-records" test_recorded_file_gone_repicks
+
+test_care_off_clears_record() {
+    setup_env
+    mkdir -p "$CARE_STATE_DIR"
+    printf '%s\n' "$PROJ/docs/pending-care-2026-12-15.md" > "$CARE_STATE_DIR/ledger-file"
+    # care_clear_dir removes everything in CARE_STATE_DIR except lock; it uses CARE_D set by care_paths
+    lib eval 'care_paths && care_clear_dir'
+    assert_file_not_exists "$CARE_STATE_DIR/ledger-file" \
+        "care_clear_dir (called on care off and new shift) removes the ledger-file record"
+}
+run_test "CFG-1742: care off (care_clear_dir) clears the recorded path" test_care_off_clears_record
+
 # ── done ─────────────────────────────────────────────────────────────────────────
 test_done_strikes_once() {
     setup_env

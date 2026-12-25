@@ -358,3 +358,11 @@ def test_put_copies_a_file_to_the_machines_inbox_and_returns_its_path_there(tmp_
     with pytest.raises(machines.PutError) as e:
         m.remote_files("z8", [{"name": "d", "path": str(tmp_path), "size": None, "kind": "folder"}])
     assert "folder" in str(e.value)
+
+
+def test_a_remote_sessions_workflow_wait_comes_over_the_hop():
+    """CFG-1756: the other machine's snapshot says what its screen showed about a workflow wait; the entry carries it as it is."""
+    w = {"kind": "workflow", "name": "sweep", "phase": 1, "phases": 2, "runtime": "5m", "label": "waiting on workflow sweep · 1/2 · 5m"}
+    assert Machines._entry("z8", {"project": "p", "status": "shell", "wait": w}, True, "persona:coordinator")["wait"] == w
+    assert Machines._entry("z8", {"project": "p", "status": "busy"}, True, "persona:coordinator")["wait"] is None
+    assert Machines._entry("z8", {"project": "p", "status": "shell", "wait": "junk"}, True, "persona:coordinator")["wait"] is None

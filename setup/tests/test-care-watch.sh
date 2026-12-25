@@ -1063,7 +1063,7 @@ test_restart_needs_idle_minutes_and_an_idle_record() {
     rec 2004 sess-d "$TEST_TMPDIR/delta" shell $(( TI - 7200 )) $(( TI - 7200 )); sidecar sess-d 90       # a background Bash/Monitor runs
     rec 2005 sess-e "$TEST_TMPDIR/echo" idle $(( TI - 600 )) $(( TI - 600 )); sidecar sess-e 74           # below the threshold
     CARE_NOW=$TI watch_once
-    assert_eq "$(printf 'CARE_CTX_alpha_80\nCARE_CTX_bravo_90\nCARE_CTX_charlie_90\nCARE_CTX_delta_90')" "$(sort <<< "$OUT")" "CTX lines only: idle 2 min is under 15, busy / waiting / shell are not idle, 74 % is under the threshold (out: $OUT)"
+    assert_eq "$(printf 'CARE_CTX_alpha_80\nCARE_CTX_bravo_90\nCARE_CTX_charlie_90\nCARE_CTX_delta_90\nCARE_RESTART_BLOCKED_charlie_2003 status waiting (past the threshold 120 min): a dialog is up (record status waiting); background: no shell child found (a Monitor or a background agent?) — nothing typed, nothing killed\nCARE_RESTART_BLOCKED_delta_2004 status shell (past the threshold 120 min): no transcript to judge the turn by; background: no shell child found (a Monitor or a background agent?) — nothing typed, nothing killed')" "$(sort <<< "$OUT")" "CTX lines, and (CFG-1700) one BLOCKED line each for the 2-hour dialog and the transcript-less shell record past the threshold — no restart: idle 2 min is under 15, busy (untimed) / waiting / shell are not idle, 74 % is under the threshold (out: $OUT)"
     assert_eq "0" "$(nlaunch)" "nothing launched (launches: $(launches))"
     CARE_NOW=$(( TI + 770 )) watch_once
     assert_eq "|0" "$OUT|$(nlaunch)" "idle 14 min 50 s: still nothing — the default is 15 min (the owner's choice) (out: $OUT)"
@@ -1171,6 +1171,164 @@ test_restart_standby_and_scope() {
 }
 run_test "CFG-1638: nothing in standby or outside the scope" test_restart_standby_and_scope
 
+# ── active: a record that says shell or busy while the turn is over (CFG-1700) ──
+# The owner 2026-12-24 17:1x: "report this issue to cfg after the restart; this shouldnt have required my intervention!" — a
+# session's handover was pushed and it sat idle from ~16:17, but its record said "shell" for a 22 h old background Bash (an
+# open-ended until-loop), so the watch never ran its restart asks (14:08, 15:44). Now the transcript decides (lib-rs-turn.py,
+# CFG-1752's one rule, CARE_TURN_PY): a shell record whose last turn has ended is idle — for the asks, the threshold restarts and
+# CARE_IDLE (F13) alike — since the transcript's last write; the restart's line names the shell children of the claude pid with
+# their ages and kills nothing. A wanted session still mid-turn is told once per stretch as CARE_RESTART_BLOCKED, 15 min in. A
+# busy record is never driven: cls-restart's shutdown wait needs a not-busy record, so a Workflow wait is BLOCKED, by hand.
+UPTIME=500000   # the fixture /proc's uptime (s); a child's age = uptime - its stat start time / CLK_TCK
+tr_path() { echo "$CARE_CC_DIR/projects/-x-$1/$1.jsonl"; }
+tr_rows() {   # <sid> <kind>… — a transcript of lib-rs-turn.py's row kinds (test-rs-turn.sh's shapes), no usage, in CARE_CC_DIR
+    mkdir -p "$(dirname "$(tr_path "$1")")"
+    python3 - "$(tr_path "$1")" "${@:2}" <<'PY'
+import json, sys
+f, kinds = sys.argv[1], sys.argv[2:]
+R = {
+  "prompt": {"type": "user", "message": {"role": "user", "content": "run the sweep"}, "origin": {"kind": "human"}},
+  "reply": {"type": "assistant", "message": {"role": "assistant", "id": "m1", "content": [{"type": "text", "text": "On it."}]}},
+  "workflow": {"type": "assistant", "message": {"role": "assistant", "id": "m2", "content": [{"type": "tool_use", "id": "wf1", "name": "Workflow", "input": {}}]}},
+  "bash": {"type": "assistant", "message": {"role": "assistant", "id": "m2", "content": [{"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "ls"}}]}},
+  "bash-result": {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "b1", "content": "x"}]}},
+  "ended": {"type": "system", "subtype": "turn_duration", "durationMs": 1200, "content": "Turn duration: 1200 ms"},
+}
+with open(f, "w", encoding="utf-8") as fh:
+    for i, k in enumerate(kinds):
+        fh.write(json.dumps(dict(R[k], uuid=f"r{i}", timestamp="2026-12-24T16:17:00.000Z")) + "\n")
+PY
+}
+uptime_fx() { printf '%s.00 1.00\n' "$UPTIME" > "$CARE_PROC/uptime"; }
+bg_proc() {   # <pid> <ppid> <comm> <age s> — a child of a claude pid in the fixture /proc, started <age> s ago (same stat layout as session)
+    local tck; tck=$(getconf CLK_TCK 2>/dev/null || echo 100)
+    mkdir -p "$CARE_PROC/$1"
+    printf '%s\n' "$3" > "$CARE_PROC/$1/comm"
+    printf '%s\0-c\0sleep 1\0' "$3" > "$CARE_PROC/$1/cmdline"
+    printf '%s (%s) S %s 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %s 0 0\n' "$1" "$3" "$2" "$(( (UPTIME - $4) * tck ))" > "$CARE_PROC/$1/stat"
+}
+
+test_shell_turn_over_runs_the_asked_restart() {   # the 16:17 case
+    setup_env; launcher; uptime_fx
+    arm active 1700000000 75
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" shell $(( TI - 1800 )) $(( TI - 1800 )); sidecar sess-a 80
+    tr_rows sess-a prompt reply ended; touch -d "@$(( TI - 1500 ))" "$(tr_path sess-a)"   # the handover turn ended 25 min ago
+    bg_proc 3001 2001 bash $(( 22 * 3600 + 180 ))   # the 22 h old background until-loop that keeps the record on shell
+    bg_proc 3002 2001 node 90000                     # an MCP server: no shell, never listed
+    bg_proc 3003 2001 bash 5                         # a statusline or hook child: under 30 s, not listed
+    local id; id=$(CARE_NOW=$(( TI - 1700 )) ask_add 2001 alpha sess-a 80 restart)
+    CARE_NOW=$TI watch_once
+    assert_contains "$OUT" "CARE_ASK alpha $id (pid 2001, 80 %) restart — auto" "the ask is told (rc $RC; out: $OUT; err: $(cat "$TEST_TMPDIR/err"))"
+    local line; line=$(grep '^CARE_RESTARTING_alpha_2001' <<< "$OUT")
+    assert_contains "$line" "CARE_RESTARTING_alpha_2001 record shell, turn over" "the asked restart goes ahead: the record says shell, but the transcript's last turn has ended (out: $OUT)"
+    assert_contains "$line" "background: pid 3001 (bash, 22 h 3 min)" "naming the shell child under the claude pid and its age (line: $line)"
+    assert_not_contains "$line" "3002" "not the MCP server (line: $line)"
+    assert_not_contains "$line" "3003" "nor a child under 30 s (line: $line)"
+    assert_contains "$line" "not killed" "and that the watch leaves it running (line: $line)"
+    assert_eq "1" "$(nlaunch)" "one cls-restart job (launches: $(launches))"
+    assert_contains "$(launches)" " 2001 cls-restart --caretaker 1001" "by the existing route (launches: $(launches))"
+    assert_dir_exists "$CARE_PROC/3001" "the background shell was not touched"
+    job_end "$(last_log)" 0
+    CARE_NOW=$(( TI + 120 )) watch_once
+    assert_eq "CARE_RESTARTED_alpha_2001" "$OUT" "and the job went through (out: $OUT)"
+}
+run_test "CFG-1700: a shell record whose turn is over runs the asked restart, naming the background shell by pid and age, killing nothing" test_shell_turn_over_runs_the_asked_restart
+
+test_shell_turn_over_threshold_restart() {
+    setup_env; launcher; uptime_fx
+    export CARE_IDLE_MIN=120
+    arm active 1700000000 75
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" shell $(( TI - 7200 )) $(( TI - 7200 )); sidecar sess-a 80
+    tr_rows sess-a prompt reply ended; touch -d "@$(( TI - 600 ))" "$(tr_path sess-a)"   # a Monitor runs; the last turn ended 10 min ago
+    CARE_NOW=$TI watch_once
+    assert_eq "CARE_CTX_alpha_80|0" "$OUT|$(nlaunch)" "shell, turn over, 10 min since the transcript's last write: the CTX line, no restart yet (out: $OUT)"
+    CARE_NOW=$(( TI + 300 )) watch_once
+    assert_contains "$OUT" "CARE_RESTARTING_alpha_2001 record shell, turn over" "15 min after the transcript's last write: the threshold restart (out: $OUT)"
+    assert_contains "$OUT" "no shell child found" "no shell child under the pid (a Monitor or a background agent): said so (out: $OUT)"
+    assert_eq "1" "$(nlaunch)" "one job (launches: $(launches))"
+}
+run_test "CFG-1700: a shell record whose turn is over is restarted past the threshold after CARE_RESTART_IDLE_MIN since the transcript's last write" test_shell_turn_over_threshold_restart
+
+test_mid_turn_is_blocked_nothing_typed() {
+    setup_env; launcher; uptime_fx
+    export CARE_IDLE_MIN=120
+    arm active 1700000000 75
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" shell $(( TI - 3000 )) $(( TI - 3000 )); sidecar sess-a 80
+    tr_rows sess-a prompt bash                      # a Bash call still open: the turn is not over
+    bg_proc 3001 2001 bash $(( 22 * 3600 + 180 ))
+    local id; id=$(CARE_NOW=$(( TI - 300 )) ask_add 2001 alpha sess-a 80 restart)
+    CARE_NOW=$TI watch_once
+    assert_eq "$(printf 'CARE_ASK alpha %s (pid 2001, 80 %%) restart — auto: cls-restart at its next idle moment\nCARE_CTX_alpha_80' "$id")" "$(sort <<< "$OUT")" "5 min after the ask, mid-turn: the ask and CTX lines only — no restart, no BLOCKED yet (out: $OUT)"
+    assert_eq "0" "$(nlaunch)" "nothing launched (launches: $(launches))"
+    CARE_NOW=$(( TI + 600 )) watch_once
+    local line; line=$(grep '^CARE_RESTART_BLOCKED_alpha_2001' <<< "$OUT")
+    assert_contains "$line" "CARE_RESTART_BLOCKED_alpha_2001 status shell (asked 15 min ago): turn not over — a tool call is still running (Bash)" "15 min after the ask and still mid-turn: one BLOCKED line with the record's status and the transcript's reason (out: $OUT)"
+    assert_contains "$line" "background: pid 3001 (bash, 22 h 3 min)" "with the shell child and its age (line: $line)"
+    assert_contains "$line" "nothing typed, nothing killed" "and what the watch did not do (line: $line)"
+    assert_eq "0" "$(nlaunch)" "nothing typed (launches: $(launches))"
+    CARE_NOW=$(( TI + 900 )) watch_once
+    assert_eq "|0" "$OUT|$(nlaunch)" "once per stretch (out: $OUT)"
+    tr_rows sess-a prompt bash bash-result reply ended; touch -d "@$(( TI + 1000 ))" "$(tr_path sess-a)"   # the turn ends
+    CARE_NOW=$(( TI + 1020 )) watch_once
+    assert_contains "$OUT" "CARE_RESTARTING_alpha_2001 record shell, turn over" "its turn over: the asked restart goes ahead at once (out: $OUT)"
+    assert_eq "1" "$(nlaunch)" "one job (launches: $(launches))"
+}
+run_test "CFG-1700: a wanted session still mid-turn is told once as CARE_RESTART_BLOCKED (status, reason, shell children) and never typed into" test_mid_turn_is_blocked_nothing_typed
+
+test_busy_record_is_never_driven() {
+    setup_env; launcher; uptime_fx
+    export CARE_IDLE_MIN=120
+    arm active 1700000000 75
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" busy $(( TI - 1200 )) $(( TI - 1200 )); sidecar sess-a 80   # CFG-1752: only a Workflow runs
+    tr_rows sess-a prompt reply workflow
+    rec 2002 sess-b "$TEST_TMPDIR/bravo" busy $(( TI - 1200 )) $(( TI - 1200 )); sidecar sess-b 80   # a 20-min tool call past the threshold
+    tr_rows sess-b prompt bash; bg_proc 3002 2002 bash 1000
+    rec 2003 sess-c "$TEST_TMPDIR/charlie" waiting $(( TI - 1200 )) $(( TI - 1200 )); sidecar sess-c 80   # at a dialog
+    rec 2004 sess-d "$TEST_TMPDIR/delta" busy $(( TI - 1200 )) $(( TI - 1200 )); sidecar sess-d 40    # below the threshold, no ask
+    tr_rows sess-d prompt bash
+    CARE_NOW=$TI watch_once
+    assert_eq "0" "$(nlaunch)" "no busy or waiting record is driven (launches: $(launches))"
+    local a b c; a=$(grep '^CARE_RESTART_BLOCKED_alpha_2001' <<< "$OUT"); b=$(grep '^CARE_RESTART_BLOCKED_bravo_2002' <<< "$OUT"); c=$(grep '^CARE_RESTART_BLOCKED_charlie_2003' <<< "$OUT")
+    assert_contains "$a" "CARE_RESTART_BLOCKED_alpha_2001 status busy (past the threshold 20 min): the turn is over but for a Workflow call" "the Workflow wait is BLOCKED, not driven (out: $OUT)"
+    assert_contains "$a" "by hand" "the caretaker's call: cls-restart's shutdown wait needs a not-busy record (line: $a)"
+    assert_contains "$b" "CARE_RESTART_BLOCKED_bravo_2002 status busy (past the threshold 20 min): turn not over — a tool call is still running (Bash); background: pid 3002 (bash, 16 min)" "a 20-min turn past the threshold: BLOCKED once, with its shell child (out: $OUT)"
+    assert_contains "$c" "CARE_RESTART_BLOCKED_charlie_2003 status waiting (past the threshold 20 min): a dialog is up" "a dialog past the threshold: BLOCKED once (out: $OUT)"
+    assert_not_contains "$OUT" "CARE_RESTART_BLOCKED_delta" "below the threshold and unasked, a busy session is nobody's business (out: $OUT)"
+    CARE_NOW=$(( TI + 120 )) watch_once
+    assert_eq "|0" "$OUT|$(nlaunch)" "once per stretch (out: $OUT)"
+    rec 2002 sess-b "$TEST_TMPDIR/bravo" idle $(( TI + 200 )) $(( TI + 200 ))
+    CARE_NOW=$(( TI + 1200 )) watch_once
+    assert_eq "CARE_RESTARTING_bravo_2002|1" "$OUT|$(nlaunch)" "idle by its record 16 min later: the plain restart line, as before (out: $OUT)"
+}
+run_test "CFG-1700: a busy or waiting record is never driven — a Workflow wait, a long turn or a dialog past the threshold is BLOCKED once per stretch" test_busy_record_is_never_driven
+
+test_shell_turn_over_is_idle_for_care_idle() {   # F13 (fleet-care lrn round 5, approved 2026-12-23)
+    setup_env; uptime_fx
+    arm active 1700000000 75
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" shell $(( TI - 7200 )) $(( TI - 7200 ))   # a Monitor runs; no sidecar, no usage: context unknown
+    tr_rows sess-a prompt reply ended; touch -d "@$(( TI - 31 * 60 ))" "$(tr_path sess-a)"
+    rec 2002 sess-b "$TEST_TMPDIR/bravo" shell $(( TI - 7200 )) $(( TI - 7200 ))
+    tr_rows sess-b prompt bash; touch -d "@$(( TI - 7200 ))" "$(tr_path sess-b)"       # mid-turn by its transcript
+    rec 2003 sess-c "$TEST_TMPDIR/charlie" shell $(( TI - 7200 )) $(( TI - 7200 ))    # no transcript at all
+    CARE_NOW=$TI watch_once
+    assert_eq "CARE_IDLE_alpha_31" "$OUT" "F13: a shell record whose last turn has ended is idle since the transcript's last write; a mid-turn one is not, nor one without a transcript (rc $RC; out: $OUT; err: $(cat "$TEST_TMPDIR/err"))"
+    CARE_NOW=$(( TI + 120 )) watch_once
+    assert_eq "" "$OUT" "once per stretch (out: $OUT)"
+    tr_rows sess-a prompt reply ended; touch -d "@$(( TI + 200 ))" "$(tr_path sess-a)"   # a later turn ended: a new stretch
+    CARE_NOW=$(( TI + 200 + 31 * 60 )) watch_once
+    assert_eq "CARE_IDLE_alpha_31" "$OUT" "a new transcript write starts a new stretch (out: $OUT)"
+}
+run_test "CFG-1700 F13: CARE_IDLE counts a shell record whose turn is over, idle since the transcript's last write" test_shell_turn_over_is_idle_for_care_idle
+
+test_missing_turn_lib_is_reported() {
+    setup_env
+    arm active 1700000000
+    RC=0; OUT=$(CARE_ONCE=1 CARE_TURN_PY="$TEST_TMPDIR/nope.py" bash "$WATCH" 2>&1) || RC=$?
+    assert_eq "2" "$RC" "no lib-rs-turn.py: exit 2 (out: $OUT)"
+    assert_contains "$OUT" "CARE_WATCH_BROKEN: lib-rs-turn.py" "naming it, so a shell record never silently stops counting as idle again"
+}
+run_test "CFG-1700: a missing lib-rs-turn.py is an event, not silence" test_missing_turn_lib_is_reported
+
 # ── active: the fleet-care-to-fleet-care channel (CFG-1634 slice 2 A) ────────────
 # Another machine's caretaker sent a message over the key (afos-remote.sh care.peer → care-peer.sh in → the peer dir, which
 # lives OUTSIDE ~/.afd-care.d so no arming's care_clear_dir wipes it); the watch surfaces each once as
@@ -1244,6 +1402,7 @@ test_peer_restart_request_queues_a_restart() {
     assert_eq "1" "$([[ -n "$ask" ]] && echo 1 || echo 0)" "one restart request queued in the care ask dir (ls: $(ls "$CARE_DIR/ask" 2>/dev/null); err: $(cat "$TEST_TMPDIR/err"))"
     assert_file_contains "$CARE_DIR/ask/$ask" "kind=restart" "as a restart"
     assert_file_contains "$CARE_DIR/ask/$ask" "sid=sess-a" "for alpha's session id"
+    assert_file_contains "$CARE_DIR/ask/$ask" "^pct=20$" "with the session's context % alone (the LIVE line's later fields never leak into it, CFG-1700)"
     assert_contains "$OUT" "CARE_PEER_restart-request_z8 z8-1797000000-11 2001 alpha — queued as restart ask $ask" "told once, naming the queued ask (out: $OUT)"
     assert_contains "$OUT" "CARE_RESTARTING_alpha_2001" "and the idle session's restart launched in the same poll (out: $OUT)"
     assert_eq "1" "$(nlaunch)" "one job (launches: $(launches))"

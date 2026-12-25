@@ -150,7 +150,7 @@ def session_entry(a, project, lv, conf, names, paths, now, care=None, marks=None
     pid = lv["pid"]
     rec = transcript.session_record(pid, a.proc, a.cc) or {}
     path = transcript.session_file(pid, a.proc, a.cc)
-    status = turn.effective(rec.get("status") or lv["status"], pid, path, *_turn(a))   # CFG-1752: a workflow wait reads as "shell" here too
+    status, wait = turn.effective_wait(rec.get("status") or lv["status"], pid, path, *_turn(a))   # CFG-1752: a workflow wait reads as "shell" here too
     confidential = project in conf
     sid = rec.get("sessionId")
     held = a.asks.held(sid) if sid else None   # its hook holds a question for AFOS (CFG-1511): a question too, as live_now reads it
@@ -159,10 +159,11 @@ def session_entry(a, project, lv, conf, names, paths, now, care=None, marks=None
     if status != "waiting" and asking:
         status = "waiting"
     question = status == "waiting" or asking
-    dialog = dialog_of(project, held, sid, path, perm) if question and not confidential else None
+    wait = None if question else turn.wait_shown(wait, confidential)   # CFG-1756: the label's name, phase and runtime, over the hop too
+    dialog =dialog_of(project, held, sid, path, perm) if question and not confidential else None
     sc = pstate.scan(path, names) if path and not confidential else {"persona": None, "asked_at": None}
     live = {"status": status, "pid": pid, "context": lv["context"]}
-    return {"project": project, "pid": pid, "sid": f"{pid}:{sid or ''}", "status": status, "context": lv["context"],
+    return {"project": project, "pid": pid, "sid": f"{pid}:{sid or ''}", "status": status, "wait": wait, "context": lv["context"],
             "question": question, "asked_at": sc["asked_at"], "persona": sc["persona"], "idle_s": autocls.idle_seconds(rec, now),
             "confidential": confidential, "drivable": drivable(a.lib, a.proc, pid), "dialog": dialog,
             "statusline": {**constatus.line(project, live, constatus.read_sidecar(paths["sidecars"], sid), nightcare.read_json(paths["cswap"])),

@@ -13,8 +13,25 @@
 // ticker stops while the page is hidden. prefers-reduced-motion: the dots and the glyph stand still (style.css). Uses app.js's
 // el, FS, viewIn, placeView and isPersonaTab at call time only (app.js loads last).
 function busyOn(p, v) { return Busy.on({ fs: (typeof FS !== "undefined" && FS && FS.sessions && FS.sessions[p]) || null, view: v, persona: isPersonaTab(p) }); }
+// CFG-1756: a session waiting on a Workflow — one line, the same node every time, in the chat (at the log's end, right above
+// the input) and in the console (above the status line): Claude Code's ◯ of the progress row, the label ("waiting on workflow
+// <name> · 1/2 · 55m50s", the server's from the screen) and what a send does now
+function wfNode(host, p, v, kind) {
+  const fs = (typeof FS !== "undefined" && FS && FS.sessions && FS.sessions[p]) || null, w = Busy.wait({ fs, view: v });
+  if (!w) return null;
+  const lab = Busy.waitLabel(w), all = `${lab} — ${Busy.WAIT_HINT}`;
+  const n = (host._wf ||= el("div", { class: kind, role: "status" }, el("span", { class: "wglyph", text: "◯" }), " ",
+    el("span", { class: "wlabel" }), el("span", { class: "whint" })));
+  Quiet.text(n.querySelector(".wlabel"), lab);
+  Quiet.text(n.querySelector(".whint"), " — " + Busy.WAIT_HINT);
+  Quiet.attr(n, "aria-label", all);
+  Quiet.attr(n, "title", `${all}: a line you send is typed in and Claude Code takes it as when idle`);
+  return n;
+}
 // a chat log's indicator, or null while its session does not work; the same node every time
 function busyNode(host, p, v) {
+  if (!isPersonaTab(p) && Busy.line({ fs: (typeof FS !== "undefined" && FS && FS.sessions && FS.sessions[p]) || null, view: v }) === "workflow")
+    return wfNode(host, p, v, "busy-wf");   // CFG-1756
   if (!busyOn(p, v)) return null;
   const w = Busy.word(isPersonaTab(p));
   const n = (host._busy ||= el("div", { class: "busy-dots", role: "status" }, el("span", { class: "bd" }), el("span", { class: "bd" }), el("span", { class: "bd" }), el("span", { class: "bword" })));
@@ -27,6 +44,7 @@ function busyNode(host, p, v) {
 // set only when the line comes on the page or the turn changes, so a poll that finds it in place touches nothing
 function conLine(box, p, v) {
   const fs = (typeof FS !== "undefined" && FS && FS.sessions && FS.sessions[p]) || null, st = Busy.line({ fs, view: v });
+  if (st === "workflow") return wfNode(box, p, v, "cl wfwait");   // CFG-1756: not the idle cursor
   if (st === "idle") return (box._idle ||= el("div", { class: "cl idle", role: "status", "aria-label": "idle — waiting for you", title: "idle — waiting for you" },
     el("span", { class: "iglyph", text: "❯" }), " ", el("span", { class: "icur", text: "█" })));
   if (st !== "working") return null;
@@ -61,7 +79,7 @@ function busySync() {
     const host = box || log, n = box ? conLine(box, p, v) : busyNode(log, p, v);
     const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
     let moved = false;
-    for (const o of [host._busy, host._idle]) if (o && o !== n && o.parentNode === host) { o.remove(); moved = true; }   // the other state's line
+    for (const o of [host._busy, host._idle, host._wf]) if (o && o !== n && o.parentNode === host) { o.remove(); moved = true; }   // the other state's line
     if (n) {
       const before = box ? box.querySelector(":scope > .cl.status") : null;   // the console: right above its status line
       if (box ? n.parentNode !== box || n.nextSibling !== before : n.parentNode !== log || log.lastChild !== n) { host.insertBefore(n, before); moved = true; }

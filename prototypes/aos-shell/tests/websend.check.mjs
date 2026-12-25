@@ -11,7 +11,7 @@
 // CFG-1705: a line is MAIL — it waits in the Coordinator's outbox ("unknown" on the page, the server's label on the tab) until the
 // session's hook takes it; here "arrival" is this script renaming the outbox files `.delivered`, as the hook does.
 // Usage: node websend.check.mjs <afos-base> <the Coordinator's project> <the server's home (its $AFD_MSG_DIR/.lines sits under it)>
-import { mkdtempSync, existsSync, readdirSync, renameSync } from "node:fs";
+import { mkdtempSync, existsSync, readdirSync, renameSync, writeFileSync, unlinkSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 
@@ -36,7 +36,10 @@ await page.route("**/api/chat", async (r) => {   // the real server answers (its
   if (chatReply) return r.fulfill({ json: chatReply });
   await r.fulfill({ response: await r.fetch() });
 });
-await page.route("**/api/session/waity/send", async (r) => { sends.push(r.request().postDataJSON()); await r.fulfill({ response: await r.fetch() }); });
+let sendReply = null;
+await page.route("**/api/session/waity/send", async (r) => { sends.push(r.request().postDataJSON());
+  if (sendReply) return r.fulfill({ json: sendReply });
+  await r.fulfill({ response: await r.fetch() }); });
 await page.route(/\/api\/session\/[^/?]+(\?.*)?$/, async (r) => {   // the Coordinator's transcript: the lines that "arrived"
   if (r.request().method() !== "GET") return r.fallback();
   const j = await (await r.fetch()).json();
@@ -167,6 +170,49 @@ await step("a persona chat's line leaves the box once she took it (no queue ther
   out.personaMoving = { btn: await sendBtn(), input: await page.$eval("#chat-in", (i) => i.value) };
   await sleep(700);
   out.personaSent = { input: await page.$eval("#chat-in", (i) => i.value), draft: await page.evaluate(() => drafts["persona:companion"] || ""), btn: await sendBtn(), posted };
+});
+
+// CFG-1751 (Q-1751-ROUTE, the user 2026-12-24: "Caretaker when care is on"): while a care shift is active and its caretaker's
+// session is live, a line typed below the docked browser goes into the CARETAKER's queue (here: waity), not the Coordinator's;
+// care off, or a caretaker with no live session, and it goes to the Coordinator as before. The toast names where it went.
+const careFile = join(home, ".afd-care");
+const careSet = async (line) => { if (line === null) { if (existsSync(careFile)) unlinkSync(careFile); } else writeFileSync(careFile, line + "\n");
+  await page.evaluate(() => loadFS()); await sleep(200); };
+const webLine = async (text) => {
+  await page.click(".area.chat .tabs .site-tab[data-dtab='10']");
+  await page.waitForFunction(() => Dock.isDock(activeTab), null, { timeout: 5000 });
+  const c0 = chats.length, s0 = sends.length;
+  await page.fill(".area.chat .chat.site #chat-in", text);
+  await page.press(".area.chat .chat.site #chat-in", "Enter");
+  await sleep(900);
+  return { input: await page.$eval(".area.chat .chat.site #chat-in", (i) => i.value), toast: await page.$eval("#toast", (t) => t.textContent),
+    shown: await shown(), chats: chats.slice(c0).map((c) => c.text), sends: sends.slice(s0).map((s) => ({ text: s.text, page: s.page ?? null })),
+    caretakerQ: await page.evaluate((t) => (SENDQ.waity || []).filter((x) => x.text === t).map((x) => ({ state: x.state, sent: x.sent })), text),
+    coordQ: await page.evaluate(([c, t]) => (SENDQ[c] || []).filter((x) => x.text === t).map((x) => x.state), [coord, text]) };
+};
+const ph = () => page.$eval(".area.chat .chat.site #chat-in", (i) => i.placeholder);
+await step("care on, caretaker live: the web-tab line goes into the caretaker's queue, the toast names it", async () => {
+  await page.click(".area.chat .tabs .site-tab[data-dtab='10']");
+  await page.waitForFunction(() => Dock.isDock(activeTab), null, { timeout: 5000 });
+  out.phBefore = await ph();   // care off: the box names the Coordinator
+  await careSet(`active ${Math.floor(Date.now() / 1000)} 14 waity s-w 80`);
+  out.phOn = await ph();   // care switched on, no click, no redraw asked: the same box names the caretaker now
+  out.careFs = await page.evaluate(() => ({ care: FS.care?.project ?? null, live: !!FS.sessions?.waity?.live, to: Night.lineTo(FS, S.coordinator) }));
+  out.careOn = await webLine("caretaker please look");
+  sendReply = { ok: false, waiting: true, why: "dialog" };
+  out.careRefused = await webLine("caretaker refused one");
+  sendReply = null;
+});
+await step("care off: the web-tab line goes to the Coordinator again", async () => {
+  await careSet(null);
+  out.phOff = await ph();   // care off again: back to the Coordinator
+  out.careOff = await webLine("coordinator again please");
+});
+await step("care on, caretaker not live: the web-tab line goes to the Coordinator", async () => {
+  await careSet(`active ${Math.floor(Date.now() / 1000)} 99 gone-care s-g 80`);
+  out.phGone = await ph();   // a caretaker with no live session: the Coordinator
+  out.careGone = await webLine("nobody cares here");
+  await careSet(null);
 });
 console.log(JSON.stringify(out));
 await ctx.close();

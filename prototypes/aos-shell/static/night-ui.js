@@ -32,6 +32,7 @@ async function loadFS() {
   handsCheck(fs.hands_ext);   // the browser runs an older afos-hands than ships: the notice spot says so, once (CFG-1443, build-ui.js)
   hereCheck(fs.here);   // another machine answers at this address (the Z8 fell silent → the local AFOS, or back): reload; the fallback's note (CFG-1302 S2, here-ui.js)
   jobDone(fs.sending);
+  if (typeof webPhSync === "function") webPhSync();   // the web-tab boxes name where their line goes: care on or off (CFG-1751, app.js)
   sessWarn(fs);   // too many sessions at once, counted over every machine (CFG-1321 Q-1321-10, CFG-1326)
   if (typeof renderAutoTabs === "function") renderAutoTabs();   // a tab for every live session and running job (CFG-1333, app.js) — before the marks below are drawn
   if (typeof endSweep === "function") endSweep();   // a session AFOS ended has exited: its tab goes; a failed or interrupted end is said once (CFG-1451, app.js)
@@ -234,7 +235,9 @@ function fillNightMenu() {
   const careSend = async (on) => {
     const w = careWords();
     if (on && Night.careLine(true, w.projects, w.threshold) === null) return toast("A restart limit from 50 to 90 %, please");
-    return nightPost({ op: "care", on, ...w }, (r) => `Typing ${typed(r.lines)} into the Coordinator — it is the caretaker`);
+    // CFG-1751: the caretaker is the session care runs in (FS.care.project, e.g. fleet-care) — not necessarily the Coordinator
+    return nightPost({ op: "care", on, ...w }, (r) => `Typing ${typed(r.lines)} into the Coordinator` +
+      (on ? " — the session care runs in is the caretaker; lines typed below web pages go to it while care is on" : ""));
   };
   const parked = fs.parked || [];
   m.replaceChildren(el("div", { class: "dm-hd", text: "Good night — the parts one by one" }),
@@ -242,8 +245,8 @@ function fillNightMenu() {
       (on) => nightPost({ op: "dnd", on }, (r) => `Typing ${typed(r.lines)} into the Coordinator`)),
     sw("afk", !!fs.afk?.on, "AFK (Telegram)", "questions and permissions go to Telegram",
       async (on) => { const r = await api("/api/night", { op: "afk", on }); toast(r.ok ? `AFK is ${on ? "on" : "off"}` : r.error || "AFK unchanged"); await loadFS(); }),
-    sw("care", careOn, "Care", careOn ? `the Coordinator cares for ${scoped.size ? [...scoped].join(", ") : "every live session"}, restarting at ${care.threshold} %`
-      : "the Coordinator restarts sessions that run out of context", careSend),
+    sw("care", careOn, "Care", careOn ? `${care.project || "the caretaker"} cares for ${scoped.size ? [...scoped].join(", ") : "every live session"}, restarting at ${care.threshold} %`
+      : "the caretaker restarts sessions that run out of context", careSend),
     el("div", { class: "nm-care" },
       el("label", { class: "nm-every" }, every, "every live session"),
       el("label", { class: "nm-chosen" }, chosen, "only:"),
@@ -284,7 +287,7 @@ function tabState(p) {
       onclick: (e) => { e.stopPropagation(); loopMenu(p, e.currentTarget); } }));
   }
   if (s.question) kids.unshift(qBadge(p));   // it asks: the ? first, until the round is answered (Q-1283-SIGNAL)
-  if (s.care) kids.push(el("span", { class: "tcare", text: "☾", title: `under care: the Coordinator watches ${p} and restarts it at ${FS.care?.threshold} % context` }));
+  if (s.care) kids.push(el("span", { class: "tcare", text: "☾", title: `under care: ${FS.care?.project || "the caretaker"} watches ${p} and restarts it at ${FS.care?.threshold} % context` }));
   if (s.parked?.length) kids.push(el("span", { class: "tpark", text: String(s.parked.length), title: Night.parkedTitle(s.parked) }));
   if (s.ctx) kids.push(ringEl(s.ctx));
   const wt = wtBadge(s);   // CFG-1531: it runs in a worktree of its project

@@ -237,14 +237,14 @@ function mailCard(m, ctx) {   // the text from the store: who, when, the subject
     el("div", { class: "mbody", text: m.text || m.preview || "" }));
 }
 function mailInput(t) {   // the DEV Q-1347-6: "so the User has the chat input Box below it and realizes he can get help"
-  const go = () => goSend(input, t);   // out of the box at once, into the Coordinator's queue (CFG-1442, toCoordinator)
-  const input = keptInput(t, { id: "chat-in", autocomplete: "off", "data-draft": t, placeholder: `Ask ${coordName()} for help — the message is not shown to the team yet`,
-    oninput: () => { drafts[t] = input.value; }, onkeydown: (e) => { if (e.key === "Enter") go(); } });   // the same box across redraws (app.js, CFG-1592)
+  const go = () => goSend(input, t);   // out of the box at once, into the Coordinator's queue — the caretaker's while care is on (CFG-1442, CFG-1751, toWebQueue)
+  const input = webInput(keptInput(t, { id: "chat-in", autocomplete: "off", "data-draft": t,
+    oninput: () => { drafts[t] = input.value; }, onkeydown: (e) => { if (e.key === "Enter") go(); } }), "mail");   // the same box across redraws (app.js, CFG-1592); CFG-1751: names its target
   return el("div", { class: "chatbar" }, input, micButton(), sendButton(t, go));
 }
 // A line typed below a message goes to the Coordinator as below the docked browser, WITHOUT the message: a person's words reach
 // a chat only through "add to chat" (CFG-1347 slice 3, UN-135), where they are never acted on as an instruction. CFG-1442: it
-// leaves the box at once and waits in the Coordinator's queue (app.js toCoordinator).
+// leaves the box at once and waits in the Coordinator's queue (app.js toWebQueue; CFG-1751: the caretaker's while care is on).
 async function sendFromMail(text, files) {
-  return toCoordinator(text, files, { key: activeTab, chips: activeTab, page: null, area: "chat", said: "Sent to the Coordinator; its answer comes in its tab" });
+  return toWebQueue(text, files, { key: activeTab, chips: activeTab, page: null, area: "chat", about: "" });
 }

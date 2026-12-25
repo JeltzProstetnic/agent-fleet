@@ -19,6 +19,8 @@
 #   5h reset                  the poll CARE_5H_RESET fires;  7d reset [<account>]  the poll CARE_7D_RESET fires (for it)
 # Sourced by setup/scripts/care-watch.sh (beside lib-care.sh, CARE_LEDGER_DUE / CARE_LEDGER_OPEN),
 # setup/scripts/care-ledger.sh (`afx care ledger add|done|list`) and checks/06e-care-ledger.sh (the startup line).
+# The care file's header carries `<!-- Machine: <hostname> -->` (CFG-1742): care_ledger_file prefers the
+# newest file tagged for this machine, falls back to untagged with a stderr note.
 # Pure bash, plus `date -d` for `at` and awk to rewrite the file. Knobs: CARE_LEDGER_FILE (the file outright),
 # CARE_LEDGER_DIR (the caretaker project's dir). care_ledger_due reads the globals its caller sets: LEDGER_NOW
 # (epoch), LEDGER_ACCT_DEFAULT (the watched account), LEDGER_ACCTS ("<account> <7d pct> <5h pct|->" per line),
@@ -33,6 +35,7 @@ _LT_RE_JOB='^job ([^ ]+) done$'
 _LT_RE_7DRESET='^7d reset( ([a-z0-9_-]+))?$'
 _LT_RE_DATE='[0-9]{4}-[0-9]{2}-[0-9]{2}'
 _LT_RE_PRESENT='^[[:space:]]*(<!--[[:space:]]*)?Action:[[:space:]]*present'
+_LT_RE_MACHINE='^<!--[[:space:]]*Machine:[[:space:]]*([^[:space:]-][^>]*[^[:space:]])[[:space:]]*-->'
 
 # care_ledger_dir — CARE_LEDGER_DIR; else the registry row of the caretaker project (CARE_PROJECT, read from the
 # care state when lib-care.sh is loaded). 1 when neither names an existing directory: with care off, or a
@@ -59,22 +62,71 @@ _care_ledger_present() {
     return 1
 }
 
-# care_ledger_file [dir] — CARE_LEDGER_FILE when set (1 when it does not exist); else the newest by name
-# (C collation, so 2026-12-06c follows 2026-12-06) docs/pending-care-*.md of <dir> (default care_ledger_dir)
-# whose header says Action: present — a demoted file is a finished shift; 1 when there is none (or no dir)
+# _care_ledger_machine_tag <file> — prints the Machine tag from the header (first 5 lines), empty if none
+_care_ledger_machine_tag() {
+    local l n=0
+    while IFS= read -r l || [[ -n "$l" ]]; do
+        (( n++ < 5 )) || break
+        [[ "$l" =~ $_LT_RE_MACHINE ]] && { echo "${BASH_REMATCH[1]}"; return 0; }
+    done < "$1"
+    echo ""
+}
+
+# _care_ledger_state_dir — the care state dir (same default as care_paths in lib-care.sh)
+_care_ledger_state_dir() { echo "${CARE_STATE_DIR:-$HOME/.afd-care.d}"; }
+
+# _care_ledger_record [path] — read or write the recorded ledger file path in CARE_STATE_DIR/ledger-file.
+# No arg: prints the recorded path (empty + rc 1 when none). One arg: writes it.
+_care_ledger_record() {
+    local sd; sd=$(_care_ledger_state_dir)
+    if (( $# )); then
+        [[ -d "$sd" ]] && printf '%s\n' "$1" > "$sd/ledger-file" 2>/dev/null
+        return 0
+    fi
+    local p=""
+    [[ -f "$sd/ledger-file" ]] && { read -r p < "$sd/ledger-file"; } 2>/dev/null
+    [[ -n "$p" ]] && { echo "$p"; return 0; }
+    return 1
+}
+
+# care_ledger_file [dir] — CARE_LEDGER_FILE when set (1 when it does not exist); else a recorded path
+# from CARE_STATE_DIR/ledger-file when the file still has Action: present (CFG-1742); else the newest by
+# name (C collation) docs/pending-care-*.md of <dir> (default care_ledger_dir) whose header says Action:
+# present — a demoted file is a finished shift. When files carry a Machine tag, the newest tagged for this
+# hostname wins; an untagged file is a fallback only when no tagged file exists, with a note on stderr.
+# A fresh pick is recorded so every later call in the shift returns the same file. 1 when there is none.
 care_ledger_file() {
-    local LC_ALL=C d f best=""
+    local LC_ALL=C d f tag best_own="" best_untagged="" this_host rec=""
+    this_host=$(hostname)
     if [[ -n "${CARE_LEDGER_FILE:-}" ]]; then
         [[ -f "$CARE_LEDGER_FILE" ]] || return 1
         echo "$CARE_LEDGER_FILE"; return 0
     fi
+    # check the recorded path from a previous pick in this shift
+    rec=$(_care_ledger_record) && [[ -f "$rec" ]] && _care_ledger_present "$rec" && {
+        echo "$rec"; return 0
+    }
     d="${1:-}"
     [[ -n "$d" ]] || d=$(care_ledger_dir) || return 1
     for f in "$d"/docs/pending-care-*.md; do
-        [[ -f "$f" ]] && _care_ledger_present "$f" && best="$f"
+        [[ -f "$f" ]] && _care_ledger_present "$f" || continue
+        tag=$(_care_ledger_machine_tag "$f")
+        if [[ "$tag" == "$this_host" ]]; then
+            best_own="$f"
+        elif [[ -z "$tag" ]]; then
+            best_untagged="$f"
+        fi
     done
-    [[ -n "$best" ]] || return 1
-    echo "$best"
+    if [[ -n "$best_own" ]]; then
+        _care_ledger_record "$best_own"
+        echo "$best_own"; return 0
+    fi
+    if [[ -n "$best_untagged" ]]; then
+        echo "care-ledger: using untagged file $best_untagged (no file tagged for $this_host)" >&2
+        _care_ledger_record "$best_untagged"
+        echo "$best_untagged"; return 0
+    fi
+    return 1
 }
 
 # _care_ledger_field <line> <name> — the text after "<name>:" up to the next " · ", a struck tail cut, trimmed

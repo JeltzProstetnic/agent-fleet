@@ -184,9 +184,45 @@
   session AFOS woke was refused ("is shell — only an idle session takes the wake word"); it takes `idle`, `shell` and the
   workflow wait now.
 
+### CFG-1756 — a session waiting on a Workflow no longer looks idle (2026-12-25; the user: "in the real console this is recognizable, in afos console mode it looks too similar to idling")
+- A session that only waits on a Workflow (CFG-1752) showed AFOS's idle cursor and idle dot, so its silence read as "my lines
+  no longer arrive". Now its console shows, in place of the idle cursor and right above the status line, Claude Code's ◯ and
+  `waiting on workflow <name> · <phase>/<n> · <runtime>` in Claude Code's orange, followed by the dim hint `— it reads your line
+  now; the workflow keeps running`; its chat ends in the same line, right above the input; its tab's and tile's dot is a green
+  ring with a turning gap instead of the idle blink, and its persona dot the same ring, the hover saying the label.
+- The detail is read where the wait is read: `lib-rs-screen.py workflow` prints, after the wait line, one JSON line from the
+  wait line and the progress row (`◯ <name>  ▰▰▱▱ 1/2 · 55m50s · ↓ 340.3k tokens`) — count, name, phase, phases, runtime,
+  tokens, null where the screen shows nothing; `remote-session-nudge.sh --probe` hands it on as a `wait <json>` line before
+  the status (the status stays the last line). AFOS carries it beside the status, never in it: `status_now` still answers
+  `shell`, and `wait: {kind: "workflow", name, phase, phases, runtime, tokens, count, label}` rides in the fleet state's session,
+  the persona dot, the session view's `live` (chat and console) and the remote snapshot. A confidential session's workflow name
+  stays in its console (the label says "waiting on a workflow · 1/2 · 55m50s").
+
 ### CFG-1753 — what a session opens on its own arrives as a background tab (2026-12-24; the user: "always do it in the background except if told explicitly sth like open xy for me")
 - A web page, PDF or other result a session opens without your order is a tab in the browser widget (or its place) that is not
   shown: YouTube playing there keeps playing, nothing takes the focus, no tab switches; a short notice says it arrived, and a
   click on its tab opens it. Office documents and scratchpads opened that way get their tab button only.
 - Only an open you asked for ("open xy for me" — `open-file.sh --ordered`) is shown in front, as before (Q-1753-BG replaced
   Q-1689-TAB "New tab, shown" for the rest); a browser widget already on that site is reloaded only for such an open.
+
+### CFG-1750 — an opened HTML page shows its images (2026-12-24; measured: every `<img>` of an opened report showed a placeholder)
+- An HTML file a session opens for you now loads the images, stylesheets and scripts beside it and in its subfolders: AFOS
+  serves them under the page's own `/open/<id>/` address, read-only, with their content types. Before, every such address
+  answered with the page itself.
+- Only that folder and below: `..`, absolute paths, encoded traversal, backslashes, NUL and links pointing out of it are
+  refused (403), as are dotfiles, dot-folders (`.git`, `.env`, `.ssh`) and credential-looking names (`*.key`, `*.pem`, `id_*`,
+  `*credential*`, `*secret*`, `vault*`); folders are never listed; a missing file is a 404; one over 50 MiB a 413.
+- A PDF or an image you open is still the one file, as before. A page copied over from another machine (`open-file.sh` to a
+  remote AFOS) arrives alone and is served alone: under its address nothing else of the remote inbox's folder is served
+  (those files belong to other opens), so its images still 404 there.
+
+### CFG-1751 — lines typed on web tabs go to the caretaker while care is on (2026-12-24; the user, Q-1751-ROUTE: "Caretaker when care is on")
+- A line typed below a docked browser, a document, a message or the Z8 viewer goes into the caretaker's queue (the session
+  care runs in, e.g. fleet-care) while a care shift is active and that session is live; otherwise to the Coordinator, as
+  before (CFG-1442 amended). Another machine's copy of the caretaker is used only when it is the one live session of it.
+- The line still leaves the box at once and its queue is still not drawn on the web tab; it waits on the caretaker's tab.
+- The toast names where the line went ("Sent to the caretaker fleet-care — about the page you are viewing"), and a refusal
+  says in whose tab it waits; the caretaker gets the page the line is about, as the Coordinator does.
+- The web-tab input boxes say whom they talk to ("Tell fleet-care what to do on this page …" while care is on), and change
+  by themselves within a poll when care switches on or off.
+- The moon's care switch, its toast and the ☾ hover no longer say the Coordinator is the caretaker; they name care's session.

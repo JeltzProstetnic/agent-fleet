@@ -103,20 +103,20 @@ function viewerBox(place) {
 // names the Z8 tab, as below the chat's viewer)
 function viewerPaneBody(key) {
   const draft = "z8:" + key;   // its own draft: never the chat viewer's, never the widget's own websites' box
-  const input = paneInput(Viewer.TAB, `Tell ${coordName()} what to do on this page in the Z8 browser …`, () => paneSend(input, Viewer.TAB, null), draft);
+  const input = webInput(paneInput(Viewer.TAB, "", () => paneSend(input, Viewer.TAB, null), draft), "z8");   // CFG-1751: names its target
   return el("div", { class: "chat site z8" }, viewerBox(key), el("div", { class: "chatbar" }, input, sendButton(draft, () => paneSend(input, Viewer.TAB, null))));
 }
 function viewerChatBar() {   // below the viewer: the Coordinator's input; its line names the Z8 tab he looks at (send → sendFromViewer)
   const tab = Viewer.TAB, go = () => goSend(input, tab);
-  const input = el("input", { id: "chat-in", autocomplete: "off", "data-draft": tab, placeholder: `Tell ${coordName()} what to do on this page in the Z8 browser …`,
-    oninput: () => { drafts[tab] = input.value; }, onkeydown: (e) => { if (e.key === "Enter") go(); } });
+  const input = webInput(el("input", { id: "chat-in", autocomplete: "off", "data-draft": tab,
+    oninput: () => { drafts[tab] = input.value; }, onkeydown: (e) => { if (e.key === "Enter") go(); } }), "z8");   // CFG-1751: names its target
   input.value = drafts[tab] || "";
   return el("div", { class: "chatbar" }, input, micButton(), sendButton(tab, go));
 }
 async function sendFromViewer(text, files, key = Viewer.TAB, area = "chat") {   // key, area: the browser widget's box (CFG-1678)
   const z = viewerZ8(), t = z.active;
-  return toCoordinator(text, files, { key, chips: Viewer.TAB, page: Number.isInteger(t) ? { ztab: t } : null, area,
-    said: `Sent to the Coordinator${Number.isInteger(t) ? " — about the page you are viewing in the Z8 browser" : ""}; its answer comes in its tab` });
+  return toWebQueue(text, files, { key, chips: Viewer.TAB, page: Number.isInteger(t) ? { ztab: t } : null, area,
+    about: Number.isInteger(t) ? " — about the page you are viewing in the Z8 browser" : "" });
 }
 // play or pause by the plan; the stream starts with the first play and stops with the first pause (no picture costs nothing)
 function viewerSync() {

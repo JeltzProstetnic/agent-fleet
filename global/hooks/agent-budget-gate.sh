@@ -1,27 +1,19 @@
 #!/usr/bin/env bash
-# PreToolUse hook on Agent|Task: refuse a subagent launch ONCE when the active Claude account is at or above 90 % of
-# its 7-day limit (CFG-1435, owner decision Q-LRN-1210) or 60 % of its 5-hour window (CFG-1452, Q-PRIO-1211B), or when
-# 2 or more of this session's subagents already run (CFG-1452: on 2026-12-11 four builders started at once after a look
-# at the 7-day figure alone, and with two other sessions they filled the 5-hour window in ~40 min). The budget is the
-# cswap status file (`cswap list --json`, written every minute by cswap-poll.sh): the account with `active: true`, else
-# the one `activeAccountNumber` names. One refusal names every reason (alias, percentages, reset clocks; the running
-# subagents by description) and says: start only what the user explicitly ordered; ask the user first. The identical
-# call (same session_id, same tool_input) within 10 minutes passes, once: a marker named by the sha256 of that pair,
-# consumed by the retry, pruned after the window. The wording names no person: the hook ships to the public template.
+# PreToolUse hook on Agent|Task: refuse a subagent launch ONCE at >= 90 % of the active account's 7-day limit
+# (CFG-1435) or >= 60 % of its 5-hour window (CFG-1452), or when 2+ of this session's subagents already run. The
+# budget is the cswap status file; one refusal names every reason. The identical call (same session_id, same
+# tool_input) within 10 minutes passes, once. The wording names no person: the hook ships to the public template.
 #
 # Running subagents count for launches by the session itself (a payload with agent_id comes from inside a subagent: its
-# helpers are not capped, the budget still is): <dir>/<sid>/subagents/agent-<id>.{meta.json,jsonl}, Claude Code's own
-# files beside the transcript <dir>/<sid>.jsonl. A top-level agent (no parentAgentId) runs unless the transcript holds
-# its <task-notification> or foreground tool result and it has not written since (an interim report), or it last wrote
-# before the session's process started (AGENT_BUDGET_GATE_SINCE, else the nearest claude ancestor's start in /proc).
-# The calls of one message reach the hook before their agents have files, so each launch let through is recorded
-# (<state>/launches, 2 minutes) until an agent with its tool_use_id appears, and decisions run one at a time under a
-# lock on that directory. Under-counts: an agent started before a /clear writes beside the old transcript.
+# helpers are not capped, the budget still is): <dir>/<sid>/subagents/agent-<id>.{meta.json,jsonl}. A top-level agent
+# (no parentAgentId) runs unless the transcript holds its <task-notification>, foreground tool result, or TaskStop
+# result (toolUseResult.task_id, CFG-1759) and it has not written since, or it last wrote before the process started
+# (AGENT_BUDGET_GATE_SINCE / /proc), or its files predate the transcript's first entry (CFG-1759: after /clear the
+# process stays but the session restarts; agents from the earlier session do not count). Calls of one message reach the
+# hook together, so each launch is recorded (<state>/launches, 2 min) and decisions are serialised under a lock.
 #
-# Fail open, silently: an unreadable or malformed status file drops only the budget reasons; a state dir it cannot
-# write (a refusal it cannot record could never be retried), malformed stdin, python missing or failing → pass.
-# Knobs: CSWAP_STATUS_FILE (default ${XDG_STATE_HOME:-~/.local/state}/cswap-fleet/status.json, as the statusline reads
-# it), AGENT_BUDGET_GATE_STATE_DIR (default …/agent-budget-gate), AGENT_BUDGET_GATE_SINCE (process start epoch; tests).
+# Fail open: unreadable status → no budget reason; unwritable state dir, malformed stdin, python failure → pass.
+# Knobs: CSWAP_STATUS_FILE, AGENT_BUDGET_GATE_STATE_DIR, AGENT_BUDGET_GATE_SINCE (process start epoch; tests).
 # _python3 (lib-portable.sh, CFG-1087): on native Windows a bare python3 can be the Store stub. Fallback without the lib.
 source "$(dirname "${BASH_SOURCE[0]}")/lib-portable.sh" 2>/dev/null || true
 type _python3 >/dev/null 2>&1 || _python3() { python3 "$@"; }
@@ -40,7 +32,6 @@ LIMIT_7D, LIMIT_5H, MAX_RUNNING = 90.0, 60.0, 2    # percent, percent, this sess
 WINDOW, LAUNCH_TTL, GRACE = 600, 120, 10            # s: a retry's window, a launch record's life, write slack
 MARKER, AGENT = re.compile(r"^[0-9a-f]{64}$"), re.compile(r"^agent-([A-Za-z0-9_-]{1,64})\.(?:meta\.json|jsonl)$")
 TASK = re.compile(rb"<task-id>([A-Za-z0-9_-]{1,64})</task-id>")
-
 d = json.load(sys.stdin)
 if not isinstance(d, dict) or d.get("tool_name") not in ("Agent", "Task") or not isinstance(d.get("tool_input"), dict):
     sys.exit(0)
@@ -66,7 +57,6 @@ def budget():
         return ""
     return "the active account %s is at %s" % (alias, " and at ".join(parts)) if parts else ""
 
-
 def since():
     """When this session's process started: the knob, else the nearest claude ancestor's start (/proc), else None."""
     if since_env:
@@ -88,7 +78,6 @@ def since():
         pass
     return None
 
-
 def agents():
     """([descriptions of this session's running top-level subagents], [(toolUseId, description, created) of every one])."""
     tr = d.get("transcript_path") or ""
@@ -98,6 +87,15 @@ def agents():
     except OSError:
         ids = []
     known, cand, start, ended, data = [], [], since() if ids else None, {}, b""
+    sess_start = None                  # CFG-1759(b): agents created before the transcript's first entry are from an earlier session
+    if ids and os.path.isfile(tr):
+        try:
+            first = open(tr, "rb").readline()
+            if first.strip():
+                sess_start = datetime.datetime.fromisoformat(
+                    str(json.loads(first).get("timestamp")).replace("Z", "+00:00")).timestamp()
+        except Exception:
+            pass
     for aid in ids:
         base = os.path.join(sub, "agent-" + aid)
         try:
@@ -110,6 +108,8 @@ def agents():
         if times:                      # times[0]: its own transcript's last write (the meta is written once, at the start)
             known.append((meta.get("toolUseId"), meta.get("description"), min(times)))
         if times and not meta.get("parentAgentId") and not (start and times[0] < start - GRACE):
+            if sess_start and min(times) < sess_start - GRACE:
+                continue               # CFG-1759(b): agent created before this session's transcript
             cand.append((aid, times[0], str(meta.get("description") or aid)[:60]))
     try:
         if cand:                       # the transcript (tens of MB) is read only when an agent may still run
@@ -118,7 +118,7 @@ def agents():
     except OSError:
         pass
     for raw in data.split(b"\n"):
-        if b"<task-id>" not in raw and not (b'"toolUseResult"' in raw and b'"agentId"' in raw):
+        if b"<task-id>" not in raw and not (b'"toolUseResult"' in raw and (b'"agentId"' in raw or b'"task_id"' in raw)):
             continue
         try:
             e = json.loads(raw)
@@ -128,10 +128,11 @@ def agents():
         ends = [i.decode() for i in TASK.findall(raw)]
         if isinstance(r, dict) and r.get("agentId") and r.get("status") not in (None, "async_launched"):
             ends.append(r["agentId"])
+        if isinstance(r, dict) and r.get("task_id"):         # CFG-1759(a): TaskStop writes task_id
+            ends.append(str(r["task_id"]))
         for i in ends:
             ended[i] = max(ended.get(i, 0), t)
     return [desc for aid, last, desc in cand if not (aid in ended and last <= ended[aid] + GRACE)], known
-
 
 def pending(ld, sidh, known):
     """This session's launches let through whose agent has no files yet; records older than LAUNCH_TTL are pruned."""
@@ -150,7 +151,6 @@ def pending(ld, sidh, known):
         except OSError:
             pass
     return out
-
 
 def launched():
     """Let the call through; a launch by the session itself is recorded and counts until its agent has files."""

@@ -29,8 +29,21 @@ const Busy = (() => {
     if (!view || !view.live || view.confidential || view.dialog) return null;
     if (on({ fs, view })) return "working";
     const st = fs && fs.live ? fs.state : view.live.state || (WORKS(view.live.status) ? "working" : "idle");
-    return st === "idle" ? "idle" : null;
+    if (st !== "idle") return null;
+    return wait({ fs, view }) ? "workflow" : "idle";   // CFG-1756: a workflow wait is not idling
   }
+  // CFG-1756 (the user 2026-12-24 19:1x: "in the real console this is recognizable, in afos console mode it looks too similar to
+  // idling"): a session that only waits on a Workflow (status "shell", state idle — CFG-1752) carries the server's `wait`
+  // ({kind: "workflow", name, phase, phases, runtime, label}, from its screen's progress row). The fleet state (every 5 s) wins
+  // over the view's own read. A line he sends now is typed in and Claude Code takes it as when idle — the hint says so.
+  const isWait = (w) => !!w && typeof w === "object" && w.kind === "workflow";
+  function wait({ fs = null, view = null } = {}) {
+    const w = fs && fs.live ? fs.wait : view && view.live ? view.live.wait : null;
+    return isWait(w) ? w : null;
+  }
+  const waitLabel = (w) => (isWait(w) ? String(w.label || "waiting on a workflow") : "");
+  const WAIT_HINT = "it reads your line now; the workflow keeps running";
+  const dot = (d, w) => (d === "idle" && isWait(w) ? "workflow" : d);   // a tab's dot: its own ring, never the idle blink
   // Read from Claude Code 2.1.280 itself (@anthropic-ai/claude-code-linux-x64@2.1.280, its `claude` binary's bundled source,
   // 2026-12-23): the spinner frames `ut=["·","✢","*","✶","✻","✽"]` played forward and back (`Cr=[...ut,...ut.toReversed()]`, the
   // set for every TERM but xterm-ghostty), one frame per 120 ms (`Di(120)` … `h[Math.floor(o/120)%h.length]`); the verbs its
@@ -62,6 +75,6 @@ const Busy = (() => {
     if (m) return r ? `${m}m ${r}s` : `${m}m`;
     return `${r}s`;
   }
-  return { on, works: WORKS, word, line, FRAMES, FRAME_MS, VERBS, verb, turn, since, fmt };
+  return { on, works: WORKS, word, line, wait, waitLabel, WAIT_HINT, dot, FRAMES, FRAME_MS, VERBS, verb, turn, since, fmt };
 })();
 if (typeof module !== "undefined") module.exports = Busy;

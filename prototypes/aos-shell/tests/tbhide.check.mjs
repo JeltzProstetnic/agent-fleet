@@ -1,8 +1,9 @@
 // CFG-1714 in a real headless Chrome (tests/test_tbhide_chrome.py): the bottom taskbar auto-hides like the edge panels
 // (UN-133, edges.js), just vertically. At rest it is below the window; the pointer at the bottom edge brings it in after the
 // panels' 300 ms, sliding over the desk (no widget moves); it stays while the Start menu it opened is open, and slides out
-// 600 ms after the pointer left and the menu closed; keyboard focus on it brings it in at once; with reduced motion it does
-// not slide. Prints one JSON line. Usage: node tests/tbhide.check.mjs <afos-base>
+// 600 ms after the pointer left and the menu closed (the focus the click left on the button holds nothing); the tray's ^ pop,
+// a press that began on it and a question box keep it too; keyboard focus on it brings it in at once and Tab walks along it;
+// with reduced motion it does not slide. Prints one JSON line. Usage: node tests/tbhide.check.mjs <afos-base>
 import { mkdtempSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
@@ -57,18 +58,50 @@ await away(); await wait(1300);
 out.withMenu = await bar();
 
 // 4. the menu closed, the pointer away: still in at 250 ms, out by 1200 ms (600 ms + the slide)
-await page.keyboard.press("Escape");
+await page.keyboard.press("Escape");   // the Start button keeps the focus the click gave it: a pointer's focus holds nothing
 out.menuClosed = await page.evaluate(() => document.querySelector("#startmenu").hidden);
-await page.evaluate(() => document.activeElement?.blur?.());
 await wait(250);
 out.after250 = await bar();
 await wait(950);
 out.after1200 = await bar();
 
+const bringIn = async () => { await page.mouse.move(800, H - 1); await wait(800); await page.mouse.move(800, H - 24); };
+const awayFor = async (ms) => { await away(); await wait(ms); return bar(); };
+
+// 4b. the tray's "^" pop (redrawn, not hidden, when it closes) keeps it while open, and lets it go once closed
+await bringIn();
+await page.click("#tb-overflow");
+await wait(150);
+out.trayOpen = await page.evaluate(() => !!document.querySelector("#taskbar .tb-overflow-pop:not([hidden])"));
+out.withTray = await awayFor(1300);
+await page.keyboard.press("Escape");
+out.trayClosed = await awayFor(1300);
+
+// 4c. a press that began on it (a drag out of it) keeps it until the button is let go
+await bringIn();
+await page.mouse.down();
+await page.mouse.move(800, 500, { steps: 5 });
+await wait(1300);
+out.pressed = await bar();
+await page.mouse.up();
+out.released = await awayFor(1300);
+
+// 4d. a question box (the second-window question) keeps it while it waits for an answer
+await bringIn();
+await page.evaluate(() => { window.__ans = dupAsk("A second window?"); });
+out.askOpen = await page.evaluate(() => !document.querySelector("#askdup").hidden);
+out.withAsk = await awayFor(1300);
+await page.keyboard.press("Escape");
+out.askClosed = await awayFor(1300);
+
 // 5. keyboard focus on the Start button brings it in at once; focus leaving lets it go again
+await page.evaluate(() => document.activeElement?.blur?.());
 await page.evaluate(() => document.querySelector("#tb-start").focus());
 await wait(300);
 out.focused = await bar();
+await page.keyboard.press("Tab");   // Tab walks on along the bar: it stays in
+await wait(1300);
+out.tabbed = { ...(await bar()), inBar: await page.evaluate(() => !!document.activeElement?.closest("#taskbar")) };
 await page.evaluate(() => document.activeElement?.blur?.());
 await wait(1200);
 out.blurred = await bar();

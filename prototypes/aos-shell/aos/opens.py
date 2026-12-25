@@ -17,6 +17,7 @@ scratchpad tab in the session's chat widget; too large or not UTF-8, it is refus
 A served HTML or SVG file runs in a sandbox (no allow-same-origin): a script in a produced report must not reach AFOS's own
 loopback API as AFOS itself."""
 import json
+import mimetypes
 import os
 import re
 import secrets
@@ -25,6 +26,7 @@ import time
 import urllib.parse
 
 from . import office, websites
+from .attachments import _inside
 from .seeds import save_json
 
 # open-file.sh's table (setup/scripts/open-file.sh): what Chrome shows there is a docked website here; what LibreOffice shows is the
@@ -173,11 +175,14 @@ def check(body):
 class Opens:
     """The accepted opens, newest last: pending until a page takes one; a web file's bytes served on by id (KEEP of them)."""
 
-    def __init__(self, clock=time.time, token=lambda: secrets.token_hex(8), local=None, path=None):
+    def __init__(self, clock=time.time, token=lambda: secrets.token_hex(8), local=None, path=None, remote_inbox=None):
         """local: AFOS's own loopback origin ("http://127.0.0.1:<port>"), asked when a file is added (the port is known once bound).
         path (CFG-1689): <state>/opens.json — the served files kept across a restart (a docked PDF tab reloads, the PDF viewer
         asks again, the dock reopens a window's addresses from its home); read back as taken, so nothing pops up again."""
+        # remote_inbox (CFG-1750): asked per request, the folder afos-remote.sh's put writes copied-over files to — a page there
+        # is served alone, no siblings
         self.clock, self.token, self.keep, self.local, self.path = clock, token, KEEP, local, path
+        self.remote_inbox = remote_inbox
         self.items, self.lock = self._load(), threading.Lock()
 
     def _load(self):
@@ -245,3 +250,54 @@ class Opens:
         if not r or not r.get("path"):
             return None
         return r["path"], CTYPES.get(os.path.splitext(r["path"])[1].lower(), "application/octet-stream")
+
+    def asset(self, oid, sub):
+        """CFG-1750: what /open/<id>/<sub> serves — (path, content type); None: nothing there (404); REFUSED (403); TOO_LARGE
+        (413). A PDF or an image open is its one file whatever the name (today's behaviour); an HTML page is itself under its own
+        name (or none), and any other sub-path is a file of its own directory or below it (sibling())."""
+        hit = self.file(oid)
+        if hit is None:
+            return None
+        main, ctype = hit
+        if os.path.splitext(main)[1].lower() not in HTML_EXT or sub in ("", os.path.basename(main)):
+            return main, ctype
+        # a page copied over from another machine (CFG-1648) sits beside files of OTHER opens, and its own siblings never came along
+        inbox = self.remote_inbox() if callable(self.remote_inbox) else None
+        if isinstance(inbox, str) and inbox and _inside(inbox, main):
+            return None
+        return sibling(os.path.dirname(main), sub)
+
+
+# CFG-1750: an opened HTML page's own folder, served read-only under its id so its relative images and stylesheets load
+HTML_EXT = (".html", ".htm")
+ASSET_MAX_BYTES = 50 * 1024 * 1024   # open-file.sh's copy_over cap and afos-remote.sh's put cap (AR_MAX_PUT): 50 MiB
+REFUSED, TOO_LARGE = "refused", "too large"
+_CRED_NAME = re.compile(r"(\.(key|pem|p12|pfx|ppk|jks|keystore|kdbx|gpg|asc)$|^id_|credential|secret|passw|^vault|^known_hosts$|"
+                     r"^authorized_keys)", re.I)
+
+
+def _hidden(part):
+    """A name never served as an asset: empty, . or .., a dotfile or dot-directory (.git, .env, .ssh, .netrc), credential-looking."""
+    return part in ("", ".", "..") or part.startswith(".") or bool(_CRED_NAME.search(part))
+
+
+def sibling(root, sub):
+    """The file `sub` (a /-separated path, already percent-decoded once by the server's router) under the folder root, confined
+    to it: control characters, NUL and backslashes refused; every part checked by _hidden() before and after realpath (a link to
+    .env inside is refused too); a path whose realpath leaves root refused (attachments._inside, the upload folder's rule); not
+    a regular file (missing, a folder — never listed) → None; larger than ASSET_MAX_BYTES → TOO_LARGE."""
+    if not isinstance(sub, str) or not sub or "\\" in sub or _CLEAN.search(sub):
+        return REFUSED
+    parts = sub.split("/")
+    if any(_hidden(p) for p in parts):
+        return REFUSED
+    top = os.path.realpath(root)
+    full = os.path.realpath(os.path.join(top, *parts))
+    if not _inside(top, full) or any(_hidden(p) for p in os.path.relpath(full, top).split(os.sep)):
+        return REFUSED
+    if not os.path.isfile(full):
+        return None
+    if os.path.getsize(full) > ASSET_MAX_BYTES:
+        return TOO_LARGE
+    ext = os.path.splitext(full)[1].lower()
+    return full, CTYPES.get(ext) or mimetypes.guess_type(full)[0] or "application/octet-stream"

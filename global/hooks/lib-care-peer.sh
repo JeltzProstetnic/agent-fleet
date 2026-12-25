@@ -96,7 +96,7 @@ care_peer_events() {
     return 0
 }
 
-# care_peer_restart — (P_* loaded; LIVE = the watch's "pid sid label idle pct" per watched live session) slice 2 B, design
+# care_peer_restart — (P_* loaded; LIVE = the watch's "pid sid label idle pct status turn" per watched live session) slice 2 B, design
 # §3: a restart-request's text "<pid> <project>" names one of THIS machine's sessions; when a live watched session matches
 # both, it is queued as its own `afx care ask restart` would be (lib-care-restart.sh care_ask_add, kind restart) and the
 # watch's restart path decides when, under this machine's gate. Prints what happened, for the CARE_PEER line.
@@ -105,7 +105,7 @@ care_peer_restart() {
     if ! [[ "$P_text" =~ ^([0-9]+)[[:space:]]+([A-Za-z0-9._-]+)$ ]]; then echo "not '<pid> <project>'; nothing queued"; return 0; fi
     want_pid="${BASH_REMATCH[1]}" want_proj="${BASH_REMATCH[2]}"
     for l in ${LIVE[@]+"${LIVE[@]}"}; do
-        read -r pid sid label idle pct <<< "$l"
+        read -r pid sid label idle pct _ <<< "$l"
         [[ "$pid" == "$want_pid" && "$label" == "$want_proj" ]] || continue
         if declare -F care_ask_add >/dev/null && care_ask_add "$pid" "$label" "$sid" "$pct" restart \
            && [[ "$ASK_KIND" == restart ]]; then

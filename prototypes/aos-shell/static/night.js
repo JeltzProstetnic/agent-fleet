@@ -80,6 +80,21 @@ const Night = (() => {
       && n !== fs.coordinator && n !== c.project).map(([n]) => n);
     return { cover: c.scope?.length && off.length ? "some" : "every", scope: c.scope || [], off };
   }
+  // CFG-1751 (Q-1751-ROUTE, the user 2026-12-24: "Caretaker when care is on"; amends CFG-1442): a line typed below a docked
+  // browser, a document, a message or the viewer goes to the caretaker while a care shift is active and its session is live —
+  // its local key; another machine's copy (`project@machine`) only when it is the one live session of that project — else to
+  // the Coordinator as before. → {to: the session key, caretaker: whether that is the caretaker, not the Coordinator}
+  function lineTo(fs, coordinator) {
+    const c = fs?.care, ss = fs?.sessions || {}, home = { to: coordinator, caretaker: false };
+    if (!c || c.state !== "active" || !c.project || c.project === coordinator) return home;
+    if (ss[c.project]?.live) return { to: c.project, caretaker: true };
+    const remote = Object.keys(ss).filter((n) => n.startsWith(c.project + "@") && ss[n]?.live);
+    return remote.length === 1 ? { to: remote[0], caretaker: true } : home;
+  }
+  // its toast once the line is on its way, and when it was refused: the session it went to by name (about: " — about …")
+  const lineWho = (to, caretaker) => (caretaker ? `the caretaker ${to}` : "the Coordinator");
+  const lineSaid = (to, caretaker, about) => `Sent to ${lineWho(to, caretaker)}${about || ""}; its answer comes in its tab`;
+  const lineRefused = (to, caretaker, why) => `Not sent — ${why}. The line waits in ${caretaker ? `${to}'s` : "the Coordinator's"} tab with "send again"`;
   function symbol(fs) {
     const { cover, scope, off } = careCover(fs), dnd = !!fs?.dnd?.on, afk = !!fs?.afk?.on;
     const icon = cover === "every" ? "moon" : cover === "some" ? "dusk" : "sun";
@@ -155,7 +170,7 @@ const Night = (() => {
     return { text: wt.name ? `worktree: ${wt.name}` : "worktree",
       title: `this session runs in ${what} — its files are not the project's main checkout` };
   }
-  return { band, weekBand, ring, ringTitle, status, weekTitle, fiveTitle, LOOP_MODES, loopTitle, parseItems, loopLine, careLine, symbol, moon,
+  return { band, weekBand, ring, ringTitle, status, weekTitle, fiveTitle, LOOP_MODES, loopTitle, parseItems, loopLine, careLine, lineTo, lineSaid, lineRefused, symbol, moon,
     subLive, taskText, jobs, parkedTitle, worktree };
 })();
 if (typeof module !== "undefined") module.exports = Night;

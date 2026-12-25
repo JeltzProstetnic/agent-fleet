@@ -55,11 +55,22 @@ json_update() {
 trust_project() {
   [[ -f "$CJ" ]] || { mkdir -p "$(dirname "$CJ")"; echo '{}' > "$CJ"; }
   if ! jq -e . "$CJ" >/dev/null 2>&1; then fail "$CJ is not valid JSON — left untouched"; return; fi
-  if [[ "$(jq -r --arg p "$PROJ" '.projects[$p].hasTrustDialogAccepted // false' "$CJ")" == "true" ]]; then
-    echo "  trust: already accepted"; return
-  fi
-  json_update "$CJ" --arg p "$PROJ" '.projects[$p] = ((.projects[$p] // {}) + {hasTrustDialogAccepted: true})' \
-    && echo "  trust: accepted for $PROJ" || fail "could not write trust to $CJ"
+  local needs
+  needs="$(jq -r --arg p "$PROJ" '
+    (.projects[$p] // {}) |
+    if .hasTrustDialogAccepted == true
+       and (.hasClaudeMdExternalIncludesApproved | type) == "boolean"
+       and (.hasClaudeMdExternalIncludesWarningShown | type) == "boolean"
+    then "no" else "yes" end
+  ' "$CJ")"
+  if [[ "$needs" == "no" ]]; then echo "  trust: already accepted"; return; fi
+  json_update "$CJ" --arg p "$PROJ" '
+    .projects[$p] = ((.projects[$p] // {}) + {hasTrustDialogAccepted: true}
+    | if .hasClaudeMdExternalIncludesApproved != false
+      then .hasClaudeMdExternalIncludesApproved = true else . end
+    | if .hasClaudeMdExternalIncludesWarningShown != false
+      then .hasClaudeMdExternalIncludesWarningShown = true else . end)
+  ' && echo "  trust: accepted for $PROJ" || fail "could not write trust to $CJ"
 }
 
 # ── 2. MCP servers ──────────────────────────────────────────────────────────
@@ -188,6 +199,10 @@ verify() {
   [[ -f "$PROJ/CLAUDE.md" ]] || fail "no CLAUDE.md in $PROJ"
   [[ "$(jq -r --arg p "$PROJ" '.projects[$p].hasTrustDialogAccepted // false' "$CJ" 2>/dev/null)" == "true" ]] \
     || fail "workspace trust not recorded in $CJ"
+  [[ "$(jq -r --arg p "$PROJ" '.projects[$p].hasClaudeMdExternalIncludesApproved // false' "$CJ" 2>/dev/null)" == "true" ]] \
+    || fail "external CLAUDE.md imports not approved in $CJ"
+  [[ "$(jq -r --arg p "$PROJ" '.projects[$p].hasClaudeMdExternalIncludesWarningShown // false' "$CJ" 2>/dev/null)" == "true" ]] \
+    || fail "external CLAUDE.md imports warning not shown in $CJ"
 }
 
 if [[ "$MCP_ONLY" == "1" ]]; then

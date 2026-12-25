@@ -20,6 +20,8 @@
 #   remote-session-nudge.sh <project|pid> --probe     read-only, no gate, nothing typed: print the status the wake acts on —
 #                                                     idle | shell | workflow | busy | waiting | none — and exit 0 (2: no such
 #                                                     session). AFOS asks this before it treats a busy record as idle (aos/turn.py).
+#                                                     The status is the LAST line; for workflow (CFG-1756) the line before it is
+#                                                     `wait <json>` — lib-rs-screen.py workflow's line 2 (name, phase, runtime)
 # The typing gate (CFG-1028, rs_safety_check): --ordered carries his line as the order, as send did; a caretaker's shift passes
 # too. Exit 0 woken; 2 usage or no such session; 3 not woken — stderr `remote-session: <reason>`, worded as remote-session.sh
 # words its refusals, so fleet-session.sh passes it through unchanged.
@@ -53,10 +55,12 @@ rs_nudge_held() {
 # never enough: the screen is what Claude Code draws, the transcript what the model has done — a turn in flight fails the second,
 # a stale or foreign screen the first. 1 + RS_REASON otherwise. Two reads, no wait. RS_SCREEN_PY / RS_TURN_PY (tests) name the libs.
 rs_workflow_wait() {
-    local tr why
-    if ! rs_screen_text "$1" 2>/dev/null | python3 -I "${RS_SCREEN_PY:-$RS_LIB_DIR/lib-rs-screen.py}" workflow >/dev/null 2>&1; then
+    local tr why seen
+    RS_WORKFLOW_WAIT=""   # CFG-1756: the wait as lib-rs-screen.py reads it (its JSON line 2) — what --probe hands AFOS for the label
+    if ! seen=$(rs_screen_text "$1" 2>/dev/null | python3 -I "${RS_SCREEN_PY:-$RS_LIB_DIR/lib-rs-screen.py}" workflow 2>/dev/null); then
         RS_REASON="its screen does not show Claude Code waiting for a workflow at an idle input box"; return 1
     fi
+    RS_WORKFLOW_WAIT=$(sed -n '2{/^{.*}$/p}' <<<"$seen")
     tr=$(rs_transcript_of "$1" 2>/dev/null) || { RS_REASON="its transcript cannot be found"; return 1; }
     if ! why=$(python3 -I "${RS_TURN_PY:-$RS_LIB_DIR/lib-rs-turn.py}" over "$tr" 2>/dev/null); then
         RS_REASON="its transcript says the turn is not over (${why#*: })"; return 1
@@ -138,7 +142,11 @@ WORD="${WORD:-$RS_NUDGE_WORD}"
 caller=$(rs_caller_pid || echo ""); CALLER="${caller:-0}"; RS_GATE_WHAT=nudge
 rs_resolve "$TARGET" >/dev/null || die "$RS_REASON" 2
 PID="$RS_RESOLVED"
-if (( PROBE )); then rs_nudge_status "$PID"; echo "${RS_NUDGE_STATUS:-none}"; exit 0; fi   # CFG-1752: read-only — no gate, no key
+if (( PROBE )); then   # CFG-1752: read-only — no gate, no key; CFG-1756: a workflow wait's JSON on the line before the status
+    rs_nudge_status "$PID"
+    [[ "$RS_NUDGE_STATUS" == workflow && -n "${RS_WORKFLOW_WAIT:-}" ]] && echo "wait $RS_WORKFLOW_WAIT"
+    echo "${RS_NUDGE_STATUS:-none}"; exit 0
+fi
 rs_safety_check "$PID" "$CALLER" "$SELF" "$ORDERED" "$CARETAKER" || die "$RS_REASON" 3   # incl. the typing gate (CFG-1028)
 rs_nudge "$PID" "$WORD" || die "$RS_REASON" 3
 echo "woke pid $PID with '$WORD' (2 writes, no clear)"

@@ -36,9 +36,21 @@ def test_the_taskbar_hides_at_the_bottom_edge_and_comes_in_like_an_edge_panel(de
     # menu closed, pointer away: still in at 250 ms, gone by 1200 ms
     assert out["menuClosed"] is True
     assert out["after250"]["bottom"] == H, out["after250"]
-    assert out["after1200"]["top"] >= H - 1, out["after1200"]
+    assert out["after1200"]["top"] >= H - 1, f"the focus a click left on the Start button kept it: {out['after1200']}"
+    # the tray's ^ pop holds it while open; closed (redrawn), it goes
+    assert out["trayOpen"] is True
+    assert out["withTray"]["bottom"] == H, out["withTray"]
+    assert out["trayClosed"]["top"] >= H - 1, out["trayClosed"]
+    # a press that began on it holds it until released
+    assert out["pressed"]["bottom"] == H, out["pressed"]
+    assert out["released"]["top"] >= H - 1, out["released"]
+    # a question box holds it until answered
+    assert out["askOpen"] is True
+    assert out["withAsk"]["bottom"] == H, out["withAsk"]
+    assert out["askClosed"]["top"] >= H - 1, out["askClosed"]
     # keyboard focus brings it in at once, and it goes again when focus leaves
     assert out["focused"]["bottom"] == H, out["focused"]
+    assert out["tabbed"]["inBar"] is True and out["tabbed"]["bottom"] == H, out["tabbed"]
     assert out["blurred"]["top"] >= H - 1, out["blurred"]
     # reduced motion: no slide; otherwise it slides
     assert all(float(x.rstrip("s")) == 0 for x in out["reducedDuration"].split(",")), out["reducedDuration"]

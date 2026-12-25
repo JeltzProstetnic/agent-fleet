@@ -20,9 +20,11 @@
 #                         CARE_7D_RESET <account>  the 7-day window of an account that is active (or CARE_ACCOUNT's)
 #                                                  or reached CARE_7D_PCT has reset (first poll ≥ CARE_7D_GRACE s after
 #                                                  its resetsAt; once per account and window, by the clock — CFG-1376)
-#                         CARE_IDLE_<label>_<min>  the session's own record says idle (status "idle": not busy, not
-#                                                  "shell" = a background Bash/Monitor runs, not "waiting" at a dialog)
-#                                                  for CARE_IDLE_MIN minutes or more; once per idle stretch (CFG-1410)
+#                         CARE_IDLE_<label>_<min>  the session is idle — its own record says so (status "idle": not busy, not
+#                                                  "waiting" at a dialog), or (CFG-1700, F13) its record says "shell" (a background
+#                                                  Bash, Monitor or agent runs) while its transcript's last turn has ended, idle
+#                                                  since the transcript's last write — for CARE_IDLE_MIN minutes or more; once per
+#                                                  idle stretch (CFG-1410)
 #                         CARE_LEDGER_DUE <id> <trigger>  an open item of the caretaker's ledger (the `## Ledger`
 #                                                  section of the care pending file, lib-care-ledger.sh) whose
 #                                                  machine-checkable trigger holds — the clock, an account's 7-day or
@@ -31,12 +33,18 @@
 #                         CARE_LEDGER_OPEN <n> <ids>  while items are open: at the first poll and every
 #                                                  CARE_LEDGER_REMIND s (30 min) after, so a caretaker that lost the
 #                                                  thread is reminded; free-text items are listed here, never DUE
-#                         CARE_RESTARTING_<label>_<pid>   CFG-1638: the watch itself restarts a watched session — past the
-#                                                  stored threshold once its record has said idle for CARE_RESTART_IDLE_MIN
-#                                                  minutes (15), or at its next idle moment after its `afx care ask restart`
-#                                                  — through `remote-session.sh <pid> cls-restart --caretaker <owner>` as a
-#                                                  detached tmux-launch.sh job (lib-care-restart.sh); once per session id,
-#                                                  never two at once for one session
+#                         CARE_RESTARTING_<label>_<pid> [record shell, turn over; background: <shells> — left running, not killed]
+#                                                  CFG-1638: the watch itself restarts a watched session — past the stored
+#                                                  threshold once it has been idle CARE_RESTART_IDLE_MIN minutes (15), or at its
+#                                                  next idle moment after its `afx care ask restart` — through `remote-session.sh
+#                                                  <pid> cls-restart --caretaker <owner>` as a detached tmux-launch.sh job
+#                                                  (lib-care-restart.sh); once per session id, never two at once for one session.
+#                                                  Idle = the record's "idle", or (CFG-1700) "shell" with the transcript's turn
+#                                                  over (lib-rs-turn.py, CFG-1752's rule); then the suffix names the claude pid's
+#                                                  shell children with their ages — the watch kills none
+#                         CARE_RESTART_BLOCKED_<label>_<pid> status <st> (asked <n> min ago | past the threshold <n> min): <why>; background: <shells> — nothing typed, nothing killed
+#                                                  CFG-1700: a restart is wanted but the session is not idle (mid-turn, a dialog, a
+#                                                  busy record — a Workflow wait included) CARE_RESTART_IDLE_MIN min; once per stretch
 #                         CARE_RESTARTED_<label>_<pid>    that job ended with exit 0
 #                         CARE_RESTART_FAILED_<label>_<pid> rc <rc>: <reason>   it did not: rc 3 (refused before a key was
 #                                                  typed — a dialog, a held question, CFG-1595) is said once and retried every
@@ -96,7 +104,8 @@
 # (min, 30), CARE_LEDGER_FILE, CARE_LEDGER_DIR, CARE_LEDGER_REMIND (s, 1800), CARE_JOBS_DIR (tmux-launch's
 # TMUX_LAUNCH_JOBS_DIR), CARE_RESTART_IDLE_MIN (min, 15), CARE_RESTART_RETRY (s, 600), CARE_RESTART_LAUNCH (the job
 # launcher, default tmux-launch.sh beside this script; tests pass a stand-in), CARE_RS_CMD (remote-session.sh beside
-# this script), CARE_LIB (lib-care-ledger.sh and lib-care-restart.sh are read beside it), CARE_TEST_HOLD (tests only: seconds to
+# this script), CARE_TURN_PY (lib-rs-turn.py beside this script; CFG-1700), CARE_BG_MIN_AGE (s, 30),
+# CARE_LIB (lib-care-ledger.sh and lib-care-restart.sh are read beside it), CARE_TEST_HOLD (tests only: seconds to
 # hold the lock between reading armed and writing active), CARE_NOW (tests only: the epoch the 5-hour, 7-day, idle
 # and ledger checks take as now), plus lib-care.sh's CARE_FILE, CARE_STATE_DIR, CARE_AFK_FILE, CARE_LOG,
 # CARE_CLAUDE_PID, CARE_LOCK_WAIT, CARE_FLOCK.
@@ -124,6 +133,8 @@ if ! source "$LIB_DIR/lib-care-peer.sh" 2>/dev/null; then
     exit 2
 fi
 CARE_SCRIPTS="$SCRIPT_DIR"   # CFG-1638: the restart jobs run tmux-launch.sh and remote-session.sh from beside this script
+CARE_TURN_PY="${CARE_TURN_PY:-$SCRIPT_DIR/lib-rs-turn.py}"   # CFG-1700: the turn judgement (CFG-1752's one rule)
+[[ -f "$CARE_TURN_PY" ]] || { echo "CARE_WATCH_BROKEN: lib-rs-turn.py not found ($CARE_TURN_PY; beside care-watch.sh) — a shell record could not be judged idle; the watch cannot run"; exit 2; }
 if ! command -v "${CARE_FLOCK:-flock}" >/dev/null 2>&1; then
     echo "CARE_WATCH_BROKEN: flock missing"
     exit 2
@@ -140,7 +151,7 @@ IDLE_MIN="${CARE_IDLE_MIN:-30}"; [[ "$IDLE_MIN" =~ ^[0-9]+$ ]] || IDLE_MIN=30   
 LEDGER_REMIND="${CARE_LEDGER_REMIND:-1800}"; [[ "$LEDGER_REMIND" =~ ^[0-9]+$ ]] || LEDGER_REMIND=1800   # CFG-1467
 LEDGER_JOBS_DIR="${CARE_JOBS_DIR:-${TMUX_LAUNCH_JOBS_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/cfg-agent-fleet/tmux-jobs}}"
 CARE_LOCK_WAIT="${CARE_LOCK_WAIT:-30}"   # a busy lock skips this loop; the next one retries
-declare -A LIVE_CFG=()                   # session id → its config dir, from collect
+declare -A LIVE_CFG=() LIVE_WHY=() LIVE_TSINCE=()   # session id → its config dir / the transcript's reason / the record's statusUpdatedAt, from collect
 H5_FIRED="" D7_FIRED=""                  # set by five_hour / seven_day for the ledger's reset triggers, per poll
 
 beat() {
@@ -222,8 +233,8 @@ transcript_of() {
     return 1
 }
 
-# record_of <pid> — SID, LABEL and IDLE (idle-since in ms, else "-") from its interactive session record, if
-# it is this pid's
+# record_of <pid> — SID, LABEL, STATUS (idle | busy | shell | waiting, else "-"), TSINCE (statusUpdatedAt else updatedAt,
+# ms, else "-") and IDLE (TSINCE for a record that says idle, else "-") from its interactive session record, if it is this pid's
 record_of() {
     local cfg js=""
     cfg=$(config_dir_of "$1")
@@ -238,25 +249,31 @@ record_of() {
     [[ "$js" =~ \"sessionId\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] || return 1
     SID="${BASH_REMATCH[1]}"
     [[ "$js" =~ \"cwd\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]] || return 1
-    LABEL="${BASH_REMATCH[1]%%/.claude/worktrees/*}"; LABEL="${LABEL##*/}"; CFG="$cfg"; IDLE=-
-    [[ "$js" =~ \"status\"[[:space:]]*:[[:space:]]*\"idle\" ]] \
-        && [[ "$js" =~ \"statusUpdatedAt\"[[:space:]]*:[[:space:]]*([0-9]+) || "$js" =~ \"updatedAt\"[[:space:]]*:[[:space:]]*([0-9]+) ]] \
-        && IDLE="${BASH_REMATCH[1]}"
+    LABEL="${BASH_REMATCH[1]%%/.claude/worktrees/*}"; LABEL="${LABEL##*/}"; CFG="$cfg"; IDLE=- STATUS=- TSINCE=-
+    [[ "$js" =~ \"status\"[[:space:]]*:[[:space:]]*\"([a-z]+)\" ]] && STATUS="${BASH_REMATCH[1]}"
+    [[ "$js" =~ \"statusUpdatedAt\"[[:space:]]*:[[:space:]]*([0-9]+) || "$js" =~ \"updatedAt\"[[:space:]]*:[[:space:]]*([0-9]+) ]] && TSINCE="${BASH_REMATCH[1]}"
+    [[ "$STATUS" == idle ]] && IDLE="$TSINCE"
     [[ -n "$LABEL" ]]
 }
 
-# collect — LIVE = "pid sid label idle pct" per watched live session; LIVE_PIDS / LIVE_LABELS = " a b "
+# collect — LIVE = "pid sid label idle pct status turn" per watched live session (idle: ms or -; pct: % or -; turn: over | mid | -
+# from the transcript for a shell or busy record, lib-care-restart.sh care_turn_state — a shell record whose turn is over is idle
+# since the transcript's last write, CFG-1700); LIVE_PIDS / LIVE_LABELS = " a b "
 collect() {
-    local d pid SID LABEL CFG IDLE
-    LIVE=() LIVE_PIDS=" " LIVE_LABELS=" " SCOPE_USED="$CARE_SCOPE" LIVE_CFG=()
+    local d pid SID LABEL CFG IDLE STATUS TSINCE TURN TURN_WHY TURN_SINCE tr pct
+    LIVE=() LIVE_PIDS=" " LIVE_LABELS=" " SCOPE_USED="$CARE_SCOPE" LIVE_CFG=() LIVE_WHY=() LIVE_TSINCE=()
     for d in "$CARE_P"/[0-9]*; do
         pid="${d##*/}"
         [[ "$pid" == "$CARE_OWNER" || "$LIVE_PIDS" == *" $pid "* ]] && continue
         is_claude "$pid" && record_of "$pid" || continue
         [[ -z "$CARE_SCOPE" || " $CARE_SCOPE " == *" $LABEL "* ]] || continue
         LIVE_PIDS="$LIVE_PIDS$pid "
-        LIVE_CFG["$SID"]="$CFG"
-        LIVE+=("$pid $SID $LABEL $IDLE $(ctx_pct "$SID" "$CFG")")
+        LIVE_CFG["$SID"]="$CFG"; LIVE_TSINCE["$SID"]="$TSINCE"
+        tr=$(transcript_of "$SID" "$CFG") || tr=-
+        care_turn_state "$STATUS" "$tr"; LIVE_WHY["$SID"]="$TURN_WHY"
+        [[ "$TURN" == over ]] && IDLE="$TURN_SINCE"
+        pct=$(ctx_pct "$SID" "$CFG")
+        LIVE+=("$pid $SID $LABEL $IDLE ${pct:--} $STATUS $TURN")
         LIVE_LABELS="$LIVE_LABELS$LABEL "
     done
 }
@@ -411,7 +428,7 @@ emit() {
     [[ -f "$CARE_D/seen" ]] && while IFS= read -r l; do [[ -n "$l" ]] && S["$l"]=1; done < "$CARE_D/seen"
     forget_unscoped
     for l in ${LIVE[@]+"${LIVE[@]}"}; do
-        read -r pid sid label _ pct <<< "$l"
+        read -r pid sid label _ pct _ <<< "$l"
         if [[ -z "${S["pid $pid $label"]+x}" ]]; then
             k="gone $label"
             [[ -n "${S[$k]+x}" ]] && { echo "CARE_BACK_${label}_$pid"; unset 'S[$k]'; }

@@ -442,3 +442,36 @@ def test_a_session_waiting_only_for_a_workflow_has_an_idle_dot_a_mid_turn_one_a_
     app._cache.pop("turn-21", None)
     fs = _get(base + "/api/fleet-state")
     assert fs["sessions"]["life"]["state"] == "working" and len((tmp / "probes").read_text().splitlines()) == 2, "mid-turn: working, the screen not read"
+
+
+WF_WAIT = {"kind": "workflow", "count": 1, "name": "nightly-sweep-1", "phase": 1, "phases": 2, "runtime": "55m50s", "tokens": "340.3k"}
+WF_LABEL = "waiting on workflow nightly-sweep-1 · 1/2 · 55m50s"
+
+
+def test_a_workflow_wait_carries_its_name_phase_and_runtime_to_the_state_the_dots_and_the_views(desk):
+    """CFG-1756 (the user 2026-12-24 19:1x: "in the real console this is recognizable, in afos console mode it looks too similar to
+    idling"): the probe's `wait <json>` travels as its own field — the fleet state's session, its persona dot, the session view's
+    live (chat and console) — with the label the page shows; the status word stays "shell" and the state "idle"."""
+    base, app, tmp = desk["base"], desk["app"], desk["tmp"]
+    probe = tmp / "probe.sh"
+    probe.write_text('#!/usr/bin/env bash\ncat "$STUB/probe.word"\n')
+    probe.chmod(probe.stat().st_mode | stat.S_IEXEC)
+    (tmp / "probe.word").write_text("wait " + json.dumps(WF_WAIT) + "\nworkflow\n")
+    app.turn_lib, app.turn_probe = turn.load_lib(str(TURN_LIB)), turn.TurnProbe(str(probe))
+    write_rows(desk["trs"][21], WF_OPEN)
+    want = dict(WF_WAIT, label=WF_LABEL)
+    s = _get(base + "/api/fleet-state")["sessions"]["life"]
+    assert s["state"] == "idle" and s["wait"] == want and s["why"] == WF_LABEL, s
+    fs = _get(base + "/api/fleet-state")
+    assert [d.get("wait") for d in dots(fs, s["persona"]) if d["project"] == "life"] == ["workflow"], "the persona dot knows it too"
+    for q in ("", "?view=console"):
+        lv = _get(base + "/api/session/life" + q)["live"]
+        assert lv["status"] == "shell" and lv["wait"] == want, (q, lv)
+    # no longer waiting (mid-turn again): no wait anywhere, the state working
+    write_rows(desk["trs"][21], MID_TOOL)
+    app._cache.pop("turn-21", None)
+    s = _get(base + "/api/fleet-state")["sessions"]["life"]
+    assert s["state"] == "working" and s["wait"] is None and s["why"] is None, s
+    assert _get(base + "/api/session/life")["live"].get("wait") is None
+    # an idle session never has one
+    assert _get(base + "/api/fleet-state")["sessions"]["cfg-agent-fleet"]["wait"] is None

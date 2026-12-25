@@ -196,3 +196,46 @@ def test_without_the_lib_the_probe_or_an_answer_in_time_busy_stays_busy(tmp_path
     (tmp_path / "probe.sleep").write_text("3")
     probe.timeout = 0.3
     assert turn.effective("busy", 14, over, lib, probe) == "busy", "a probe that does not answer in time is no yes"
+
+
+# CFG-1756 (the user 2026-12-24 19:1x: "in the real console this is recognizable, in afos console mode it looks too similar to
+# idling"): the probe's `wait <json>` line before the status — what the screen says about the wait — travels with the status.
+WAIT = {"kind": "workflow", "count": 1, "name": "nightly-sweep-1", "phase": 1, "phases": 2, "runtime": "55m50s", "tokens": "340.3k"}
+
+
+def test_the_probe_hands_the_workflow_wait_with_the_status(tmp_path, monkeypatch):
+    lib, probe = _lib(), _probe(tmp_path, monkeypatch, "wait " + json.dumps(WAIT) + "\nworkflow")
+    over, mid = write_rows(tmp_path / "over.jsonl", WF_OPEN), write_rows(tmp_path / "mid.jsonl", MID_TOOL)
+    assert probe.read(14) == ("workflow", WAIT)
+    assert probe.status(14) == "workflow", "the status word is the last line, as before"
+    assert turn.effective_wait("busy", 14, over, lib, probe) == ("shell", dict(WAIT, label="waiting on workflow nightly-sweep-1 · 1/2 · 55m50s"))
+    assert turn.effective("busy", 14, over, lib, probe) == "shell", "the status word stays shell: nothing else changes"
+    assert turn.effective_wait("busy", 14, mid, lib, probe) == ("busy", None), "mid-turn: no wait"
+    for st in ("idle", "shell", "waiting"):
+        assert turn.effective_wait(st, 14, over, lib, probe) == (st, None), st
+    (tmp_path / "probe.word").write_text("workflow\n")
+    bare = {"kind": "workflow", "label": "waiting on a workflow"}
+    assert turn.effective_wait("busy", 14, over, lib, probe) == ("shell", bare), "an older driver: the kind alone"
+    (tmp_path / "probe.word").write_text("wait {not json\nworkflow\n")
+    assert turn.effective_wait("busy", 14, over, lib, probe) == ("shell", bare), "an unreadable wait line is no detail"
+    (tmp_path / "probe.word").write_text("wait " + json.dumps(WAIT) + "\nbusy\n")
+    assert turn.effective_wait("busy", 14, over, lib, probe) == ("busy", None), "a wait line with another status is ignored"
+
+
+def test_the_label_says_only_what_the_screen_showed():
+    L = turn.wait_label
+    assert L(WAIT) == "waiting on workflow nightly-sweep-1 · 1/2 · 55m50s"
+    assert L({"kind": "workflow"}) == "waiting on a workflow"
+    assert L({"kind": "workflow", "count": 3}) == "waiting on 3 workflows"
+    assert L(dict(WAIT, count=2)) == "waiting on workflow nightly-sweep-1 (+1 more) · 1/2 · 55m50s"
+    assert L(dict(WAIT, phase=None, runtime="4s")) == "waiting on workflow nightly-sweep-1 · 4s"
+    assert L(dict(WAIT, name="x" * 200))[:40].startswith("waiting on workflow xxx") and len(L(dict(WAIT, name="x" * 200))) < 120, "a long name is cut"
+    assert L(None) is None and L({"kind": "other"}) is None
+
+
+def test_a_confidential_sessions_workflow_name_never_leaves_its_console():
+    w = dict(WAIT, label=turn.wait_label(WAIT))
+    assert turn.wait_shown(w, False) == w
+    hid = turn.wait_shown(w, True)
+    assert hid["name"] is None and hid["label"] == "waiting on a workflow · 1/2 · 55m50s" and "nightly-sweep" not in json.dumps(hid), hid
+    assert turn.wait_shown(None, True) is None

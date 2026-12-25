@@ -58,6 +58,8 @@ assert_has "prints READY" "READY: af demo" "$OUT"
 assert "trust accepted" "true" "$(jq -r --arg p "$PROJ" '.projects[$p].hasTrustDialogAccepted' "$NP_CLAUDE_JSON")"
 assert "other project kept" '["x"]' "$(jq -c '.projects["/other"].allowedTools' "$NP_CLAUDE_JSON")"
 assert "top-level key kept" "5" "$(jq -r '.numStartups' "$NP_CLAUDE_JSON")"
+assert "ext includes approved" "true" "$(jq -r --arg p "$PROJ" '.projects[$p].hasClaudeMdExternalIncludesApproved' "$NP_CLAUDE_JSON")"
+assert "ext includes warning shown" "true" "$(jq -r --arg p "$PROJ" '.projects[$p].hasClaudeMdExternalIncludesWarningShown' "$NP_CLAUDE_JSON")"
 
 # 4. MCP pre-decided for business + writing: union of the type map, rest disabled
 S="$PROJ/.claude/settings.local.json"
@@ -95,6 +97,8 @@ rm -f "$NP_CLAUDE_JSON"
 run --name codeproj --path "$P2" --type code
 assert "missing claude.json exit 0" "0" "$EXIT"
 assert "trust written to fresh file" "true" "$(jq -r --arg p "$P2" '.projects[$p].hasTrustDialogAccepted' "$NP_CLAUDE_JSON")"
+assert "ext includes in fresh file" "true" "$(jq -r --arg p "$P2" '.projects[$p].hasClaudeMdExternalIncludesApproved' "$NP_CLAUDE_JSON")"
+assert "ext warning in fresh file" "true" "$(jq -r --arg p "$P2" '.projects[$p].hasClaudeMdExternalIncludesWarningShown' "$NP_CLAUDE_JSON")"
 
 # 9. Corrupt .claude.json is NOT clobbered
 printf '{broken' > "$NP_CLAUDE_JSON"
@@ -259,6 +263,22 @@ assert "twodeny exit 0" "0" "$EXIT"
 SJ11="$P11/.claude/settings.json"
 assert "both tools in deny" '["Artifact","WebFetch"]' "$(jq -c '.permissions.deny | sort' "$SJ11" 2>/dev/null)"
 assert "deny has exactly two entries" "2" "$(jq '.permissions.deny | length' "$SJ11" 2>/dev/null)"
+
+# 25. Explicit false for external CLAUDE.md imports is preserved (CFG-1754)
+printf '{"projects":{"%s":{"hasClaudeMdExternalIncludesApproved":false,"hasClaudeMdExternalIncludesWarningShown":true}}}\n' "$P2" > "$NP_CLAUDE_JSON"
+run --name codeproj --path "$P2" --type code
+assert "explicit approved false preserved" "false" "$(jq -r --arg p "$P2" '.projects[$p].hasClaudeMdExternalIncludesApproved' "$NP_CLAUDE_JSON")"
+assert "explicit shown true kept" "true" "$(jq -r --arg p "$P2" '.projects[$p].hasClaudeMdExternalIncludesWarningShown' "$NP_CLAUDE_JSON")"
+assert "trust still set despite declined imports" "true" "$(jq -r --arg p "$P2" '.projects[$p].hasTrustDialogAccepted' "$NP_CLAUDE_JSON")"
+assert "declined imports causes NOT READY" "1" "$EXIT"
+
+# 26. Both keys missing → both set to true (CFG-1754)
+printf '{"projects":{"%s":{"hasTrustDialogAccepted":true}}}\n' "$P2" > "$NP_CLAUDE_JSON"
+run --name codeproj --path "$P2" --type code
+assert "missing approved → true" "true" "$(jq -r --arg p "$P2" '.projects[$p].hasClaudeMdExternalIncludesApproved' "$NP_CLAUDE_JSON")"
+assert "missing shown → true" "true" "$(jq -r --arg p "$P2" '.projects[$p].hasClaudeMdExternalIncludesWarningShown' "$NP_CLAUDE_JSON")"
+assert "trust unchanged" "true" "$(jq -r --arg p "$P2" '.projects[$p].hasTrustDialogAccepted' "$NP_CLAUDE_JSON")"
+assert "all keys set → READY" "0" "$EXIT"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

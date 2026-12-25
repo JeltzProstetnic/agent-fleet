@@ -461,7 +461,7 @@ const dockClose = (ids) => dockPost({ op: "close", tabs: ids });
 // a line typed below a docked browser goes to the Coordinator session as usual, with the Chrome tab he is viewing THERE (the
 // active tab of the window shown in that place: its id is the hands broker's tab id; the server adds its host) — "fill the rest of
 // this form" has its target. The line and the answer are in the Coordinator's tab: CFG-1442, the line leaves the box at once and
-// waits in the Coordinator's queue, never drawn here (app.js toCoordinator). CFG-1449: the place it was typed in — the chat, or a
+// waits in the Coordinator's queue, never drawn here (app.js toWebQueue; CFG-1751: the caretaker's while care is on). CFG-1449: the place it was typed in — the chat, or a
 // browser widget — names its own page; a place showing none names none
 const dockSeen = (place) => dockShownIn(place) ?? (dockPick(place)?.win?.id ?? null);   // the window that place shows (or would: a show still on its way)
 async function sendFromDock(text, files, from = activeTab, area = "chat") {   // from: the tab it was typed under — a browser widget passes its own (CFG-1373), and its key as area
@@ -469,8 +469,8 @@ async function sendFromDock(text, files, from = activeTab, area = "chat") {   //
   const shown = win === null ? null : dockWins().find((w) => w.id === win) || null;
   const doc = Dock.docKey(from), t = doc || !shown ? null : Dock.activeOf([shown], shown.id);   // a document: its key
   const page = doc ? { doc } : t ? { tab: t.id } : null;
-  return toCoordinator(text, files, { key: place === "chat" ? Dock.TAB : paneDraftOf(place, Dock.TAB), chips: from, page, area,
-    said: `Sent to the Coordinator${doc ? " — about this document" : t ? " — about the page you are viewing" : ""}; its answer comes in its tab` });
+  return toWebQueue(text, files, { key: place === "chat" ? Dock.TAB : paneDraftOf(place, Dock.TAB), chips: from, page, area,
+    about: doc ? " — about this document" : t ? " — about the page you are viewing" : "" });
 }
 // CFG-1441 B3 (the user: "Name them"): the site a place shows — its page's host first (a long title cut short keeps it), then its
 // title: "mail.google.com: Inbox"; his new-tab page by that name; nothing shown: null

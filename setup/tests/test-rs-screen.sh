@@ -864,4 +864,24 @@ t_workflow_running_turn_and_scroll() {
 }
 run_test "CFG-1752 M2: a running turn (esc hint or a spinner timer) → 1; the wait line must stand within 6 rows above the box" t_workflow_running_turn_and_scroll
 
+# CFG-1756 (the user 2026-12-24 19:1x: "in afos console mode it looks too similar to idling"): `workflow` prints, after the wait
+# line, ONE JSON line — what the screen says about the wait: the count from the wait line and, from the progress row
+# ("◯ <name>  ▰▰▱▱ 1/2 · 55m50s · ↓ 340.3k tokens"), the workflow's name, its phase of phases, its runtime and tokens. A field the
+# screen does not show is null; nothing is invented.
+t_workflow_detail() {
+    local out js
+    out=$(python3 "$LIB" workflow < "$FX1752/workflow-wait.txt")
+    assert_eq "✻ Waiting for 1 dynamic workflow to finish" "$(sed -n 1p <<<"$out")" "line 1: the wait line as before"
+    js=$(sed -n 2p <<<"$out")
+    assert_eq '{"kind": "workflow", "count": 1, "name": "backlog-sweep-1", "phase": 1, "phases": 2, "runtime": "55m50s", "tokens": "340.3k"}' "$js" "line 2: the progress row parsed (got: $js)"
+    js=$(printf '%s\n' "✻ Waiting for 1 dynamic workflow to finish" "$R80" "❯" "$R80" "  ⏵⏵ auto mode on (shift+tab to cycle)" | python3 "$LIB" workflow | sed -n 2p)
+    assert_eq '{"kind": "workflow", "count": 1, "name": null, "phase": null, "phases": null, "runtime": null, "tokens": null}' "$js" "no progress row: nulls, nothing invented (got: $js)"
+    js=$(printf '%s\n' "✻ Waiting for 2 dynamic workflows to finish" "$R80" "❯" "$R80" "  ⏵⏵ auto mode on (shift+tab to cycle)" "  ◯ nightly-sweep-1  ▰▱▱▱▱ 1/3 · 1h2m5s" "  ◯ other-wf  ▰▰▰▰▱ 4/5 · 3m1s · ↓ 12k tokens" \
+        | python3 "$LIB" workflow | sed -n 2p)
+    assert_eq '{"kind": "workflow", "count": 2, "name": "nightly-sweep-1", "phase": 1, "phases": 3, "runtime": "1h2m5s", "tokens": null}' "$js" "two workflows: the count, the first row (got: $js)"
+    js=$(sed 's/◯ backlog-sweep-1  ▰▰▰▱▱ 1\/2 · 55m50s · ↓ 340.3k tokens/◯ my sweep  ▰▰▱▱ 2\/2 · 4s/' "$FX1752/workflow-wait.txt" | python3 "$LIB" workflow | sed -n 2p)
+    assert_eq '{"kind": "workflow", "count": 1, "name": "my sweep", "phase": 2, "phases": 2, "runtime": "4s", "tokens": null}' "$js" "a name with a space, no tokens (got: $js)"
+}
+run_test "CFG-1756: workflow — line 2 is the wait's JSON: count, name, phase/phases, runtime, tokens from the progress row" t_workflow_detail
+
 suite_summary

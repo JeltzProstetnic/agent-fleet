@@ -114,3 +114,33 @@ test("the word: working for a session, thinking for a persona", () => {
   assert.equal(B.word(false), "working");
   assert.equal(B.word(true), "thinking");
 });
+
+// CFG-1756 (the user 2026-12-24 19:1x: "in the real console this is recognizable, in afos console mode it looks too similar to
+// idling"): a session that waits on a Workflow ("shell" by its status, idle by its state) has its own line, label and dot.
+const WAIT = { kind: "workflow", name: "nightly-sweep-1", phase: 1, phases: 2, runtime: "55m50s", label: "waiting on workflow nightly-sweep-1 · 1/2 · 55m50s" };
+
+test("a workflow wait: its own console line, never the idle one; the fleet state's wait wins over the view's", () => {
+  assert.equal(B.line({ fs: { live: true, state: "idle", wait: WAIT }, view: view({ status: "shell" }) }), "workflow");
+  assert.equal(B.line({ fs: null, view: view({ status: "shell", wait: WAIT }) }), "workflow", "the view's own read");
+  assert.equal(B.line({ fs: { live: true, state: "idle", wait: null }, view: view({ status: "shell", wait: WAIT }) }), "idle", "the fleet state is newer: over");
+  assert.equal(B.line({ fs: { live: true, state: "working", wait: WAIT }, view: view({ status: "busy" }) }), "working", "work wins");
+  assert.equal(B.line({ fs: null, view: view({ status: "shell", wait: WAIT }, { dialog: { kind: "ask" } }) }), null, "a question wins");
+  assert.equal(B.line({ fs: null, view: view({ status: "shell", wait: WAIT }, { confidential: true }) }), null);
+  assert.equal(B.line({ fs: null, view: view({ status: "shell" }) }), "idle", "a background shell alone: idle as before");
+  assert.equal(B.on({ fs: { live: true, state: "idle", wait: WAIT }, view: view({ status: "shell" }) }), false, "not work: no working dots");
+});
+
+test("the wait's label and the send hint", () => {
+  assert.deepEqual(B.wait({ fs: { live: true, state: "idle", wait: WAIT }, view: view({ status: "shell" }) }), WAIT);
+  assert.equal(B.wait({ fs: null, view: view({ status: "idle" }) }), null);
+  assert.equal(B.wait({ fs: null, view: view({ status: "shell", wait: { kind: "other" } }) }), null, "only a workflow");
+  assert.equal(B.waitLabel(WAIT), "waiting on workflow nightly-sweep-1 · 1/2 · 55m50s");
+  assert.equal(B.waitLabel({ kind: "workflow" }), "waiting on a workflow", "no label from the server: the plain words");
+  assert.equal(B.WAIT_HINT, "it reads your line now; the workflow keeps running");
+});
+
+test("the dot: a workflow wait is its own dot, not idle; a question, an error or work wins", () => {
+  assert.equal(B.dot("idle", WAIT), "workflow");
+  assert.equal(B.dot("idle", null), "idle");
+  for (const d of ["busy", "waiting", "error", "gpu", "restarting"]) assert.equal(B.dot(d, WAIT), d, d);
+});

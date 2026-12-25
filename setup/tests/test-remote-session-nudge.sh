@@ -243,7 +243,12 @@ test_probe_reports_the_status_and_types_nothing() {
     assert_eq "0 idle" "$rc $out" "--probe: idle, exit 0, no --ordered needed (err: $(cat "$TEST_TMPDIR/err"))"
     n_status busy; out=$(bash "$NUDGE" "$N_PID" --probe 2>/dev/null); assert_eq busy "$out" "busy by its record, no workflow wait: busy"
     n_wf_screen; n_transcript prompt reply workflow
-    out=$(bash "$NUDGE" "$N_PID" --probe 2>/dev/null); assert_eq workflow "$out" "the workflow wait: workflow"
+    out=$(bash "$NUDGE" "$N_PID" --probe 2>/dev/null)
+    # CFG-1756: the workflow wait prints what its screen says about it on the line BEFORE the status — the status stays the last line
+    assert_eq workflow "$(tail -n 1 <<<"$out")" "the workflow wait: workflow, the last line"
+    assert_eq 2 "$(wc -l <<<"$out")" "two lines: the wait, then the status (got: $out)"
+    assert_eq 'wait {"kind": "workflow", "count": 1, "name": "backlog-sweep-1", "phase": 1, "phases": 2, "runtime": "55m50s", "tokens": null}' \
+        "$(head -n 1 <<<"$out")" "line 1: the wait as lib-rs-screen.py workflow reads it"
     n_transcript prompt bash
     out=$(bash "$NUDGE" "$N_PID" --probe 2>/dev/null); assert_eq busy "$out" "mid-turn: busy"
     n_status waiting; out=$(bash "$NUDGE" "$N_PID" --probe 2>/dev/null); assert_eq waiting "$out" "a dialog: waiting"

@@ -622,7 +622,10 @@ class App:
         # CFG-1689 B: a served file's loopback address for the Z8 browser (its hands pairing speaks to the same 127.0.0.1:<port>)
         # CFG-1689: the served files are kept in <state>/opens.json, so a docked PDF still shows after an AFOS restart
         self.opens, self.page_at = opens.Opens(local=lambda: f"http://127.0.0.1:{self.cfg.port}" if self.cfg.port else None,
-                                               path=os.path.join(cfg.state_dir, "opens.json")), 0.0
+                                               path=os.path.join(cfg.state_dir, "opens.json"),
+                                               # CFG-1750: afos-remote.sh's AR_INBOX — a page copied there is served alone
+                                               remote_inbox=lambda: os.environ.get("AFOS_REMOTE_INBOX")
+                                               or os.path.join(self.cfg.home, ".local", "state", "afos", "inbox")), 0.0
         # CFG-1214 (UN-087): the text files sessions opened as scratchpads — the file is the persistence layer, the record (which
         # session, its words, the tab's place) lives here across restarts; served and written by id only
         self.pads = scratchpad.Pads(os.path.join(cfg.state_dir, "scratchpads.json"))
@@ -1714,9 +1717,15 @@ class App:
         process) AND the driver's read-only probe sees "Waiting for N dynamic workflow(s) to finish" at an idle input box (one
         pane read per pid per DIALOG_TTL). A session mid-turn stays busy and its screen is not read; every other status is
         returned as it is."""
+        return self.status_wait(pid, status, path)[0]
+
+    def status_wait(self, pid, status, path):
+        """CFG-1756: status_now's word and, for a workflow wait, what the screen says about it — {"kind": "workflow", "name",
+        "phase", "phases", "runtime", "tokens", "count", "label"} (aos/turn.py effective_wait) — else None. One probe, one cache
+        entry, for both: the page's label ("waiting on workflow <name> · 1/2 · 55m50s") rides beside the status, never in it."""
         if status != "busy" or not pid:
-            return status
-        return self._cached(f"turn-{pid}", DIALOG_TTL, lambda: turn.effective(status, pid, path, self.turn_lib, self.turn_probe))
+            return status, None
+        return self._cached(f"turn-{pid}", DIALOG_TTL, lambda: turn.effective_wait(status, pid, path, self.turn_lib, self.turn_probe))
 
     def live_now(self, live, path):
         """The listed session with its status as it is NOW (CFG-1218): the list is cached 10 s, so its own record is
@@ -1725,10 +1734,11 @@ class App:
         not at all while the record said busy."""
         if not live:
             return live
-        status = self.status_now(live["pid"], (self.session_record(live["pid"]) or {}).get("status") or live["status"], path)
+        status, wait = self.status_wait(live["pid"], (self.session_record(live["pid"]) or {}).get("status") or live["status"], path)
         if status != "waiting" and path and (self.asks.held(askslot.sid_of(path)) or self.perms.held(askslot.sid_of(path)) or ask_pending(path)):   # a hook's hold is a question too (CFG-1395; a permission, S4)
-            status = "waiting"
-        return live if status == live["status"] else {**live, "status": status}
+            status, wait = "waiting", None
+        # CFG-1756: a workflow wait (or None) — its own field beside the status word, for the tab's label and send hint
+        return {**live, "status": status, "wait": wait}
 
     def question(self, project, live, confidential, path=None):
         """The card of a session that waits (UN-052); a confidential session's question never leaves its console. An
@@ -1840,7 +1850,8 @@ class App:
         out = {}
         for t in self.team_here():
             pid, key = "persona:" + t["key"], t["key"]
-            dots = [{"kind": "session", "project": n, "state": s["state"], "since": s.get("asked_at"), "why": s.get("why")}
+            dots = [{"kind": "session", "project": n, "state": s["state"], "since": s.get("asked_at"), "why": s.get("why"),
+                     "wait": (s.get("wait") or {}).get("kind")}   # CFG-1756: "workflow" — the dot drawn as a ring, not plain idle
                     for n, s in sessions.items() if s.get("live") and s.get("persona") == pid]
             if self.own_brain(key):
                 opt = self.brains.option(key)
@@ -1863,6 +1874,8 @@ class App:
         live = self.with_state(project, self.live_now(live, path))
         if live and live.get("worktree"):   # CFG-1531: the pane's badge; a confidential session's names stay in its console
             live = {**live, "worktree": worktree_shown(live["worktree"], project in fl["screen_hidden"])}
+        if live and live.get("wait"):   # CFG-1756: so does its workflow's name
+            live = {**live, "wait": turn.wait_shown(live["wait"], project in fl["screen_hidden"])}
         view = {"project": project, "live": live, "confidential": project in fl["screen_hidden"], "messages": [],
                 "view": "console" if console else "chat", "dialog": None,
                 "statusline": self.statusline(project, live) if live else None,
@@ -1901,6 +1914,13 @@ class App:
         # CFG-1380: and the statusline's marks — persona, [AFK], cswap's pending switch, the GPI job — read on every request
         return {**constatus.line(project, live, constatus.read_sidecar(p["sidecars"], sid), nightcare.read_json(p["cswap"])),
                 **constatus.marks(self.cfg.home, time.time(), self._cached("tmux", 10, self.tmux_live), os.environ)}
+
+    def with_page(self, line, page):
+        """CFG-1751 (Q-1751-ROUTE: "Caretaker when care is on"): a line typed below a docked browser, a document or the viewer
+        goes to the caretaker's session while care is on — with the page it is about, as chat() gives the Coordinator's line;
+        no page (every other session line), or one that is none of them: the line as it is."""
+        ctx = (self.dock.page_line(page) or self.office.page_line(page) or self.viewer.page_line(page)) if page else None
+        return f"{line} {ctx}" if ctx and line else line
 
     def session_verb(self, project, verb, body):
         """A tab's send / start / answer → (HTTP code, answer). A send refused at a question says so (CFG-1218)."""
@@ -1944,7 +1964,7 @@ class App:
             hit = self.answer_by_line(project, str(body.get("text", ""))) if view["live"] and not files else None
             if hit:
                 return 200, hit
-            line = attachments.session_line(str(body.get("text", "")).strip(), files)
+            line = self.with_page(attachments.session_line(str(body.get("text", "")).strip(), files), body.get("page"))   # CFG-1751
             line = uictx.attach(line, body.get("ui"), self.desk_name())   # what he is looking at, last (CFG-1441)
             try:
                 r, out = self.send_line(client, project, line, again=again, send=body.get("send")) if line else ({"ok": False, "why": "empty"}, {})
@@ -1983,7 +2003,8 @@ class App:
                 "statusline": (s or {}).get("statusline"), "readonly": None}
         if not s:
             return view
-        view["live"] = self.with_state(key, {"status": s["status"], "pid": s["pid"], "context": s.get("context"), "worktree": s.get("worktree")})
+        view["live"] = self.with_state(key, {"status": s["status"], "pid": s["pid"], "context": s.get("context"), "worktree": s.get("worktree"),
+                                             "wait": s.get("wait")})   # CFG-1756: the snapshot's workflow wait
         view["readonly"] = "unreachable" if not up else None if s.get("drivable") else "outside-tmux"
         if s["status"] == "waiting":
             view["dialog"] = self.remote_question(key, s)
@@ -2085,7 +2106,7 @@ class App:
                 return 200, {"ok": False, "why": "unreachable", "error": f"{label} is unreachable — the files were not copied, nothing sent"}
             if len(str(body.get("text", ""))) > MAX_LINE:
                 return 400, {"ok": False, "error": TOO_LONG}
-            line = attachments.session_line(str(body.get("text", "")).strip(), files)
+            line = self.with_page(attachments.session_line(str(body.get("text", "")).strip(), files), body.get("page"))   # CFG-1751
             line = uictx.attach(line, body.get("ui"), self.desk_name())   # what he is looking at, last (CFG-1441)
             d = view.get("dialog") or {}
             if line and d.get("held") and d.get("sid"):   # CFG-1746: its hook holds a question or permission for AFOS there — a typed line would
@@ -2175,7 +2196,7 @@ class App:
         for name in sorted(set(live) | set(parked)):
             lv, s = live.get(name), {"live": False, "loop": None, "care": False, "ctx": None, "parked": parked.get(name, []),
                                      "autocls": None, "idle_s": None, "question": False, "persona": None, "state": "off", "asked_at": None,
-                                     "sid": None, "ending": None, "worktree": None}
+                                     "sid": None, "ending": None, "worktree": None, "wait": None}
             if lv:
                 s["worktree"] = worktree_shown(lv.get("worktree"), name in conf)   # CFG-1531: it runs in a worktree of its project — the tab's badge
                 rec = recs[name] = self.session_record(lv["pid"]) or {}
@@ -2184,8 +2205,9 @@ class App:
                 # with the next (a new pid, or the same pid after /clear)
                 s["sid"] = f"{lv['pid']}:{rec.get('sessionId') or ''}"
                 # the ? badge on its tab and tile (Q-1283-SIGNAL): the record says waiting, or its transcript holds an open question
-                st = self.status_now(lv["pid"], rec.get("status") or lv["status"], path)   # CFG-1752: a workflow wait reads as "shell"
+                st, wait = self.status_wait(lv["pid"], rec.get("status") or lv["status"], path)   # CFG-1752: a workflow wait reads as "shell"
                 s["question"] = st == "waiting" or self.asks_now(lv["pid"], path)
+                s["wait"] = None if s["question"] else turn.wait_shown(wait, name in conf)   # CFG-1756: name, phase, runtime — the tab's label
                 # whose session it is now (CFG-1289, Q-1289): the persona answering there, else the hook's, else the Coordinator
                 sc = self.pscan(lv["pid"], path, names)
                 s["persona"] = "persona:" + sc["persona"] if sc["persona"] else self.PERSONAS[0]
@@ -2270,7 +2292,13 @@ class App:
                 s["why"] = failed or gpu
                 s["state"] = pstate.session_state(s.pop("_status"), question=s["question"], gpu=bool(gpu), failed=failed,
                                                   restarting=(s["autocls"] or {}).get("state") in ("woken", "running"))
-        self._cache["live-states"] = (time.time(), {n: {"state": s["state"], "why": s["why"]} for n, s in sessions.items() if s["live"]})
+                if s.get("wait") and s["state"] != "idle":   # CFG-1756: an error, the GPU queue or a restart says more
+                    s["wait"] = None
+                if s.get("wait") and not s["why"]:   # the hover's why: "waiting on workflow <name> · 1/2 · 55m50s"
+                    s["why"] = s["wait"].get("label")
+        # CFG-1756: "wait" only while there is one — a tile's and tab's live keeps its shape otherwise
+        self._cache["live-states"] = (time.time(), {n: {"state": s["state"], "why": s["why"], **({"wait": s["wait"]} if s.get("wait") else {})}
+                                                    for n, s in sessions.items() if s["live"]})
 
     def live_states(self):
         """{project: {"state", "why"}} of every live session, as its persona dot has it — from the last fleet state, which
@@ -2286,7 +2314,12 @@ class App:
     def with_state(self, name, lv):
         """A live session as its project tile and session tab get it: its status and context, and its persona dot's state
         and why (CFG-1344) — none yet for a session the last fleet state did not list."""
-        return {**lv, "state": None, "why": None, **self.live_states().get(name, {})} if lv else lv
+        if not lv:
+            return lv
+        out = {**lv, "state": None, "why": None, **self.live_states().get(name, {})}
+        if "wait" in lv:   # CFG-1756: live_now's own fresh read wins over the last fleet state's
+            out["wait"] = lv["wait"]
+        return out
 
     # ---- the top row at a glance (UN-121): under Performance, Infrastructure and Settings (Home's dots are placeholders) ----
     def glance(self):
@@ -3864,17 +3897,31 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _open_file(self, oid):
+    def _open_file(self, oid, sub=""):
         """GET /open/<id>/<name> (CFG-1474): the bytes of a file a session opened for him, as the docked browser's page. Its own
         headers, not _send's page policy: an HTML or SVG file runs in a sandbox with no origin of its own (opens.SANDBOX_CSP), so a
-        script in a produced report never speaks to this server as the AFOS page would; a PDF or an image gets none."""
-        hit = self.app.opens.file(oid)
+        script in a produced report never speaks to this server as the AFOS page would; a PDF or an image gets none.
+        CFG-1750: under an HTML page's id, /open/<id>/<sub> is a file of the page's own folder or below (its images, stylesheets),
+        confined there by opens.sibling — refused 403, missing 404 (never the page), over the cap 413; every asset is sandboxed."""
+        hit = self.app.opens.asset(oid, sub)
         if hit is None:
             return self._send(404, {"error": "not found"})
+        if hit == opens.REFUSED:
+            return self._send(403, {"error": "not served"})
+        if hit == opens.TOO_LARGE:
+            return self._send(413, {"error": "too large"})
         path, ctype = hit
+        own = self.app.opens.file(oid)
+        asset = own is None or own[0] != path
         try:
-            with open(path, "rb") as fh:
-                data = fh.read()
+            if asset:   # the realpath opens.sibling checked: no link may be swapped in after the check
+                with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)), "rb") as fh:
+                    data = fh.read(opens.ASSET_MAX_BYTES + 1)
+                if len(data) > opens.ASSET_MAX_BYTES:
+                    return self._send(413, {"error": "too large"})
+            else:
+                with open(path, "rb") as fh:
+                    data = fh.read()
         except OSError:
             return self._send(404, {"error": "not found"})
         self.send_response(200)
@@ -3883,7 +3930,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Disposition", "inline")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-store")
-        if ctype in opens.SANDBOXED:
+        if ctype in opens.SANDBOXED or asset:
             self.send_header("Content-Security-Policy", opens.SANDBOX_CSP)
         self.end_headers()
         self.wfile.write(data)
@@ -4046,7 +4093,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/opens":   # what sessions opened for him and no page has taken yet (CFG-1474; the fleet-state poll carries it too)
             return self._send(200, {"opens": self.app.opens.pending()})
         if path.startswith("/open/"):   # a file a session opened for him, served to its docked Chrome window (CFG-1474): by id only
-            return self._open_file(path.split("/")[2] if path.count("/") >= 2 else "")
+            seg = path.split("/", 3)   # ["", "open", id, sub-path (CFG-1750: an HTML page's assets)]
+            return self._open_file(seg[2] if len(seg) > 2 else "", seg[3] if len(seg) > 3 else "")
         if path.startswith("/api/scratchpad/"):   # a scratchpad's text and version, or /versions — its history, read-only — by its pad id only (CFG-1214)
             pid, *sub = path[len("/api/scratchpad/"):].split("/")
             if not scratchpad.is_tab(scratchpad.PREFIX + pid) or sub not in ([], ["versions"]):

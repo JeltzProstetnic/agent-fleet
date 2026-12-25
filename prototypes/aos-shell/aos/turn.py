@@ -18,6 +18,7 @@ a read of the pane and the files; the wake itself stays with server._wake throug
 is never restarted or ended as idle while its workflow runs.
 """
 import importlib.util
+import json
 import os
 import subprocess
 
@@ -60,25 +61,81 @@ class TurnProbe:
     def __init__(self, script, timeout=PROBE_TIMEOUT):
         self.script, self.timeout = script, timeout
 
-    def status(self, pid):
-        """idle | shell | workflow | busy | waiting | none — or None when the script is missing, fails or does not answer in time."""
+    def read(self, pid):
+        """(status, wait): the status word — idle | shell | workflow | busy | waiting | none, the LAST line; None when the script
+        is missing, fails or does not answer in time — and, for workflow only, the `wait <json>` line before it as a dict
+        (CFG-1756: lib-rs-screen.py's name, phase, runtime), else None."""
         if not self.script or not os.path.isfile(self.script):
-            return None
+            return None, None
         try:
             r = subprocess.run(["bash", self.script, str(pid), "--probe"], capture_output=True, text=True, timeout=self.timeout)
         except (OSError, subprocess.TimeoutExpired):
-            return None
-        if r.returncode != 0 or not r.stdout.strip():
-            return None
-        return r.stdout.strip().splitlines()[-1].strip() or None
+            return None, None
+        lines = [x.strip() for x in r.stdout.strip().splitlines()]
+        if r.returncode != 0 or not lines or not lines[-1]:
+            return None, None
+        status, wait = lines[-1], None
+        for x in lines[:-1]:
+            if status == "workflow" and x.startswith("wait "):
+                try:
+                    got = json.loads(x[5:])
+                except ValueError:
+                    got = None
+                wait = got if isinstance(got, dict) and got.get("kind") == "workflow" else None
+        return status, wait
+
+    def status(self, pid):
+        """idle | shell | workflow | busy | waiting | none — or None when the script is missing, fails or does not answer in time."""
+        return self.read(pid)[0]
+
+
+def effective_wait(status, pid, path, lib, probe):
+    """(status, wait) AFOS acts on for a session whose record says `status`: "busy" reads as "shell" only when both signals agree —
+    the transcript (lib, in process) says the turn is over but for Workflow calls AND the driver's probe answers `workflow`;
+    anything else, and every other status, is returned as it is. `wait` (CFG-1756) is what the screen says about the workflow
+    wait — {"kind": "workflow", "name", "phase", "phases", "runtime", "tokens", "count"}, at least the kind — for a "shell" that
+    is a workflow wait; None otherwise."""
+    if status != "busy":
+        return status, None
+    if not turn_over(lib, path):
+        return "busy", None
+    word, wait = probe.read(pid) if probe is not None else (None, None)
+    if word != "workflow":
+        return "busy", None
+    wait = dict(wait or {"kind": "workflow"})
+    return "shell", dict(wait, label=wait_label(wait))
+
+
+def wait_shown(wait, confidential):
+    """The wait as the page may show it: a confidential session's workflow name never leaves its console (as its worktree's,
+    CFG-1531) — the kind, phase and runtime stay, the label is made again without the name."""
+    if not wait or not confidential:
+        return wait
+    w = {k: v for k, v in wait.items() if k not in ("name", "label")}
+    return dict(w, name=None, label=wait_label(w))
+
+
+NAME_MAX = 48   # characters of a workflow's name in the label; a longer one is cut with …
+
+
+def wait_label(wait):
+    """CFG-1756: the words AFOS shows for a workflow wait — "waiting on workflow <name> · <phase>/<n> · <runtime>", each part only
+    when the screen showed it ("waiting on a workflow" when it showed none); None for no workflow wait."""
+    if not isinstance(wait, dict) or wait.get("kind") != "workflow":
+        return None
+    name, count = wait.get("name"), wait.get("count") if isinstance(wait.get("count"), int) else 1
+    if name:
+        name = str(name) if len(str(name)) <= NAME_MAX else str(name)[:NAME_MAX - 1] + "…"
+        parts = [f"waiting on workflow {name}" + (f" (+{count - 1} more)" if count > 1 else "")]
+    else:
+        parts = [f"waiting on {count} workflows" if count > 1 else "waiting on a workflow"]
+    if wait.get("phase") is not None and wait.get("phases") is not None:
+        parts.append(f"{wait['phase']}/{wait['phases']}")
+    if wait.get("runtime"):
+        parts.append(str(wait["runtime"]))
+    return " · ".join(parts)
 
 
 def effective(status, pid, path, lib, probe):
-    """The status AFOS acts on for a session whose record says `status`: "busy" reads as "shell" only when both signals agree —
-    the transcript (lib, in process) says the turn is over but for Workflow calls AND the driver's probe answers `workflow`;
-    anything else, and every other status, is returned as it is."""
-    if status != "busy":
-        return status
-    if not turn_over(lib, path):
-        return "busy"
-    return "shell" if probe is not None and probe.status(pid) == "workflow" else "busy"
+    """The status word alone (effective_wait's first half): "busy" reads as "shell" for a workflow wait; nothing else changes."""
+    return effective_wait(status, pid, path, lib, probe)[0]
