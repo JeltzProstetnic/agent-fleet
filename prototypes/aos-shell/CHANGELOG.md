@@ -208,6 +208,12 @@
   under it keep a band free, and it hid on every poll that carried no notice — also one that did not say the paired
   extension is the shipped one — so it flipped on and off and every widget under it jumped. It now goes away only when the
   paired extension is the one that ships, and it shows, hides or changes its words only after two polls in a row agree.
+- Reopened 2026-12-26 (the owner: "i still see the strange people widget resizing bug"), reproduced on a copy of his Mixed
+  desktop's layout: in a column with heights he dragged, every full redraw (a poll that found the state changed) shrank People
+  and Entertainment and grew them back over half a second — measured People 483 → 131 → 483 px, Entertainment 127 → 20 → 127,
+  Projects 574 → 1034 → 574. The redrawn Projects was laid out once with its use-sized height before it got his dragged one
+  (drawing the browser widget reads the page's layout mid-redraw), and the widgets' height animation ran between the two.
+  Every widget now enters the page with its dragged height already set, so no frame shows another height.
 
 ### CFG-1756 — a session waiting on a Workflow no longer looks idle (2026-12-25; the user: "in the real console this is recognizable, in afos console mode it looks too similar to idling")
 - A session that only waits on a Workflow (CFG-1752) showed AFOS's idle cursor and idle dot, so its silence read as "my lines

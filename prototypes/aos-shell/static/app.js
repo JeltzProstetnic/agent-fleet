@@ -432,9 +432,16 @@ function renderColumns() {
   // above the chat holds a video or, later, an embedded app; the chat then sits below it.
   syncColEls(colKeys().filter((c) => !COLKEYS.includes(c)));
   const L = S.layout, plan = columnPlan(), folded = new Set(Object.values(S.edgecols || {}));   // a side column folded onto its edge is that edge's panel (CFG-1580, edges-ui.js)
-  for (const c of colKeys()) if (!folded.has(c)) for (const k of plan[c]) colEl(c).append(isEmptyW(k) ? emptyArea(k) : area(k));
-  if (STAGE) colEl("center").append(stageEl());
-  colEl("center").append(area("chat"));   // the team is a vertical strip inside it (UN-056)
+  // each widget sized before it is on the page (sizeAs): the centre column's shares count the stage and the chat below its widgets
+  const rowShare = (c) => stackShares([...(plan[c] || []), ...(c === "center" ? [...(STAGE ? ["stage"] : []), "chat"] : [])]);
+  for (const c of colKeys()) {
+    if (folded.has(c)) continue;
+    const f = rowShare(c);
+    for (const k of plan[c]) colEl(c).append(sizeAs(isEmptyW(k) ? emptyArea(k) : area(k), f));
+  }
+  const fc = rowShare("center");
+  if (STAGE) colEl("center").append(sizeAs(stageEl(), fc));
+  colEl("center").append(sizeAs(area("chat"), fc));   // the team is a vertical strip inside it (UN-056)
   colKeys().forEach((c) => { colEl(c).hidden = !colEl(c).children.length; colEl(c).classList.remove("folding"); });
   const W = L.widths, wsized = Object.keys(W).length > 0;
   $("#desk").classList.toggle("wsized", wsized);
@@ -463,17 +470,25 @@ function fitFamilies() {
   }
 }
 function sizeRows() {   // heights the user dragged (UN-073): a column holding any keeps them all; the rest share the mean
-  const H = S.layout.heights;
-  for (const c of stacks()) {
-    const secs = widgetsIn(c), mine = secs.filter((s) => H[s.dataset.w] != null);
-    if (!mine.length) continue;
-    const mean = mine.reduce((n, s) => n + H[s.dataset.w], 0) / mine.length;
-    const f = secs.map((s) => H[s.dataset.w] ?? (s.dataset.w === "stage" ? 1.35 : mean));   // the stage starts at its own 1.35
-    // shares below 1 in all (a sized widget moved away or was hidden) would leave the column's bottom empty
-    const sum = f.reduce((n, x) => n + x, 0), k = Math.max(1, 1 / sum);
-    secs.forEach((s, i) => { s.classList.add("sized"); s.style.setProperty("--f", (f[i] * k).toFixed(4)); });
-  }
+  for (const c of stacks()) sizeStack(widgetsIn(c));
 }
+function sizeStack(secs) {   // one column's widgets on the page, top to bottom
+  const f = stackShares(secs.map((s) => s.dataset.w));
+  if (f) secs.forEach((s) => sizeAs(s, f));
+}
+function stackShares(keys) {   // a column's widgets (keys, top to bottom) → { key: its flex share }, or null when none has a dragged height
+  const H = S.layout.heights, mine = keys.filter((k) => H[k] != null);
+  if (!mine.length) return null;
+  const mean = mine.reduce((n, k) => n + H[k], 0) / mine.length;
+  const f = keys.map((k) => H[k] ?? (k === "stage" ? 1.35 : mean));   // the stage starts at its own 1.35
+  // shares below 1 in all (a sized widget moved away or was hidden) would leave the column's bottom empty
+  const sum = f.reduce((n, x) => n + x, 0), k = Math.max(1, 1 / sum);
+  return Object.fromEntries(keys.map((key, i) => [key, (f[i] * k).toFixed(4)]));
+}
+// CFG-1772 reopened: a widget enters the page with its dragged share already set — styled once with its use weight first (a
+// layout read while the desk is drawn: the browser widget's slot), `.area`'s flex-grow transition animated it from the one to the
+// other, and his whole column jumped and grew back (Projects 574 → 1034 → 574 px, People 483 → 131 → 483)
+function sizeAs(s, f) { if (f && f[s.dataset.w] != null) { s.classList.add("sized"); s.style.setProperty("--f", f[s.dataset.w]); } return s; }
 async function resetLayout() {   // the active desktop only (UN-079); in the desktop chip's ^ menu since it left the top right (UN-092)
   // the panes go with the layout: their tabs come back into the chat's tab row (CFG-1373)
   const back = Object.values(S.panes || {}).map((r) => r.tab).filter((t) => !Dock.isDock(t) && t !== S.coordinator && !tabs.includes(t));
