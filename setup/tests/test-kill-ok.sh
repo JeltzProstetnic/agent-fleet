@@ -183,6 +183,17 @@ t_negative_refused() {
 }
 run_test "negative or restricted answers: refused" t_negative_refused
 
+# fleet-care 2026-12-26 10:1x: "Stop it (Recommended)" was refused ("stop" is no kill word: it can mean SIGSTOP) and the
+# refusal did not say how to word the question — it now names a label that passes
+t_refusal_names_a_label() {
+    ko_setup; consent Q-K6d "Stop it (Recommended)" "$Q_LOCAL"
+    ko Q-K6d local 4242 4243
+    echo "    measured rc=$RC: ${OUT:0:200}"
+    assert_eq "3" "$RC" "still refused" || return 1
+    assert_contains "$OUT" "Yes, kill them" "the refusal names a yes-option label that passes"
+}
+run_test "a refused label: the refusal names one that passes" t_refusal_names_a_label
+
 # ── 7: pid 1 → refused even when approved ──────────────────────────────────────
 t_pid1_refused() {
     ko_setup; printf '1 systemd\n' >> "$FAKE_PS_TABLE"; echo 1 >> "$FAKE_ALIVE"

@@ -129,7 +129,8 @@ if "?" in ans:
 words = re.findall(r"[^\W_]+", re.sub(r"\(recommended\)", " ", ans.lower()))
 bad = [w for w in words if w not in WORDS]
 if not words or bad or len(words) > 4:
-    refuse("the answer to %s (%r) is no plain yes — at most 4 words, each one of yes/ja/ok/okay/kill/them/both/all/it/please%s"
+    refuse("the answer to %s (%r) is no plain yes — at most 4 words, each one of yes/ja/ok/okay/kill/them/both/all/it/please%s;"
+           " ask again with a yes-option labelled e.g. Yes, kill them — stop can mean pause, so it never counts"
            % (qid, ans[:60], " (not: %s)" % " ".join(bad[:3]) if bad else ""))
 try:
     age = (datetime.datetime.now() - datetime.datetime.fromisoformat(str(last.get("time", "")))).total_seconds()

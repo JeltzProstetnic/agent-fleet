@@ -129,6 +129,15 @@ t_dash_stripped() {
 }
 run_test "a dash between number and answer is stripped (review F4)" t_dash_stripped
 
+t_bound_forward_records() {
+    setup_env; asked 3430 timeout fleet-care sid-12 "$ONEQ"
+    # what `afd forward` files for "3430 2" (lib-afd-forward.sh binds it: for_question) and line 104 annotates
+    reply '{"id":913,"message":"3430 2","for_question":3430,"redirected":true,"forwarded_from":"other-project"}' >/dev/null
+    echo "    measured header=$(rec_field header) answer=$(rec_field answer) source=$(rec_field source)"
+    assert_eq "Q-CFG-REL6|Later" "$(rec_field header)|$(rec_field answer)" "a forwarded late answer bound to its question is recorded (CFG-1784)"
+}
+run_test "a forwarded late answer bound to its question (for_question) is recorded (CFG-1784)" t_bound_forward_records
+
 t_old_inputs_pruned() {
     setup_env; asked 3420 timeout cfg-agent-fleet sid-11 "$ONEQ"
     local d="$HOME/.local/state/fleet-consent/asked-input"

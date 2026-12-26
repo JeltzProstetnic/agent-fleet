@@ -1382,7 +1382,8 @@ test_ask_ignores_other_projects_message() {
     mkdir -p "$MOCK_HOME/beta/.git"
     printf '%s\n' '{"id":91,"message":"@beta hello","timestamp":"t","persona":"Bot"}' > "$MOCK_HOME/pending.jsonl"
     local rc=0
-    HOOK_AFK_TIMEOUT=1 run_hook_with "$(ask_json "$proj")" || rc=$?
+    # CFG-1783: 1 s was too short under gate load — the hook timed out before it had fetched and filed the message
+    HOOK_AFK_TIMEOUT=5 run_hook_with "$(ask_json "$proj")" || rc=$?
     assert_not_contains "$HOOK_STDERR" "hello" "another project's message is not an answer (stderr: $HOOK_STDERR)"
     assert_file_contains "$MOCK_HOME/.afd-msgs/beta.jsonl" "@beta hello" "it is queued for its project instead"
 }
