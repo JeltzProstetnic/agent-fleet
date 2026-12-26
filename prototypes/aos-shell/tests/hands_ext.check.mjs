@@ -357,6 +357,9 @@ await step("esc", async () => {
   await pressResume(page);   // his Resume on the banner
   out.banner_after_resume = await bannerOf(page);
   out.status_after_resume = await status();
+  // CFG-1780: the extension's resume message can land after the click returns (seen once under gate load: still
+  // stopped right after Resume); a bounded wait for the stopped list to clear — the assertion stays as strict
+  for (let i = 0; i < 25 && (out.status_after_resume.stopped || []).length; i++) { await sleep(200); out.status_after_resume = await status(); }
   out.fill_after_resume = await call({ cmd: "form.fill", tab: out.opened_tab, frame: 0, pace: 50, fields: [{ ref: refs.phone, value: "0699", overwrite: true }] });
   await call({ cmd: "release", tab: out.opened_tab });
   await sleep(200);
