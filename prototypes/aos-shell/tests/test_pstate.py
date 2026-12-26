@@ -432,7 +432,8 @@ def test_a_session_waiting_only_for_a_workflow_has_an_idle_dot_a_mid_turn_one_a_
     fs = _get(base + "/api/fleet-state")
     assert fs["sessions"]["life"]["state"] == "idle", fs["sessions"]["life"]
     assert [(d["project"], d["state"]) for d in dots(fs, fs["sessions"]["life"]["persona"]) if d["project"] == "life"] == [("life", "idle")]
-    assert (tmp / "probes").read_text().splitlines() == ["21 --probe"]
+    typing_probes = lambda: [l for l in (tmp / "probes").read_text().splitlines() if not l.endswith(" --deny")]   # noqa: E731 — CFG-1768's light refusal read (`--probe --deny`) is a different read
+    assert typing_probes() == ["21 --probe"]
     (tmp / "probe.word").write_text("busy\n")
     app._cache.pop("turn-21", None)
     fs = _get(base + "/api/fleet-state")
@@ -441,7 +442,7 @@ def test_a_session_waiting_only_for_a_workflow_has_an_idle_dot_a_mid_turn_one_a_
     (tmp / "probe.word").write_text("workflow\n")
     app._cache.pop("turn-21", None)
     fs = _get(base + "/api/fleet-state")
-    assert fs["sessions"]["life"]["state"] == "working" and len((tmp / "probes").read_text().splitlines()) == 2, "mid-turn: working, the screen not read"
+    assert fs["sessions"]["life"]["state"] == "working" and len(typing_probes()) == 2, "mid-turn: working, the screen not read for the typing decision"
 
 
 WF_WAIT = {"kind": "workflow", "count": 1, "name": "nightly-sweep-1", "phase": 1, "phases": 2, "runtime": "55m50s", "tokens": "340.3k"}

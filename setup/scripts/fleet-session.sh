@@ -70,17 +70,18 @@ FS_REG="${RS_REGISTRY:-$SCRIPT_DIR/../../registry.md}"
 FS_CONF="${FLEET_SESSION_CONF:-$SCRIPT_DIR/../config/fleet-session-confidential.conf}"   # the confidential family (D6); absent = none
 FS_CARETAKER="${FLEET_SESSION_CARETAKER:-$(basename "$(cd "$SCRIPT_DIR/../.." && pwd)")}"   # the config repo this script lives in (D7)
 FS_CONFIDENTIAL_ROOT="" FS_CONFIDENTIAL_PARENT=""
-VERB="" TARGET="" TEXT="" ORDERED="" WAIT="" END_WAIT="" WORDS=() FS_TMP="" HEADLESS=0 WINDOW=0 HOW=()
+VERB="" TARGET="" TEXT="" ORDERED="" WAIT="" END_WAIT="" WORDS=() FS_TMP="" HEADLESS=0 WINDOW=0 HOW=() LINE="" HAS_LINE=0
 FS_PID="" FS_CWD="" FS_HITS=0 FS_REASON="" FS_NAME="" RS_RC=0 RS_OUT="" RS_ERR=""
 
 die()   { echo "fleet-session: ${1:-failed with no reason recorded — a bug in fleet-session.sh}" >&2; exit "${2:-2}"; }
-usage() { die "usage: fleet-session.sh list | start <project> [--headless|--window] --ordered W | show <project> | send <project> \"<text>\" --ordered W | nudge <project> --ordered W | read <project|pid> [--wait S] | stop <project> --ordered W [--end-wait S] | interrupt <project> --ordered W | care on [<project>…] [<50-90>] [--headless|--window] --ordered W | care off --ordered W | care status${1:+ — $1}" 2; }
+usage() { die "usage: fleet-session.sh list | start <project> [--headless|--window] --ordered W | show <project> | send <project> \"<text>\" --ordered W | nudge <project> --ordered W [--line \"<text>\"] | read <project|pid> [--wait S] | stop <project> --ordered W [--end-wait S] | interrupt <project> --ordered W | care on [<project>…] [<50-90>] [--headless|--window] --ordered W | care off --ordered W | care status${1:+ — $1}" 2; }
 
 parse_args() {
     local pos=()
     while (( $# )); do
         case "$1" in
             --ordered)  (( $# >= 2 )) || usage "--ordered needs the user's words"; ORDERED="$2"; shift ;;
+            --line)     (( $# >= 2 )) || usage "--line needs the text"; take_line "$2"; shift ;;   # CFG-1768: nudge types his whole line
             --wait)     [[ "${2:-}" =~ ^[0-9]+$ ]] || usage "--wait needs seconds"; WAIT="$2"; shift ;;
             --end-wait) [[ "${2:-}" =~ ^[0-9]+$ ]] || usage "--end-wait needs seconds"; END_WAIT="$2"; shift ;;
             --headless) HEADLESS=1 HOW+=(--headless) ;;   # start, care on (CFG-1151): af in a detached tmux session, no window
@@ -106,6 +107,7 @@ parse_args() {
         *)     usage "unknown verb '$VERB'" ;;
     esac
     (( HEADLESS && WINDOW )) && usage "--headless and --window exclude each other"
+    (( HAS_LINE )) && [[ "$VERB" != nudge ]] && usage "--line applies to nudge only"
     [[ -n "$WAIT" && "$VERB" != read ]] && usage "--wait applies to read only"
     [[ -n "$END_WAIT" && "$VERB" != stop ]] && usage "--end-wait applies to stop only"
     return 0
@@ -117,6 +119,12 @@ take_text() {
     local w=(); read -r -a w <<< "${1//[[:cntrl:]]/ }"
     TEXT="${w[*]+${w[*]}}"
     [[ -n "$TEXT" ]] || usage "send needs non-empty text"
+}
+# take_line <text> — LINE for nudge --line (CFG-1768): the same one-line rule as take_text; empty → usage
+take_line() {
+    local w=(); read -r -a w <<< "${1//[[:cntrl:]]/ }"
+    LINE="${w[*]+${w[*]}}"; HAS_LINE=1
+    [[ -n "$LINE" ]] || usage "--line needs non-empty text"
 }
 
 # need_ordered <what> — the user's spoken yes, as words (E47): without them nothing runs (exit 3)
@@ -252,12 +260,15 @@ do_send() {
     else echo "sent to $TARGET (pid ${pid:-?})"; fi
 }
 
-# do_nudge — CFG-1705 S4: wake an idle session with one fixed word (remote-session-nudge.sh: two writes, no clear, no wait); the line waits in its outbox for its hook; a refusal passes through at once
+# do_nudge — CFG-1705 S4: wake an idle session with one fixed word (remote-session-nudge.sh: two writes, no clear, no wait); the line
+# waits in its outbox for its hook; a refusal passes through at once. CFG-1768: with --line his whole line is typed as the prompt instead
 do_nudge() {
     need_ordered nudge
-    RS_RC=0; RS_OUT=$(bash "$FS_NUDGE" "$TARGET" --ordered "$ORDERED" 2> "$FS_TMP") || RS_RC=$?; RS_ERR=$(sed 's/^remote-session: //' "$FS_TMP")
+    local extra=(); (( HAS_LINE )) && extra=(--line "$LINE")
+    RS_RC=0; RS_OUT=$(bash "$FS_NUDGE" "$TARGET" --ordered "$ORDERED" ${extra[@]+"${extra[@]}"} 2> "$FS_TMP") || RS_RC=$?; RS_ERR=$(sed 's/^remote-session: //' "$FS_TMP")
     (( RS_RC == 0 )) || pass_through
-    echo "woke $TARGET ($(grep -o 'pid [0-9]*' <<<"$RS_OUT" | head -1)) with one word — its outbox holds the line"
+    if (( HAS_LINE )); then echo "typed the line into $TARGET ($(grep -o 'pid [0-9]*' <<<"$RS_OUT" | head -1)) as its prompt"
+    else echo "woke $TARGET ($(grep -o 'pid [0-9]*' <<<"$RS_OUT" | head -1)) with one word — its outbox holds the line"; fi
 }
 
 # do_show — CFG-1152: a session started with `start --headless` as one Windows Terminal tab attached to its tmux

@@ -184,6 +184,31 @@
   session AFOS woke was refused ("is shell — only an idle session takes the wake word"); it takes `idle`, `shell` and the
   workflow wait now.
 
+### CFG-1766 — a slow or failed session probe no longer shows every session as gone (2026-12-25; the user: "for a few minutes before and a few seconds after the afos reload all sessions showed "no session" gave me a big scare")
+- When `fleet-session.sh list` fails or times out, AFOS keeps the last sessions it saw instead of drawing them as gone. Their
+  tab says "status unknown" (the full label on hover), and their chat, their pane's header and their project tile say
+  "status unknown — probe slow (<why>)". After 5 minutes the label says how long ("status unknown for 7 min — probe slow (…)").
+- A session is shown as gone only when a list that answered does not have it.
+- The same applies to another machine: when its snapshot's own list failed, or the machine did not answer, its last sessions
+  stay and carry the label ("Z8: no answer within 30 s"). The snapshot now says whether its list answered (`probe`). The
+  envelope version is unchanged, so an older AFOS still reads it, and a snapshot from before this change is judged by its error.
+- Each failed probe writes one line to the server log, with its duration and reason, at most once a minute (the next line counts
+  the ones it skipped). A line also marks when the probe answers again.
+- `/api/fleet-state` carries `probe` ({ok} or {ok: false, since, why, fails, label}), and every kept session carries `stale`.
+### CFG-1772 — People and Entertainment stay still while the page refreshes, and so does the input box (2026-12-25; the owner: "the people and entertainment widgets still keep resizing down and up vertically in random intervals … takes away focus from the inputbox and sets the input box back to the far left")
+- A full redraw of the desk (a poll that found the state changed, the load after a click) built People and Entertainment
+  anew every time, even with nothing in them changed. Now they stay the same widgets on the page, untouched, at the same
+  height; when something in them did change (a person's role, what plays) only that part is drawn new, every other tile and
+  button stays, and where People's list was scrolled stays too (`static/keep.js`).
+- The chat's input box came back from every full redraw with its focus and caret, but showing the start of a long line again;
+  it now stays scrolled where it was. The same for the chat's own and a chat widget's redraws.
+- A tile kept across redraws opens the person, project or document as the state has it now.
+- People and Entertainment no longer jump in height together (the owner: "both widgets are simultaneously affected the same
+  way or by one common cause"). The cause was the browser-extension notice above the taskbar: while it shows, the columns
+  under it keep a band free, and it hid on every poll that carried no notice — also one that did not say the paired
+  extension is the shipped one — so it flipped on and off and every widget under it jumped. It now goes away only when the
+  paired extension is the one that ships, and it shows, hides or changes its words only after two polls in a row agree.
+
 ### CFG-1756 — a session waiting on a Workflow no longer looks idle (2026-12-25; the user: "in the real console this is recognizable, in afos console mode it looks too similar to idling")
 - A session that only waits on a Workflow (CFG-1752) showed AFOS's idle cursor and idle dot, so its silence read as "my lines
   no longer arrive". Now its console shows, in place of the idle cursor and right above the status line, Claude Code's ◯ and
@@ -226,3 +251,36 @@
 - The web-tab input boxes say whom they talk to ("Tell fleet-care what to do on this page …" while care is on), and change
   by themselves within a poll when care switches on or off.
 - The moon's care switch, its toast and the ☾ hover no longer say the Coordinator is the caretaker; they name care's session.
+
+### CFG-1768 — a line to a free session is typed as its prompt; auto-mode refusals show (2026-12-25; the user: "more refusals in a project despite my explicit orders. afos commands must be on same level as direct console commands")
+- A line to a FREE session (idle, a background shell, the workflow wait — no question held or up) is TYPED whole as the
+  session's prompt through the driver (`remote-session-nudge.sh --line`: the same checks as the wake word — the record, no
+  dialog, no held question, an empty box — then the text and Enter; a line of 64+ bytes as ONE bracketed paste), so Claude
+  Code reads it as the user's own prompt with his authority. Since the CFG-1705 mailbox the idle session got one word typed
+  and his line as hook text; the auto-mode classifier saw the prompt "afos" and refused what he had ordered (four times).
+  No outbox file is written for a typed line (a file would reach the model a second time as hook text).
+- The outbox and the hook stay for a session mid-turn (its next tool step) and for a line at a held question; a line the
+  driver refuses now (his draft in the box, a dialog that just came up) is parked in the outbox, the label says why
+  ("queued — idle, could not type it: …"), and the poll takes it back out and types it every NUDGE_GAP for as long as the
+  session is free. One driver per session at a time: a second line waits ("queued — idle, waits for the line being typed")
+  and is typed after the first. A verdict that comes late settles the line as before (CFG-1765); a late refusal parks it.
+- The auto-mode classifier's refusal during a turn — Claude Code's own row `bash blocked by auto mode · /permissions · Auto
+  mode: [<reason>]` above the input box — shows as a line under the working dots in the chat and under the working line in
+  the console view, and in the tab's hover; the driver's read-only probe reads it off the busy session's screen every 10 s
+  off the request thread (a real 2.1.348 capture: `setup/tests/fixtures/cfg1768/autodeny-turn.txt`).
+- The approval prompt for the refused call (its shape COMPOSED until a real capture — `fixtures/cfg1768/README.md`) is the
+  session's card: the tool, the call, the classifier's reason and the console's own options; a click presses that option in
+  the pane through the driver's answer-dialog (the screen path, a labelled last resort). A dialog the driver cannot name is
+  the "answer it in its console" card, never a button that would press a wrong key.
+- Review round (2026-12-25): `auto-deny` is named by the refusal header's shape alone (`<Tool> command blocked by auto mode`),
+  never by those words in prose — the model's answer about a refusal at an idle prompt, a question that mentions auto mode
+  (F1). A free session's line is typed only when no `.json` line of its session is still queued; else it parks behind it, so
+  the lines go in his order (F2). "Delivered" needs the driver's PROOF — one pane read after Enter showing the box empty, or
+  the transcript showing the line as his prompt since the typing; the Enter write failing or the box not clearing is exit 4,
+  refused "press Enter there", never parked as a file (the hook would hand the line to the model a second time) and never
+  typed again by itself; a pane in tmux copy mode is never typed into and the line stays retriable (F3). The auto-deny card
+  carries the refusal's tool and call back with the click; a dialog on the screen that is not the one the card was drawn
+  from is refused as "changed", no key pressed (F4). A refused typing is tried again 10 → 20 → 40 → 60 s after its attempts,
+  its reason logged once until it changes, and a reason that can never clear (no tmux pane) ends the attempts — the hook
+  takes the line at the session's next step. Follow-up: an auto-deny click that names no dialog (a page older than AFOS)
+  is refused "stale — reload", never pressed; the fleet's `lib-rs-screen.py` renderer moved to `lib-rs-render.py` beside it.

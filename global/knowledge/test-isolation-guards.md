@@ -173,3 +173,6 @@ in the repo; the suite ran 179 s instead of 60. `wsl.exe` is on WSL's PATH throu
 keeps nothing away from a test. Fix: the remote path refuses while `PYTEST_CURRENT_TEST` is set unless the test opts in
 (an explicit env flag, set only by tests that fake everything or are meant to reach the host) — the same shape as a
 live-AFD guard. Tell-tale: a suite suddenly several times slower right after a config default changed.
+
+## A PATH stub harness that appends the inherited PATH reaches the live tools
+2026-12-25 21:51 (a project's test suite, fixed there): a script test ran a bash script under subprocess with fake tools as PATH stubs, building PATH as `<stubs>:` + the inherited PATH. `~/.local/bin` (the fleet's real `afd`) was on it, so a test that dropped its `afd` stub fell through to the real one and sent 4 real Telegram lines. A script-test harness sets PATH to `<stubs>:/usr/bin:/bin`, never the inherited PATH, and HOME to a tmp dir when the script derives paths from HOME.

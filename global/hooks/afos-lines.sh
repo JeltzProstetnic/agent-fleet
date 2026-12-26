@@ -9,10 +9,13 @@
 # CRITICAL: it runs on EVERY prompt and tool step — the common case (no outbox) is a few pure-bash tests, nothing spawned.
 # Hardening (risk review 2026-12-24): a SUBAGENT's call (payload with `agent_id`, the check of subagent-box.sh) is never a
 # delivery — the owner's lines reach the main session only; the session id must be a plain token (^[A-Za-z0-9_-]{1,128}$)
-# before it names a directory; the wake word AFOS types into an idle session (`afos`, AFOS_WAKE_WORD — the nudge's RS_NUDGE_WORD
-# default) is explained to the model as no order, with the lines or alone at a held question; at an EMPTY outbox the word is a
-# stray (a second wake for a line already drained, CFG-1765) and the prompt is BLOCKED — Claude Code erases it, no model turn,
-# the one-line reason shows in the console alone.
+# before it names a directory; the wake word (`afos`, AFOS_WAKE_WORD — the nudge's RS_NUDGE_WORD default) is explained to the model
+# as no order, with the lines or alone at a held question; at an EMPTY outbox the word is a stray (a second wake for a line already
+# drained, CFG-1765) and the prompt is BLOCKED — Claude Code erases it, no model turn, the one-line reason shows in the console alone.
+# CFG-1768 (the user 2026-12-25: "afos commands must be on same level as direct console commands"): AFOS no longer types the word —
+# a FREE session gets his whole line typed as its prompt (remote-session-nudge.sh --line), so the outbox and this hook serve a
+# session mid-turn (its next tool step) and a line parked while the box was not free; the word still comes from an older AFOS, a
+# caretaker or a hand, and the rules above keep holding for it.
 # Protocol: exit 0 with no output = nothing; exit 0 with the JSON envelope = the lines (and/or the wake note); exit 0 with
 # {"decision":"block","reason":…} = the stray wake word; exit 1 with the reason on stderr = the outbox could not be read
 # (safe-run.sh shows HOOK FAILED). Never exit 2.

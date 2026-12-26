@@ -174,17 +174,20 @@ class FleetClient:
 
     NUDGE_TIMEOUT = 8   # s: resolve, the gate, three reads and two writes — the script itself never waits (CFG-1705 S4)
 
-    def nudge(self, ordered, late=None):
+    def nudge(self, ordered, late=None, line=None):
         """CFG-1705 S4: wake the IDLE session with one fixed word through `fleet-session.sh nudge` (remote-session-nudge.sh: two
         writes, no clear, no transcript confirm — the line itself waits in the session's outbox for its hook), his line as the
         gate's order. deliver()'s answer shape: a refusal's `detail` is the driver's reason (busy, a dialog, a held question, a box
         with text, no pane), given at once; a script past NUDGE_TIMEOUT answers `timeout` and is never killed (CFG-1379) — that is
-        UNKNOWN, not refused: the word may be on its way in, and `late(verdict)` (CFG-1765) gets the driver's answer once it ends."""
+        UNKNOWN, not refused: the word may be on its way in, and `late(verdict)` (CFG-1765) gets the driver's answer once it ends.
+        CFG-1768 (the user: "afos commands must be on same level as direct console commands"): with `line` the driver types his
+        WHOLE line as the free session's prompt (`--line`, one line) instead of the word — the same checks, the same two writes."""
         words = " ".join(str(ordered or "").split()) or "afos"
+        text = " ".join(str(line or "").split())
         done = (lambda rc, out, err: late(self.verdict(rc, err))) if late else None
         timeout, self.timeout = self.timeout, self.NUDGE_TIMEOUT
         try:
-            rc, _, err = self._call("nudge", self.project, "--ordered", words, late=done)
+            rc, _, err = self._call("nudge", self.project, "--ordered", words, *(["--line", text] if text else []), late=done)
         finally:
             self.timeout = timeout
         return self.verdict(rc, err)

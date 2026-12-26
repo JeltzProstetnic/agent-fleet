@@ -77,6 +77,23 @@ def prompt_since(path, since, tail=TAIL):
     return False
 
 
+def _json(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def deny_label(deny):
+    """CFG-1768: the words AFOS shows for an auto-mode refusal — Claude Code's own console row when the screen gave it (`line`),
+    else composed from the tool and the reason in the console's shape; None for anything that is not an autodeny record."""
+    if not isinstance(deny, dict) or deny.get("kind") != "autodeny":
+        return None
+    if deny.get("line"):
+        return str(deny["line"])
+    return f"{deny.get('tool') or 'a tool'} blocked by auto mode · /permissions · Auto mode: [{deny.get('reason') or 'no reason shown'}]"
+
+
 def load_lib(path):
     """The fleet's lib-rs-turn.py at `path` as a module (its `state(path) -> (over, why)`), or None when absent or not that lib.
     A loaded lib is kept per path; a missing one is looked for again next time (deployed later, AFOS still running)."""
@@ -112,28 +129,53 @@ class TurnProbe:
     def __init__(self, script, timeout=PROBE_TIMEOUT):
         self.script, self.timeout = script, timeout
 
-    def read(self, pid):
-        """(status, wait): the status word — idle | shell | workflow | busy | waiting | none, the LAST line; None when the script
-        is missing, fails or does not answer in time — and, for workflow only, the `wait <json>` line before it as a dict
-        (CFG-1756: lib-rs-screen.py's name, phase, runtime), else None."""
+    def read_all(self, pid):
+        """{"status", "wait", "deny"}: the status word — idle | shell | workflow | busy | waiting | none, the LAST line; None when the
+        script is missing, fails or does not answer in time — and the lines before it, each its own: for workflow the `wait <json>`
+        (CFG-1756: lib-rs-screen.py's name, phase, runtime), for any status the `deny <json>` (CFG-1768: the auto-mode classifier's
+        refusal on the screen, lib-rs-screen.py autodeny — kind "autodeny", else None)."""
+        none = {"status": None, "wait": None, "deny": None}
         if not self.script or not os.path.isfile(self.script):
-            return None, None
+            return none
         try:
             r = subprocess.run(["bash", self.script, str(pid), "--probe"], capture_output=True, text=True, timeout=self.timeout)
         except (OSError, subprocess.TimeoutExpired):
-            return None, None
+            return none
         lines = [x.strip() for x in r.stdout.strip().splitlines()]
         if r.returncode != 0 or not lines or not lines[-1]:
-            return None, None
-        status, wait = lines[-1], None
+            return none
+        status, wait, deny = lines[-1], None, None
         for x in lines[:-1]:
             if status == "workflow" and x.startswith("wait "):
-                try:
-                    got = json.loads(x[5:])
-                except ValueError:
-                    got = None
+                got = _json(x[5:])
                 wait = got if isinstance(got, dict) and got.get("kind") == "workflow" else None
-        return status, wait
+            elif x.startswith("deny "):
+                got = _json(x[5:])
+                deny = got if isinstance(got, dict) and got.get("kind") == "autodeny" else None
+        return {"status": status, "wait": wait, "deny": deny}
+
+    def read(self, pid):
+        """(status, wait) — read_all's first two, the shape every caller before CFG-1768 reads."""
+        r = self.read_all(pid)
+        return r["status"], r["wait"]
+
+    def deny(self, pid):
+        """CFG-1768: the auto-mode classifier's refusal on a BUSY session's screen, by the driver's LIGHT read (`<pid> --probe --deny`:
+        the record and the pane once — no dialog guard, no transcript, no typing decision, so a turn in flight is never judged by
+        it): the `deny <json>` record (kind "autodeny"), else None — none shown, an idle record, the script missing or late."""
+        if not self.script or not os.path.isfile(self.script):
+            return None
+        try:
+            r = subprocess.run(["bash", self.script, str(pid), "--probe", "--deny"], capture_output=True, text=True, timeout=self.timeout)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if r.returncode != 0:
+            return None
+        for x in r.stdout.strip().splitlines():
+            if x.strip().startswith("deny "):
+                got = _json(x.strip()[5:])
+                return got if isinstance(got, dict) and got.get("kind") == "autodeny" else None
+        return None
 
     def status(self, pid):
         """idle | shell | workflow | busy | waiting | none — or None when the script is missing, fails or does not answer in time."""

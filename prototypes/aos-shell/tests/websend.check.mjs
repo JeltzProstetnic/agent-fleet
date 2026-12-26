@@ -11,7 +11,7 @@
 // CFG-1705: a line is MAIL — it waits in the Coordinator's outbox ("unknown" on the page, the server's label on the tab) until the
 // session's hook takes it; here "arrival" is this script renaming the outbox files `.delivered`, as the hook does.
 // Usage: node websend.check.mjs <afos-base> <the Coordinator's project> <the server's home (its $AFD_MSG_DIR/.lines sits under it)>
-import { mkdtempSync, existsSync, readdirSync, renameSync, writeFileSync, unlinkSync } from "node:fs";
+import { mkdtempSync, existsSync, readdirSync, renameSync, writeFileSync, unlinkSync, readFileSync, appendFileSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 
@@ -120,6 +120,12 @@ await step("on the Coordinator's tab the queue shows the lines — his words, ne
   const box = join(home, ".afd-msgs", ".lines", coord);
   out.outbox = existsSync(box) ? readdirSync(box).sort() : null;
   for (const f of out.outbox || []) if (f.endsWith(".json")) renameSync(join(box, f), join(box, f.slice(0, -5) + ".delivered"));
+  // CFG-1768: a free session's line is TYPED as its prompt and Claude Code records it as his user row at once; the test's stub kept
+  // the typed lines aside (typed-lines) so the queue above could be seen — here they land in the Coordinator's transcript
+  const typedFile = join(home, "typed-lines"), tr = join(home, coord + ".jsonl");
+  if (existsSync(typedFile)) for (const t of readFileSync(typedFile, "utf8").split("\n").filter(Boolean))
+    appendFileSync(tr, JSON.stringify({ type: "user", uuid: "typed-" + Math.random().toString(36).slice(2), timestamp: new Date().toISOString(),
+      message: { role: "user", content: t }, origin: { kind: "human" } }) + "\n");
   await page.evaluate(() => refreshTab());
   await sleep(600);
   out.coordArrived = await shown();

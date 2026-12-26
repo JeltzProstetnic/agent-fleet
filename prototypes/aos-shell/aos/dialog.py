@@ -196,7 +196,7 @@ def parse_dialog(text):
     head = _HEAD.match(lines[0])
     if not head:
         return None
-    opts, question, kind, shown = [], None, "approval", None
+    opts, question, kind, shown, refusal, call = [], None, "approval", None, None, None
     for line in lines[1:]:
         m = _OPT.match(line)
         if m and not line.startswith("answer with"):
@@ -209,6 +209,10 @@ def parse_dialog(text):
                          "checked": None if box is None else box.startswith("[✔")})
         elif line.strip().startswith("the question:"):
             question = line.split("the question:", 1)[1].strip()
+        elif line.strip().startswith("the refusal:"):   # CFG-1768: the auto-mode refusal prompt — "<tool> — <reason>", for the card
+            refusal = line.split("the refusal:", 1)[1].strip()
+        elif line.strip().startswith("the call:"):      # CFG-1768: the call the classifier refused, as the screen shows it
+            call = line.split("the call:", 1)[1].strip()
         elif line.startswith("answer with:"):
             if " answer-dialog " in line:
                 d = _DIALOG_CMD.search(line)
@@ -217,7 +221,33 @@ def parse_dialog(text):
                 kind = "ask-multi" if "boxes to tick" in line else "ask-single"
     if question and question.startswith("(its text cannot be read"):
         question = None
-    return {"kind": kind, "label": head.group(2), "options": opts, "question": question, "shown": shown}
+    return {"kind": kind, "label": head.group(2), "options": opts, "question": question, "shown": shown, "refusal": refusal, "call": call}
+
+
+def refusal_parts(d):
+    """CFG-1768: (tool, reason) of a parsed auto-deny report (`the refusal: <tool> — <reason>`): the tool "?" when none was read, the
+    reason None when none."""
+    text = str((d or {}).get("refusal") or "")
+    tool, reason = text.split(" — ", 1) if " — " in text else (text, "")
+    return tool.strip() or "?", reason.strip() or None
+
+
+def same_dialog(d, expect):
+    """CFG-1768 F4: is the dialog `d` on the screen now the one the card `expect` was drawn from — the same name (`shown`), tool (any
+    case) and call (whitespace folded)? Two refusals in a row look alike but for their call: a click meant for the first must never
+    press the second's option. A click without expectations (`expect` empty: a page older than the server, a stale tab) is never the
+    refusal prompt it did not name — False for auto-deny; Claude Code's own one-per-session dialogs (trust, imports, MCP) need none —
+    True. No dialog — False."""
+    if not isinstance(d, dict):
+        return False
+    if not expect:
+        return d.get("shown") != "auto-deny"
+    if "shown" in expect and (expect.get("shown") or None) != (d.get("shown") or None):
+        return False
+    tool, _ = refusal_parts(d)
+    if "tool" in expect and norm(expect.get("tool")).casefold() != norm(tool).casefold():
+        return False
+    return "what" not in expect or norm(expect.get("what")) == norm(d.get("call"))
 
 
 class DialogClient:
@@ -237,16 +267,26 @@ class DialogClient:
         r = self._run(pid, "dialog")
         return parse_dialog(r.stdout) if r is not None and r.returncode == 0 else None
 
-    def answer(self, pid, picks, text=None):
+    def answer(self, pid, picks, text=None, expect=None):
+        """The pick alone — answer_why's ok (the remote client over the hop, older callers)."""
+        return self.answer_why(pid, picks, text, expect)[0]
+
+    def answer_why(self, pid, picks, text=None, expect=None):
+        """(ok, why) of a pick into the dialog on pid's screen. The dialog is read AGAIN first and must be the one the card was drawn
+        from (`expect`: its name, tool and call — same_dialog, CFG-1768 F4), else "changed" and no key is pressed — "stale" when the
+        click named no dialog at all for a refusal prompt (a page older than the server: reload it); "gone" when no dialog with
+        options is up; "refused" when the picks do not fit it or the driver refused; None with ok."""
         d = self.read(pid)
         if not d or d["kind"] == "console-only":
-            return False
+            return False, "gone"
+        if not same_dialog(d, expect):
+            return False, "changed" if expect else "stale"
         by_n = {o["n"]: o["text"] for o in d["options"]}
         if any(p not in by_n for p in picks) or (not picks and not text):
-            return False
+            return False, "refused"
         if d["kind"] == "approval":
             if len(picks) != 1 or not d["shown"]:
-                return False
+                return False, "refused"
             words = f"picked {picks[0]}: {by_n[picks[0]]}"
             args = [pid, "answer-dialog", d["shown"], picks[0], "--last-resort", LAST_RESORT_DIALOG, "--ordered", words]
         else:
@@ -261,7 +301,8 @@ class DialogClient:
             words = f"picked {chosen}" + (f" ({norm(d['question'])[:80]})" if d["question"] else "")
             args += ["--last-resort", LAST_RESORT_ASK, "--ordered", words]   # the screen path: keys, a labelled last resort (S6)
         r = self._run(*args)
-        return r is not None and r.returncode == 0
+        ok = r is not None and r.returncode == 0
+        return ok, None if ok else "refused"
 
     def answer_round(self, pid, ask, answers):
         """The card's "Send answers" (CFG-1283): the whole round as ONE driver call, each answer pinned to its question.

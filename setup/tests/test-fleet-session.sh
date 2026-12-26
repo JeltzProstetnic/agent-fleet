@@ -810,4 +810,35 @@ EOF
 }
 run_test "nudge: one project + --ordered → remote-session-nudge.sh; refusals pass through with exit 3" test_nudge_verb
 
+# CFG-1768: `nudge <project> --ordered W --line "<text>"` types his WHOLE line as the free session's prompt (remote-session-nudge.sh
+# --line) instead of the wake word; the text is ONE line (control characters become spaces, as send's take_text does).
+test_nudge_line() {
+    f_setup
+    export FLEET_SESSION_NUDGE="$TEST_TMPDIR/nudge-stub" NUDGE_LOG="$TEST_TMPDIR/nudge-calls"; : > "$NUDGE_LOG"
+    cat > "$FLEET_SESSION_NUDGE" << 'EOF'
+#!/usr/bin/env bash
+printf '%s|' "$@" >> "$NUDGE_LOG"; echo >> "$NUDGE_LOG"
+if [[ -f "$NUDGE_LOG.rc" ]]; then echo "remote-session: not typed: pid 777's input box is not empty — the line waits in AFOS until the box is clear" >&2; exit "$(cat "$NUDGE_LOG.rc")"; fi
+echo "typed the line into pid 777 (13 chars, 2 writes, no clear)"
+EOF
+    chmod +x "$FLEET_SESSION_NUDGE"
+    local out rc=0
+    out=$(bash "$FS_RUN" nudge alpha --ordered "run the suite" --line "run the suite" 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 0 "$rc" "nudge --line → rc 0 (err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "alpha|--ordered|run the suite|--line|run the suite|" "$(cat "$NUDGE_LOG")" "the nudge script gets the project, the order and the line"
+    assert_contains "$out" "typed the line into alpha" "stdout says the line was typed (out: $out)"
+    : > "$NUDGE_LOG"; rc=0
+    out=$(bash "$FS_RUN" nudge alpha --ordered "x" --line $'first\nsecond\tthird' 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq "alpha|--ordered|x|--line|first second third|" "$(cat "$NUDGE_LOG")" "control characters become spaces: one line, never an Enter mid-order"
+    rc=0; out=$(bash "$FS_RUN" nudge alpha --ordered "x" --line "   " 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 2 "$rc" "an empty --line is a usage error (rc $rc)"
+    echo 3 > "$NUDGE_LOG.rc"; rc=0
+    out=$(bash "$FS_RUN" nudge alpha --ordered "x" --line "later" 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 3 "$rc" "a refusal passes its exit 3 through"
+    assert_file_contains "$TEST_TMPDIR/err" "input box is not empty" "with its reason, without the remote-session prefix"
+    unset FLEET_SESSION_NUDGE NUDGE_LOG
+    f_teardown
+}
+run_test "CFG-1768: nudge --line hands his whole line to remote-session-nudge.sh as one line; empty is usage; refusals pass through" test_nudge_line
+
 suite_summary

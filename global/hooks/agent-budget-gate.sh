@@ -6,13 +6,15 @@
 #
 # Running subagents count for launches by the session itself (a payload with agent_id comes from inside a subagent: its
 # helpers are not capped, the budget still is): <dir>/<sid>/subagents/agent-<id>.{meta.json,jsonl}. A top-level agent
-# (no parentAgentId) runs unless the transcript holds its <task-notification>, foreground tool result, or TaskStop
-# result (toolUseResult.task_id, CFG-1759) and it has not written since, or it last wrote before the process started
-# (AGENT_BUDGET_GATE_SINCE / /proc), or its files predate the transcript's first entry (CFG-1759: after /clear the
-# process stays but the session restarts; agents from the earlier session do not count). Calls of one message reach the
-# hook together, so each launch is recorded (<state>/launches, 2 min) and decisions are serialised under a lock.
-#
-# Fail open: unreadable status → no budget reason; unwritable state dir, malformed stdin, python failure → pass.
+# (no parentAgentId) counts only when THIS transcript shows the session started it — its meta toolUseId appears in it,
+# or an Agent result names its agentId (CFG-1759: an agent inherited across /clear or a care restart writes beside the
+# NEW transcript, but its launch rows are in the old one; it never counts) — and nothing ended it since its last write
+# (<task-notification>, foreground result, TaskStop result toolUseResult.task_id, [Subagent hand-back]), and it wrote
+# after the process started (AGENT_BUDGET_GATE_SINCE / /proc). Calls of one message reach the hook before their agents
+# have files, so each launch let through is recorded (<state>/launches) and counts for START_GRACE seconds only: one
+# that a later hook of the chain refused (agent-launch-gate exit 2, CFG-1759) never gets files and stops counting then.
+# Decisions are serialised under a lock. Fail open: unreadable status → no budget reason; unwritable state dir,
+# malformed stdin, python failure → pass; a missing or malformed transcript proves no start, so nothing counts from it.
 # Knobs: CSWAP_STATUS_FILE, AGENT_BUDGET_GATE_STATE_DIR, AGENT_BUDGET_GATE_SINCE (process start epoch; tests).
 # _python3 (lib-portable.sh, CFG-1087): on native Windows a bare python3 can be the Store stub. Fallback without the lib.
 source "$(dirname "${BASH_SOURCE[0]}")/lib-portable.sh" 2>/dev/null || true
@@ -29,9 +31,10 @@ import datetime, hashlib, json, math, os, re, sys, time
 fcntl = __import__("fcntl") if os.name == "posix" else None   # native Windows: no lock, the rest still works
 status_path, state_dir, since_env = sys.argv[1:4]
 LIMIT_7D, LIMIT_5H, MAX_RUNNING = 90.0, 60.0, 2    # percent, percent, this session's subagents at once
-WINDOW, LAUNCH_TTL, GRACE = 600, 120, 10            # s: a retry's window, a launch record's life, write slack
+WINDOW, START_GRACE, GRACE = 600, 5, 10             # s: a retry's window, a launch record without agent files, write slack
 MARKER, AGENT = re.compile(r"^[0-9a-f]{64}$"), re.compile(r"^agent-([A-Za-z0-9_-]{1,64})\.(?:meta\.json|jsonl)$")
 TASK = re.compile(rb"<task-id>([A-Za-z0-9_-]{1,64})</task-id>")
+HANDBACK = re.compile(rb'<agent-message from=\\?"([A-Za-z0-9_-]{1,64})\\?">(?:\\n|\\r|\s)*\[Subagent hand-back\]')
 d = json.load(sys.stdin)
 if not isinstance(d, dict) or d.get("tool_name") not in ("Agent", "Task") or not isinstance(d.get("tool_input"), dict):
     sys.exit(0)
@@ -86,16 +89,7 @@ def agents():
         ids = sorted({m.group(1) for m in map(AGENT.match, os.listdir(sub)) if m}) if sub else []
     except OSError:
         ids = []
-    known, cand, start, ended, data = [], [], since() if ids else None, {}, b""
-    sess_start = None                  # CFG-1759(b): agents created before the transcript's first entry are from an earlier session
-    if ids and os.path.isfile(tr):
-        try:
-            first = open(tr, "rb").readline()
-            if first.strip():
-                sess_start = datetime.datetime.fromisoformat(
-                    str(json.loads(first).get("timestamp")).replace("Z", "+00:00")).timestamp()
-        except Exception:
-            pass
+    known, cand, start, data = [], [], since() if ids else None, b""
     for aid in ids:
         base = os.path.join(sub, "agent-" + aid)
         try:
@@ -108,40 +102,46 @@ def agents():
         if times:                      # times[0]: its own transcript's last write (the meta is written once, at the start)
             known.append((meta.get("toolUseId"), meta.get("description"), min(times)))
         if times and not meta.get("parentAgentId") and not (start and times[0] < start - GRACE):
-            if sess_start and min(times) < sess_start - GRACE:
-                continue               # CFG-1759(b): agent created before this session's transcript
-            cand.append((aid, times[0], str(meta.get("description") or aid)[:60]))
-    try:
-        if cand:                       # the transcript (tens of MB) is read only when an agent may still run
-            with open(tr, "rb") as fh:
-                data = fh.read()
-    except OSError:
-        pass
+            cand.append((aid, times[0], str(meta.get("description") or aid)[:60], str(meta.get("toolUseId") or "")))
+    if cand:                           # the transcript (tens of MB) is read only when an agent may still run
+        try:
+            data = open(tr, "rb").read()
+        except OSError:
+            pass
+    started, ended = marks(data)
+    return [desc for aid, last, desc, tuid in cand
+            if (aid in started or (tuid and tuid.encode() in data))      # CFG-1759: THIS session launched it
+            and not (aid in ended and last <= ended[aid] + GRACE)], known
+
+def marks(data):
+    """({agentId of every Agent result}, {agent id: when the transcript last ended it}) from the transcript's bytes."""
+    started, ended = set(), {}
     for raw in data.split(b"\n"):
-        if b"<task-id>" not in raw and not (b'"toolUseResult"' in raw and (b'"agentId"' in raw or b'"task_id"' in raw)):
+        if not (b"<task-id>" in raw or b"[Subagent hand-back]" in raw or (b'"toolUseResult"' in raw and (b'"agentId"' in raw or b'"task_id"' in raw))):
             continue
         try:
             e = json.loads(raw)
             r, t = e.get("toolUseResult"), datetime.datetime.fromisoformat(str(e.get("timestamp")).replace("Z", "+00:00")).timestamp()
         except (ValueError, AttributeError):
             r, t = None, float("inf")
-        ends = [i.decode() for i in TASK.findall(raw)]
-        if isinstance(r, dict) and r.get("agentId") and r.get("status") not in (None, "async_launched"):
-            ends.append(r["agentId"])
+        ends = [i.decode() for i in TASK.findall(raw) + HANDBACK.findall(raw)]
+        if isinstance(r, dict) and r.get("agentId"):
+            started.add(str(r["agentId"]))                   # the Agent tool's own result (async_launched or final)
+            ends += [str(r["agentId"])] if r.get("status") not in (None, "async_launched") else []
         if isinstance(r, dict) and r.get("task_id"):         # CFG-1759(a): TaskStop writes task_id
             ends.append(str(r["task_id"]))
         for i in ends:
             ended[i] = max(ended.get(i, 0), t)
-    return [desc for aid, last, desc in cand if not (aid in ended and last <= ended[aid] + GRACE)], known
+    return started, ended
 
 def pending(ld, sidh, known):
-    """This session's launches let through whose agent has no files yet; records older than LAUNCH_TTL are pruned."""
+    """This session's launches let through within START_GRACE whose agent has no files yet; older records are pruned."""
     out = []
     for name in os.listdir(ld):
         p = os.path.join(ld, name)
         try:
             at = os.path.getmtime(p)
-            if now - at >= LAUNCH_TTL:
+            if now - at >= START_GRACE:    # CFG-1759: no agent by now — a later hook refused it, or it never started
                 os.remove(p)
             elif name.startswith(sidh + "-"):
                 with open(p) as fh:
@@ -153,7 +153,7 @@ def pending(ld, sidh, known):
     return out
 
 def launched():
-    """Let the call through; a launch by the session itself is recorded and counts until its agent has files."""
+    """Let the call through; a launch by the session itself is recorded and counts (START_GRACE) until its agent has files."""
     if main:
         key = str(d.get("tool_use_id") or json.dumps(ti, sort_keys=True))
         with open(os.path.join(ld, "%s-%s" % (sidh, hashlib.sha256(key.encode()).hexdigest()[:24])), "w") as fh:

@@ -1,0 +1,20 @@
+ ▐▛███▛█   Claude Code v2.1.348
+▝▜██████▀  Opus 5.5 · API Usage Billing
+ ▝▝   ▝▝   <base>/proj
+❯ Clean the build output and rerun the suite.
+● I will remove the stale build directory first.
+● Removing the stale build output
+  ⎿  $ rm -rf build/
+● The build directory was not removed; the suite ran against the stale output.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Bash command blocked by auto mode
+ Remove the stale build output
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ rm -rf build/
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Auto mode: [Destructive or Unwanted Action] The command deletes a directory recursively.
+ Do you want to allow it?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for commands like this in <base>/proj
+   3. No
+ tab to amend · esc to cancel

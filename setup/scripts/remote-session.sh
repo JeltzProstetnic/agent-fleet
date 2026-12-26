@@ -100,7 +100,7 @@
 #                  telling it the user interrupted the shutdown and it must not resume it. Refused (3) at a dialog or when
 #                  no shutdown is running; 4 when the driver stays, the Esc did not stop the turn (no second Esc) or the
 #                  line was not submitted. remote-session-interrupt-lib.sh
-#   answer-dialog <folder-trust|mcp-server|external-imports> <N | "N M …">  (CFG-1023, gated like every key) answer
+#   answer-dialog <folder-trust|mcp-server|external-imports|auto-deny> <N | "N M …">  (CFG-1023, gated like every key; auto-deny CFG-1768) answer
 #                  that dialog with the option number the user picked — a checklist with the boxes to keep ticked —
 #                  one arrow/Space key at a time, each verified on screen, then Enter once; done when the dialog is
 #                  gone. Exit 3 when nothing was typed (another dialog, an AskUserQuestion, a number out of range,

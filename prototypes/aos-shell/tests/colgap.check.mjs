@@ -47,7 +47,9 @@ out.rest = await measure("rest");
 
 // 2. the extension's notice shows (as the poll brings it): the left column still ends at its bottom; the chat's column keeps
 // the notice's band free, so the notice covers no widget
-await page.evaluate(() => handsCheck({ notice: "afos-hands 0.12 is loaded, 0.13 ships — reload it: chrome://extensions → afos-hands → Reload" }));
+// (CFG-1772: two polls agreeing show or hide it — one odd poll never)
+const polls = (h) => page.evaluate((h) => { handsCheck(h); handsCheck(h); }, h);
+await polls({ notice: "afos-hands 0.12 is loaded, 0.13 ships — reload it: chrome://extensions → afos-hands → Reload" });
 await wait(300);
 out.noted = await measure("notice");
 out.covered = await page.evaluate(() => {
@@ -60,10 +62,10 @@ out.covered = await page.evaluate(() => {
 // 3. a reload while the notice still shows: the poll brings it again, the left column still reaches its bottom
 await page.reload({ waitUntil: "domcontentloaded" });
 await page.waitForSelector("#col-left > .area[data-w]", { timeout: 30000 });
-await page.evaluate(() => handsCheck({ notice: "afos-hands 0.12 is loaded, 0.13 ships — reload it" }));
+await polls({ notice: "afos-hands 0.12 is loaded, 0.13 ships — reload it" });
 for (let i = 0; i < 10; i++) { out.samples.push(await measure(`reload+notice+${i * 100}ms`)); await wait(100); }
 // 4. the notice gone (the extension reloaded): back to the plain desk
-await page.evaluate(() => handsCheck({ notice: null }));
+await polls({ loaded: "0.13", shipped: "0.13", notice: null });   // only a poll saying it ships hides it (CFG-1772)
 await wait(300);
 out.cleared = await measure("cleared");
 

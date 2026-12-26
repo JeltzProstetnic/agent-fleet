@@ -287,6 +287,8 @@ function tabState(p) {
       onclick: (e) => { e.stopPropagation(); loopMenu(p, e.currentTarget); } }));
   }
   if (s.question) kids.unshift(qBadge(p));   // it asks: the ? first, until the round is answered (Q-1283-SIGNAL)
+  const sb = staleBadge(s);   // CFG-1766: its status is not known — the list probe failed
+  if (sb) kids.unshift(sb);
   if (s.care) kids.push(el("span", { class: "tcare", text: "☾", title: `under care: ${FS.care?.project || "the caretaker"} watches ${p} and restarts it at ${FS.care?.threshold} % context` }));
   if (s.parked?.length) kids.push(el("span", { class: "tpark", text: String(s.parked.length), title: Night.parkedTitle(s.parked) }));
   if (s.ctx) kids.push(ringEl(s.ctx));
@@ -304,14 +306,24 @@ const tabMarks = (p) => el("span", { class: "tst", "data-tab": p }, tabState(p))
 // CFG-1531: "worktree: <name>" while the session runs in a worktree of its project (Night.worktree) — on its tab (tabState) and
 // in its pane's head (panes-ui.js paneArea, refreshed with the marks below); nothing otherwise
 const wtBadge = (s) => { const w = s?.live ? Night.worktree(s.worktree) : null; return w ? el("span", { class: "twt", text: w.text, title: w.title }) : null; };
+// CFG-1766: the list probe failed — the session is kept from the last good list, "status unknown" on its tab (the whole label its
+// hover), the whole label in its pane's head; nothing while the probe answers (probe.js)
+const staleBadge = (s, full) => { const l = s?.live && typeof Probe !== "undefined" ? Probe.of(s) : null;
+  return l ? el("span", { class: "tstale", text: full ? l : Probe.SHORT, title: `${l} — the session list did not answer, so AFOS shows the last one it got; a session goes only when a list that answered does not have it` }) : null; };
 function decorateTabs() {   // each tab's marks, replaced only where they changed (CFG-1392)
   if (typeof endPaint === "function") endPaint();   // the × red and blinking while its session shuts down — the chat's row and the widgets' (CFG-1451, app.js)
   for (const t of fsTabs()) {
     Quiet.kids(t, tabState(t.dataset.tab));
     const tab = t.closest(".tab");   // CFG-1321 Q-1321-3: grey while its machine has not answered, back when it does
     if (tab && typeof Machines !== "undefined") { const off = Machines.down(t.dataset.tab, FS); tab.classList.toggle("unreach", !!off); if (off) Quiet.attr(tab, "title", tab.title.replace(/ — \S+ has not answered.*$/, "") + ` — ${Machines.sinceText(off)}`); }
+    if (tab && typeof Probe !== "undefined") {   // CFG-1766: kept from the last good list — its hover leads with the label
+      const l = Probe.label(t.dataset.tab, FS, null), base = tab.title.replace(/^status unknown[^\n]*\n/, "");
+      tab.classList.toggle("stale", !!l);
+      Quiet.attr(tab, "title", l ? `${l}\n${base}` : base);
+    }
   }
-  for (const w of document.querySelectorAll(".pane-hd .pwt[data-tab]")) Quiet.kids(w, [wtBadge(FS?.sessions?.[w.dataset.tab])].filter(Boolean));   // CFG-1531
+  // CFG-1531: the worktree badge; CFG-1766: the whole "status unknown — probe slow (…)" label
+  for (const w of document.querySelectorAll(".pane-hd .pwt[data-tab]")) Quiet.kids(w, [staleBadge(FS?.sessions?.[w.dataset.tab], true), wtBadge(FS?.sessions?.[w.dataset.tab])].filter(Boolean));
 }
 // ---------- a session that asks (Q-1283-SIGNAL, UN-052) ----------
 // the DEV 2026-12-04: a "?" badge on the session's tab and on its project tile until the question is answered. The flag is the
@@ -328,6 +340,14 @@ function decorateQuestionTiles() {   // runs after every render and every fleet-
       if (asks && !had) t.append(qBadge(p.name)); else if (!asks && had) had.remove();
       // CFG-1381: a parent whose sub-project has a live session (the DEV: "the same golden border … but dashed line"), style.css
       if (t.classList.contains("tile")) t.classList.toggle("sub-live", sub.has(p.name));
+      // CFG-1766: the list probe failed — the tile's line says "status unknown — probe slow (…)" until a list answers again
+      const st = t.classList.contains("tile") && typeof Probe !== "undefined" ? t.querySelector(":scope > .txt > .st") : null;
+      if (st) {
+        const l = Probe.label(p.name, FS, FS ? null : p.live);
+        if (l) { if (st.dataset.was === undefined) st.dataset.was = st.textContent; Quiet.text(st, l); }
+        else if (st.dataset.was !== undefined) { Quiet.text(st, st.dataset.was); delete st.dataset.was; }
+        t.classList.toggle("stale", !!l);
+      }
       // CFG-1392 (the DEV: "Animate only while busy"): its GIF while the session works, its still first frame otherwise — the
       // picture's address set only when the state changed (tilePic, app.js)
       const img = p.agif && t.classList.contains("tile") ? t.querySelector(":scope > img") : null;

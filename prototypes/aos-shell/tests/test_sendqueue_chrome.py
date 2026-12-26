@@ -18,13 +18,30 @@ import pytest
 
 import server
 from test_dialog_round import ROUND, write_round
-from test_mailbox_server import HOOK, NUDGE_CASE, delivered_texts
+from test_mailbox_server import HOOK, NUDGE_CASE, arrived_texts
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHROME = os.path.expanduser("~/.cache/ms-playwright/chromium-1200/chrome-linux64/chrome")
 pytestmark = pytest.mark.skipif(not (shutil.which("node") and os.path.exists(CHROME)), reason="node + full Chrome needed")
 
-# the stub driver: `nudge <project> --ordered …` is the one-word wake — here it IS the woken session's prompt hook (NUDGE_CASE)
+# the stub driver: `nudge <project> --ordered … --line <text>` types his line as the free session's prompt (CFG-1768: the stub plays the
+# console, his user row lands in the transcript); the bare word is the woken session's prompt hook (NUDGE_CASE)
+
+
+def _in_order(got, expected):
+    """CFG-1768: `got` (one channel's lines, the [AFOS view: …] tail cut) is a subsequence of `expected`, in its order."""
+    idx = [expected.index(g.split(" [AFOS view: ")[0]) for g in got]
+    return idx == sorted(idx) and len(set(idx)) == len(idx)
+
+
+def _all_arrived(tmp, sid, expected):
+    typed, delivered = arrived_texts(tmp, sid)
+    print("typed as prompts:", [t[:30] for t in typed], "| delivered by the hook:", [d[:30] for d in delivered])
+    both = sorted(x.split(" [AFOS view: ")[0] for x in typed + delivered)
+    assert both == sorted(expected), (typed, delivered)
+    assert _in_order(typed, expected) and _in_order(delivered, expected), "each channel keeps his order"
+    assert all(" [AFOS view: " in x for x in typed + delivered), "each with its [AFOS view: …] line (CFG-1441)"
+    return typed, delivered
 STUB = """#!/usr/bin/env bash
 case "$1" in
   list) cat "$STUB/list.txt" ;;
@@ -91,10 +108,9 @@ def test_two_lines_in_short_succession_go_in_by_themselves_in_order(desk):
     assert out["everAgain"] is False, f"a 'send again' showed: {out['trace']}"
     assert not any(s.startswith("not ") or "refused" in s or "wait until" in s or "could not" in s for v in out["labels"].values() for s in v), out["labels"]
     assert out["emptyAt"] is not None and out["emptyAt"] < 15000, f"the queue did not empty by itself: {out['trace']}"
-    got = delivered_texts(desk["tmp"], "slowpoke")
-    print("delivered, in order:", [g[:30] for g in got])
-    assert [g.split(" [AFOS view: ")[0] for g in got] == [LONG, "and the second line"], got   # each with its [AFOS view: …] line (CFG-1441)
-    assert _typed(desk) == [], "nothing was typed but the wake word (the stub's nudge)"
+    typed, _ = _all_arrived(desk["tmp"], "slowpoke", [LONG, "and the second line"])
+    assert len(typed) == 2, "a free session: both lines typed as its prompts, in order (CFG-1768), nothing left for the hook"
+    assert _typed(desk) == [], "the send verb (the clear-and-confirm ritual) was never used — the lines went through nudge --line"
     assert out["inputAfter"] == ""
 
 
@@ -118,11 +134,12 @@ def test_lines_to_a_session_at_a_question_wait_and_go_in_by_themselves_right_aft
         ("nothing went in while the question was open", out["outboxBefore"])
     assert out["after"] == [] and out["emptyMs"] is not None and out["emptyMs"] < 20000, f"the queue did not empty by itself: {out['after']}"
     print(f"answer → all three delivered and the queue empty: {out['emptyMs']} ms")
-    got = delivered_texts(desk["tmp"], "slowpoke")
-    assert [g.split(" [AFOS view: ")[0] for g in got] == [LONG, "and the second line", "a third one"], [g[:30] for g in got]
+    # once answered, the oldest line is typed as the free session's prompt by the poll and the rest typed or drained by the hook
+    # (whichever looks first — the fake session is "idle" throughout) — every line in, each channel in his order (CFG-1768)
+    _all_arrived(desk["tmp"], "slowpoke", [LONG, "and the second line", "a third one"])
     sends = [p for p in out["posts"] if p["url"].endswith("/send")]
     print("posts:", sends)
     assert [p["text"] for p in sends] == ["a long line to t", "and the second l", "a third one"] and all(p["again"] is None for p in sends), sends
     assert all(p["send"] for p in sends), "every POST carries the page's send id (CFG-1705 S1)"
-    assert _typed(desk) == [], "nothing typed into the question, ever"
-    assert (desk["tmp"] / "nudges").exists(), "the session was woken once it had answered"
+    assert _typed(desk) == [], "nothing typed into the question, ever (the send verb unused)"
+    assert (desk["tmp"] / "nudges").exists(), "the driver ran once it had answered — never while the question stood"

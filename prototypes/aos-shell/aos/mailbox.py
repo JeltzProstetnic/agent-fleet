@@ -107,12 +107,19 @@ class Mailbox:
 
     def _restart(self):
         """A new server on the same state dir: a line that was on its way through a DRIVER (typing, queued or held in the old
-        queue — no outbox file) is refused as lost (the driver and queue died with the old server), listed with its reason and
-        "send again", never typed again by itself. A line in an outbox is untouched: its file is the truth, `sync` reads it."""
+        queue — no outbox file, or a file claimed for typing, CFG-1768) is refused as lost (the driver and queue died with the old
+        server), listed with its reason and "send again", never typed again by itself; a claimed file goes with it (the hook never
+        read it, and nobody will type it now). A line in an outbox is untouched: its file is the truth, `sync` reads it."""
         changed = False
         for rec in self._st["sends"].values():
-            if rec.get("state") in TRANSIENT and not rec.get("file"):
-                rec.update(state="refused", why="lost", detail=LOST, hold=None, at=self._now())
+            f = rec.get("file")
+            if rec.get("state") in TRANSIENT and (not f or str(f).endswith(".typing")):
+                if f:
+                    try:
+                        os.remove(f)
+                    except OSError:
+                        pass
+                rec.update(state="refused", why="lost", detail=LOST, hold=None, file=None, at=self._now())
                 changed = True
         if changed:
             self._save()
@@ -261,18 +268,77 @@ class Mailbox:
                 self._save()
             return out
 
-    def refuse(self, send_id, why, detail):
-        """A queued line nobody will read (its session ended): its file taken back, its record refused — "send again" re-arms it."""
+    # ---- CFG-1768: a queued line typed as the free session's prompt instead of read by its hook ----
+    def claim(self, send_id):
+        """A queued line taken back OUT of its session's outbox to be typed as the prompt (the user: "afos commands must be on same
+        level as direct console commands"): its file renamed `.typing` — the hook reads `.json` alone, so it can no longer hand the
+        line to the model as hook text — and its record `typing`. None when the file is gone (the hook took it meanwhile: `sync`
+        reads the ack) or the record is not a queued outbox line."""
+        with self._lock:
+            rec = self._st["sends"].get(send_id)
+            if not rec or rec.get("state") != "queued" or not str(rec.get("file") or "").endswith(".json"):
+                return None
+            claimed = rec["file"][:-5] + ".typing"
+            try:
+                os.replace(rec["file"], claimed)
+            except OSError:
+                return None
+            rec.update(state="typing", typed=True, file=claimed, at=self._now())
+            self._save()
+            return dict(rec)
+
+    def unclaim(self, send_id, why, stop=False):
+        """The claimed line back into the outbox — nothing was typed (the driver refused, or another run was in flight): `.typing` →
+        `.json`, the record queued again; with `why` the attempt is counted and worded (the label, the backed-off next attempt);
+        `stop` marks a reason that can never clear (no tmux pane): no further attempt — the hook takes the line at the next step."""
+        with self._lock:
+            rec = self._st["sends"].get(send_id)
+            if not rec or not str(rec.get("file") or "").endswith(".typing"):
+                return None
+            path = rec["file"][:-7] + ".json"
+            try:
+                os.replace(rec["file"], path)
+            except OSError:
+                pass
+            fields = {"state": "queued", "file": path, "at": self._now()}
+            if why:
+                fields.update(nudges=int(rec.get("nudges") or 0) + 1, nudged_at=self._now(), nudge_why=why)
+            if stop:
+                fields["nudge_stop"] = True
+            rec.update(fields)
+            self._save()
+            return dict(rec)
+
+    def typed(self, send_id):
+        """The claimed line typed as the prompt: its `.typing` file removed — the transcript carries his row, a `.delivered` file
+        would draw it twice — and the record delivered."""
         with self._lock:
             rec = self._st["sends"].get(send_id)
             if rec is None:
                 return None
-            if rec.get("file") and rec.get("state") == "queued":
+            f = rec.get("file")
+            if f and str(f).endswith(".typing"):
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+            rec.update(state="delivered", file=None, why=None, detail=None, hold=None, at=self._now())
+            self._save()
+            return dict(rec)
+
+    def refuse(self, send_id, why, detail):
+        """A line nobody will read or type (its session ended; typed with no proof it was taken, CFG-1768 F3): its file — a queued
+        `.json`, a claimed `.typing` — taken back, its record refused — "send again" re-arms it."""
+        with self._lock:
+            rec = self._st["sends"].get(send_id)
+            if rec is None:
+                return None
+            if rec.get("file") and rec.get("state") in ("queued", "typing"):
                 try:
                     os.remove(rec["file"])
                 except OSError:
                     pass
-            return self.update(send_id, state="refused", why=why, detail=detail, hold=None, at=self._now())
+            return self.update(send_id, state="refused", why=why, detail=detail, hold=None, file=None, at=self._now())
 
     def messages(self, sid):
         """His delivered lines for session `sid`, from the `.delivered` files (the truth, whatever the ledger remembers), in seq

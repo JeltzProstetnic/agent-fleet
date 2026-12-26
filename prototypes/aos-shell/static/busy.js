@@ -44,6 +44,18 @@ const Busy = (() => {
   const waitLabel = (w) => (isWait(w) ? String(w.label || "waiting on a workflow") : "");
   const WAIT_HINT = "it reads your line now; the workflow keeps running";
   const dot = (d, w) => (d === "idle" && isWait(w) ? "workflow" : d);   // a tab's dot: its own ring, never the idle blink
+  // CFG-1768 (the user 2026-12-25: "afos commands must be on same level as direct console commands"): Claude Code's auto-mode
+  // classifier refused a call during the turn — the console shows `bash blocked by auto mode · /permissions · Auto mode: [<reason>]`
+  // right above its input box while the spinner runs. The server reads it off the busy session's screen (`deny`, a real 2.1.348
+  // capture: setup/tests/fixtures/cfg1768/autodeny-turn.txt); the page shows the same row under the working indicator. Only while
+  // the session works (a refusal read off a finished turn is stale; a question is what he sees), the fleet state first.
+  const isDeny = (d) => !!d && typeof d === "object" && d.kind === "autodeny";
+  function deny({ fs = null, view = null } = {}) {
+    if (!on({ fs, view })) return null;
+    const d = fs && fs.live ? fs.deny : view && view.live ? view.live.deny : null;
+    return isDeny(d) ? d : null;
+  }
+  const denyLabel = (d) => (isDeny(d) ? String(d.label || d.line || `${d.tool || "a tool"} blocked by auto mode · /permissions · Auto mode: [${d.reason || "no reason shown"}]`) : "");
   // Read from Claude Code 2.1.280 itself (@anthropic-ai/claude-code-linux-x64@2.1.280, its `claude` binary's bundled source,
   // 2026-12-23): the spinner frames `ut=["·","✢","*","✶","✻","✽"]` played forward and back (`Cr=[...ut,...ut.toReversed()]`, the
   // set for every TERM but xterm-ghostty), one frame per 120 ms (`Di(120)` … `h[Math.floor(o/120)%h.length]`); the verbs its
@@ -75,6 +87,6 @@ const Busy = (() => {
     if (m) return r ? `${m}m ${r}s` : `${m}m`;
     return `${r}s`;
   }
-  return { on, works: WORKS, word, line, wait, waitLabel, WAIT_HINT, dot, FRAMES, FRAME_MS, VERBS, verb, turn, since, fmt };
+  return { on, works: WORKS, word, line, wait, waitLabel, WAIT_HINT, dot, deny, denyLabel, FRAMES, FRAME_MS, VERBS, verb, turn, since, fmt };
 })();
 if (typeof module !== "undefined") module.exports = Busy;

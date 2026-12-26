@@ -38,7 +38,10 @@ HEAD = {"folder-trust": ["Accessing workspace:", "/tmp/proj",
                          "Quick safety check: Is this a project you created or one you trust? (Like your own code)"],
         "external-imports": ["Allow external CLAUDE.md file imports?", "External imports:", "/tmp/other/x.md"],
         "mcp-server": ["New MCP server found in this project: dummy"],
-        "permission": ["Bash command", "Write the probe marker", "echo PROBE > probe.txt", "Do you want to proceed?"]}   # CFG-1542 S4: numbered options
+        "permission": ["Bash command", "Write the probe marker", "echo PROBE > probe.txt", "Do you want to proceed?"],   # CFG-1542 S4: numbered options
+        # CFG-1768: the auto-mode refusal's approval prompt, COMPOSED (setup/tests/fixtures/cfg1768/README.md) — numbered options too
+        "auto-deny": ["Bash command blocked by auto mode", "Remove the stale build output", "╌" * 40, "rm -rf build/", "╌" * 40,
+                      "Auto mode: [Destructive or Unwanted Action] The command deletes a directory recursively.", "Do you want to allow it?"]}
 n, ck = len(s["opts"]), s["kind"] == "checklist"
 if sys.argv[1] == "key":
     k = sys.argv[2]
@@ -551,5 +554,42 @@ t_s6_keystroke_report() {
     s6_unenv; a_teardown
 }
 run_test "S6: keystroke-report counts the KEYSTROKE_ANSWER lines of the last N days per verb and dialog; zero without a log" t_s6_keystroke_report
+
+# ── CFG-1768: the auto-mode refusal's approval prompt (composed, fixtures/cfg1768/README.md) is read and answered by key ──────
+t_autodeny_dialog_reported_and_answered() {
+    g_setup auto-deny single 1 "1. Yes" "2. Yes, and don't ask again for commands like this in /tmp/proj" "3. No"
+    local out rc; out=$(g_run dialog); rc=$?
+    assert_eq 0 "$rc" "dialog reads it: $out" || { g_teardown; return 1; }
+    assert_contains "$out" "shows the auto-mode refusal prompt" "named" || { g_teardown; return 1; }
+    assert_contains "$out" "  1. Yes" "option 1, its number once" || { g_teardown; return 1; }
+    assert_not_contains "$out" "1. 1. Yes" "never doubled" || { g_teardown; return 1; }
+    assert_contains "$out" "  3. No" "option 3" || { g_teardown; return 1; }
+    assert_contains "$out" "  the refusal: Bash — Destructive or Unwanted Action" "what the classifier refused and why, for the card" || { g_teardown; return 1; }
+    assert_contains "$out" "  the call: rm -rf build/" "the call itself" || { g_teardown; return 1; }
+    assert_contains "$out" "answer with: remote-session.sh $G_PID answer-dialog auto-deny <one number>" "the key line: the console's own options" || { g_teardown; return 1; }
+    out=$(g_run answer-dialog auto-deny 3 "${ORD[@]}"); rc=$?
+    assert_eq 0 "$rc" "answered: $out" || { g_teardown; return 1; }
+    assert_eq "Down Down Enter" "$(g_keys)" "from option 1 to 3, one verified key at a time, Enter once" || { g_teardown; return 1; }
+    assert_eq 3 "$(g_answered)" "the dialog took option 3 (No)" || { g_teardown; return 1; }
+    assert_contains "$out" "3. No" "the report quotes the option chosen"
+    g_teardown
+}
+run_test "CFG-1768: the auto-deny prompt is reported with the refusal, the call and its numbered options; answer-dialog auto-deny 3 → Down Down Enter" t_autodeny_dialog_reported_and_answered
+
+t_autodeny_dialog_wrong_label_and_unknown_selector_refused() {
+    g_setup auto-deny single 1 "1. Yes" "2. Yes, and don't ask again for commands like this in /tmp/proj" "3. No"
+    local out rc; out=$(g_run answer-dialog folder-trust 1 "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "another label on the auto-deny prompt → exit 3: $out" || { g_teardown; return 1; }
+    assert_eq "" "$(g_keys)" "nothing typed" || { g_teardown; return 1; }
+    assert_contains "$out" "shows the auto-deny dialog, not folder-trust" "the report names the dialog that IS up" || { g_teardown; return 1; }
+    g_teardown
+    # an unknown numbered selector (no content anchor) is never answered as auto-deny: no key into a dialog AFOS cannot name
+    g_setup permission single 1 "1. Yes" "2. No"
+    out=$(g_run answer-dialog auto-deny 2 "${ORD[@]}"); rc=$?
+    assert_eq 3 "$rc" "auto-deny on a permission prompt → exit 3: $out" || { g_teardown; return 1; }
+    assert_eq "" "$(g_keys)" "nothing typed"
+    g_teardown
+}
+run_test "CFG-1768: answer-dialog refuses the auto-deny prompt under another label and any other dialog under auto-deny — nothing typed" t_autodeny_dialog_wrong_label_and_unknown_selector_refused
 
 suite_summary

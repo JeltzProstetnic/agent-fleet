@@ -29,13 +29,14 @@ except ImportError:
     winremote = None
 from aos.agif import Agif
 from aos.personachat import Chats
-from aos.dialog import TEXT_MAX, DialogClient, ask_open, ask_pending, option_pick
+from aos.dialog import TEXT_MAX, DialogClient, ask_open, ask_pending, option_pick, refusal_parts
 from aos.fleet import LOGOUT_MSG, FleetClient, is_busy, parse_list, worktree_shown
 from aos.fleet import logout_line as fleet_logout   # CFG-1547: a /logout line (or a slash prefix the command menu completes to it)
 from aos.model import ModelClient
 from aos import askslot   # a question HELD for AFOS by the session's hook: the card's source and where its answer goes (CFG-1395)
 from aos import mailbox   # the ledger of his chat lines: page-minted send ids, deduped on disk (CFG-1705 S1)
 from aos import permslot  # a tool PERMISSION request held the same way by afd-permission.sh (CFG-1542 S4)
+from aos import probe     # a session list that failed or was slow is never "no session" (CFG-1766)
 from aos import turn      # a record that says busy while Claude Code only waits for a Workflow it handed the prompt back from (CFG-1752)
 from aos.dialog import _question as question_of   # one question of a round, normalised as the card shows it
 from aos.dialog import norm as dialog_norm
@@ -72,6 +73,7 @@ PC_ONLY = ("/api/dock", "/api/office", "/api/opens", "/api/assistant/devices")
 # A waiting session's question is read (remote-session.sh <pid> dialog: a screen read) at most once per DIALOG_TTL
 # seconds; whether it waits is read fresh on every /api/session answer (CFG-1218). The page polls a tab every 4 s.
 DIALOG_TTL = 3
+DENY_TTL = 10   # s between two reads of a BUSY session's screen for the auto-mode classifier's refusal (CFG-1768), off the request thread
 # CFG-1705 S0 (Q-1705-REDESIGN): a chat line goes out whole — the old silent [:2000] cut lost long lines' tails (CFG-1692);
 # a line longer than this is refused with the reason, never shortened
 MAX_LINE = 100_000
@@ -83,6 +85,19 @@ CONSOLE_ONLY = "this question is not held for AFOS: it is Claude Code's own pick
 # CFG-1736: a session record's statuses that take a typed line now — "shell" is the turn over with only a background shell,
 # Monitor or agent running, and Claude Code's prompt takes his next line then as when idle
 IDLE = ("idle", "shell")
+
+
+def autodeny_card(project, d):
+    """CFG-1768 (the user 2026-12-25: "afos commands must be on same level as direct console commands"): Claude Code's approval prompt
+    for a call its auto-mode classifier refused, read from the session's screen (aos/dialog.py parse_dialog, `shown: auto-deny` —
+    the shape is COMPOSED until a real capture, setup/tests/fixtures/cfg1768/README.md) as the card: what was refused (the tool,
+    the call), the classifier's reason, the console's OWN options. A pick presses that option in the pane through the same screen
+    path as the other approval dialogs (answer-dialog, a labelled last resort) — never a key the console does not offer. The card's
+    tool and call come back with the click (`expect`, F4): a dialog that is not this one is never pressed (aos/dialog.py same_dialog)."""
+    tool, reason = refusal_parts(d)
+    return {"kind": "auto-deny", "id": None, "label": f"{project}: auto mode blocked a call — Claude Code asks you", "tool": tool,
+            "reason": reason, "what": d.get("call") or None,
+            "options": [{"n": o["n"], "text": o["text"]} for o in d.get("options") or [] if isinstance(o, dict)], "shown": "auto-deny"}
 
 
 def console_card(project, d):
@@ -524,6 +539,7 @@ class App:
         self.fleet_client = FleetClient(
             cfg.fleet_session or os.path.join(cfg.fleet_root, "setup", "scripts", "fleet-session.sh"), cfg.coordinator)
         self.sessions_read = True   # did the last `fleet-session.sh list` answer (CFG-1391; sessions() below)
+        self.probe = probe.Probe("fleet-session.sh list")   # CFG-1766: a list that failed keeps the last good one, marked
         # the ledger of his lines by their page-minted ids, on disk (CFG-1705 S1), and the sessions' outboxes the lines are written
         # into for their own hooks to deliver (S3: the shape of the ask slot, next to it)
         self.mailbox = mailbox.Mailbox(self._p("sends.json"), cfg.lines_dir or os.path.join(cfg.home, ".afd-msgs", ".lines"), who=cfg.user_name)
@@ -1721,14 +1737,21 @@ class App:
         return {"persona:" + t["key"] for t in self.team_here()}
 
     def sessions(self):
-        return self._cached("sessions", 10, self._list_sessions)
+        """The live sessions here. CFG-1766: while the list fails or times out, the last good list, each entry carrying `stale`
+        (aos/probe.py mark: since, why, label) — never an empty one; the label is computed on every read, so it ages."""
+        return probe.marked(self._cached("sessions", 10, self._list_sessions), self.probe.mark())
 
     def _list_sessions(self):
-        """fleet-session.sh list, remembering whether it answered (CFG-1391): a list that failed reads as no session at all, and
-        the page closes a session's tab once its project has had nothing going for a while — so fleet-state says which it was."""
-        rc, out, _ = self.fleet_client._call("list")
+        """fleet-session.sh list, remembering whether it answered (CFG-1391: the page closes a session's tab once its project has
+        had nothing going for a while — so fleet-state says which it was). CFG-1766: a list that failed says nothing about the
+        sessions — the last good one is kept (self.probe), and the failure goes to the log with its duration and reason."""
+        t0 = time.monotonic()
+        rc, out, err = self.fleet_client._call("list")
+        secs = time.monotonic() - t0
         self.sessions_read = rc == 0
-        return parse_list(out if rc == 0 else "")
+        if rc == 0:
+            return self.probe.ok(parse_list(out), secs)
+        return self.probe.failed(probe.why_of(rc, err, secs), secs) or {}
 
     def transcript_for(self, pid):
         return transcript.session_file(pid)
@@ -1763,8 +1786,24 @@ class App:
         status, wait = self.status_wait(live["pid"], (self.session_record(live["pid"]) or {}).get("status") or live["status"], path)
         if status != "waiting" and path and (self.asks.held(askslot.sid_of(path)) or self.perms.held(askslot.sid_of(path)) or ask_pending(path)):   # a hook's hold is a question too (CFG-1395; a permission, S4)
             status, wait = "waiting", None
-        # CFG-1756: a workflow wait (or None) — its own field beside the status word, for the tab's label and send hint
-        return {**live, "status": status, "wait": wait}
+        # CFG-1756: a workflow wait (or None) — its own field beside the status word, for the tab's label and send hint;
+        # CFG-1768: the auto-mode classifier's refusal on a busy session's screen (or None) — the console's in-turn indicator
+        return {**live, "status": status, "wait": wait, "deny": self.deny_now(live["pid"], status)}
+
+    def deny_now(self, pid, status):
+        """CFG-1768 (the user 2026-12-25: "afos commands must be on same level as direct console commands"): Claude Code's auto-mode
+        classifier refused a call during the turn — the console shows `bash blocked by auto mode · /permissions · Auto mode: [<reason>`
+        right above the input box while the spinner runs (a real 2.1.348 capture: setup/tests/fixtures/cfg1768/autodeny-turn.txt), and
+        AFOS showed nothing. The driver's LIGHT read (`remote-session-nudge.sh <pid> --probe --deny`: the record and the pane once,
+        no dialog guard, no transcript — its `deny <json>` line, lib-rs-screen.py autodeny) reads it off the BUSY session's screen,
+        refreshed every DENY_TTL s OFF the request thread (the first look answers None, the next polls carry it): {"kind":
+        "autodeny", "tool", "reason", …, "label"} or None. Only a busy record is probed — a refusal still on a finished turn's
+        screen is Claude Code's own history — and no typing decision ever reads this: the CFG-1752 rule (a session mid-turn is
+        never typed into, its screen not read for that) stands untouched."""
+        if status != "busy" or not pid or self.turn_probe is None:
+            return None
+        d = self._background(f"deny-{pid}", DENY_TTL, lambda: self.turn_probe.deny(pid))
+        return dict(d, label=turn.deny_label(d)) if isinstance(d, dict) and d.get("kind") == "autodeny" else None
 
     def question(self, project, live, confidential, path=None):
         """The card of a session that waits (UN-052); a confidential session's question never leaves its console. An
@@ -1787,6 +1826,10 @@ class App:
         d = self._cached(f"dialog-{pid}", DIALOG_TTL, lambda: self.dialogs.read(pid))
         if d and d.get("kind") in ("ask-single", "ask-multi"):   # the same picker, read from the screen (no transcript): read-only too
             return console_card(project, d)
+        if d and d.get("shown") == "auto-deny":   # CFG-1768: the auto-mode refusal's approval prompt — its own card, the console's options
+            return autodeny_card(project, d)
+        if d and d.get("kind") == "approval" and not d.get("shown"):   # CFG-1768 fail safe: a dialog the driver cannot name (a bare selector,
+            return {"kind": "console-only", "label": f"{project} waits at a dialog AFOS cannot answer", "options": [], "question": None}   # a permission prompt no hook holds) — its console, never a wrong key
         return d or {"kind": "console-only", "label": f"{project} waits at a question", "options": [], "question": None}
 
     def answer_round(self, view, path, body):
@@ -1976,8 +2019,12 @@ class App:
             d = self._cached(f"dialog-{pid}", DIALOG_TTL, lambda: self.dialogs.read(pid)) if pid else None
             if d and d.get("kind") in ("ask-single", "ask-multi"):   # CFG-1503: an AskUserQuestion on the screen is never typed into
                 ok, out = False, {"why": "console", "error": CONSOLE_ONLY}
-            else:
-                ok = bool(pid) and not view["confidential"] and self.dialogs.answer(pid, picks, text)
+            else:   # expect (CFG-1768 F4): the dialog the card was drawn from — another one on the screen now is never pressed
+                ok, why = self.dialogs.answer_why(pid, picks, text, expect=body.get("expect")) if pid and not view["confidential"] else (False, None)
+                if why == "changed":
+                    out = {"why": "changed", "error": "the dialog on its screen is not the one this card was drawn from — nothing pressed; look at its console"}
+                elif why == "stale":   # a page older than AFOS sent the pick without the card's dialog: never pressed
+                    out = {"why": "stale", "error": "this page is older than AFOS and named no dialog with the click — reload the page, then pick again; nothing pressed"}
         elif verb == "send":
             files, err = self.resolve_refs(body.get("files"))   # the chips (CFG-1265): ids AFOS listed, never a path
             if err:
@@ -2030,7 +2077,8 @@ class App:
         if not s:
             return view
         view["live"] = self.with_state(key, {"status": s["status"], "pid": s["pid"], "context": s.get("context"), "worktree": s.get("worktree"),
-                                             "wait": s.get("wait")})   # CFG-1756: the snapshot's workflow wait
+                                             "wait": s.get("wait"),   # CFG-1756: the snapshot's workflow wait
+                                             "stale": self.machines.stale(mid)})   # CFG-1766: that machine's probe failed — kept, marked
         view["readonly"] = "unreachable" if not up else None if s.get("drivable") else "outside-tmux"
         if s["status"] == "waiting":
             view["dialog"] = self.remote_question(key, s)
@@ -2222,8 +2270,9 @@ class App:
         for name in sorted(set(live) | set(parked)):
             lv, s = live.get(name), {"live": False, "loop": None, "care": False, "ctx": None, "parked": parked.get(name, []),
                                      "autocls": None, "idle_s": None, "question": False, "persona": None, "state": "off", "asked_at": None,
-                                     "sid": None, "ending": None, "worktree": None, "wait": None}
+                                     "sid": None, "ending": None, "worktree": None, "wait": None, "deny": None, "stale": None}
             if lv:
+                s["stale"] = lv.get("stale")   # CFG-1766: the list failed — kept from the last good one, "status unknown — probe slow (…)"
                 s["worktree"] = worktree_shown(lv.get("worktree"), name in conf)   # CFG-1531: it runs in a worktree of its project — the tab's badge
                 rec = recs[name] = self.session_record(lv["pid"]) or {}
                 path = self.transcript_for(lv["pid"])
@@ -2234,6 +2283,7 @@ class App:
                 st, wait = self.status_wait(lv["pid"], rec.get("status") or lv["status"], path)   # CFG-1752: a workflow wait reads as "shell"
                 s["question"] = st == "waiting" or self.asks_now(lv["pid"], path)
                 s["wait"] = None if s["question"] else turn.wait_shown(wait, name in conf)   # CFG-1756: name, phase, runtime — the tab's label
+                s["deny"] = None if s["question"] else self.deny_now(lv["pid"], st)   # CFG-1768: the auto-mode refusal on a busy screen
                 # whose session it is now (CFG-1289, Q-1289): the persona answering there, else the hook's, else the Coordinator
                 sc = self.pscan(lv["pid"], path, names)
                 s["persona"] = "persona:" + sc["persona"] if sc["persona"] else self.PERSONAS[0]
@@ -2281,6 +2331,8 @@ class App:
                 "usage": nightcare.weekly(status), "accounts": nightcare.accounts(status), "tasks": tasks, "sessions": sessions, "questions": questions,
                 # the list behind `sessions` answered (CFG-1391): a failed one is no session at all, which must not close a tab
                 "sessions_read": self.sessions_read,
+                # CFG-1766: whether this machine's list answered; failed: the label every kept session carries as `stale`
+                "probe": {"ok": False, **self.probe.mark()} if self.probe.failing else {"ok": True},
                 "parked": [dict(d, project=n) for n in sorted(parked) for d in parked[n]],
                 "parked_total": sum(len(v) for v in parked.values()), "coordinator": self.coord_key,
                 "opens": self.opens.pending(),   # what a session opened for him, waiting for a page to show it (CFG-1474)
@@ -2322,8 +2374,13 @@ class App:
                     s["wait"] = None
                 if s.get("wait") and not s["why"]:   # the hover's why: "waiting on workflow <name> · 1/2 · 55m50s"
                     s["why"] = s["wait"].get("label")
-        # CFG-1756: "wait" only while there is one — a tile's and tab's live keeps its shape otherwise
-        self._cache["live-states"] = (time.time(), {n: {"state": s["state"], "why": s["why"], **({"wait": s["wait"]} if s.get("wait") else {})}
+                if s.get("deny") and s["state"] != "working":   # CFG-1768: the refusal is a working session's line; anything else says more
+                    s["deny"] = None
+                if s.get("deny") and not s["why"]:   # the hover's why: the console's own row
+                    s["why"] = s["deny"].get("label")
+        # CFG-1756 / CFG-1768: "wait" and "deny" only while there is one — a tile's and tab's live keeps its shape otherwise
+        self._cache["live-states"] = (time.time(), {n: {"state": s["state"], "why": s["why"], **({"wait": s["wait"]} if s.get("wait") else {}),
+                                                        **({"deny": s["deny"]} if s.get("deny") else {})}
                                                     for n, s in sessions.items() if s["live"]})
 
     def live_states(self):
@@ -3622,8 +3679,8 @@ class App:
         """The tab's words for an outbox line (behaviour 8): what it waits on, counted from the outbox — never a predecessor's name."""
         if rec["state"] == "delivered":
             return "delivered"
-        if rec["state"] == "typing":
-            return "typing the command into its console"
+        if rec["state"] == "typing":   # a command through the send verb, or (CFG-1768) his line being typed as the free session's prompt
+            return "typing the command into its console" if self.TYPED.match(rec.get("line") or "") else "typing the line into its console"
         if rec["state"] != "queued":
             return None
         lv = ctx.get("live")
@@ -3638,100 +3695,184 @@ class App:
         tail = f", {ahead} ahead" if ahead else ""
         if lv["status"] == "busy":   # CFG-1736: "shell" gets an idle session's labels below
             return "queued — busy" + tail
-        n = int(rec.get("nudges") or 0)   # idle (S4): woken with one word, or why it could not be
-        if n >= self.NUDGE_MAX:
-            return f"queued — woken {n} times and not read: is afos-lines.sh deployed for that session?"
-        if rec.get("nudge_late"):   # CFG-1765: the driver's verdict did not come in time — the word may be on its way in
-            return f"queued — idle, woken ({n}×), the driver's verdict is late — waiting for its hook, no second wake for {self.NUDGE_LATE_GAP:.0f} s" + tail
+        # CFG-1768: a free session's line is TYPED as its prompt (_type_line / _type_pending); queued here means it waits its turn or
+        # could not be typed yet (his draft in the box, a dialog that just came up) — tried again every NUDGE_GAP
+        if self._typing_now(rec["project"], rec.get("sid")):
+            return "queued — idle, waits for the line being typed" + tail
+        if rec.get("nudge_stop"):   # a reason that cannot clear while the session lives: no further attempt (NO_RETRY)
+            return f"queued — idle, cannot type it: {rec.get('nudge_why')} — no further attempt, its hook takes it at the session's next step" + tail
         if rec.get("nudge_why"):
-            return f"queued — idle, could not wake it: {rec['nudge_why']}" + tail
-        if n:
-            return f"queued — idle, woken ({n}×), waiting for its hook" + tail
-        return "queued — idle, waking it" + tail
+            return f"queued — idle, could not type it: {rec['nudge_why']}" + tail
+        return "queued — idle, typing it" + tail
 
-    NUDGE_GAP = 10.0        # s between two wakes of the same idle session (its hook answers within a second; longer = not deployed)
-    NUDGE_MAX = 3           # wakes a line gets before the tab says the session does not read its outbox
-    NUDGE_LATE_GAP = 30.0   # s a line waits after a wake whose verdict did not come in time before it may be woken again (CFG-1765)
+    NUDGE_GAP = 10.0      # s after the FIRST refused attempt to type a waiting line into the same free session (his draft in the box, a dialog) …
+    NUDGE_GAP_MAX = 60.0  # … doubling per further refusal up to this: 10 → 20 → 40 → 60 s (the CFG-1768 review) — a draft may sit there for minutes
+    TYPING_STALE = 120.0  # s after which a typing whose verdict never came (a driver that hangs) stops holding the session's next line back
+    # a driver refusal that can never clear while the session lives — no further attempt; the line stays in the outbox for the hook
+    NO_RETRY = ("has no tmux pane", "Linux/WSL only")
 
-    def _wake(self, client, project, rec):
-        """The idle session gets its prompt (behaviour 5): ONE fixed word and Enter through the gate with his line as the order
-        (fleet-session.sh nudge → remote-session-nudge.sh: two writes, no clear, no wait). The driver refuses AT ONCE when the box
-        is not empty, a dialog or a held question is up, or no pane shows the box — the line waits and the label says why.
-        One wake per project at a time: the tab's poll and the fleet state's run on their own threads.
-        CFG-1765 (2026-12-25: a 9.7-s driver, the client's 8-s wait, the word typed again while the first went in — "why is
-        "afos" being injected into sessions without apparent reason???"): a driver past NUDGE_TIMEOUT is UNKNOWN, not refused —
-        counted as a wake with `nudge_late` set; its late verdict (_wake_late) or the poll after NUDGE_LATE_GAP (_wake_due) settles it."""
+    # ---- CFG-1768: a FREE session gets his whole line typed as its prompt (the user 2026-12-25 16:3x, verbatim: "more refusals in a
+    # project despite my explicit orders. afos commands must be on same level as direct console commands"). Since the CFG-1705
+    # mailbox the idle session got ONE word typed and his line as hook text under it; Claude Code's auto-mode classifier saw the
+    # prompt "afos" and his order as hook text, and refused what he had ordered (a project's deploy, four times). Now the driver
+    # types the line itself (remote-session-nudge.sh --line: the record idle / shell / workflow wait, no dialog, no held question,
+    # an empty box — every typing-gate rule kept — then the text, a long one as ONE bracketed paste, and Enter), so Claude Code
+    # reads it as the user's own prompt. The outbox and the hook stay for a session mid-turn (its next tool step). ----
+    def _typing_now(self, project, sid):
+        """Is a line of `project`'s session being typed right now — a driver in flight on another thread (`_waking`), or one whose
+        verdict is still unknown (a `typing` record of this session, CFG-1765's late case)? Then no second driver: the next line
+        waits in the outbox and the poll types it once this one has settled — never two drivers into one pane."""
         with self._wake_lock:
             if project in self._waking:
-                return False
+                return True
+        cut = time.time() - self.TYPING_STALE   # a verdict that never comes (CFG-1379: the driver is never killed) must not block the session for ever
+        return any(r.get("state") == "typing" and r.get("typed") and r.get("sid") == sid and float(r.get("at") or 0) > cut
+                   for r in self.mailbox.transient(project))
+
+    def _queued_ahead(self, project, sid):
+        """F2 (the CFG-1768 review): is a `.json` line of this session still in its outbox — parked after a refused typing, or mailed
+        while it was busy? Then a new line parks behind it and the poll types them in the order he sent them (oldest first), never
+        the newest past the oldest."""
+        return any(r.get("sid") == sid for r in self.mailbox.pending(project))
+
+    def _no_retry(self, why):
+        """A driver refusal that can never clear while the session lives (NO_RETRY): no further typing attempt."""
+        return any(m in (why or "") for m in self.NO_RETRY)
+
+    def _drive(self, client, project, line, late):
+        """One driver run for `project`: `nudge --line` through the gate with the line as the order (fleet.FleetClient.nudge) — one per
+        project at a time (the tab's poll, the fleet state and the mail ticker run on their own threads); None when another run is
+        in flight, the caller leaves the line queued."""
+        with self._wake_lock:
+            if project in self._waking:
+                return None
             self._waking.add(project)
         try:
-            v = client.nudge(rec["line"], late=lambda verdict: self._wake_late(project, rec["id"], rec["line"], verdict))
+            return client.nudge(line, late=late, line=line)
         finally:
             with self._wake_lock:
                 self._waking.discard(project)
-        now, n = time.time(), int(rec.get("nudges") or 0)
-        if v["ok"]:
-            self.mailbox.update(rec["id"], nudges=n + 1, nudged_at=now, nudge_why=None, nudge_late=False)
-            self.log_send(project, "nudged", None, rec["line"], send=rec["id"])
-        elif v.get("why") == "timeout":
-            self.mailbox.update(rec["id"], nudges=n + 1, nudged_at=now, nudge_why=v.get("detail") or "no verdict in time", nudge_late=True)
-            self.log_send(project, "nudge-unknown", "timeout", rec["line"], send=rec["id"])
-        else:
-            why = re.sub(r"^not woken: ", "", v.get("detail") or v.get("why") or "refused")
-            self.mailbox.update(rec["id"], nudged_at=now, nudge_why=why, nudge_late=False)
-            self.log_send(project, "nudge-refused", why, rec["line"], send=rec["id"])
-        return v["ok"]
 
-    def _wake_late(self, project, pid, line, verdict):
-        """The driver's verdict for a wake that outlived the client's wait (CFG-1765), on the reaper's thread: ok settles the
-        unknown as the wake it was; a refusal takes the attempt back (the word never went in) and says why. A record the poll has
-        settled already is left alone."""
+    def _type_line(self, client, pid, project, ctx, norm, line):
+        """His line into the FREE session as its prompt, now, from the POST. No outbox file is written for it: a file would reach the
+        model a second time, as hook text, at the very prompt the typed line gives it. The driver's verdict in time: delivered, or
+        refused (exit 3, nothing typed) — then the line is parked in the outbox (the hook delivers it should a turn begin) and the poll
+        types it again, backed off (_park, _type_due); typed but not proven taken (exit 4, F3) — refused "press Enter there", never
+        parked (_unproven); no verdict in time (CFG-1379 / CFG-1765): unknown — `typing` until the late verdict settles it
+        (_typed_line_late). Another driver in flight for this session, a typing with its verdict unknown, or a `.json` line of this
+        session still queued (F2: his order of lines): parked for the poll."""
+        if self._typing_now(project, ctx["sid"]) or self._queued_ahead(project, ctx["sid"]):
+            return self._park(pid, project, ctx["sid"], norm, line, None, ctx)
+        self.mailbox.open(pid, project, norm, state="typing", typed=True, wait="idle", sid=ctx["sid"])
+        v = self._drive(client, project, norm, lambda verdict: self._typed_line_late(project, pid, ctx["sid"], norm, line, verdict))
+        if v is None:   # a driver started between the check and the lock
+            return self._park(pid, project, ctx["sid"], norm, line, None, ctx)
+        if v.get("why") == "timeout":
+            self.log_send(project, "unknown", "timeout", line, send=pid, typed=True)
+            return v, {"why": "timeout", "send": pid, "sent": norm, "label": "typing the line into its console"}
+        if v["ok"]:
+            self.mailbox.settle(pid, v)
+            self.log_send(project, "delivered", None, line, send=pid, typed=True)
+            return v, {"sent": norm, "send": pid, "label": "delivered"}
+        if v.get("rc") == 4:
+            return self._unproven(project, pid, line, v)
+        return self._park(pid, project, ctx["sid"], norm, line, v, ctx)
+
+    def _park(self, pid, project, sid, norm, line, verdict, ctx=None, late=False):
+        """A line that is not typed now into the session's outbox (state queued): with the driver's `verdict` (a refusal, exit 3) its
+        reason is kept for the label and the attempt counted — the poll tries again, backed off (_type_due), or not at all for a reason
+        that cannot clear (NO_RETRY); without one it waits its turn behind the line being typed or queued ahead. The POST's answer
+        shape: queued, with the label."""
+        why = re.sub(r"^not (?:woken|typed): ", "", verdict.get("detail") or verdict.get("why") or "refused") if verdict else None
+        rec = self.mailbox.put(pid, project, sid, norm, wait="idle")
+        if why:
+            rec = self.mailbox.update(pid, nudges=1, nudged_at=time.time(), nudge_why=why, nudge_stop=self._no_retry(why)) or rec
+            self.log_send(project, "type-refused", why, line, send=pid, late=late)
+        self.log_send(project, "queued", "idle", line, send=pid, late=late)
+        label = self._mail_label(rec, ctx or self._mail_ctx(project))
+        return {"ok": False, "why": "queued", "rc": None, "detail": ""}, {"why": "queued", "send": pid, "sent": norm, "label": label}
+
+    def _unproven(self, project, pid, line, verdict, late=False):
+        """F3 (the CFG-1768 review): the driver typed the line (exit 4) but could not prove the session took it — the Enter write
+        failed, or the box did not clear: the text may sit in the box. Refused with the driver's words ("press Enter there"), its file
+        gone (none from the POST; the claimed `.typing` of the poll) — NEVER parked as a `.json` (once he presses Enter the hook would
+        hand the line to the model a second time) and never typed again by itself; his "send again" re-arms it (the box check refuses
+        it while the text sits there)."""
+        detail = verdict.get("detail") or "typed — press Enter there"
+        self.mailbox.refuse(pid, "typed", detail)
+        self.log_send(project, "type-unproven", detail, line, late=late, send=pid, typed=True)
+        return {"ok": False, "why": "typed", "rc": 4, "detail": detail}, {"why": "typed", "send": pid, "error": detail}
+
+    def _typed_line_late(self, project, pid, sid, norm, line, verdict):
+        """The driver's verdict for a typing that outlived the client's wait (the reaper's thread): ok settles the line as delivered; a
+        refusal — nothing was typed — parks it in the outbox for the poll; typed without proof (exit 4) refuses it (_unproven). A
+        record that is no longer typing is left alone."""
         rec = self.mailbox.known(pid)
-        if not rec or not rec.get("nudge_late"):
+        if not rec or rec.get("state") != "typing":
             return
         if verdict["ok"]:
-            self.mailbox.update(pid, nudge_late=False, nudge_why=None)
-            self.log_send(project, "nudged", None, line, late=True, send=pid)
+            self.mailbox.settle(pid, verdict)
+            self.log_send(project, "delivered", None, line, late=True, send=pid, typed=True)
+        elif verdict.get("rc") == 4:
+            self._unproven(project, pid, line, verdict, late=True)
         else:
-            why = re.sub(r"^not woken: ", "", verdict.get("detail") or verdict.get("why") or "refused")
-            self.mailbox.update(pid, nudges=max(0, int(rec.get("nudges") or 0) - 1), nudge_late=False, nudge_why=why)
-            self.log_send(project, "nudge-refused", why, line, late=True, send=pid)
+            self._park(pid, project, sid, norm, line, verdict, None, late=True)
+        self._cache.pop("sessions", None)
 
-    def _wake_due(self, project, rec, ctx):
-        """Is a wake for the oldest queued line due at this poll? Never past NUDGE_MAX. A wake whose verdict is still unknown
-        (CFG-1765) holds the line for NUDGE_LATE_GAP; then — the caller has synced the acks — a prompt in the session's transcript
-        since that wake means the word (or his own line) went in and the hook had its step (nudge-taken: the wake stands, the
-        normal gap runs from now); none means the wake was lost and the line is woken again. Otherwise NUDGE_GAP since the last wake."""
-        n, at = int(rec.get("nudges") or 0), float(rec.get("nudged_at") or 0)
-        if n >= self.NUDGE_MAX:
+    def _type_due(self, rec):
+        """Is the poll's typing of a queued line due? At once for a line never tried; after a refused attempt NUDGE_GAP, doubling per
+        further refusal up to NUDGE_GAP_MAX (10 → 20 → 40 → 60 s: his draft may sit in the box for minutes); never for a reason that
+        cannot clear (nudge_stop — the hook takes the line at the session's next step)."""
+        if rec.get("nudge_stop"):
             return False
-        if rec.get("nudge_late"):
-            if time.time() - at < self.NUDGE_LATE_GAP:
-                return False
-            if turn.prompt_since(ctx.get("path"), at):
-                self.mailbox.update(rec["id"], nudge_late=False, nudge_why=None, nudged_at=time.time())
-                self.log_send(project, "nudge-taken", None, rec["line"], late=True, send=rec["id"])
-                return False
-            self.mailbox.update(rec["id"], nudge_late=False)
-            self.log_send(project, "nudge-lost", "timeout", rec["line"], late=True, send=rec["id"])
-            return True
-        return time.time() - at >= self.NUDGE_GAP
+        at, n = float(rec.get("nudged_at") or 0), int(rec.get("nudges") or 0)
+        gap = min(self.NUDGE_GAP * 2 ** max(n - 1, 0), self.NUDGE_GAP_MAX)
+        return not at or time.time() - at >= gap
 
-    def _wake_pending(self, project, sid, pid):
-        """Is a wake already on its way for another queued line of session `sid` (CFG-1765)? Woken within NUDGE_GAP, or woken
-        with the verdict still unknown within NUDGE_LATE_GAP: the hook's next drain takes this line too, so no second driver runs
-        (a refused wake typed nothing and holds nothing)."""
-        now = time.time()
-        for r in self.mailbox.pending(project):
-            if r["id"] == pid or r.get("sid") != sid or not r.get("nudged_at"):
-                continue
-            if r.get("nudge_late"):
-                if now - float(r["nudged_at"]) < self.NUDGE_LATE_GAP:
-                    return True
-            elif not r.get("nudge_why") and now - float(r["nudged_at"]) < self.NUDGE_GAP:
-                return True
-        return False
+    def _type_pending(self, client, project, rec):
+        """The poll's typing of a queued line into a session that is free now: the file is taken back OUT of the outbox FIRST
+        (mailbox.claim — the hook can no longer hand it to the model as hook text), then the driver types it; typed → delivered, no
+        file (the transcript carries his row); refused → the file goes back (mailbox.unclaim) with the reason for the label and the
+        next attempt after NUDGE_GAP; no verdict in time → `typing` until the late verdict (_typed_pending_late)."""
+        if self._typing_now(project, rec.get("sid")):
+            return
+        got = self.mailbox.claim(rec["id"])
+        if not got:   # the hook took it meanwhile: the next sync reads the ack
+            return
+        line = got["line"]
+        v = self._drive(client, project, line, lambda verdict: self._typed_pending_late(project, rec["id"], line, verdict))
+        if v is None:
+            self.mailbox.unclaim(rec["id"], None)
+            return
+        if v.get("why") == "timeout":
+            self.log_send(project, "unknown", "timeout", line, send=rec["id"], typed=True)
+            return
+        self._settle_typed(project, rec["id"], line, v, late=False)
+
+    def _settle_typed(self, project, pid, line, verdict, late):
+        """The poll's typing settled: typed and taken → delivered, the claimed file gone; typed but not proven taken (exit 4) → refused
+        "press Enter there", the claimed file gone too (_unproven, F3); any other refusal → the file back in the outbox with the reason,
+        logged once per reason (a draft in the box repeats for minutes), the next attempt backed off (_type_due) — none for a reason
+        that cannot clear (NO_RETRY: the hook takes the line at the session's next step)."""
+        if verdict["ok"]:
+            self.mailbox.typed(pid)
+            self.log_send(project, "delivered", None, line, late=late, send=pid, typed=True)
+            return
+        if verdict.get("rc") == 4:
+            self._unproven(project, pid, line, verdict, late=late)
+            return
+        why = re.sub(r"^not (?:woken|typed): ", "", verdict.get("detail") or verdict.get("why") or "refused")
+        prev = (self.mailbox.known(pid) or {}).get("nudge_why")
+        self.mailbox.unclaim(pid, why, stop=self._no_retry(why))
+        if why != prev:
+            self.log_send(project, "type-refused", why, line, late=late, send=pid)
+
+    def _typed_pending_late(self, project, pid, line, verdict):
+        rec = self.mailbox.known(pid)
+        if not rec or rec.get("state") != "typing":
+            return
+        self._settle_typed(project, pid, line, verdict, late=True)
+        self._cache.pop("sessions", None)
 
     def _acked(self, project, sid):
         """The acknowledgements the session's hook left (`.delivered`): delivered, logged with ack_ms — the ids."""
@@ -3742,11 +3883,11 @@ class App:
         return out
 
     def mail_poll(self, project, ctx):
-        """On every look at `project` (its tab's poll, the fleet state): the acknowledgements its hook left — synced BEFORE any
-        wake; an IDLE session whose oldest line is due a wake (_wake_due: NUDGE_GAP since the last one, NUDGE_LATE_GAP and no prompt
-        since one whose verdict never came, NUDGE_MAX times at most) gets woken again; and the lines nobody will read any more —
-        their session ended or came back under a new id — are refused with "send again" (only when the session list answered: a
-        list that failed says nothing)."""
+        """On every look at `project` (its tab's poll, the fleet state, the mail ticker): the acknowledgements its hook left — synced
+        BEFORE anything is typed; a FREE session (idle, shell, the workflow wait; no question held or up) whose oldest queued line is
+        due (_type_due: at once, or NUDGE_GAP after a refused attempt) gets that line TYPED as its prompt (CFG-1768, _type_pending);
+        and the lines nobody will read any more — their session ended or came back under a new id — are refused with "send again"
+        (only when the session list answered: a list that failed says nothing)."""
         sid, lv = ctx.get("sid"), ctx.get("live")
         if time.time() - self._pruned_at > 3600:   # housekeeping: delivered files older than KEEP, once an hour
             self._pruned_at = time.time()
@@ -3756,9 +3897,8 @@ class App:
             pend = [r for r in self.mailbox.pending(project) if r.get("sid") == sid]
             if pend and lv and lv["status"] in IDLE and not ctx.get("question"):
                 r0 = pend[0]
-                if self._wake_due(project, r0, ctx):
-                    self._wake(self.fleet_client.at(project), project, self.mailbox.known(r0["id"]) or r0)
-                    self._acked(project, sid)
+                if self._type_due(r0):
+                    self._type_pending(self.fleet_client.at(project), project, r0)
         if not self.sessions_read:
             return
         for rec in self.mailbox.pending(project):
@@ -3796,20 +3936,16 @@ class App:
         return {"ok": False, "why": why, "rc": rc, "detail": detail}, {"send": pid, "error": detail}
 
     def _mail(self, client, pid, project, ctx, norm, line):
-        """The line into the session's outbox: queued at once, labelled with what it waits on; its hook delivers it at the
-        session's next step — a busy session at its next tool step, one at a question at the step right after the answer, an
-        idle one at the prompt the wake word gives it (S4: typed now, through the gate; the hook may already have taken the
-        line by the time the driver returns, and then the answer is `delivered` — no wait is added anywhere)."""
+        """The line for the session: a FREE session (idle, shell, the workflow wait — no question) gets it TYPED as its prompt, now
+        (CFG-1768, _type_line: the user's own prompt, with his authority); a busy one gets it in its outbox — queued at once,
+        labelled with what it waits on — and its own hook delivers it at its next tool step; one at a question the same, at the
+        step right after the answer (the hook holds the lines while the question stands). No wait is added anywhere."""
         lv = ctx["live"]
         wait = "question" if ctx.get("question") else ("idle" if lv["status"] in IDLE else "busy")
+        if wait == "idle":
+            return self._type_line(client, pid, project, ctx, norm, line)
         rec = self.mailbox.put(pid, project, ctx["sid"], norm, wait=wait)
         self.log_send(project, "queued", wait, line, send=pid)
-        if wait == "idle":
-            if not self._wake_pending(project, ctx["sid"], pid):   # CFG-1765: one wake per session — the hook's drain takes every line
-                self._wake(client, project, rec)
-            if pid in self._acked(project, ctx["sid"]):
-                return {"ok": True, "why": None, "rc": 0, "detail": ""}, {"sent": norm, "send": pid, "label": "delivered"}
-            rec = self.mailbox.known(pid)
         extra = {"why": "queued", "send": pid, "sent": norm, "label": self._mail_label(rec, ctx)}
         if wait == "question":
             extra["hold"] = "question"

@@ -35,6 +35,20 @@ def test_send_passes_the_users_words_as_the_order(tmp_path):
     assert calls(tmp_path)[-1] == ["send", "cfg-agent-fleet", "plan my week", "--ordered", "plan my week"]
 
 
+def test_nudge_with_a_line_hands_the_whole_line_to_the_driver_after_the_order(tmp_path):
+    """CFG-1768: `nudge(ordered, line=…)` runs `fleet-session.sh nudge <project> --ordered <words> --line <text>` — his whole line
+    typed as the free session's prompt; without `line` the wake word stays the driver's (an older caller, a caretaker)."""
+    script = tmp_path / "fleet-session.sh"
+    script.write_text("#!/usr/bin/env bash\nprintf '%s\\n' \"$(printf '%s\\x1f' \"$@\")\" >> \"$STUB_LOG\"\n[ \"$1\" = nudge ] && echo typed\n")
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    os.environ["STUB_LOG"] = str(tmp_path / "calls.log")
+    c = FleetClient(str(script), "waity")
+    assert c.nudge("run the  suite\nnow", line="run the  suite\nnow")["ok"] is True
+    assert calls(tmp_path)[-1] == ["nudge", "waity", "--ordered", "run the suite now", "--line", "run the suite now"], "one line, whitespace collapsed"
+    assert c.nudge("just wake")["ok"] is True
+    assert calls(tmp_path)[-1] == ["nudge", "waity", "--ordered", "just wake"], "no --line without a line"
+
+
 def test_a_handover_carries_the_users_click_as_the_order(tmp_path):
     """A brain switch to the fleet hands the chat so far to the Coordinator (Q-1244-SHOW); the order is the user's pick, as
     start() passes "start <project> (clicked in aos-shell)"."""

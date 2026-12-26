@@ -93,7 +93,7 @@ const spot = () => page.evaluate(() => {
 });
 out.ext = { before: await spot() };
 HANDS = { loaded: "0.12", shipped: "0.13", copy: null, notice: NOTICE };
-await page.evaluate(() => loadFS());
+await page.evaluate(async () => { await loadFS(); await loadFS(); });   // CFG-1772: two polls agreeing show it, one odd poll never
 await page.waitForTimeout(300);   // the desk makes room for it
 out.ext.first = await spot();
 await page.evaluate(() => { const x = document.querySelector("#extnote"); if (x) x._mark = 1; });
@@ -110,7 +110,7 @@ HANDS = undefined;   // a server without the field: the same
 await page.evaluate(async () => { await loadFS(); });
 out.ext.noField = await spot();
 HANDS = { loaded: "0.13", shipped: "0.13", copy: "0.13", notice: null };   // he reloaded it: the paired one is the one that ships
-await page.evaluate(async () => { await loadFS(); });
+await page.evaluate(async () => { await loadFS(); await loadFS(); });   // two polls agreeing hide it (CFG-1772)
 await page.waitForTimeout(300);
 out.ext.reloaded = await spot();
 out.ext.toastGapAfter = await page.evaluate(() => Math.round(innerHeight - document.querySelector("#toast").getBoundingClientRect().bottom));

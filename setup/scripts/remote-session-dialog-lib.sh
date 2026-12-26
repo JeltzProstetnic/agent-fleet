@@ -16,26 +16,12 @@
 # Overridable: RS_SCREEN_PY, RS_ANSWER_STEP_WAIT (s for a key's effect to show, default 3), RS_ANSWER_GONE_WAIT (s
 # for the dialog to close after Enter, default 15), RS_ANSWER_POLL (s between screen reads, default 0.2).
 
+# the dialogs' names — RS_ANSWER_LABELS, RS_NUMBERED_LABELS, dialog_label, _rs_autodeny_lines — live in remote-session-dialog-names-lib.sh
+# (split out at the 600-line line, CFG-1768); it sets RS_SCREEN_PY's default too
+source "$(dirname "${BASH_SOURCE[0]}")/remote-session-dialog-names-lib.sh"
 RS_SCREEN_PY="${RS_SCREEN_PY:-$RS_LIB_DIR/lib-rs-screen.py}"
-RS_ANSWER_LABELS="folder-trust mcp-server external-imports"
 RS_ANSWER_TYPED=0     # set by rs_answer_dialog: 1 once a key went in
 RS_ANSWER_PICKED=""   # set by rs_answer_dialog: what was chosen, quoted from the screen
-
-# dialog_label <name> — how a report names a Claude Code dialog (rs_screen_dialog's names)
-dialog_label() {
-    case "$1" in
-        folder-trust)     echo "the folder-trust dialog (\"Is this a project you created or one you trust?\")" ;;
-        external-imports) echo "the external-imports dialog (\"Allow external CLAUDE.md file imports?\")" ;;
-        mcp-server)       echo "the MCP-server approval dialog (\"New MCP server found in this project\")" ;;
-        permission)       echo "a tool permission prompt (\"Do you want to proceed?\" — held for AFOS by its hook while AFOS is open, CFG-1542 S4; else answered at its console)" ;;
-        auto-nudge)       echo "the auto-mode default nudge (\"Make auto mode your default permission mode?\", Claude Code 2.1.348)" ;;
-        login)            echo "the /login selector (\"Select login method\" — the user logs in at the console)" ;;
-        theme)            echo "the first-run theme picker" ;;
-        usage-limit)      echo "the usage-limit menu (typing allowed with a Telegram warning, Q-1542-6)" ;;
-        ask)              echo "an AskUserQuestion or another picker (not an approval dialog)" ;;
-        *)                echo "a Claude Code selector (an option list waiting for a key)" ;;
-    esac
-}
 
 # rs_read_dialog <pid> — the dialog on <pid>'s screen: RS_DLG_KIND, RS_DLG_N, RS_DLG_CURSOR (1-based, or n+1 for
 # the checklist's `Enable selected`), RS_DLG_TEXT[i], RS_DLG_BOX[i] (1 ticked, 0 not, - none), RS_DLG_SIG (kind,
@@ -148,6 +134,7 @@ rs_answer_dialog() {
     [[ "$shown" == ask ]] && { RS_REASON="pid $pid shows $(dialog_label ask), not $label — answer-dialog never answers it; nothing typed"; return 3; }
     [[ "$shown" == "$label" ]] || { RS_REASON="pid $pid shows the $shown dialog, not $label — nothing typed"; return 3; }   # incl. permission (never a label, CFG-1542 S4)
     rs_read_dialog "$pid" || { RS_REASON="the options of pid $pid's $label dialog cannot be read from its screen — nothing typed"; return 3; }
+    [[ "$RS_DLG_KIND" == numbered && " $RS_NUMBERED_LABELS " == *" $label "* ]] && RS_DLG_KIND=single   # CFG-1768: a numbered picker that IS answerable
     case "$RS_DLG_KIND" in
         single|checklist) ;;
         *) RS_REASON="pid $pid's screen reads as $RS_DLG_KIND, not an approval dialog — nothing typed"; return 3 ;;
@@ -233,6 +220,9 @@ rs_dialog_report() {
             # the pin to paste: the whole question, or — long — its opening ending in … (CFG-1390; the whole text would be over the cap)
             [[ -n "$q" ]] && echo "  and add: question $(printf %q "$(_rs_pin_short "$q")")   (the answer is then refused when another question stands there)"
             return 0 ;;
+        numbered)  if [[ " $RS_NUMBERED_LABELS " == *" $shown "* ]]; then how="<one number>"; _rs_autodeny_lines "$1"   # CFG-1768: answerable, numbered
+                   elif [[ "$shown" == permission ]]; then echo "a tool permission prompt: answer-dialog does not answer it — the AFOS card does while its hook holds it for AFOS (CFG-1542 S4), else answer it at the session's own console"; return 0
+                   else echo "this is not an approval dialog: answer-dialog does not answer it"; return 0; fi ;;
         *)         if [[ "$shown" == permission ]]; then echo "a tool permission prompt: answer-dialog does not answer it — the AFOS card does while its hook holds it for AFOS (CFG-1542 S4), else answer it at the session's own console"
                    else echo "this is not an approval dialog: answer-dialog does not answer it"; fi; return 0 ;;
     esac

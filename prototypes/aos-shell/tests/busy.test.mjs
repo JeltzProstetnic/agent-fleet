@@ -139,6 +139,26 @@ test("the wait's label and the send hint", () => {
   assert.equal(B.WAIT_HINT, "it reads your line now; the workflow keeps running");
 });
 
+// CFG-1768 (the user 2026-12-25: "afos commands must be on same level as direct console commands"): the auto-mode classifier
+// refused a call during the turn — Claude Code's console shows `bash blocked by auto mode · /permissions · Auto mode: [<reason>]`
+// above the input box while the spinner runs. The server reads it off the busy session's screen (`deny`); the page shows the same
+// line under the working indicator. Only while the session works: a refusal read on a turn that is over is stale.
+const DENY = { kind: "autodeny", where: "turn", tool: "bash", reason: "Destructive or Unwanted Act…", detail: null, what: null,
+  line: "bash blocked by auto mode · /permissions · Auto mode: [Destructive or Unwanted Act…]" };
+test("the auto-mode refusal: carried while the session works, the fleet state first; its label is the console's own row", () => {
+  assert.deepEqual(B.deny({ fs: { live: true, state: "working", deny: DENY }, view: view({ status: "busy" }) }), DENY);
+  assert.deepEqual(B.deny({ fs: null, view: view({ status: "busy", deny: DENY }) }), DENY, "the view's own record without a fleet entry");
+  assert.equal(B.deny({ fs: { live: true, state: "working", deny: DENY }, view: view({ status: "busy" }, { dialog: { kind: "ask" } }) }), null, "a question is what he sees");
+  assert.equal(B.deny({ fs: { live: true, state: "idle", deny: DENY }, view: view({ status: "idle" }) }), null, "idle: a stale refusal is not shown");
+  assert.equal(B.deny({ fs: { live: true, state: "working" }, view: view({ status: "busy", deny: DENY }) }), null, "the fleet state is newer and carries none");
+  assert.equal(B.deny({ fs: null, view: view({ status: "busy", deny: { kind: "other" } }) }), null, "only an autodeny record");
+  assert.equal(B.deny({ fs: null, view: view({ status: "busy", deny: DENY }, { confidential: true }) }), null);
+  assert.equal(B.deny({}), null);
+  assert.equal(B.denyLabel(DENY), DENY.line);
+  assert.equal(B.denyLabel({ kind: "autodeny", tool: "Bash", reason: "Prompt Injection" }), "Bash blocked by auto mode · /permissions · Auto mode: [Prompt Injection]");
+  assert.equal(B.denyLabel(null), "");
+});
+
 test("the dot: a workflow wait is its own dot, not idle; a question, an error or work wins", () => {
   assert.equal(B.dot("idle", WAIT), "workflow");
   assert.equal(B.dot("idle", null), "idle");

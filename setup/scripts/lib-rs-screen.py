@@ -17,8 +17,15 @@
                                      must START with it, read with the same tolerances — a question that differs inside the
                                      opening is refused as before; an opening with no visible text pins nothing
   lib-rs-screen.py dialog [size] < log  the Claude Code dialog that is UP, by name (folder-trust | external-imports |
-                                     mcp-server | permission | auto-nudge | login | theme | usage-limit (UNVERIFIED) |
-                                     selector | ask), with the input's length after `size`; exit 1 when none
+                                     mcp-server | permission | auto-deny (COMPOSED) | auto-nudge | login | theme |
+                                     usage-limit (UNVERIFIED) | selector | ask), with the input's length after `size`;
+                                     exit 1 when none
+  lib-rs-screen.py autodeny  < log   CFG-1768: exit 0 + one JSON line when Claude Code's auto-mode classifier refused a call —
+                                     {"kind": "autodeny", "where": "turn" | "dialog", "tool", "reason", "detail", "what", "line"}:
+                                     `turn` = the in-turn indicator right above the input box (a REAL 2.1.348 row:
+                                     `bash blocked by auto mode · /permissions · Auto mode: [Destructive or Unwanted Act…`,
+                                     fixtures/cfg1768/autodeny-turn.txt), `dialog` = the end-of-turn approval prompt `dialog`
+                                     names auto-deny (COMPOSED, fixtures/cfg1768/README.md); exit 1 otherwise
   lib-rs-screen.py workflow  < log   CFG-1752: exit 0 + the line when Claude Code waits for a dynamic workflow it has handed the
                                      prompt back from ("Waiting for N dynamic workflow(s) to finish" above an input box, no
                                      spinner hint "esc to interrupt" anywhere); exit 1 otherwise. Line 2 (CFG-1756): the wait
@@ -46,105 +53,30 @@ Anchors (CFG-1542 S6, 2026-12-16): Claude Code 2.1.341 lower-cased every key hin
 and the 2.1.348 binary holds none of the five exact hints this lib once anchored on. A dialog is now known by its CONTENT
 (its own words: `NAMED`; the picker's structure: `_ask`) and a hint row by its SHAPE (`HINT_RE`: a row opening with a key
 word and "to <verb>"), never by an exact hint string. Both binaries' real screens: setup/tests/fixtures/cc348/, cc280/.
+
+The terminal renderer — `render(text, cols)` and `read_input()` — lives in lib-rs-render.py beside this file (the fleet's 600-line
+line, the CFG-1768 review) and is loaded by FILE below; both names stay this module's (tui_probe.py loads `render` from here).
 """
+import importlib.util
 import json
+import os
 import re
 import sys
 import unicodedata
 
-CSI = re.compile(r"\x1b\[([0-?]*)([ -/]*)([@-~])")
-OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+def _sibling(name):
+    """A module beside this file, by path: `python3 -I` puts neither the script's directory nor the cwd on sys.path, and a
+    hyphenated file name cannot be imported by name."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    spec = importlib.util.spec_from_file_location(name[:-3].replace("-", "_"), path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
-def _width(ch):
-    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
-
-
-def _num(params, default=1):
-    p = params.split(";")[0].lstrip("?<>=")
-    return int(p) if p.isdigit() and int(p) > 0 else default
-
-
-def render(text, cols=200):
-    """Replay terminal output on a virtual screen; returns the rows top to bottom, right-trimmed."""
-    screen, r, c, saved = {}, 0, 0, (0, 0)
-    i, n = 0, len(text)
-
-    def put(ch):
-        nonlocal r, c
-        w = _width(ch)
-        if c + w > cols:
-            r, c = r + 1, 0
-        row = screen.setdefault(r, {})
-        row[c] = ch
-        if w == 2:
-            row.pop(c + 1, None)
-        c += w
-
-    while i < n:
-        ch = text[i]
-        if ch == "\x1b":
-            m = OSC.match(text, i)
-            if m:
-                i = m.end(); continue
-            m = CSI.match(text, i)
-            if m:
-                params, final = m.group(1), m.group(3)
-                if final == "A": r -= _num(params)
-                elif final == "B": r += _num(params)
-                elif final == "C": c += _num(params)
-                elif final == "D": c = max(0, c - _num(params))
-                elif final == "G": c = _num(params) - 1
-                elif final in "Hf":
-                    parts = (params.split(";") + ["1", "1"])[:2]
-                    r = (int(parts[0]) if parts[0].isdigit() else 1) - 1
-                    c = (int(parts[1]) if parts[1].isdigit() else 1) - 1
-                elif final == "K":
-                    row, mode = screen.setdefault(r, {}), _num(params, 0) if params else 0
-                    for k in [k for k in row if (mode == 0 and k >= c) or (mode == 1 and k <= c) or mode == 2]:
-                        del row[k]
-                elif final == "J":   # erase in display: 0 (none) cursor → end, 1 start → cursor, 2/3 all (CFG-1377: a shorter
-                    mode = _num(params, 0) if params else 0   # redraw that erased below left stale cells before this knew 0/1)
-                    if mode in (2, 3):
-                        screen.clear()
-                    elif mode in (0, 1):
-                        row = screen.setdefault(r, {})
-                        for k in [k for k in row if (mode == 0 and k >= c) or (mode == 1 and k <= c)]:
-                            del row[k]
-                        for rr in [rr for rr in screen if (mode == 0 and rr > r) or (mode == 1 and rr < r)]:
-                            del screen[rr]
-                i = m.end(); continue
-            nxt = text[i + 1:i + 2]
-            if nxt == "7": saved = (r, c)
-            elif nxt == "8": r, c = saved
-            i += 3 if nxt in "()*+" and nxt else 2
-            continue
-        if ch == "\r": c = 0
-        elif ch == "\n": r, c = r + 1, 0   # a tty's onlcr logs every LF as CR LF; a bare LF is rendered text
-        elif ch == "\b": c = max(0, c - 1)
-        elif ch == "\t": c = (c // 8 + 1) * 8
-        elif ch >= " " and ch != "\x7f": put(ch)
-        i += 1
-    if not screen:
-        return []
-    out = []
-    for row_no in range(min(screen), max(screen) + 1):
-        row = screen.get(row_no, {})
-        line = "".join(row.get(k, " ") for k in range(max(row) + 1)) if row else ""
-        out.append(line.rstrip())
-    return out
-
-
-def read_input():
-    raw = sys.stdin.buffer.read().decode("utf-8", "replace")
-    cols = 200
-    m = re.search(r'COLUMNS="(\d+)"', raw[:2000])
-    if m:
-        cols = int(m.group(1))
-    lines = raw.split("\n")
-    if lines and lines[0].startswith("Script started on"):
-        raw = "\n".join(lines[1:])
-    return raw, cols
+_RENDER = _sibling("lib-rs-render.py")
+render, read_input = _RENDER.render, _RENDER.read_input
 
 
 # Key-hint rows by SHAPE (CFG-1542 S6): 2.1.280 "Enter to confirm · Esc to cancel", "Space to select · Esc to reject all",
@@ -453,12 +385,20 @@ def pin_match(pin, qrows):
     return "near" if want[:NEAR] and want[:NEAR] == got[:NEAR] else "differs"
 
 
+# CFG-1768 (review F1): the auto-mode refusal prompt's HEADER row — `<Tool> command blocked by auto mode`, the whole row and nothing
+# else on it. The one shape that names the dialog: the words "blocked by auto mode" inside prose (the model's answer about a refusal
+# at an idle prompt, a question that mentions auto mode) never do, nor does the in-turn indicator row, which carries "· /permissions".
+DENY_HEAD = re.compile(r"^\s*(?P<tool>\S+)(?: command| tool| call)? blocked by auto mode\s*$")
 # Content anchors — each dialog's OWN words, the same on 2.1.280 and 2.1.348 (fixtures cc280/ + cc348/ of that name):
 NAMED = (("folder-trust", re.compile(r"Is this a project you created or one you trust|Yes, I trust this folder")),   # trust, nested-trust, worktree-trust
          ("external-imports", re.compile(r"Allow external CLAUDE\.md file imports")),                                 # external-imports
          ("mcp-server", re.compile(r"MCP servers? found in this project")),                                           # mcp-server, mcp-checklist
          ("permission", re.compile(r"Do you want to proceed\?")),                                                      # permission-bash
          ("auto-nudge", re.compile(r"Make auto mode your default permission mode")),                                   # cc348/auto-nudge
+         # CFG-1768, COMPOSED (fixtures/cfg1768/README.md): the end-of-turn approval prompt for a call the auto-mode classifier
+         # refused, by its header row's SHAPE (DENY_HEAD) — a running turn is no dialog (autodeny-turn.txt). "Do you want to
+         # proceed?" under it wins (max by row): that is Claude Code's permission dialog, which afd-permission.sh holds for AFOS.
+         ("auto-deny", DENY_HEAD),
          ("login", re.compile(r"Select login method")),                                                               # login
          ("theme", re.compile(r"Choose the text style that looks best with your terminal")),                          # theme
          # UNVERIFIED (CFG-1542 S6): the usage-limit menu — these words are in the 2.1.348 binary's strings; no screen fixture
@@ -552,9 +492,51 @@ def workflow_detail(rows, wait_line):
     return out
 
 
+# CFG-1768 (the user 2026-12-25: "afos commands must be on same level as direct console commands"): Claude Code's auto-mode
+# classifier refused a call. The in-turn indicator — a REAL 2.1.348 row right above the input box while the spinner runs
+# (fixtures/cfg1768/autodeny-turn.txt): `<tool> blocked by auto mode · /permissions · Auto mode: [<reason>` with the reason cut by
+# the terminal's width (`…`) — and, COMPOSED (README.md there), the approval prompt `dialog` names auto-deny: its header row
+# `<Tool> command blocked by auto mode` (DENY_HEAD, above NAMED), its reason row `Auto mode: [<reason>] <detail>`, the call between `╌` rules.
+DENY_ROW = re.compile(r"^\s*(?P<tool>\S+) blocked by auto mode\s*·\s*/permissions\s*·\s*Auto mode:\s*\[(?P<reason>[^\]]*?)(?P<cut>…)?\]?\s*$")
+DENY_REASON = re.compile(r"Auto mode:\s*\[(?P<reason>[^\]]*)\]\s*(?P<detail>.*?)\s*$")
+BOXRULE = re.compile(r"^\s*[╌]{8,}\s*$")   # the permission dialog's inner rule around the command (cc348/permission-bash.txt)
+DENY_SPAN = 6   # rows: the indicator stands this close above the box; one scrolled further up is an old line
+
+
+def _deny(where, tool, reason, line, detail=None, what=None):
+    return {"kind": "autodeny", "where": where, "tool": tool, "reason": reason, "detail": detail or None, "what": what or None, "line": line}
+
+
+def autodeny(rows):
+    """The auto-mode refusal on the rendered screen, or None: the approval prompt when `dialog` names auto-deny (where "dialog":
+    the tool from its header, the reason and detail from its `Auto mode: [...]` row, the call from the first `╌` box); else the
+    in-turn indicator within DENY_SPAN rows above an input box (where "turn": the tool, the reason as the terminal cut it)."""
+    if dialog(rows) == "auto-deny":
+        hi = max((k for k, r in enumerate(rows) if DENY_HEAD.match(r)), default=None)
+        if hi is not None:
+            tool, reason, detail, what = DENY_HEAD.match(rows[hi]).group("tool"), None, None, None
+            for r in rows[hi:]:
+                m = DENY_REASON.search(r)
+                if m:
+                    reason, detail = m.group("reason").strip(), m.group("detail").strip()
+                    break
+            for k in range(hi, len(rows) - 1):
+                if BOXRULE.match(rows[k]):
+                    what = next((x.strip() for x in rows[k + 1:] if x.strip() and not BOXRULE.match(x)), None)
+                    break
+            return _deny("dialog", tool, reason, rows[hi].strip(), detail, what)
+    for k, r in enumerate(rows):
+        if BOXROW.match(r) and k and RULE.match(rows[k - 1]):
+            for x in rows[max(0, k - DENY_SPAN):k]:
+                m = DENY_ROW.match(x)
+                if m:
+                    return _deny("turn", m.group("tool"), m.group("reason").strip() + (m.group("cut") or ""), x.strip())
+    return None
+
+
 def main(argv):
     size, pinned = argv[1:] == ["dialog", "size"], len(argv) == 3 and argv[1] == "pinned"
-    if not size and not pinned and (len(argv) != 2 or argv[1] not in ("render", "options", "questions", "question", "norm", "pin", "dialog", "workflow")):
+    if not size and not pinned and (len(argv) != 2 or argv[1] not in ("render", "options", "questions", "question", "norm", "pin", "dialog", "workflow", "autodeny")):
         sys.stderr.write(__doc__.split("\n\n")[0] + "\n")
         return 2
     if argv[1] in ("norm", "pin"):
@@ -572,6 +554,12 @@ def main(argv):
             return 1
         print(hit)
         print(json.dumps(workflow_detail(rows, hit), ensure_ascii=False))   # CFG-1756: line 2, what the screen says about it
+        return 0
+    if argv[1] == "autodeny":   # CFG-1768: 0 + one JSON line for an auto-mode refusal on screen (the indicator or its prompt); 1 otherwise
+        hit = autodeny(rows)
+        if hit is None:
+            return 1
+        print(json.dumps(hit, ensure_ascii=False))
         return 0
     if pinned:   # CFG-1377: the screen's question against the pin — 0 match, 3 near (read again), 1 another question, 2 none
         qrows = question_rows(rows)

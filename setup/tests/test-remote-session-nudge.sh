@@ -21,20 +21,22 @@ n_setup() {
 #!/usr/bin/env bash
 echo "$*" >> "$N_LOG"
 case "$1" in
-  display) echo "/dev/pts/40" ;;
+  display) case "$*" in *pane_in_mode*) cat "$N_MODE" 2>/dev/null || echo 0 ;; *) echo "/dev/pts/40" ;; esac ;;   # CFG-1768 F3: copy mode when a test says so
   capture-pane) cat "$N_SCREEN"; [ -f "$N_SCREEN.next" ] && mv "$N_SCREEN.next" "$N_SCREEN" ;;   # the screen after this read, when a test staged one
+  load-buffer) cat > "$N_LOG.buffer" ;;   # CFG-1768: a long --line goes in as ONE bracketed paste (rs_tmux_paste) — the buffer's text, kept for the test
+  send-keys) case "$*" in *Enter) [ -f "$N_ENTER_FAIL" ] && exit 1 ;; esac ;;   # CFG-1768 F3: the Enter write fails when a test says so
 esac
 exit 0
 T
     chmod +x "$N/tmux"
-    export N_LOG="$N/log" N_SCREEN="$N/screen" RS_TMUX="$N/tmux" RS_NUDGE_GAP=0 AFD_MSG_DIR="$TEST_TMPDIR/msgs"
+    export N_LOG="$N/log" N_SCREEN="$N/screen" N_MODE="$N/mode" N_ENTER_FAIL="$N/enter-fail" RS_TMUX="$N/tmux" RS_NUDGE_GAP=0 RS_NUDGE_PROOF_GAP=0 AFD_MSG_DIR="$TEST_TMPDIR/msgs"
     export SHUTDOWN_FOLLOW_DIR="$TEST_TMPDIR/follow" RS_GATE_LOG="$TEST_TMPDIR/gate.log"
     : > "$N_LOG"
     N_PID=$(a_spawn claude /dev/pts/40 /home/user/x claude)
     printf 'TMUX_PANE=%%7\0' > "$PROC/$N_PID/environ"   # rs_tmux_pane: the pane's tty is the session's
     n_screen "● done" "" "$RULE" "❯ " "$RULE" "  x [Opus] ▓░░ 21%"
 }
-n_teardown() { unset N_LOG N_SCREEN RS_TMUX RS_NUDGE_GAP AFD_MSG_DIR SHUTDOWN_FOLLOW_DIR RS_GATE_LOG; a_teardown; }
+n_teardown() { unset N_LOG N_SCREEN N_MODE N_ENTER_FAIL RS_TMUX RS_NUDGE_GAP RS_NUDGE_PROOF_GAP AFD_MSG_DIR SHUTDOWN_FOLLOW_DIR RS_GATE_LOG; a_teardown; }
 n_screen() { printf '%s\n' "$@" > "$N_SCREEN"; }
 n_screen_next() { printf '%s\n' "$@" > "$N_SCREEN.next"; }   # what the NEXT capture-pane after the current one shows
 n_status() { printf '{"pid":%s,"sessionId":"sid-%s","status":"%s"}\n' "$N_PID" "$N_PID" "$1" > "$CC/sessions/$N_PID.json"; }
@@ -305,11 +307,12 @@ test_idle_wake_is_fast_on_a_crowded_proc() {
     echo "  measured: idle wake by pid with $(ls "$PROC" | grep -c '^[0-9]') /proc entries: $ms ms, python3 spawns $(a_python_spawns), captures $(grep -c '^capture-pane' "$N_LOG" || true)"
     assert_eq 0 "$rc" "woken (err: $(cat "$TEST_TMPDIR/err"))"
     [[ "$ms" -lt 2000 ]]; assert_eq 0 $? "under 2 s by pid ($ms ms)"
-    # three here: the open-picker read of the transcript, the box check, and the tty-sharer read — the fixture's /dev/pts/40 does
-    # not exist in a test box, so rs_tty_sharers reads the links in one python; live, the pty exists and bash compares inodes
-    # (test-remote-session-proc-lib.sh 4: 0 spawns, ~40 ms), so an idle wake there costs two
-    [[ "$(a_python_spawns)" -le 3 ]]; assert_eq 0 $? "at most three python3 spawns by pid ($(a_python_spawns): $(cut -c1-60 "$A_SPAWNS" | tr '\n' ';'))"
-    assert_eq 1 "$(grep -c '^capture-pane' "$N_LOG" || true)" "one screen capture for an idle wake"
+    # four here: the open-picker read of the transcript, the box check, the proof read's box check after Enter (CFG-1768 F3), and
+    # the tty-sharer read — the fixture's /dev/pts/40 does not exist in a test box, so rs_tty_sharers reads the links in one
+    # python; live, the pty exists and bash compares inodes (test-remote-session-proc-lib.sh 4: 0 spawns, ~40 ms), so an idle wake
+    # there costs three
+    [[ "$(a_python_spawns)" -le 4 ]]; assert_eq 0 $? "at most four python3 spawns by pid ($(a_python_spawns): $(cut -c1-60 "$A_SPAWNS" | tr '\n' ';'))"
+    assert_eq 2 "$(grep -c '^capture-pane' "$N_LOG" || true)" "two screen captures for an idle wake: the box check, the proof after Enter (CFG-1768 F3)"
     assert_eq "send-keys -t %7 -l -- afos|send-keys -t %7 Enter|" "$(n_keys)" "two writes"
     : > "$N_LOG"; : > "$A_SPAWNS"; rc=0
     t0=$(date +%s%N); out=$(bash "$NUDGE" x --ordered "please run the suite" 2>"$TEST_TMPDIR/err") || rc=$?
@@ -317,7 +320,7 @@ test_idle_wake_is_fast_on_a_crowded_proc() {
     echo "  measured: idle wake by project name (4 live sessions): $ms ms, python3 spawns $(a_python_spawns)"
     assert_eq 0 "$rc" "woken by name (err: $(cat "$TEST_TMPDIR/err"))"
     [[ "$ms" -lt 2000 ]]; assert_eq 0 $? "under 2 s by name ($ms ms)"
-    [[ "$(a_python_spawns)" -le 3 ]]; assert_eq 0 $? "no python per live session in the resolve ($(a_python_spawns) spawns)"
+    [[ "$(a_python_spawns)" -le 4 ]]; assert_eq 0 $? "no python per live session in the resolve ($(a_python_spawns) spawns; the fourth is the proof read's box check, F3)"
     : > "$N_LOG"; : > "$A_SPAWNS"; n_status busy; n_wf_screen; n_transcript prompt reply workflow
     t0=$(date +%s%N); out=$(bash "$NUDGE" "$N_PID" --probe 2>"$TEST_TMPDIR/err"); rc=$?
     ms=$(( ($(date +%s%N) - t0) / 1000000 ))
@@ -329,6 +332,157 @@ test_idle_wake_is_fast_on_a_crowded_proc() {
     n_teardown
 }
 run_test "15: CFG-1765: an idle wake stays under 2 s with 1,200 processes in /proc — one capture, at most two python3 spawns" test_idle_wake_is_fast_on_a_crowded_proc
+
+# ---- CFG-1768 (the user 2026-12-25 16:3x: "afos commands must be on same level as direct console commands"): his WHOLE line typed
+# as the prompt of a free session — `--line "<text>"` instead of the wake word, through the same checks and the same two writes;
+# a long line as ONE bracketed paste (rs_type_text's dispatch, CFG-1670); the busy, dialog, held and box refusals unchanged.
+FX1768="$REPO_ROOT/setup/tests/fixtures/cfg1768"
+LONG_LINE="please run the whole suite again and report the counts, then look at the backlog for anything still open on this topic"   # 113 bytes: over RS_TEXT_LONG (64)
+
+test_line_typed_as_the_prompt() {
+    n_setup
+    local out rc=0
+    out=$(bash "$NUDGE" "$N_PID" --ordered "run the suite" --line "run the suite" 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 0 "$rc" "the line went in (err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "send-keys -t %7 -l -- run the suite|send-keys -t %7 Enter|" "$(n_keys)" "his whole line, then Enter — two writes, no clear, no wake word"
+    assert_contains "$out" "typed the line into pid $N_PID" "stdout says the line was typed (out: $out)"
+    assert_eq 0 "$(grep -c 'C-[ku]' "$N_LOG" || true)" "nothing cleared"
+    assert_file_contains "$RS_GATE_LOG" "passed line" "the gate logs the action as a line (CFG-1028)"
+    : > "$N_LOG"; rc=0
+    out=$(bash "$NUDGE" "$N_PID" --ordered "two lines" --line $'first part\nsecond part' 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 0 "$rc" "a line with a newline goes in (err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "send-keys -t %7 -l -- first part second part|send-keys -t %7 Enter|" "$(n_keys)" "a newline is a space: ONE prompt, never an Enter mid-order"
+    n_teardown
+}
+run_test "16: CFG-1768: --line types his whole line as the prompt — the text, then Enter, no wake word, no clear; a newline is a space" test_line_typed_as_the_prompt
+
+test_long_line_is_one_paste() {
+    n_setup
+    local out rc=0
+    out=$(bash "$NUDGE" "$N_PID" --ordered "x" --line "$LONG_LINE" 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 0 "$rc" "the long line went in (err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq 1 "$(grep -c '^load-buffer -b rs-paste-[0-9]*-[0-9]* -$' "$N_LOG" || true)" "the text into a private tmux buffer from stdin (CFG-1670)"
+    assert_eq 1 "$(grep -c '^paste-buffer -d -p -b rs-paste-[0-9]*-[0-9]* -t %7$' "$N_LOG" || true)" "ONE bracketed paste into the pane, the buffer deleted with it"
+    assert_eq "$LONG_LINE" "$(cat "$N_LOG.buffer")" "the whole text, byte for byte"
+    assert_eq 0 "$(grep -c '^send-keys -t %7 -l' "$N_LOG" || true)" "no literal send-keys of the long text (CFG-1387: one unbracketed write garbled it)"
+    assert_eq "send-keys -t %7 Enter|" "$(n_keys)" "then Enter alone"
+    n_teardown
+}
+run_test "17: CFG-1768: a line of 64+ bytes goes in as ONE bracketed paste (load-buffer + paste-buffer -p), then Enter" test_long_line_is_one_paste
+
+test_line_refused_like_the_word() {
+    n_setup
+    local out rc=0
+    n_status busy
+    out=$(bash "$NUDGE" "$N_PID" --ordered "x" --line "a line" 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 3 "$rc" "busy → rc 3 (the hook delivers it at the next step)"
+    assert_eq "" "$(n_keys)" "nothing typed into a running turn"
+    assert_file_contains "$TEST_TMPDIR/err" "is busy" "the reason says busy"
+    n_status idle; n_screen "$RULE" "❯ half a draft" "$RULE"; rc=0
+    out=$(bash "$NUDGE" "$N_PID" --ordered "x" --line "a line" 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 3 "$rc" "a draft in the box → rc 3"
+    assert_eq "" "$(n_keys)" "never typed over his draft"
+    assert_file_contains "$TEST_TMPDIR/err" "input box is not empty" "the reason names the box"
+    n_screen "● done" "" "$RULE" "❯ " "$RULE"
+    printf '{"pid": %s, "sid": "sid-%s", "project": "x", "mode": "afos", "at": 1, "tool_input": {"questions": []}}\n' "$$" "$N_PID" > "$AFD_MSG_DIR/.ask/sid-$N_PID.json"
+    rc=0; out=$(bash "$NUDGE" "$N_PID" --ordered "x" --line "a line" 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 3 "$rc" "a question held for the user → rc 3"
+    assert_eq "" "$(n_keys)" "nothing typed: the line would have closed the question (CFG-1746)"
+    rm -f "$AFD_MSG_DIR/.ask/sid-$N_PID.json"
+    rc=0; out=$(bash "$NUDGE" "$N_PID" --line "a line" 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 3 "$rc" "without --ordered the gate refuses a line too (rc $rc)"
+    assert_eq "" "$(n_keys)" "nothing typed"
+    rc=0; out=$(bash "$NUDGE" "$N_PID" --ordered "x" --line "   " 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 2 "$rc" "an empty --line is a usage error (rc $rc)"
+    assert_eq "" "$(n_keys)" "nothing typed"
+    n_teardown
+}
+run_test "18: CFG-1768: --line keeps every refusal of the word — busy, a draft in the box, a held question, the gate; an empty line is usage" test_line_refused_like_the_word
+
+test_probe_reports_the_auto_mode_refusal() {
+    n_setup
+    n_status busy; n_transcript prompt bash
+    cp "$FX1768/autodeny-turn.txt" "$N_SCREEN"   # the REAL mid-turn capture: the indicator right above the input box
+    local out rc=0
+    out=$(bash "$NUDGE" "$N_PID" --probe 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 0 "$rc" "--probe exit 0 (err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq busy "$(tail -n 1 <<<"$out")" "mid-turn: busy, the last line"
+    assert_eq 2 "$(wc -l <<<"$out")" "two lines: the refusal, then the status (got: $out)"
+    assert_eq 'deny {"kind": "autodeny", "where": "turn", "tool": "bash", "reason": "Destructive or Unwanted Act…", "detail": null, "what": null, "line": "bash blocked by auto mode · /permissions · Auto mode: [Destructive or Unwanted Act…"}' \
+        "$(head -n 1 <<<"$out")" "line 1: the refusal as lib-rs-screen.py autodeny reads it"
+    assert_eq "" "$(n_keys)" "a probe never types"
+    cp "$REPO_ROOT/setup/tests/fixtures/cfg1752/running-turn-cc348-real.txt" "$N_SCREEN"
+    out=$(bash "$NUDGE" "$N_PID" --probe 2>/dev/null)
+    assert_eq busy "$out" "a running turn without the indicator: the status alone"
+    n_teardown
+}
+run_test "19: CFG-1768: --probe on a busy record prints 'deny <json>' before the status when the screen shows the auto-mode refusal" test_probe_reports_the_auto_mode_refusal
+
+# ---- CFG-1768 review F3: "delivered" needs PROOF — one pane read after Enter shows the input box empty (Claude Code took the line),
+# or the transcript shows the line as a prompt; the Enter write failing, or the box still holding the text, is exit 4 "typed … press
+# Enter there" (never a retriable refusal: a retry would type the line twice); a tmux pane in copy mode is never typed into (exit 3,
+# nothing reached Claude Code, the line stays retriable).
+test_copy_mode_refused_retriable() {
+    n_setup
+    echo 1 > "$N_MODE"
+    local out rc=0
+    out=$(bash "$NUDGE" "$N_PID" --ordered "x" --line "a line" 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 3 "$rc" "copy mode → rc 3, the line waits (err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "" "$(n_keys)" "nothing typed: keys into copy mode go to tmux (q leaves it, Enter copies), never to Claude Code"
+    assert_eq 0 "$(grep -c '^load-buffer\|^paste-buffer' "$N_LOG" || true)" "no paste either"
+    assert_file_contains "$TEST_TMPDIR/err" "copy mode" "the reason names copy mode"
+    assert_file_contains "$TEST_TMPDIR/err" "waits" "and that the line waits (retriable)"
+    echo 0 > "$N_MODE"; : > "$N_LOG"; rc=0
+    out=$(bash "$NUDGE" "$N_PID" --ordered "x" --line "a line" 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 0 "$rc" "copy mode left: the same line goes in (err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "send-keys -t %7 -l -- a line|send-keys -t %7 Enter|" "$(n_keys)" "two writes"
+    n_teardown
+}
+run_test "20: CFG-1768 F3: a tmux pane in copy mode → rc 3, nothing typed, the line stays retriable" test_copy_mode_refused_retriable
+
+test_enter_write_failure_is_exit_4_typed_press_enter() {
+    n_setup
+    : > "$N_ENTER_FAIL"
+    local out rc=0
+    out=$(bash "$NUDGE" "$N_PID" --ordered "x" --line "run the suite" 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 4 "$rc" "the text went in, Enter did not: rc 4 (err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "send-keys -t %7 -l -- run the suite|send-keys -t %7 Enter|" "$(n_keys)" "the text written, the Enter attempted once — no second try"
+    assert_file_contains "$TEST_TMPDIR/err" "typed" "the reason says the line was typed"
+    assert_file_contains "$TEST_TMPDIR/err" "press Enter there" "and what to do"
+    assert_file_not_contains "$TEST_TMPDIR/err" "waits" "never 'the line waits': a retry would type it a second time"
+    rm -f "$N_ENTER_FAIL"
+    n_teardown
+}
+run_test "21: CFG-1768 F3: the Enter write fails → rc 4 'typed … press Enter there', never a retriable refusal" test_enter_write_failure_is_exit_4_typed_press_enter
+
+test_delivered_needs_proof_box_clear_or_transcript() {
+    n_setup
+    local out rc=0
+    out=$(bash "$NUDGE" "$N_PID" --ordered "x" --line "run the suite" 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 0 "$rc" "the box clear after Enter: delivered (err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq 2 "$(grep -c '^capture-pane' "$N_LOG" || true)" "two reads: the box check before the keys, the proof after Enter"
+    assert_contains "$out" "taken" "stdout says the session took it (out: $out)"
+    # after Enter the box still shows the text and the transcript has no prompt: not delivered — rc 4, no retry
+    : > "$N_LOG"; rc=0
+    n_screen_next "$RULE" "❯ run the suite" "$RULE"
+    out=$(bash "$NUDGE" "$N_PID" --ordered "x" --line "run the suite" 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 4 "$rc" "the text still in the box after Enter: rc 4 (err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq "send-keys -t %7 -l -- run the suite|send-keys -t %7 Enter|" "$(n_keys)" "the two writes, once"
+    assert_file_contains "$TEST_TMPDIR/err" "press Enter there" "the reason"
+    # the same screen, but the transcript shows the line as his prompt (the box slow to redraw): delivered
+    n_screen "● done" "" "$RULE" "❯ " "$RULE"; n_screen_next "$RULE" "❯ run the suite" "$RULE"; : > "$N_LOG"; rc=0
+    mkdir -p "$CC/projects/-x"
+    printf '{"type":"user","uuid":"r1","timestamp":"%s","message":{"role":"user","content":"run the suite"}}\n' "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" > "$CC/projects/-x/sid-$N_PID.jsonl"
+    out=$(bash "$NUDGE" "$N_PID" --ordered "x" --line "run the suite" 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 0 "$rc" "the transcript shows the prompt: delivered (err: $(cat "$TEST_TMPDIR/err"))"
+    # an OLD prompt with the same words is no proof: the row must be timestamped after the typing
+    n_screen "● done" "" "$RULE" "❯ " "$RULE"; n_screen_next "$RULE" "❯ run the suite" "$RULE"; : > "$N_LOG"; rc=0
+    printf '{"type":"user","uuid":"r0","timestamp":"2026-12-24T18:50:00.000Z","message":{"role":"user","content":"run the suite"}}\n' > "$CC/projects/-x/sid-$N_PID.jsonl"
+    out=$(bash "$NUDGE" "$N_PID" --ordered "x" --line "run the suite" 2>"$TEST_TMPDIR/err") || rc=$?
+    assert_eq 4 "$rc" "an older identical prompt proves nothing: rc 4 (err: $(cat "$TEST_TMPDIR/err"))"
+    n_teardown
+}
+run_test "22: CFG-1768 F3: delivered only with proof — the box empty after Enter, or the transcript's prompt since the typing; else rc 4" test_delivered_needs_proof_box_clear_or_transcript
 
 test_structure() {
     bash -n "$NUDGE"; assert_eq 0 "$?" "bash -n passes"

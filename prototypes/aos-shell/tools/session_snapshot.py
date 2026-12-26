@@ -13,7 +13,8 @@ beats this machine's heartbeat through the hop, so a question asked here is held
 round that no hook holds goes read-only (`kind: ask-console`: Claude Code's own picker is up in this console, never typed into
 from there — as locally since CFG-1503). A held question makes the session wait, as live_now reads it there.
 
-  --snapshot                        {v, machine, label, host, rev, at, sessions: [...], night: {care, dnd, afk, tasks}, errors: []}
+  --snapshot                        {v, machine, label, host, rev, at, sessions: [...], night: {care, dnd, afk, tasks}, errors: [],
+                                     probe: {ok, s[, why]}} — CFG-1766: probe.ok false = the list failed, NOT "no session here"
   --view <project> [--pid N] --kind chat|console
                                     {project, pid, kind, confidential, messages, size}; exit 1 + {"error"} when no such session
 stdin (optional): {"names": {lower-case persona name: persona key}} — the names the user gave his personas, for the
@@ -34,7 +35,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
-from aos import askslot, autocls, constatus, nightcare, permslot, pstate, sources, transcript, turn  # noqa: E402
+from aos import askslot, autocls, constatus, nightcare, permslot, probe, pstate, sources, transcript, turn  # noqa: E402
 from aos.dialog import _question as question_of, ask_open, ask_pending  # noqa: E402
 from aos.fleet import worktree_note, worktree_shown  # noqa: E402
 
@@ -175,9 +176,28 @@ def session_entry(a, project, lv, conf, names, paths, now, care=None, marks=None
             "care": nightcare.covers(care, project), "caretaker": bool(care) and care.get("project") == project}
 
 
+def probed(fs):
+    """(listed, err, probe): list_sessions with its outcome as aos/probe.py reads it (CFG-1766) — {"ok", "s"} and, failed, a short
+    "why" — so AFOS over there keeps this machine's last sessions on a failed list instead of drawing every one as gone."""
+    t0 = time.monotonic()
+    listed, err = list_sessions(fs)
+    secs = round(time.monotonic() - t0, 1)
+    if not err:
+        return listed, None, {"ok": True, "s": secs}
+    return listed, err, {"ok": False, "s": secs, "why": probe.why_of(*_rc_err(err), secs)}
+
+
+def _rc_err(err):
+    """(rc, stderr) back out of list_sessions' message, for probe.why_of: an exit with its last line, else a run that did not answer."""
+    m = re.match(r"^fleet-session\.sh list exited (-?\d+): (.*)$", err, re.S)
+    if m:
+        return int(m.group(1)), m.group(2)
+    return None, "no answer within" if "timed out" in err else err
+
+
 def snapshot(a, names):
     now = time.time()
-    listed, err = list_sessions(a.fs)
+    listed, err, probe_v = probed(a.fs)
     conf, paths = confidential_set(a.fleet_root, a.home), nightcare.paths(a.home, os.environ)
     sessions, errors = [], [err] if err else []
     # CFG-1654: care, DND and AFK live in this machine's files; AFOS elsewhere shows them from here
@@ -191,7 +211,7 @@ def snapshot(a, names):
         except Exception as e:  # noqa: BLE001 — one unreadable session must not hide the others
             errors.append(f"{project}: {type(e).__name__}: {e}"[:200])
     return {"v": V, "machine": a.machine, "label": a.label, "host": socket.gethostname(), "rev": git_rev(a.fleet_root), "at": now,
-            "sessions": sessions, "night": night, "errors": errors}
+            "sessions": sessions, "night": night, "errors": errors, "probe": probe_v}
 
 
 def view(a):

@@ -13,8 +13,17 @@
 # files beside the session's transcript (agent meta + transcript, task-notifications, foreground results) plus the
 # launches it let through whose agents have no files yet (calls of one message); a subagent's own launch is not capped.
 #
+# CFG-1759 (2026-12-25, second round): the gate counted agents that were not running — a launch a LATER hook of the
+# same PreToolUse chain refused (agent-launch-gate exit 2) stayed a "launch on its way" for 2 minutes, and an agent
+# inherited across /clear or a care restart (its files land beside the NEW transcript, with fresh mtimes) counted as
+# the new session's. Now an agent counts only when THIS transcript proves the session started it (its meta toolUseId
+# appears in the transcript, or an Agent result names its agentId) and nothing in the transcript ended it (notice,
+# foreground result, TaskStop, [Subagent hand-back]); a launch record without agent files counts for a few seconds
+# only (START_GRACE), long enough for the calls of one message to see each other.
+#
 # Fail open: missing / unreadable / malformed status file (no budget reason), no active account, no 7-day pct, a state
-# dir it cannot write, malformed stdin or a broken python → exit 0, silent.
+# dir it cannot write, malformed stdin or a broken python → exit 0, silent; a missing or malformed transcript proves
+# no start, so nothing beside it is counted.
 #
 # The status fixture is the real file's shape (`cswap list --json`, schemaVersion 1, read-only
 # 2026-12-10): account 1 `ultra` inactive at 100 %, account 2 `max` active, sevenDay carries
@@ -110,7 +119,11 @@ launches() { find "$(state_dir)/launches" -type f 2>/dev/null | wc -l | tr -d ' 
 TR_DIR() { printf '%s' "$TEST_TMPDIR/proj"; }
 TR() { printf '%s' "$TEST_TMPDIR/proj/$SID.jsonl"; }
 
-# mkagent <id> <description> [toolUseId] [parentAgentId] — a subagent of this session, written now.
+# mkagent <id> <description> [toolUseId] [parentAgentId] — a subagent of this session, written now. A top-level
+# agent also leaves what its launch writes into the session's transcript (CFG-1759): the assistant's Agent tool_use
+# row (id = its toolUseId) and the tool's own result, `Async agent launched successfully` with
+# toolUseResult {status: async_launched, agentId}. MK_INHERITED=1 writes the files alone — an agent started by the
+# session before /clear or a care restart, whose launch rows sit in the OLD transcript.
 mkagent() {
     local d
     d="$(TR_DIR)/$SID/subagents"
@@ -128,7 +141,54 @@ with open(f"{d}/agent-{aid}.jsonl", "w") as fh:
     fh.write(json.dumps({"parentUuid": None, "isSidechain": True, "agentId": aid, "type": "user",
                          "message": {"role": "user", "content": "Build it"}, "timestamp": "2026-12-12T07:00:00.000Z"}) + "\n")
 PY
+    [[ -n "${4:-}" || "${MK_INHERITED:-}" == 1 ]] || { launch_call "$1" "$2" "${3:-toolu_$1}"; launch_result "$1" "${3:-toolu_$1}"; }
 }
+
+# launch_call <id> <description> [toolUseId] — the assistant row that calls the Agent tool (written before PreToolUse).
+launch_call() {
+    python3 - "$(TR)" "$1" "$2" "${3:-toolu_$1}" <<'PY'
+import datetime, json, sys
+tr, aid, desc, tuid = sys.argv[1:5]
+ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+with open(tr, "a") as fh:
+    fh.write(json.dumps({"type": "assistant", "timestamp": ts, "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": tuid, "name": "Agent", "input": {"description": desc, "prompt": "Build it",
+                                                                     "subagent_type": "general-purpose", "run_in_background": True}}]}}) + "\n")
+PY
+}
+
+# launch_result <id> [toolUseId] — the Agent tool's result for a background launch: the agent STARTED.
+launch_result() {
+    python3 - "$(TR)" "$1" "${2:-toolu_$1}" <<'PY'
+import datetime, json, sys
+tr, aid, tuid = sys.argv[1:4]
+ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+text = f"Async agent launched successfully.\nagentId: {aid}\nAgent output will be delivered when it finishes."
+with open(tr, "a") as fh:
+    fh.write(json.dumps({"type": "user", "timestamp": ts, "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": tuid, "content": text}]},
+        "toolUseResult": {"status": "async_launched", "agentId": aid, "description": "x", "prompt": "Build it"}}) + "\n")
+PY
+}
+
+# handback <id> [epoch] — the agent's SubagentHandback report as the session's transcript stores it (measured
+# 2026-11-13, lib-hook-stdin.sh): a user row framed "Another Claude session sent a message:" with
+# `<agent-message from="<id>">\n[Subagent hand-back] …`.
+handback() {
+    python3 - "$(TR)" "$1" "${2:-$(date +%s)}" <<'PY'
+import datetime, json, sys
+tr, aid, ep = sys.argv[1], sys.argv[2], float(sys.argv[3])
+ts = datetime.datetime.fromtimestamp(ep, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+text = (f'Another Claude session sent a message:\n<agent-message from="{aid}">\n[Subagent hand-back] The text below '
+        "is the final report of a subagent.\n\nDone: 3 tests pass.\n</agent-message>")
+with open(tr, "a") as fh:
+    fh.write(json.dumps({"type": "user", "timestamp": ts, "isMeta": True, "origin": {"kind": "peer"},
+                         "message": {"role": "user", "content": text}}) + "\n")
+PY
+}
+
+# age_records <seconds> — every launch record was written that many seconds ago.
+age_records() { find "$(state_dir)/launches" -type f -exec touch -d "$1 seconds ago" {} + 2>/dev/null; }
 
 # notice <id> [epoch] — the <task-notification> that ends agent <id>: the queue-operation enqueue entry Claude
 # Code writes into the session's transcript (measured 2026-12-12), stamped <epoch> (default now).
@@ -503,13 +563,13 @@ test_old_launch_records_expire() {
     local f
     f=$(find "$(state_dir)/launches" -type f | head -1)
     [[ -n "$f" ]] || { echo "    no launch record" >&2; return 1; }
-    touch -d '3 minutes ago' "$f"
+    touch -d '6 seconds ago' "$f"
     run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_c payload "Build slice C")"
     measured
-    assert_eq "0" "$RC" "a launch record 3 minutes old (its agent never appeared) no longer counts" || return 1
+    assert_eq "0" "$RC" "a launch record 6 seconds old (its agent never appeared) no longer counts" || return 1
     assert_file_not_exists "$f" "and is pruned"
 }
-run_test "CFG-1452: launch records expire after 2 minutes and are pruned" test_old_launch_records_expire
+run_test "CFG-1452/1759: a launch record whose agent has no files after the start grace is pruned" test_old_launch_records_expire
 
 test_parallel_launches_serialised() {
     write_status 20
@@ -595,9 +655,10 @@ ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f
 with open(sys.argv[1], "w") as fh:
     fh.write(json.dumps({"type": "user", "timestamp": ts, "message": {"role": "user", "content": "hi"}}) + "\n")
 PY
-    # Old agents: created in an earlier session, files predate the transcript start
-    mkagent old1 "Build taskbar autohide (CFG-1714)"
-    mkagent old2 "Earlier builder"
+    # Old agents: created in an earlier session, files predate the transcript start; their launch rows are in
+    # the OLD transcript (MK_INHERITED), never in this one
+    MK_INHERITED=1 mkagent old1 "Build taskbar autohide (CFG-1714)"
+    MK_INHERITED=1 mkagent old2 "Earlier builder"
     touch -d "1 hour ago" "$sub/agent-old1.meta.json" "$sub/agent-old1.jsonl"
     touch -d "1 hour ago" "$sub/agent-old2.meta.json" "$sub/agent-old2.jsonl"
     # New agent: created after the session started, its files are recent
@@ -621,6 +682,154 @@ test_genuinely_running_agent_still_counts() {
 }
 run_test "CFG-1759 control: two genuinely running agents still block a third launch" \
     test_genuinely_running_agent_still_counts
+
+# ── CFG-1759 (second round, 2026-12-25): ONLY AGENTS THIS SESSION STARTED, AND HAS NOT FINISHED ──────
+# Measured: (1) two launches refused by agent-launch-gate later in the same PreToolUse chain were still "2 running"
+# while 0 ran (cfg 18:4x); (2) another project 20:1x counted an agent of the session before its restart: 3 "running"
+# vs 1 real, builders refused, sessions idle.
+
+test_refused_launch_then_two_real_pass() {
+    write_status 20
+    : > "$(TR)"
+    # The budget gate lets R through and records it; agent-launch-gate refuses it a moment later (exit 2): no
+    # agent files, no Agent result ever appear for toolu_r.
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_r payload "Independent security review")"
+    assert_eq "0" "$RC" "the budget gate itself lets the (later refused) launch through (err: $ERR)" || return 1
+    age_records 6                        # the next message comes seconds later
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_a payload "Build slice A")"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "the first real launch passes: the refused one is not on its way" || return 1
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_b payload "Build slice B")"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "the second real launch passes too: A is the only launch on its way (the refused one never started)" || return 1
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_c payload "Build slice C")"
+    measured
+    assert_eq "2" "$RC" "a third real launch in the same message is refused: A and B are on their way" || return 1
+    assert_contains "$ERR" "already runs 2 subagents" "two, not three" || return 1
+    assert_not_contains "$ERR" "Independent security review" "the refused launch is not named"
+}
+run_test "CFG-1759(1): a launch another hook refused does not count: the two real launches after it pass" \
+    test_refused_launch_then_two_real_pass
+
+test_two_launches_one_message_count_two() {
+    write_status 20
+    : > "$(TR)"
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_a payload "Build slice A")"
+    assert_eq "0" "$RC" || return 1
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_b payload "Build slice B")"
+    assert_eq "0" "$RC" "two launches of one message both pass" || return 1
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_c payload "Build slice C")"
+    measured
+    assert_eq "2" "$RC" "and still count each other: the third is refused" || return 1
+    assert_contains "$ERR" "already runs 2 subagents" || return 1
+    mkagent a1 "Build slice A" toolu_a; mkagent b1 "Build slice B" toolu_b
+    age_records 6
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_d payload "Build slice D")"
+    measured
+    assert_eq "2" "$RC" "once both have files and their launch results, the cap of 2 still holds" || return 1
+    assert_contains "$ERR" "Build slice A" || return 1
+    assert_contains "$ERR" "Build slice B"
+}
+run_test "CFG-1759(d): two launches in one message count as 2 before and after their agents appear" \
+    test_two_launches_one_message_count_two
+
+test_inherited_agents_do_not_count() {
+    write_status 20
+    mkdir -p "$(TR_DIR)"
+    # The new transcript after /clear: Claude Code 2.1.348 opens it with rows that carry no top-level timestamp
+    # (a file-history-snapshot), then the first prompt.
+    python3 - "$(TR)" <<'PY'
+import datetime, json, sys
+ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+with open(sys.argv[1], "w") as fh:
+    fh.write(json.dumps({"type": "file-history-snapshot", "messageId": "m1", "isSnapshotUpdate": False,
+                         "snapshot": {"messageId": "m1", "trackedFileBackups": {}, "timestamp": ts}}) + "\n")
+    fh.write(json.dumps({"type": "user", "timestamp": ts, "message": {"role": "user", "content": "startup"}}) + "\n")
+PY
+    # Two agents the session before the restart started: inherited by the process, they write beside the NEW
+    # transcript now (fresh mtimes), but their launch rows are in the old transcript.
+    MK_INHERITED=1 mkagent old1 "Build taskbar autohide (CFG-1714)"
+    MK_INHERITED=1 mkagent old2 "Earlier builder"
+    mkagent new1 "Build slice A"
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new payload "Build slice C")"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "the inherited agents are not this session's: one runs, the launch passes" || return 1
+    rm -rf "$(state_dir)/launches"       # the passing launch above is not on its way in the next case
+    mkagent new2 "Build slice B"
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new2 payload "Build slice E")"
+    measured
+    assert_eq "2" "$RC" "two of this session's own agents still block" || return 1
+    assert_contains "$ERR" "already runs 2 subagents" "two, not four" || return 1
+    assert_not_contains "$ERR" "CFG-1714" "the inherited agents are not named"
+}
+run_test "CFG-1759(2): agents inherited from the session before a restart (/clear) are not counted" \
+    test_inherited_agents_do_not_count
+
+test_handed_back_agent_does_not_count() {
+    write_status 20
+    mkagent a1 "Build slice A"; mkagent a2 "Build slice B"; mkagent a3 "Build slice D"
+    handback a1; notice a3
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new payload "Build slice C")"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "a1 handed back its report, a3's completion notice arrived: only a2 runs, the launch passes" || return 1
+    rm -rf "$(state_dir)/launches"
+    mkagent a4 "Build slice E"
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new2 payload "Build slice F")"
+    measured
+    assert_eq "2" "$RC" "a2 and a4 run: refused" || return 1
+    assert_contains "$ERR" "already runs 2 subagents" "two, not four" || return 1
+    assert_not_contains "$ERR" "Build slice A" "the handed-back agent is not named" || return 1
+    assert_not_contains "$ERR" "Build slice D" "nor the completed one"
+}
+run_test "CFG-1759(c): an agent that handed back (SubagentHandback) or completed (notice) is not counted" \
+    test_handed_back_agent_does_not_count
+
+test_missing_or_malformed_transcript_fails_open() {
+    write_status 20
+    mkagent a1 "Build slice A"; mkagent a2 "Build slice B"
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new payload "Build slice C")"
+    assert_eq "2" "$RC" "control: with the transcript both run and the launch is refused" || return 1
+    # Each case is a fresh launch (own prompt, no marker, no launch record) against a different transcript state.
+    rm -rf "$(state_dir)"
+    cp "$(TR)" "$TEST_TMPDIR/tr.bak"
+    rm "$(TR)"
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_1 payload "Build slice C1")"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "transcript missing: no proof that anything runs, pass" || return 1
+    rm -rf "$(state_dir)"
+    head -c 3000 /dev/urandom > "$(TR)"
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_2 payload "Build slice C2")"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "transcript is binary garbage: pass, silent" || return 1
+    rm -rf "$(state_dir)"
+    { head -c 200 "$TEST_TMPDIR/tr.bak"; printf '\n{"type": "user", "toolUseResult": {"agentId": 5}, "timestamp": 7\n[1,\n'; } > "$(TR)"
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_3 payload "Build slice C3")"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "transcript of truncated and wrongly shaped rows: pass, silent" || return 1
+    rm -rf "$(state_dir)"
+    rm "$(TR)"; mkdir "$(TR)"
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_4 payload "Build slice C4")"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "transcript_path is a directory: pass, silent"
+}
+run_test "CFG-1759(e): a missing or malformed transcript never locks the session out (nothing counted, exit 0)" \
+    test_missing_or_malformed_transcript_fails_open
+
+test_unreadable_transcript_fails_open() {
+    write_status 20
+    mkagent a1 "Build slice A"; mkagent a2 "Build slice B"
+    chmod 000 "$(TR)"
+    if cat "$(TR)" >/dev/null 2>&1; then
+        chmod 600 "$(TR)"
+        echo "    running as a user that reads mode-000 files (root): case not reproducible here"
+        return 0
+    fi
+    run_hook "$(PL_TRANSCRIPT="$(TR)" PL_TUID=toolu_new payload "Build slice C")"
+    measured
+    chmod 600 "$(TR)"
+    assert_eq "0||" "$RC|$OUT|$ERR" "unreadable transcript: nothing proven, pass, silent"
+}
+run_test "CFG-1759(e): an unreadable transcript fails open" test_unreadable_transcript_fails_open
 
 # ── PASS SILENTLY ────────────────────────────────────────────────────────────
 

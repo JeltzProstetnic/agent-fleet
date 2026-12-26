@@ -254,6 +254,38 @@ def test_the_probe_hands_the_workflow_wait_with_the_status(tmp_path, monkeypatch
     assert turn.effective_wait("busy", 14, over, lib, probe) == ("busy", None), "a wait line with another status is ignored"
 
 
+# CFG-1768: the probe's `deny <json>` line — Claude Code's auto-mode classifier refused a call during the turn (the console's
+# indicator `bash blocked by auto mode · /permissions · Auto mode: [<reason>]`, read off the busy session's screen) — travels with
+# the status as `read_all`; `read` keeps its (status, wait) shape for every older caller.
+DENY = {"kind": "autodeny", "where": "turn", "tool": "bash", "reason": "Destructive or Unwanted Act…", "detail": None, "what": None,
+        "line": "bash blocked by auto mode · /permissions · Auto mode: [Destructive or Unwanted Act…"}
+
+
+def test_the_probe_hands_an_auto_mode_refusal_with_the_status(tmp_path, monkeypatch):
+    probe = _probe(tmp_path, monkeypatch, "deny " + json.dumps(DENY) + "\nbusy")
+    assert probe.read_all(14) == {"status": "busy", "wait": None, "deny": DENY}
+    assert probe.read(14) == ("busy", None), "read: the old two, nothing else"
+    assert probe.status(14) == "busy"
+    (tmp_path / "probe.word").write_text("deny " + json.dumps(DENY) + "\nwait " + json.dumps(WAIT) + "\nworkflow\n")
+    assert probe.read_all(14) == {"status": "workflow", "wait": WAIT, "deny": DENY}, "both lines, in any order, each its own"
+    (tmp_path / "probe.word").write_text("deny {not json\nbusy\n")
+    assert probe.read_all(14) == {"status": "busy", "wait": None, "deny": None}, "an unreadable deny line is no refusal"
+    (tmp_path / "probe.word").write_text("deny " + json.dumps({"kind": "other"}) + "\nbusy\n")
+    assert probe.read_all(14)["deny"] is None, "only an autodeny record"
+    (tmp_path / "probe.word").write_text("idle\n")
+    assert probe.read_all(14) == {"status": "idle", "wait": None, "deny": None}
+    assert turn.TurnProbe(str(tmp_path / "missing.sh")).read_all(14) == {"status": None, "wait": None, "deny": None}
+    # the light read AFOS's refusal line uses: `<pid> --probe --deny` (the record and the pane, no dialog guard, no transcript)
+    (tmp_path / "probe.word").write_text("deny " + json.dumps(DENY) + "\nbusy\n")
+    assert probe.deny(14) == DENY and _probes(tmp_path)[-1] == "14 --probe --deny"
+    (tmp_path / "probe.word").write_text("busy\n")
+    assert probe.deny(14) is None
+    assert turn.TurnProbe(str(tmp_path / "missing.sh")).deny(14) is None
+    assert turn.deny_label(DENY) == DENY["line"], "the label is the console's own row"
+    assert turn.deny_label({"kind": "autodeny", "tool": "Bash", "reason": "Prompt Injection"}) == "Bash blocked by auto mode · /permissions · Auto mode: [Prompt Injection]"
+    assert turn.deny_label(None) is None and turn.deny_label({"kind": "other"}) is None
+
+
 def test_the_label_says_only_what_the_screen_showed():
     L = turn.wait_label
     assert L(WAIT) == "waiting on workflow nightly-sweep-1 · 1/2 · 55m50s"

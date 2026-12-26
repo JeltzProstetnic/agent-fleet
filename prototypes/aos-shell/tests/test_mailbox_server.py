@@ -247,10 +247,28 @@ class Drainer:
 # a stub fleet-session.sh's `nudge` verb that plays the woken session: the real hook drains the project's outbox at once (the
 # session id is the project's name in these fixtures); HOOK_PATH and the fixture's home/AFD_MSG_DIR come from the stub's env
 NUDGE_CASE = """  nudge) printf '%s\\n' "$(printf '%s\\x1f' "$@")" >> "$STUB/nudges"
+         if [ "$5" = --line ]; then   # CFG-1768: his whole line typed as the prompt — the console records it as his user row ($STUB/lines keeps the order)
+            echo "$6" >> "$STUB/lines"
+            python3 -c 'import json,sys,datetime,random; print(json.dumps({"type":"user","uuid":"typed-%06d"%random.randrange(10**6),"timestamp":datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),"message":{"role":"user","content":sys.argv[1]},"origin":{"kind":"human"}}))' "$6" >> "$STUB/$2.jsonl"
+            echo "typed the line into pid 21 ($(printf %s "$6" | wc -c) chars, 2 writes, no clear)"; exit 0
+         fi
          python3 -c 'import json,sys; print(json.dumps({"session_id":sys.argv[1],"transcript_path":sys.argv[2],"cwd":"/w","permission_mode":"auto","hook_event_name":"UserPromptSubmit","prompt":"afos"}))' "$2" "$STUB/$2.jsonl" \\
            | HOME="$STUB" AFD_MSG_DIR="$STUB/.afd-msgs" bash "$HOOK_PATH" > "$STUB/hook.out" 2>&1
          echo "woke pid 21 with 'afos' (2 writes, no clear)" ;;
 """
+
+
+def typed_lines(home):
+    """CFG-1768: the lines the stub driver (NUDGE_CASE) typed as prompts, in order ($STUB/lines)."""
+    p = Path(home) / "lines"
+    return p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+
+
+def arrived_texts(home, sid):
+    """CFG-1768: every line that reached the fake session, by either channel — typed as its prompt (the stub's $STUB/lines) or
+    delivered by its hook (`.delivered`) — each channel in its own order: (typed, delivered). A line parked at a held question is
+    typed by the poll or drained by the hook once the question is answered, whichever is first; both are the line going in."""
+    return typed_lines(home), delivered_texts(home, sid)
 
 
 def test_a_line_to_a_busy_session_goes_into_its_outbox_and_its_own_hook_delivers_it_at_the_next_tool_step(shell):
@@ -427,7 +445,9 @@ def test_the_coordinator_tab_goes_the_same_way(shell):
     assert [(s["id"], s["state"]) for s in v["sends"]] == [("pg-co", "delivered")] and "to the coordinator, as mail" in _user_texts(v)
 
 
-# ---- S4: an IDLE session is woken with one word; the typing path is gone for lines (behaviours 5, 9) ----
+# ---- S4 → CFG-1768: a FREE session gets his WHOLE line typed as its prompt (the user 2026-12-25 16:3x: "afos commands must be on
+# same level as direct console commands"); the outbox and the hook stay for a session mid-turn. The stub's `nudge --line` plays
+# Claude Code: the typed prompt lands in the session's transcript as his user row (the driver typed it, the console shows it).
 NUDGE_STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$(printf '%s\\x1f' "$@")" >> "$STUB/calls.log"
 case "$1" in
@@ -435,7 +455,12 @@ case "$1" in
   read) echo "a reply" ;;
   nudge) echo "$(date +%s.%N) $2 $4" >> "$STUB/nudges"
          if [ -f "$STUB/nudge.rc" ]; then echo "remote-session: $(cat "$STUB/nudge.why")" >&2; exit "$(cat "$STUB/nudge.rc")"; fi
-         if [ -f "$STUB/nudge.hook" ]; then   # the woken session's UserPromptSubmit: the REAL hook drains the outbox
+         if [ "$5" = --line ]; then   # CFG-1768: the whole line as the prompt — Claude Code records it as his user row
+            echo "$6" >> "$STUB/typed"
+            python3 -c 'import json,sys,datetime,random; print(json.dumps({"type":"user","uuid":"typed-%06d"%random.randrange(10**6),"timestamp":datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),"message":{"role":"user","content":sys.argv[1]},"origin":{"kind":"human"}}))' "$6" >> "$STUB/waity.jsonl"
+            echo "typed the line into pid 14 ($(printf %s "$6" | wc -c) chars, 2 writes, no clear)"; exit 0
+         fi
+         if [ -f "$STUB/nudge.hook" ]; then   # the woken session's UserPromptSubmit: the REAL hook drains the outbox (the wake-word path)
             python3 -c 'import json,sys; print(json.dumps({"session_id":"waity","transcript_path":sys.argv[1],"cwd":"/w","permission_mode":"auto","hook_event_name":"UserPromptSubmit","prompt":"afos","session_title":"waity"}))' "$STUB/waity.jsonl" \\
               | HOME="$STUB" AFD_MSG_DIR="$STUB/.afd-msgs" bash "$(cat "$STUB/nudge.hook")" > "$STUB/hook.out" 2>&1
          fi
@@ -444,13 +469,14 @@ case "$1" in
   *) exit 2 ;;
 esac
 """
+NOT_TYPED_BOX = "not typed: pid 14's input box is not empty — the line waits in AFOS until the box is clear"
 
 
 def _nudge_stub(sh, hook=True, rc=None, why=None):
     script = sh["tmp"] / "fs.sh"
     script.write_text(NUDGE_STUB)
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
-    for f in ("nudge.hook", "nudge.rc", "nudge.why", "nudges"):
+    for f in ("nudge.hook", "nudge.rc", "nudge.why", "nudges", "typed"):
         (sh["tmp"] / f).unlink(missing_ok=True)
     if hook:
         (sh["tmp"] / "nudge.hook").write_text(str(HOOK))
@@ -465,10 +491,26 @@ def _nudges(sh):
     return [l.split(" ", 2) for l in p.read_text().splitlines()] if p.exists() else []
 
 
-def test_a_line_to_an_idle_session_wakes_it_with_one_word_and_its_prompt_hook_delivers_it(shell):
-    """Behaviour 5/9: the line goes into the outbox, the driver types ONE fixed word + Enter (the nudge verb, through the gate with
-    his line as the order), the session's UserPromptSubmit drains the outbox — his text is never typed. Here the stub's nudge runs
-    the real hook as the session would, so the POST already finds the ack: it answers delivered, with no wait added."""
+def _typed(sh):
+    """The lines the stub driver typed as prompts (`nudge … --line <text>`), in order."""
+    p = sh["tmp"] / "typed"
+    return p.read_text().splitlines() if p.exists() else []
+
+
+def _line_calls(sh):
+    """Every `nudge` call of the stub driver as its argv: [project, ordered words, the line or None]."""
+    out = []
+    for c in _calls_of(sh):
+        if c and c[0] == "nudge":
+            out.append((c[1], c[3] if len(c) > 3 else None, c[5] if len(c) > 5 and c[4] == "--line" else None))
+    return out
+
+
+def test_a_line_to_a_free_session_is_typed_whole_as_its_prompt_and_nothing_goes_into_its_outbox(shell):
+    """CFG-1768 (the user 2026-12-25: "more refusals in a project despite my explicit orders. afos commands must be on same
+    level as direct console commands"): an idle session gets his WHOLE line typed as the prompt — the driver's argv carries the
+    text (`--line`), his line is the gate's order, no wake word, no outbox file, no hook text. The POST answers delivered when
+    the driver has typed it; the view shows the line as his user row from the transcript, the log one `delivered` row marked typed."""
     base = shell["base"]
     _nudge_stub(shell)
     _idle(shell)
@@ -477,109 +519,113 @@ def test_a_line_to_an_idle_session_wakes_it_with_one_word_and_its_prompt_hook_de
     ms = (time.monotonic() - t0) * 1000
     print(f"idle session: POST → {r} in {ms:.0f} ms")
     assert r["ok"] is True and r["send"] == "pg-idle" and r["sent"] == "wake up and run the suite" and r["label"] == "delivered", r
-    assert len(_nudges(shell)) == 1 and _nudges(shell)[0][1] == "waity" and _nudges(shell)[0][2] == "wake up and run the suite", _nudges(shell)
-    assert _done(shell) == [] and not any(c[0] == "send" for c in _calls_of(shell)), "his text was never typed"
-    assert _outbox(shell) == [_outbox(shell)[0]] and _outbox(shell)[0].endswith(".pg-idle.delivered")
+    assert _line_calls(shell) == [("waity", "wake up and run the suite", "wake up and run the suite")], _calls_of(shell)
+    assert _typed(shell) == ["wake up and run the suite"], "the driver typed his whole line"
+    assert _done(shell) == [] and not any(c[0] == "send" for c in _calls_of(shell)), "the send verb (the clear-and-confirm ritual) is not used"
+    assert _outbox(shell) == [], f"no outbox file for a typed line — nothing for the hook to inject as hook text: {_outbox(shell)}"
     v = _view(base, "waity")
     assert [(s["id"], s["state"]) for s in v["sends"]] == [("pg-idle", "delivered")] and "wake up and run the suite" in _user_texts(v)
-    rows = [(x["result"], x["why"]) for x in _rows(shell) if x.get("send") == "pg-idle"]
-    assert rows == [("queued", "idle"), ("nudged", None), ("delivered", None)], rows
-    ack = [x for x in _rows(shell) if x["result"] == "delivered" and x.get("send") == "pg-idle"][0]
-    print(f"send→ack through the wake: {ack['ack_ms']} ms (POST {ms:.0f} ms incl. the fake driver)")
-    assert isinstance(ack["ack_ms"], int)
+    rows = [(x["result"], x["why"], x.get("typed")) for x in _rows(shell) if x.get("send") == "pg-idle"]
+    assert rows == [("delivered", None, True)], rows
 
 
-def test_a_wake_that_cannot_be_typed_leaves_the_line_waiting_and_the_tab_says_why_at_once(shell):
-    """The coordinator's 16:33 data point: never a silent 60-s guard wait. The driver refuses at once (box not empty, a dialog);
-    the POST answers in well under a second with the reason in the label; the line waits in the outbox; the next poll tries
-    again once NUDGE_GAP passed, and the delivery then follows."""
+def test_a_line_that_cannot_be_typed_now_waits_in_the_outbox_says_why_and_is_typed_at_the_next_poll(shell):
+    """The driver refuses at once (his draft in the box, a dialog that just came up): the line goes into the outbox (the hook
+    would deliver it at the next step if a turn begins) and the label says why it is not typed yet; after NUDGE_GAP the poll
+    takes the file back out and types the line — delivered with no `.delivered` file (the transcript carries his row)."""
     base = shell["base"]
-    _nudge_stub(shell, rc=3, why="not woken: pid 14's input box is not empty — the line waits in its outbox until the box is clear")
+    _nudge_stub(shell, rc=3, why=NOT_TYPED_BOX)
     _idle(shell)
     t0 = time.monotonic()
     r = _post(base + "/api/session/waity/send", {"text": "later then", "send": "pg-box"})
     ms = (time.monotonic() - t0) * 1000
-    print(f"refused wake: POST → {r['label']} in {ms:.0f} ms")
+    print(f"refused typing: POST → {r['label']} in {ms:.0f} ms")
     assert r["ok"] is False and r["why"] == "queued" and ms < 5000, (r, ms)
-    assert r["label"] == "queued — idle, could not wake it: pid 14's input box is not empty — the line waits in its outbox until the box is clear", r["label"]
-    assert _outbox(shell)[0].endswith(".pg-box.json") and len(_nudges(shell)) == 1
+    assert r["label"] == "queued — idle, could not type it: pid 14's input box is not empty — the line waits in AFOS until the box is clear", r["label"]
+    assert _outbox(shell) == [_outbox(shell)[0]] and _outbox(shell)[0].endswith(".pg-box.json") and len(_nudges(shell)) == 1
     rows = [(x["result"], x["why"]) for x in _rows(shell) if x.get("send") == "pg-box"]
-    assert rows == [("queued", "idle"), ("nudge-refused", "pid 14's input box is not empty — the line waits in its outbox until the box is clear")], rows
+    assert rows == [("type-refused", "pid 14's input box is not empty — the line waits in AFOS until the box is clear"), ("queued", "idle")], rows
     v = _view(base, "waity")   # within NUDGE_GAP: no second attempt yet
-    assert len(_nudges(shell)) == 1 and v["sends"][0]["label"].startswith("queued — idle, could not wake it"), (v["sends"], _nudges(shell))
-    # the box is clear now and NUDGE_GAP is over: the next poll wakes it, the hook drains
-    (shell["tmp"] / "nudge.rc").unlink()
-    (shell["tmp"] / "nudge.hook").write_text(str(HOOK))
+    assert len(_nudges(shell)) == 1 and v["sends"][0]["label"].startswith("queued — idle, could not type it"), (v["sends"], _nudges(shell))
+    (shell["tmp"] / "nudge.rc").unlink()   # the box is clear now and NUDGE_GAP is over: the next poll types it
     shell["app"].NUDGE_GAP = 0
     v = _view(base, "waity")
-    assert len(_nudges(shell)) == 2, _nudges(shell)
+    assert _typed(shell) == ["later then"] and len(_nudges(shell)) == 2, (_typed(shell), _nudges(shell))
+    assert _outbox(shell) == [], f"the file was taken back out before the typing — never left for the hook: {_outbox(shell)}"
     assert [(s["id"], s["state"]) for s in v["sends"]] == [("pg-box", "delivered")] and "later then" in _user_texts(v), v["sends"]
+    rows = [(x["result"], x["why"]) for x in _rows(shell) if x.get("send") == "pg-box"]
+    assert rows[-1] == ("delivered", None) and len(rows) == 3, rows
 
 
-def test_a_busy_session_is_never_nudged_and_one_that_turns_idle_is_woken_on_the_next_poll(shell):
+def test_a_busy_session_is_never_typed_into_and_one_that_turns_idle_gets_its_queued_line_typed(shell):
     base = shell["base"]
     _nudge_stub(shell)
     r = _post(base + "/api/session/waity/send", {"text": "while busy", "send": "pg-b2"})
     assert r["why"] == "queued" and r["label"] == "queued — busy" and _nudges(shell) == [], r
     _view(base, "waity")
-    assert _nudges(shell) == [], "busy: its next tool step delivers — no wake"
+    assert _nudges(shell) == [], "busy: its next tool step delivers — nothing typed into a running turn"
     _idle(shell)   # the turn ended without another tool step: the record says idle now
     v = _view(base, "waity")
-    assert len(_nudges(shell)) == 1, "the poll wakes the now-idle session"
-    assert [(s["id"], s["state"]) for s in v["sends"]] == [("pg-b2", "delivered")], v["sends"]
+    assert _typed(shell) == ["while busy"], "the poll types the queued line into the now-idle session"
+    assert _outbox(shell) == [] and [(s["id"], s["state"]) for s in v["sends"]] == [("pg-b2", "delivered")], (v["sends"], _outbox(shell))
+    rows = [(x["result"], x["why"]) for x in _rows(shell) if x.get("send") == "pg-b2"]
+    assert rows == [("queued", "busy"), ("delivered", None)], rows
 
 
-def test_a_session_with_only_a_background_shell_is_idle_and_woken_like_one(shell):
+def test_a_session_with_only_a_background_shell_is_free_and_typed_into_like_an_idle_one(shell):
     """CFG-1736 (the owner 03:02: "shouldnt a background job leave the sesison idle so that it can do other things in parallel
     and accept mesages?"): status "shell" = the turn is over, a background shell / Monitor / agent runs, and Claude Code takes a
-    typed line — the line wakes it at once, as an idle session's does, and says what an idle session's line says."""
+    typed line — his line is typed at once, as into an idle session."""
     base = shell["base"]
     _nudge_stub(shell)
     _idle(shell, status="shell")
     r = _post(base + "/api/session/waity/send", {"text": "while the gate runs", "send": "pg-shell"})
-    assert r["ok"] is True and r["label"] == "delivered" and len(_nudges(shell)) == 1, (r, _nudges(shell))
+    assert r["ok"] is True and r["label"] == "delivered" and _typed(shell) == ["while the gate runs"], (r, _typed(shell))
     rows = [(x["result"], x["why"]) for x in _rows(shell) if x.get("send") == "pg-shell"]
-    assert rows == [("queued", "idle"), ("nudged", None), ("delivered", None)], rows
+    assert rows == [("delivered", None)], rows
 
 
-def test_a_busy_session_whose_turn_ends_with_a_background_shell_is_woken_on_the_next_poll(shell):
+def test_a_busy_sessions_line_whose_turn_ends_with_a_background_shell_is_typed_on_the_next_poll(shell):
     base = shell["base"]
     _nudge_stub(shell, hook=False)
     r = _post(base + "/api/session/waity/send", {"text": "after the turn", "send": "pg-b3"})
     assert r["label"] == "queued — busy" and _nudges(shell) == [], r
     _idle(shell, status="shell")   # the turn ended, a background shell still runs
     v = _view(base, "waity")
-    assert len(_nudges(shell)) == 1, "the poll wakes it: a background shell leaves the session idle"
-    assert v["sends"][0]["label"] == "queued — idle, woken (1×), waiting for its hook", v["sends"]
+    assert _typed(shell) == ["after the turn"], "the poll types it: a background shell leaves the session free"
+    assert v["sends"][0]["state"] == "delivered" and v["sends"][0]["label"] == "delivered", v["sends"]
 
 
-def test_a_woken_session_that_does_not_read_its_outbox_is_woken_at_most_three_times(shell):
+def test_a_refused_typing_is_tried_again_every_nudge_gap_without_a_cap_and_the_line_never_becomes_hook_text(shell):
+    """A draft in his box may sit there for minutes: the line is tried again every NUDGE_GAP for as long as the session is free,
+    never given up, and it stays a file only between attempts — the hook takes it only if a turn begins meanwhile."""
     base, app = shell["base"], shell["app"]
-    _nudge_stub(shell, hook=False)   # the word goes in, but no hook drains (e.g. afos-lines.sh not deployed there)
+    _nudge_stub(shell, rc=3, why=NOT_TYPED_BOX)
     _idle(shell)
     app.NUDGE_GAP = 0
-    r = _post(base + "/api/session/waity/send", {"text": "hello?", "send": "pg-deaf"})
-    assert r["why"] == "queued" and r["label"] == "queued — idle, woken (1×), waiting for its hook", r
+    r = _post(base + "/api/session/waity/send", {"text": "hello?", "send": "pg-draft"})
+    assert r["why"] == "queued" and r["label"].startswith("queued — idle, could not type it"), r
     for _ in range(5):
         v = _view(base, "waity")
-    assert len(_nudges(shell)) == 3, _nudges(shell)
-    assert v["sends"][0]["label"] == "queued — woken 3 times and not read: is afos-lines.sh deployed for that session?", v["sends"]
-    assert _outbox(shell)[0].endswith(".pg-deaf.json"), "the line stays, never typed as text"
+    assert len(_nudges(shell)) == 6 and _typed(shell) == [], _nudges(shell)
+    assert v["sends"][0]["label"].startswith("queued — idle, could not type it: pid 14's input box is not empty"), v["sends"]
+    assert _outbox(shell)[0].endswith(".pg-draft.json"), "the line waits as a file between attempts"
 
 
-def test_one_wake_per_project_at_a_time_and_a_held_permission_prompt_is_named(shell):
-    """Two polls on two threads must not type the wake word twice (`_waking`); a session at a tool permission its hook holds
-    (the perm slot, CFG-1542 S4) waits like one at a question, and the tab says so."""
+def test_one_driver_per_project_at_a_time_and_a_held_permission_prompt_is_named(shell):
+    """Two polls on two threads must not type into the same session twice at once (`_waking`): the second line waits in the outbox
+    and is typed by the next poll; a session at a tool permission its hook holds (the perm slot, CFG-1542 S4) waits like one at a
+    question, and the tab says so."""
     base, app = shell["base"], shell["app"]
     _nudge_stub(shell, hook=False)
     _idle(shell)
-    app._waking.add("waity")   # a wake in flight on another thread
+    app._waking.add("waity")   # a typing in flight on another thread
     r = _post(base + "/api/session/waity/send", {"text": "patience", "send": "pg-race"})
-    assert r["why"] == "queued" and _nudges(shell) == [], "no second wake while one is in flight"
+    assert r["why"] == "queued" and _nudges(shell) == [] and r["label"] == "queued — idle, waits for the line being typed", r
     app._waking.discard("waity")
     app.NUDGE_GAP = 0
-    _view(base, "waity")
-    assert len(_nudges(shell)) == 1
+    v = _view(base, "waity")
+    assert _typed(shell) == ["patience"] and v["sends"][0]["state"] == "delivered", (_typed(shell), v["sends"])
     # a permission prompt held for him: the line waits, and the label names the prompt
     _busy(shell)
     d = shell["tmp"] / ".afd-msgs" / ".ask"
@@ -784,8 +830,15 @@ def _workflow(sh, rows=WF_OPEN, word="workflow"):
 
 
 def _probes(sh):
+    """The driver's read-only probes the TYPING path ran (`<pid> --probe`). CFG-1768's refusal read (`<pid> --probe --deny`, a light
+    record-and-pane read for the page's line, off the request thread) is not one of them: _deny_probes."""
     p = sh["tmp"] / "probes"
-    return p.read_text().splitlines() if p.exists() else []
+    return [l for l in p.read_text().splitlines() if not l.endswith(" --deny")] if p.exists() else []
+
+
+def _deny_probes(sh):
+    p = sh["tmp"] / "probes"
+    return [l for l in p.read_text().splitlines() if l.endswith(" --deny")] if p.exists() else []
 
 
 def test_a_busy_record_with_only_a_workflow_running_is_idle_woken_at_once_and_chat_console_and_dots_say_idle(shell):
@@ -805,10 +858,10 @@ def test_a_busy_record_with_only_a_workflow_running_is_idle_woken_at_once_and_ch
     assert fs["sessions"]["waity"]["state"] == "idle", fs["sessions"]["waity"]
     assert _probes(shell) and set(_probes(shell)) == {"14 --probe"}, "the screen is read by pid, read-only, once per DIALOG_TTL"
     r = _post(base + "/api/session/waity/send", {"text": "while the workflow runs", "send": "pg-wf"})
-    assert r["ok"] is True and r["label"] == "delivered" and len(_nudges(shell)) == 1, (r, _nudges(shell))
+    assert r["ok"] is True and r["label"] == "delivered" and _typed(shell) == ["while the workflow runs"], (r, _typed(shell))
     rows = [(x["result"], x["why"]) for x in _rows(shell) if x.get("send") == "pg-wf"]
-    assert rows == [("queued", "idle"), ("nudged", None), ("delivered", None)], rows
-    assert _done(shell) == [], "his text was never typed"
+    assert rows == [("delivered", None)], rows
+    assert _done(shell) == [] and _outbox(shell) == [], "typed as the prompt (CFG-1768): no send ritual, no outbox file"
 
 
 def test_the_workflow_call_returned_at_once_with_the_turn_ended_reads_the_same_way(shell):
@@ -850,8 +903,8 @@ def test_a_transcript_at_rest_needs_the_screens_word_too_and_the_next_poll_wakes
     app._cache.pop("turn-14", None)   # DIALOG_TTL over
     app.NUDGE_GAP = 0
     v = _view(base, "waity")
-    assert v["live"]["status"] == "shell" and len(_nudges(shell)) == 1, (v["live"], _nudges(shell))
-    assert v["sends"][0]["label"] == "queued — idle, woken (1×), waiting for its hook", v["sends"]
+    assert v["live"]["status"] == "shell" and _typed(shell) == ["patience"], (v["live"], _typed(shell))
+    assert v["sends"][0]["state"] == "delivered" and _outbox(shell) == [], (v["sends"], _outbox(shell))
 
 
 def test_chat_mode_turns_working_again_the_moment_a_line_reaches_the_session_and_the_next_line_waits(shell):

@@ -660,6 +660,11 @@ html.tb-shown #taskbar { transform: none; box-shadow: 0 -20px 60px #0009; }
 .tab .mchip { font-size: 9.5px; font-weight: 700; line-height: 1; padding: 2px 5px; border-radius: 6px; letter-spacing: .02em;
   background: hsl(var(--mh) 55% 26%); color: hsl(var(--mh) 70% 86%); border: 1px solid hsl(var(--mh) 55% 40%); }
 .tab.unreach { opacity: .5; filter: grayscale(1); } .tab.unreach .mchip { background: #333a44; color: var(--ink3); border-color: #444c58; }
+/* CFG-1766: kept from the last good session list while the probe fails — dimmed, never "no session"; the words say why */
+.tab.stale .dot, .tile.stale > img { opacity: .55; }
+.tstale { font-size: 10px; color: #e0b060; border: 1px dashed #e0b06088; border-radius: 6px; padding: 0 4px; margin: 0 3px; white-space: nowrap; }
+.pane-hd .tstale { font-weight: normal; }
+.tile.stale .st, .sys.stale { color: #e0b060; }
 .startsplit { display: inline-flex; } .startsplit .soft:first-child { border-radius: 999px 0 0 999px; }
 .startsplit .startmore { border-radius: 0 999px 999px 0; border-left: 0; padding: 6px 9px; }
 .startpick { display: flex; gap: 6px; } .sys.ro { color: var(--warn); }
@@ -1073,6 +1078,12 @@ textarea.pad-theirs { opacity: .75; }
 .cl.wfwait .whint, .busy-wf .whint { color: rgb(153, 153, 153); }
 .chat .log .busy-wf { align-self: flex-start; margin: -6px 0 0 6px; flex: none; font-size: 12px; line-height: 16px; color: var(--ink2, #c9d1d9); }
 @keyframes wfbreathe { 50% { opacity: .35; } }
+/* CFG-1768: Claude Code's auto-mode classifier refused a call during the turn — the console's own row (`bash blocked by auto mode ·
+   /permissions · Auto mode: [<reason>]`) under the working line in the console view and under the dots in the chat, in the statusline's
+   yellow: something he may want to allow. Gone with the refusal or the turn. */
+.cl.autodeny { margin-top: .2em; }
+.cl.autodeny .dglyph, .cl.autodeny .dlabel, .chat .log .busy-deny .dglyph, .chat .log .busy-deny .dlabel { color: #e3c13b; }
+.chat .log .busy-deny { align-self: flex-start; margin: -2px 0 0 6px; flex: none; font-size: 12px; line-height: 16px; }
 .dot.workflow { background: transparent; border: 2px solid #6fbf73; border-top-color: transparent; box-sizing: border-box; animation: wfturn 1.6s linear infinite; }
 .sdot[data-state='idle'][data-wait='workflow'] { background: transparent; border: 1.5px solid #3fb950; border-top-color: transparent; animation: wfturn 1.6s linear infinite; }
 .tile.live-workflow .st, .cloud .sub.live-workflow { color: #9fe0a5; }

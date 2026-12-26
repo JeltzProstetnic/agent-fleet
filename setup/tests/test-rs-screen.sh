@@ -884,4 +884,100 @@ t_workflow_detail() {
 }
 run_test "CFG-1756: workflow — line 2 is the wait's JSON: count, name, phase/phases, runtime, tokens from the progress row" t_workflow_detail
 
+# CFG-1768 (the user 2026-12-25: "afos commands must be on same level as direct console commands"): `autodeny` — Claude Code's
+# auto-mode classifier refused a call. Mid-turn the REAL 2.1.348 screen (fixtures/cfg1768/autodeny-turn.txt, genericized) shows the
+# indicator right above the input box: `bash blocked by auto mode · /permissions · Auto mode: [Destructive or Unwanted Act…`; the
+# end-of-turn approval prompt (autodeny-dialog.txt) is COMPOSED (fixtures/cfg1768/README.md) and named `auto-deny` by `dialog`.
+FX1768="$REPO_ROOT/setup/tests/fixtures/cfg1768"
+t_autodeny_turn() {
+    local out rc=0
+    out=$(python3 "$LIB" autodeny < "$FX1768/autodeny-turn.txt") || rc=$?
+    assert_eq 0 "$rc" "the real mid-turn capture: 0 (out: $out)"
+    assert_eq '{"kind": "autodeny", "where": "turn", "tool": "bash", "reason": "Destructive or Unwanted Act…", "detail": null, "what": null, "line": "bash blocked by auto mode · /permissions · Auto mode: [Destructive or Unwanted Act…"}' \
+        "$out" "the indicator as JSON: where turn, the tool, the reason as cut by the terminal, the row itself"
+    rc=0; python3 "$LIB" dialog < "$FX1768/autodeny-turn.txt" >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "a running turn with the indicator is NO dialog (dialog exit 1) — the indicator row never names one"
+    rc=0; python3 "$LIB" workflow < "$FX1768/autodeny-turn.txt" >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "and no workflow wait"
+    rc=0; python3 "$LIB" options < "$FX1768/autodeny-turn.txt" >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "and no options"
+    rc=0; python3 "$LIB" autodeny < "$FX1752/running-turn-cc348-real.txt" >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "a real running turn without the indicator: 1"
+    rc=0; python3 "$LIB" autodeny < "$FX348/prompt.txt" >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "the prompt screen: 1"
+    rc=0; python3 "$LIB" autodeny < "$FX348/permission-bash.txt" >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "a permission dialog is not an auto-mode refusal: 1"
+    # the indicator scrolled far above the box is an old line
+    rc=0; { sed -n '1,/^   *bash blocked/p' "$FX1768/autodeny-turn.txt"; printf '%s\n' "" "" "" "" "" "" "" "● later"; sed -n '/^──/,$p' "$FX1768/autodeny-turn.txt"; } | python3 "$LIB" autodeny >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "the indicator more than 6 rows above the box: an old line, 1"
+}
+run_test "CFG-1768: autodeny — the REAL mid-turn indicator above the input box as JSON; no dialog, workflow or options read off it" t_autodeny_turn
+
+t_autodeny_dialog_composed() {
+    local out rc=0
+    assert_eq auto-deny "$(_dialog_of "$FX1768/autodeny-dialog.txt")" "the composed approval prompt is named auto-deny by its header" || return 1
+    out=$(python3 "$LIB" options < "$FX1768/autodeny-dialog.txt") || rc=$?
+    assert_eq 0 "$rc" "options read" || return 1
+    assert_eq "kind=numbered n=3 cursor=1" "$(sed -n 1p <<<"$out")" "a numbered single-choice picker, the cursor on 1" || return 1
+    assert_eq $'3\t0\t-\t3. No' "$(sed -n 4p <<<"$out")" "option 3" || return 1
+    rc=0; out=$(python3 "$LIB" autodeny < "$FX1768/autodeny-dialog.txt") || rc=$?
+    assert_eq 0 "$rc" "autodeny on the dialog: 0 (out: $out)" || return 1
+    assert_eq '{"kind": "autodeny", "where": "dialog", "tool": "Bash", "reason": "Destructive or Unwanted Action", "detail": "The command deletes a directory recursively.", "what": "rm -rf build/", "line": "Bash command blocked by auto mode"}' \
+        "$out" "where dialog: the tool, the whole reason, its detail, the call" || return 1
+    # fail safe: the same shape with another header is no auto-deny — a bare selector, which AFOS never answers by key
+    assert_eq selector "$(sed 's/^ Bash command blocked by auto mode$/ Something else came up/' "$FX1768/autodeny-dialog.txt" | python3 "$LIB" dialog 2>/dev/null || echo none)" \
+        "an unknown header over a numbered list: selector, never auto-deny" || return 1
+    rc=0; sed 's/^ Bash command blocked by auto mode$/ Something else came up/' "$FX1768/autodeny-dialog.txt" | python3 "$LIB" autodeny >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "and autodeny answers 1 on it"
+    # the permission dialog's own question wins when both words are on screen: it is Claude Code's permission dialog, not this one
+    assert_eq permission "$(sed 's/^ Do you want to allow it?$/ Do you want to proceed?/' "$FX1768/autodeny-dialog.txt" | python3 "$LIB" dialog 2>/dev/null || echo none)" \
+        "'Do you want to proceed?' under the header: the permission dialog (its hook holds it for AFOS)"
+}
+run_test "CFG-1768: the COMPOSED auto-deny approval prompt: dialog → auto-deny, options numbered, autodeny → tool/reason/call; an unknown header is a selector" t_autodeny_dialog_composed
+
+# CFG-1768 review F1: `auto-deny` is named by the refusal HEADER's shape alone (`<Tool> command blocked by auto mode`, DENY_HEAD) — never
+# by the words "blocked by auto mode" inside prose: the model's own answer about a refusal, a question that mentions auto mode.
+t_autodeny_prose_never_names_the_dialog() {
+    local rc=0 got
+    # (a) an idle prompt (the REAL cc348 prompt screen) whose last answer SAYS a call was blocked: no dialog, no refusal
+    got=$({ sed -n '1,9p' "$FX348/prompt.txt"; printf '%s\n' "● The rm call was blocked by auto mode, so I stopped."; sed -n '/^──/,$p' "$FX348/prompt.txt"; } \
+        | python3 "$LIB" dialog 2>/dev/null || echo none)
+    assert_eq none "$got" "prose about a refusal above an idle box names no dialog (got: $got)" || return 1
+    rc=0; { sed -n '1,9p' "$FX348/prompt.txt"; printf '%s\n' "● The rm call was blocked by auto mode, so I stopped."; sed -n '/^──/,$p' "$FX348/prompt.txt"; } \
+        | python3 "$LIB" autodeny >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "and autodeny answers 1 on it" || return 1
+    # (b) the REAL cc348 picker with its `Ask · Route` header scrolled off and auto mode named in the question text: a picker, as
+    # before this commit — never the refusal's dialog (a key into it would answer his question with the wrong option)
+    got=$(sed -e '1,/^  Ask · Route$/d' -e 's/^  Q-TURNS: which route carries this answer?$/  Q-TURNS: the call was blocked by auto mode — which route carries this answer?/' "$FX348/ask-single.txt" \
+        | python3 "$LIB" dialog 2>/dev/null || echo none)
+    assert_eq ask "$got" "a picker whose question names auto mode, header scrolled off: ask (got: $got)" || return 1
+    rc=0; sed -e '1,/^  Ask · Route$/d' -e 's/^  Q-TURNS: which route carries this answer?$/  Q-TURNS: the call was blocked by auto mode — which route carries this answer?/' "$FX348/ask-single.txt" \
+        | python3 "$LIB" autodeny >/dev/null 2>&1 || rc=$?
+    assert_eq 1 "$rc" "and autodeny answers 1 on it" || return 1
+    # the header shape itself still names it, with or without the word `command`
+    got=$(sed 's/^ Bash command blocked by auto mode$/ Bash blocked by auto mode/' "$FX1768/autodeny-dialog.txt" | python3 "$LIB" dialog 2>/dev/null || echo none)
+    assert_eq auto-deny "$got" "the bare header `Bash blocked by auto mode` names it (got: $got)"
+}
+run_test "CFG-1768 F1: 'blocked by auto mode' in prose (an answer at an idle prompt, a question text) never names the auto-deny dialog — the header's shape does" t_autodeny_prose_never_names_the_dialog
+
+# CFG-1768 review round: the lib under the fleet's 600-line line — the terminal renderer lives in lib-rs-render.py beside it, loaded by
+# file (python3 -I puts neither the script's directory nor the cwd on sys.path), and every verb still renders from any cwd.
+RENDER="$REPO_ROOT/setup/scripts/lib-rs-render.py"
+t_structure_split() {
+    local n got want
+    assert_file_exists "$RENDER" "the renderer module beside the lib" || return 1
+    n=$(wc -l < "$LIB" | tr -d ' '); [[ "$n" -le 600 ]]; assert_eq 0 $? "lib-rs-screen.py under 600 lines ($n)" || return 1
+    n=$(wc -l < "$RENDER" | tr -d ' '); [[ "$n" -le 600 ]]; assert_eq 0 $? "lib-rs-render.py under 600 lines ($n)" || return 1
+    want=$(python3 "$LIB" render < "$FX/01-trust.raw")
+    got=$(env -C /tmp python3 -I "$LIB" render < "$FX/01-trust.raw")
+    assert_eq "$want" "$got" "render from another cwd under -I: the sibling is found by the lib's own path" || return 1
+    got=$(env -C /tmp python3 -I "$LIB" dialog < "$FX348/permission-bash.txt")
+    assert_eq permission "$got" "and a verb that needs the renderer's read_input too"
+    got=$(python3 -I -c 'import importlib.util, sys
+spec = importlib.util.spec_from_file_location("rs_screen", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print(len(m.render("a\r\nb")), callable(m.read_input), m.dialog(["x"]))' "$LIB")
+    assert_eq "2 True None" "$got" "loaded as a module by file (tui_probe.py, held-lib): render and read_input are still the lib's names"
+}
+run_test "structure: lib-rs-screen.py and lib-rs-render.py each under 600 lines; render works from any cwd under -I and as an imported module" t_structure_split
+
 suite_summary

@@ -194,8 +194,10 @@ def test_typing_goes_to_the_sessions_machine_with_the_line_as_the_order(two):
     code, r = _post(two["base"] + "/api/session/lab%40z8/send", {"text": "x"})
     assert r["ok"] is False and r["why"] == "dialog", r
     log = [json.loads(l) for l in open(os.path.join(two["app"].cfg.state_dir, "chat-sends.jsonl"))]
-    assert [(x["project"], x["result"]) for x in log if x["result"] not in ("nudged", "nudge-refused")] == \
-        [("lab@z8", "delivered"), ("lab", "queued"), ("lab@z8", "refused")], log   # the local line: mail (CFG-1705)
+    # the local line: typed as the free twin's prompt (CFG-1768) — the fixture driver has no nudge verb, so it is refused and parked
+    # as mail in the outbox (type-refused, then queued; CFG-1705)
+    assert [(x["project"], x["result"]) for x in log if x["result"] not in ("nudged", "nudge-refused", "type-refused")] == \
+        [("lab@z8", "delivered"), ("lab", "queued"), ("lab@z8", "refused")], log
 
 
 def test_files_for_a_remote_session_are_copied_to_its_machines_inbox_first(two):

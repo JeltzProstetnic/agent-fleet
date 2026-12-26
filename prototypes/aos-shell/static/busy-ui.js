@@ -28,6 +28,22 @@ function wfNode(host, p, v, kind) {
   Quiet.attr(n, "title", `${all}: a line you send is typed in and Claude Code takes it as when idle`);
   return n;
 }
+// CFG-1768 (the user 2026-12-25: "afos commands must be on same level as direct console commands"): the auto-mode classifier's
+// refusal while the turn runs — Claude Code's own row (`bash blocked by auto mode · /permissions · Auto mode: [<reason>]`) right
+// above its input box — as one line UNDER the working indicator: the chat's dots, the console's working line. The same node every
+// time (host._deny); gone with the refusal or the turn (busySync, and every redraw of the log). Nothing to click: the console's
+// /permissions is named in the row itself, and the approval prompt that may follow is a card (autoDenyCard).
+function denyNode(host, p, v, kind) {
+  const fs = (typeof FS !== "undefined" && FS && FS.sessions && FS.sessions[p]) || null, d = !isPersonaTab(p) && Busy.deny({ fs, view: v });
+  if (!d) return null;
+  const lab = Busy.denyLabel(d);
+  const n = (host._deny ||= el("div", { class: kind, role: "status" }, el("span", { class: "dglyph", text: "⚠" }), " ", el("span", { class: "dlabel" })));
+  Quiet.attr(n, "class", kind);
+  Quiet.text(n.querySelector(".dlabel"), lab);
+  Quiet.attr(n, "aria-label", lab);
+  Quiet.attr(n, "title", `${lab}: Claude Code's auto-mode classifier refused this call during the turn; the session was told and goes on — /permissions in its console allows it`);
+  return n;
+}
 // a chat log's indicator, or null while its session does not work; the same node every time
 function busyNode(host, p, v) {
   if (!isPersonaTab(p) && Busy.line({ fs: (typeof FS !== "undefined" && FS && FS.sessions && FS.sessions[p]) || null, view: v }) === "workflow")
@@ -77,12 +93,15 @@ function busySync() {
     const box = v.view === "console" ? log.querySelector(":scope > .console") : null;
     if (v.view === "console" && (!box || box.dataset.tab !== p)) continue;
     const host = box || log, n = box ? conLine(box, p, v) : busyNode(log, p, v);
+    // CFG-1768: the auto-mode refusal's line, under the working line only (a working line is what it qualifies)
+    const dn = n && (box ? n.classList.contains("busy") : n.classList.contains("busy-dots")) ? denyNode(host, p, v, box ? "cl autodeny" : "busy-deny") : null;
     const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
     let moved = false;
-    for (const o of [host._busy, host._idle, host._wf]) if (o && o !== n && o.parentNode === host) { o.remove(); moved = true; }   // the other state's line
+    for (const o of [host._busy, host._idle, host._wf, host._deny]) if (o && o !== n && o !== dn && o.parentNode === host) { o.remove(); moved = true; }   // the other state's line
     if (n) {
       const before = box ? box.querySelector(":scope > .cl.status") : null;   // the console: right above its status line
       if (box ? n.parentNode !== box || n.nextSibling !== before : n.parentNode !== log || log.lastChild !== n) { host.insertBefore(n, before); moved = true; }
+      if (dn && (dn.parentNode !== host || n.nextSibling !== dn)) { host.insertBefore(dn, n.nextSibling); moved = true; }   // right under the working line
     }
     if (moved && stick) log.scrollTop = log.scrollHeight;
   }

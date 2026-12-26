@@ -27,7 +27,7 @@ import threading
 import time
 from types import SimpleNamespace
 
-from . import fleet
+from . import fleet, probe
 from .dialog import DialogClient
 
 DEFAULT_CONFIG = "~/.config/afos/machines.json"
@@ -133,9 +133,24 @@ def ssh_runner():
     return run
 
 
+def list_failure(data):
+    """(why, seconds | None) when a snapshot says its own `fleet-session.sh list` failed or timed out (CFG-1766: `probe.ok`
+    false; a snapshot from before it: no session and the list's own error first), else None."""
+    pr = data.get("probe")
+    if isinstance(pr, dict):
+        if pr.get("ok") is not False:
+            return None
+        took = pr.get("s") if isinstance(pr.get("s"), (int, float)) else None
+        return str(pr.get("why") or "the session list failed"), took
+    errs = [str(e) for e in data.get("errors") or [] if str(e).startswith("fleet-session.sh list")]
+    return (errs[0][:probe.WHY_MAX], None) if errs and not data.get("sessions") else None
+
+
 class Machines:
-    def __init__(self, config, runner=None, now=time.time):
+    def __init__(self, config, runner=None, now=time.time, log=None):
         self.cfg, self.run, self.now = config, runner or (lambda m, v, p: (None, "", "no runner")), now
+        self.log = log   # CFG-1766: where a failed snapshot's line goes (None: the server log, aos/probe.py)
+        self._probes = {}   # machine id → probe.Probe: a failed or slow snapshot keeps that machine's last sessions, marked
         self.enabled = bool(config)
         self.this = config["this"] if config else None
         self._snap = {}   # machine id → {"data": the last good snapshot | None, "up": True | False | None, "since": epoch down | None, "why"}
@@ -201,6 +216,7 @@ class Machines:
     def refresh(self, mid, names):
         """One snapshot read of a machine, recorded: up (and its sessions) or down since when (the last sessions kept)."""
         rec = self._snap.setdefault(mid, {"data": None, "up": None, "since": None, "why": None})
+        t0 = time.monotonic()
         try:
             j = self.call(mid, "snapshot", {"names": names or {}})
             if not j.get("ok") or int(j.get("rc", 1)) != 0:
@@ -215,10 +231,34 @@ class Machines:
                 if rec["up"] is not False:
                     rec["since"] = self.now()
                 rec.update(up=False, why=str(e))
+            self._probe(mid).failed(self._why(mid, str(e)), time.monotonic() - t0)   # its last sessions stay (grey), marked
             return rec
+        secs, listed = time.monotonic() - t0, list_failure(data)
+        if listed:   # CFG-1766: the machine answered, its own session list did not — that says nothing about its sessions
+            why, took = listed
+            self._probe(mid).failed(self._why(mid, why), took if took is not None else secs)
+            data = dict(data, sessions=(rec["data"] or {}).get("sessions") or [])   # the last good ones; its night and jobs are new
+        else:
+            self._probe(mid).ok(data["sessions"], secs)
         with self._lock:
             rec.update(data=data, up=True, since=None, why=None)
         return rec
+
+    def _probe(self, mid):
+        with self._lock:
+            if mid not in self._probes:
+                self._probes[mid] = probe.Probe(f"{self.label(mid)} snapshot", log=self.log, now=self.now)
+            return self._probes[mid]
+
+    def _why(self, mid, why):
+        lab = self.label(mid)
+        return why if why.startswith(lab + ":") else f"{lab}: {why}"
+
+    def stale(self, mid):
+        """CFG-1766: None while that machine's last snapshot read answered with its list; else the mark (aos/probe.py) its kept
+        sessions carry — "status unknown — probe slow (<why>)"."""
+        p = self._probes.get(mid)
+        return p.mark() if p else None
 
     def snapshot(self, mid):
         return self._snap.get(mid) or {"data": None, "up": None, "since": None, "why": None}
@@ -320,14 +360,15 @@ class Machines:
         out = {}
         for m in self.remote:
             background(f"snap-{m['id']}", SNAP_TTL, lambda mid=m["id"]: self.refresh(mid, names))
-            rec = self.snapshot(m["id"])
+            rec, stale = self.snapshot(m["id"]), self.stale(m["id"])
             for s in (rec["data"] or {}).get("sessions", []):
-                out[f"{s['project']}@{m['id']}"] = self._entry(m["id"], s, rec["up"] is True, default_persona)
+                out[f"{s['project']}@{m['id']}"] = self._entry(m["id"], s, rec["up"] is True, default_persona, stale)
         return out
 
     @staticmethod
-    def _entry(mid, s, up, default_persona):
-        return {"live": True, "loop": None, "care": s.get("care") is True, "caretaker": s.get("caretaker") is True, "ctx": s.get("ctx"), "parked": [], "autocls": None,
+    def _entry(mid, s, up, default_persona, stale=None):
+        # CFG-1766: `stale` — kept from the last good snapshot while that machine's probe fails
+        return {"live": True, "stale": stale, "loop": None, "care": s.get("care") is True, "caretaker": s.get("caretaker") is True, "ctx": s.get("ctx"), "parked": [], "autocls": None,
                 "idle_s": s.get("idle_s"), "question": bool(s.get("question")),
                 "persona": f"persona:{s['persona']}" if s.get("persona") else default_persona, "state": "off", "asked_at": s.get("asked_at"),
                 "sid": s.get("sid"), "_status": s.get("status"), "machine": mid, "reachable": up, "drivable": bool(s.get("drivable")),

@@ -293,4 +293,16 @@ t_without_python3_scans_the_raw_command() {
 }
 run_test "CFG-735: without python3 the raw command is scanned (fails safe toward over-block)" t_without_python3_scans_the_raw_command
 
+# CFG-1764 round 3 (F5): the kill-ok tripwire judges the command AFTER the same prose pre-pass, so a python heredoc
+# body line `KILL_OK_X=1` is data and passes — and without python3 it is read raw and trips (the over-block direction).
+t_tripwire_without_python3_reads_the_raw_body() {
+    local cmd rc_py rc_nopy
+    cmd=$(printf "python3 - <<'PY'\nKILL_OK_X=1\nPY")
+    rc_py=$(_rc "$cmd"); rc_nopy=$(_rc_nopy "$cmd")
+    echo "    measured rc=$rc_py with python3, rc=$rc_nopy without, for KILL_OK_X=1 inside a python heredoc body"
+    assert_eq "0" "$rc_py" "with the pre-pass the body is prose: no trip"
+    assert_eq "2" "$rc_nopy" "without python3 the raw body is scanned and trips — over-block, never a silent pass"
+}
+run_test "CFG-1764 r3: the kill-ok tripwire runs after the prose pre-pass; without python3 it reads the raw body (over-block)" t_tripwire_without_python3_reads_the_raw_body
+
 suite_summary

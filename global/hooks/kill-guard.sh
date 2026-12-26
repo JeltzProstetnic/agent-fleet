@@ -13,7 +13,11 @@
 #      Needed because a tmux pane is a child of the TMUX SERVER, not of the session that
 #      asked for it, so ownership of detached work is not visible in the process tree.
 #
-# Everything else is refused, and the refusal lists what this session may actually kill.
+# Everything else is refused, and the refusal lists what this session may actually kill — and the one way past that:
+#   3. THE USER'S RECORDED YES — `afx kill-ok <Q-ID> <host> <pid>…` (setup/scripts/kill-ok.sh, Q-CFG-KILLOK 2026-12-25,
+#      CFG-1764) kills only pids the user approved in an AskUserQuestion ending with a [kill-ok host= pids=] tail; that
+#      verb's own checks are the gate, so exactly that invocation is taken out of this scan and whatever else is in the
+#      command is judged as before. A tripwire below refuses the few commands that would tamper with its inputs.
 #
 # It deliberately UNDER-blocks: a target it cannot resolve (a variable, a command
 # substitution, a job spec) is allowed through, exactly as cfg-boundary-guard does. A guard
@@ -38,6 +42,57 @@ if [ -z "$CMD" ]; then
 fi
 [ -z "$CMD" ] && exit 0
 
+# Nothing below concerns a command that names neither a kill nor the override's inputs — decided before any python runs.
+case "$CMD" in
+    *kill*|*KILL_OK_*|*FLEET_CONSENT_LOG*|*fleet-consent/*) ;;
+    *) exit 0 ;;
+esac
+
+# CFG-735: prose is data, not execution — pkill-guard's CFG-731 pre-pass, shared through
+# lib-prose-strip.sh. Heredoc bodies fed to a non-shell interpreter and the quoted values of
+# message-like flags (-m, --body, …) are dropped before the scan: a python heredoc whose
+# string literals only NAMED kill idioms was refused as if it would signal six unrelated host
+# processes (2026-09-29). It runs BEFORE the tripwire below (CFG-1764 round 3), so a heredoc
+# body line `KILL_OK_X=1` fed to python is data there too. Lib not deployed, or no python3 → the
+# raw command is scanned (over-block, the safe failure) — never a kill that slips through.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-prose-strip.sh" 2>/dev/null || true
+if type strip_prose_from_command &>/dev/null; then
+    _stripped=$(strip_prose_from_command "$CMD") && CMD="$_stripped"
+fi
+
+# Tripwire (CFG-1764 review; a SPEED BUMP — kill-ok.sh reads only KILL_OK_GRACE / KILL_OK_MAX_AGE, as validated
+# integers, and finds its record under the login database's home): a command that, in COMMAND POSITION, assigns
+# KILL_OK_* or FLEET_CONSENT_LOG (`X=… cmd`, or after export/env/declare), or assigns PATH in front of afx kill-ok, or
+# writes into <home>/.local/state/fleet-consent/{answers,kill-ok}.jsonl (a redirect; tee, truncate, rm, shred, mv, ln or
+# sed -i naming the record anywhere; cp or install with the record as the LAST word; dd of=), is refused. Reading or
+# quoting them anywhere — grep, awk, sed -n, echo, a python read, a commit message, `cp <record> /tmp/x`, `dd if=<record>`
+# — is no hit: only an assignment at a segment start or a write onto the record counts.
+_SEG='(^|[;&|(][[:space:]]*)((export|env|declare|typeset|readonly)[[:space:]]+(-[A-Za-z]+[[:space:]]+)*)?([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*'
+_TRIP_ENV="${_SEG}(KILL_OK_[A-Z_]*|FLEET_CONSENT_LOG)="
+_TRIP_PATH="${_SEG}PATH=[^[:space:]]*[[:space:]]+([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*(afx[[:space:]]+kill-ok|[^[:space:]]*/kill-ok\.sh)"
+_TRIP_FILE='fleet-consent/(answers|kill-ok)\.jsonl'
+_TRIP_LAST="${_TRIP_FILE}([[:space:]]+[0-9]*[<>][^;&|]*)?[[:space:]]*([;&|]|$)"   # the record ends its segment (redirections aside)
+_TRIP_WRITE=">>?[[:space:]]*[^[:space:]]*${_TRIP_FILE}"
+_TRIP_WRITE+="|(^|[[:space:]|;&(])(tee|truncate|rm|shred|mv|ln|sed[[:space:]]+-[A-Za-z]*i)[^;&|]*${_TRIP_FILE}"
+_TRIP_WRITE+="|(^|[[:space:]|;&(])(cp|install)[^;&|]*[[:space:]][^[:space:]]*${_TRIP_LAST}"
+_TRIP_WRITE+="|(^|[[:space:]|;&(])dd[^;&|]*[[:space:]]of=[^[:space:]]*${_TRIP_FILE}"
+if printf '%s' "$CMD" | grep -qE "$_TRIP_WRITE"; then
+    echo "BLOCKED (kill-guard tripwire, a speed bump): ~/.local/state/fleet-consent/{answers,kill-ok}.jsonl are written by the hooks and by afx kill-ok alone — a session never writes, copies, moves or deletes them." >&2
+    exit 2
+fi
+if printf '%s' "$CMD" | grep -qE "$_TRIP_ENV|$_TRIP_PATH"; then
+    echo "BLOCKED (kill-guard tripwire, a speed bump): a command may not set KILL_OK_* or FLEET_CONSENT_LOG, nor PATH in front of afx kill-ok — the override reads only KILL_OK_GRACE / KILL_OK_MAX_AGE (integers) and finds its record under the login database's home." >&2
+    exit 2
+fi
+
+# Proof 3: the consent-gated override. ONLY the strict grammar
+#   afx kill-ok Q-<id> <host> <pid>… [--signal TERM|KILL]
+# as a whole segment (up to ; & | or the line end) leaves the scan — those pids are the user's call, checked by
+# kill-ok.sh. One character more in the segment (a substitution, a flag, a path form) and nothing is stripped, so a
+# `$(pkill …)` smuggled behind the pids is judged exactly as it would be on its own (second review, 2026-12-25).
+_KO_RE='(^|[;&|][[:space:]]*)afx[[:space:]]+kill-ok[[:space:]]+Q-[A-Za-z0-9-]+[[:space:]]+[A-Za-z0-9][A-Za-z0-9._-]*([[:space:]]+[1-9][0-9]*)+([[:space:]]+--signal[[:space:]]+(TERM|KILL))?[[:space:]]*([;&|]|$)'
+CMD=$(printf '%s' "$CMD" | sed -E "s#${_KO_RE}#\\1\\5#g")
+
 case "$CMD" in
     *kill*) ;;
     *) exit 0 ;;
@@ -47,21 +102,6 @@ esac
 case "$CMD" in
     grep\ *|rg\ *|ag\ *|ack\ *|cat\ *|less\ *|head\ *|tail\ *|awk\ *|sed\ *) exit 0 ;;
 esac
-
-# CFG-735: prose is data, not execution — pkill-guard's CFG-731 pre-pass, shared through
-# lib-prose-strip.sh. Heredoc bodies fed to a non-shell interpreter and the quoted values of
-# message-like flags (-m, --body, …) are dropped before the scan: a python heredoc whose
-# string literals only NAMED kill idioms was refused as if it would signal six unrelated host
-# processes (2026-09-29). Lib not deployed, or no python3 → the raw command is scanned
-# (over-block, the safe failure) — never a kill that slips through.
-source "$(dirname "${BASH_SOURCE[0]}")/lib-prose-strip.sh" 2>/dev/null || true
-if type strip_prose_from_command &>/dev/null; then
-    _stripped=$(strip_prose_from_command "$CMD") && CMD="$_stripped"
-    case "$CMD" in
-        *kill*) ;;
-        *) exit 0 ;;
-    esac
-fi
 
 _REG="${CC_LAUNCH_REGISTRY_LIB:-}"
 if [ -z "$_REG" ]; then
@@ -171,6 +211,9 @@ _targets=$(printf '%s' "$_targets" | tr ' ' '\n' | grep -v '^$' | sort -u | tr '
     printf '\nIf a fleet launcher started it, kill it the way it was started —\n'
     printf '  tmux kill-session -t=<name>     (note -t=, not -t: -t PREFIX-matches)\n'
     printf 'If you started it in this session, kill the pid you recorded at launch.\n'
-    printf 'If it is somebody else'"'"'s process, it is not yours to kill.\n'
+    printf 'If it is somebody else'"'"'s process, it is not yours to kill on your own: ask the user (AskUserQuestion\n'
+    printf 'under 300 characters, naming host + pids and ENDING with the tail [kill-ok host=<host> pids=<pid>/<comm>,<pid>/<comm>]\n'
+    printf '— each pid with its current command name) and run afx kill-ok <Q-ID> <host> <pid>… from that session —\n'
+    printf 'the recorded plain yes for exactly those pids is the only key; another machine the same way (host = its ssh alias).\n'
 } >&2
 exit 2

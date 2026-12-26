@@ -287,9 +287,8 @@ function render() {
   // CFG-1365 (the DEV 2026-12-08: "this inputbox is losing focus on time at the beginning of typing every time"), CFG-1592: the
   // field he types in — a question card's, the chat's or a widget's input box — is the same element after the rebuild (askCard,
   // keptInput), but emptying the columns below takes it off the page and the focus with it: it gets its focus and caret back at
-  // the end of this redraw, in the same task, so no key lands while it is away
-  const ae = document.activeElement;
-  const KEEP = ae && /^(INPUT|TEXTAREA)$/.test(ae.tagName) ? { el: ae, sel: textSel(ae) } : null;
+  // the end of this redraw, in the same task, so no key lands while it is away — scrolled where it was (CFG-1772, keep.js)
+  const KEEP = Keep.field();
   unpeek();   // the hovered name is about to be replaced, and a replaced node never reports the mouse leaving
   webPark();   // the website widgets' frames wait, still alive, while the desk is rebuilt (CFG-1230, web-ui.js)
   labPark();   // … and a lab's widgets' (CFG-1313, lab-ui.js)
@@ -302,6 +301,7 @@ function render() {
     anchor: readerAt(oldLog), el: oldLog } : null;
   paneLogsKeep();   // the panes' logs the same way (panes-ui.js)
   const imgs = imgPool();   // the pictures on the desk now: the rebuilt desk takes them back where they are the same (CFG-1392)
+  const steady = Keep.take(STEADY, $("#desk"));   // … and People and Entertainment, grafted back below (CFG-1772, keep.js)
   COLKEYS.forEach((c) => colEl(c).replaceChildren());
   syncColEls([]);   // the spawned columns: renderColumns makes them again (CFG-1373)
   renderBar();
@@ -318,6 +318,7 @@ function render() {
   else { $("#mosaic").hidden = true; $("#mosaic").replaceChildren(); $("#hovers").replaceChildren(); renderColumns(); }
   renderEdges(phone || first);   // the auto-collapse panels on the desk's edges, in either mode (CFG-1346, edges-ui.js)
   sizeRows();   // CFG-1660: a folded column's panel is drawn just now — its widgets take the heights the user gave them
+  Keep.put(steady, $("#desk"), aliasFresh);   // after sizeRows (old and new carry the same heights), before the pictures go back
   webAdopt();   // … and go back into their widgets
   labAdopt();
   imgReuse(imgs);
@@ -327,12 +328,15 @@ function render() {
   decorateQuestionTiles();   // the ? on the tiles of sessions that ask (Q-1283-SIGNAL, night-ui.js): the tiles were just rebuilt
   acTickSync();   // a countdown in the rebuilt tab row keeps its 1-s tick, none stops it (CFG-1392, autocls-ui.js)
   paneTicks();   // the panes' 4-s refresh only while a pane is on the desk (CFG-1392, panes-ui.js)
-  requestAnimationFrame(() => { fitFamilies(); fitPickers(); dockFit(); dockSync(); });   // the docked browser follows the new layout (CFG-1328)
-  if (KEEP && KEEP.el.isConnected && !KEEP.el.disabled && document.activeElement !== KEEP.el) {
-    KEEP.el.focus({ preventScroll: true });
-    if (KEEP.sel) KEEP.el.setSelectionRange(KEEP.sel[0], KEEP.sel[1], KEEP.sel[2]);
-  }
+  requestAnimationFrame(() => { fitFamilies(); fitPickers(); dockFit(); dockSync(); msgsRewire(); });   // the docked browser follows the new layout (CFG-1328)
+  Keep.refocus(KEEP);
 }
+// CFG-1772: the widgets a full redraw keeps as they were (keep.js) — the owner: "the people and entertainment widgets still keep
+// resizing down and up vertically in random intervals"
+const STEADY = ["people", "entertainment"];
+const aliasFresh = (n) => { if (ALIAS) aliasNode(n); };   // a new build is compared aliased, as the page shows it (the observer aliases later)
+// a kept messages list sits in a new body when People's header or body changed: that body scrolls, and loads older mail, as its list's did
+const msgsRewire = () => { if (typeof msgsWire === "function") document.querySelectorAll(".area.people .mlist").forEach(msgsWire); };
 // CFG-1697 (the user 2026-12-23: "every time i change tab in the main chat widget the people widget rebuilds slowly and
 // visibly"): a tab switch in the chat redraws the chat's own widget, in place — People, Projects and every other widget stay the
 // nodes they are. The same bookkeeping as render() for what lives in the chat: the field he types in, where he reads in the log,
@@ -340,8 +344,7 @@ function render() {
 function renderChat() {
   const old = document.querySelector("#desk .area.chat");
   if (!old || DRAG || morphPending()) return render();
-  const ae = document.activeElement;
-  const KEEP = ae && /^(INPUT|TEXTAREA)$/.test(ae.tagName) && old.contains(ae) ? { el: ae, sel: textSel(ae) } : null;
+  const KEEP = Keep.field(old);
   unpeek();
   const oldLog = $("#chat-log");
   CHAT_POS = oldLog ? { tab: oldLog.dataset.tab, top: oldLog.scrollTop, stick: oldLog.scrollHeight - oldLog.scrollTop - oldLog.clientHeight < 80,
@@ -356,10 +359,7 @@ function renderChat() {
   acTickSync();
   fitTeam();
   requestAnimationFrame(() => { dockFit(); dockSync(); });
-  if (KEEP && KEEP.el.isConnected && !KEEP.el.disabled && document.activeElement !== KEEP.el) {
-    KEEP.el.focus({ preventScroll: true });
-    if (KEEP.sel) KEEP.el.setSelectionRange(KEEP.sel[0], KEEP.sel[1], KEEP.sel[2]);
-  }
+  Keep.refocus(KEEP);
 }
 // CFG-1697: one widget redrawn in place (the quiet look's Projects): its pictures kept, its tiles' marks and family rows fitted
 // again. Not on the desk, under the user's selection, a drag or a desk morph in flight: the whole desk, as before.
@@ -384,8 +384,7 @@ function renderArea(key) {
 function renderChatW(k) {
   const old = [...document.querySelectorAll(".area.chatw[data-w]")].find((a) => a.dataset.w === k);
   if (!old || DRAG || morphPending()) return render();
-  const ae = document.activeElement;
-  const KEEP = ae && /^(INPUT|TEXTAREA)$/.test(ae.tagName) && old.contains(ae) ? { el: ae, sel: textSel(ae) } : null;
+  const KEEP = Keep.field(old);
   unpeek();
   paneLogsKeep();
   const imgs = imgPool();
@@ -397,13 +396,7 @@ function renderChatW(k) {
   acTickSync();
   paneTicks();
   requestAnimationFrame(() => { dockFit(); dockSync(); });
-  if (KEEP && KEEP.el.isConnected && !KEEP.el.disabled && document.activeElement !== KEEP.el) {
-    KEEP.el.focus({ preventScroll: true });
-    if (KEEP.sel) KEEP.el.setSelectionRange(KEEP.sel[0], KEEP.sel[1], KEEP.sel[2]);
-  }
-}
-function textSel(t) {   // a text field's caret and selection; null for a box without one (a checkbox, a radio)
-  try { return t.selectionStart == null ? null : [t.selectionStart, t.selectionEnd, t.selectionDirection || "none"]; } catch { return null; }
+  Keep.refocus(KEEP);
 }
 // CFG-1392: a redraw of the desk made every picture new — each animated GIF decoded again from its first frame and every
 // face fetched again (the DEV: "thats a lot of gpu for a few animated spinners and gifs"). The pictures on the desk before the
@@ -1169,12 +1162,13 @@ const liveWhy = (name, lv) => (lv?.why ? `${name} · ${lv.state} — ${lv.why}\n
 function tile(it, children) {
   const fam = children && children.length;
   const size = fam ? (it.size === "xl" ? "xl" : "m") : it.size;
+  const cur = () => byId(it.id) || it;   // the item as the state has it now: a tile kept across redraws (keep.js) opens the current one
   const t = el("div", {
     class: `tile ${size} ${fam ? "family" : ""} ${it.kind === "person" ? "face" : ""}${it.confidential ? "conf" : ""} ${it.present === false ? "away" : ""} ${it.non_trusted ? "untrusted" : ""} ${it.pinned ? "pinned" : ""}`,
     draggable: "true", "data-id": it.id, style: { viewTransitionName: vt(it.id) },
     title: it.kind === "doc" ? `Open ${it.name} in ${it.app}` : liveWhy(it.name, it.live) + `${it.name} — size follows use × importance (click for why)`,
     // shift-click: send it to a desktop the user picks (UN-079)
-    onclick: (e) => (e.shiftKey ? deskPicker(e, it) : it.kind === "project" ? openTab(it.name) : it.kind === "doc" ? openDoc(it) : drawer(it)),
+    onclick: (e) => (e.shiftKey ? deskPicker(e, cur()) : it.kind === "project" ? openTab(it.name) : it.kind === "doc" ? openDoc(cur()) : drawer(cur())),
     // a document also travels as an attachment (UN-075, CFG-1265): into a chat as a chip, into a basket (CFG-1273); any
     // other tile is marked a tile, which no basket takes
     ondragstart: (e) => { e.dataTransfer.setData("text/plain", it.id);
@@ -1185,7 +1179,8 @@ function tile(it, children) {
     ondrop: (e) => { e.preventDefault(); t.classList.remove("drop"); const src = e.dataTransfer.getData("text/plain");
       if (src && src !== it.id) { signal(src, "place", it.id); toast(`${label(src)} moved up — I'll remember that`); } },
   });
-  const sub = it.kind === "project" ? (it.live ? `● ${it.live.status} · ${it.live.context} %` : it.status)
+  // CFG-1766: a session kept from the last good list says "status unknown — probe slow (…)" (night-ui.js keeps it current)
+  const sub = it.kind === "project" ? (it.live ? Probe.of(it.live) || `● ${it.live.status} · ${it.live.context} %` : it.status)
     : it.kind === "person" ? it.role : it.kind === "topic" ? `${it.count} documents` : it.status;
   if (it.live) t.classList.add("is-live", "live-" + liveDot(it.live));
   if (fam) {   // the tile grows with its cloud: two columns, rows by how much text the children need
@@ -1198,9 +1193,9 @@ function tile(it, children) {
   t.append(el("img", { src: tilePic(it), alt: "", loading: "lazy" }), txt, el("div", { class: "ctl" },   // moving only while it works (CFG-1392)
     el("button", { title: "bigger", text: "+", onclick: (e) => { e.stopPropagation(); signal(it.id, "grow"); } }),
     el("button", { title: "smaller", text: "−", onclick: (e) => { e.stopPropagation(); signal(it.id, "shrink"); } }),
-    it.kind === "project" ? el("button", { title: "details", text: "i", onclick: (e) => { e.stopPropagation(); drawer(it); } }) : null,
+    it.kind === "project" ? el("button", { title: "details", text: "i", onclick: (e) => { e.stopPropagation(); drawer(cur()); } }) : null,
     // a document's side pane (its actions, its active icon: UN-074, UN-106) — a single click still opens the file (CFG-1227 changes that)
-    it.kind === "doc" ? el("button", { title: "details", text: "i", onclick: (e) => { e.stopPropagation(); docPane(it); } }) : null,
+    it.kind === "doc" ? el("button", { title: "details", text: "i", onclick: (e) => { e.stopPropagation(); docPane(cur()); } }) : null,
     it.kind === "person" || it.kind === "doc" ? el("button", { class: "pin" + (it.pinned ? " on" : ""), text: "📌",   // UN-057
       title: it.pinned ? "unpin" : "pin: stays first at this size (+ and − still resize it)",
       onclick: (e) => { e.stopPropagation(); signal(it.id, it.pinned ? "unpin" : "pin"); toast(`${it.name} ${it.pinned ? "unpinned" : "pinned"}`); } }) : null,
@@ -1256,8 +1251,8 @@ const BUILD = {
       el("button", { class: "pin", title: "pin: a tile at the top", text: "📌", onclick: (e) => { e.stopPropagation(); unpeek(); signal(p.id, "pin"); toast(`${p.name} pinned`); } }),
       el("button", { title: "more important: rises toward the tiles", text: "+", onclick: (e) => { e.stopPropagation(); signal(p.id, "grow"); } }));
     return el("div", {}, grid(vis, 60), rest.length ? el("div", { class: "more-people" }, rest.map((p) => el("span", {
-      class: "p", "data-id": p.id, onclick: (e) => { unpeek(); if (e.shiftKey) deskPicker(e, p); else drawer(p); },
-      onmouseenter: (e) => peek(p, e.currentTarget), onmouseleave: unpeek }, p.name, msgDot(p.id), pc(p)))) : null);
+      class: "p", "data-id": p.id, onclick: (e) => { unpeek(); const q = byId(p.id) || p; if (e.shiftKey) deskPicker(e, q); else drawer(q); },
+      onmouseenter: (e) => peek(byId(p.id) || p, e.currentTarget), onmouseleave: unpeek }, p.name, msgDot(p.id), pc(p)))) : null);
   },
   team: () => teamList(),
   chat: () => {
@@ -1987,7 +1982,8 @@ function tabBar() {   // the chat's tab row: the Coordinator first, then the han
     // a session the desk has not loaded yet (the fleet state polls every 5 s, the desk every 60): its dot from the fleet state
     const fsLive = !lv && FS?.sessions?.[p]?.live ? FS.sessions[p] : null;
     const dot = tabDotOf(p);
-    const title = liveWhy(p, lv || fsLive) + (lv ? `${p} · ${lv.status} · ${lv.context} %` : fsLive ? `${p} · ${fsLive.state}` : `${p} · not running`) +
+    const stale = Probe.label(p, FS, lv);   // CFG-1766: kept from the last good list — "status unknown — probe slow (…)" leads its hover
+    const title = (stale ? stale + "\n" : "") + liveWhy(p, lv || fsLive) + (lv ? `${p} · ${lv.status} · ${lv.context} %` : fsLive ? `${p} · ${fsLive.state}` : `${p} · not running`) +
       (chip ? ` · on ${chip.label}` : "") + (off ? ` — ${Machines.sinceText(off)}` : "") +
       (auto?.linger ? ` — this tab came by itself; nothing is going there any more, so it goes by itself shortly (CFG-1391)`
         : auto ? ` — this tab came by itself: ${AutoTabs.why(auto)}; close it and it stays away until ${base}'s next session or a new job` : "");
@@ -1995,7 +1991,7 @@ function tabBar() {   // the chat's tab row: the Coordinator first, then the han
     if (mchip) mchip.style.setProperty("--mh", chip.hue);
     // beside the name (CFG-1259, CFG-1269; night-ui.js): ↻▾ the loop control, ☾ under care, the parked-decisions badge, the
     // CRI context ring — filled again on every /api/fleet-state change without redrawing the desk
-    return el("div", { class: "tab" + (p === activeTab ? " on" : "") + (off ? " unreach" : ""), "data-tab": p, "data-auto": auto ? "1" : null,
+    return el("div", { class: "tab" + (p === activeTab ? " on" : "") + (off ? " unreach" : "") + (stale ? " stale" : ""), "data-tab": p, "data-auto": auto ? "1" : null,
       "data-machine": chip ? chip.id : null, title, onclick: () => tabClick(p) }, el("span", { class: "dot " + dot }),
       // no "<persona> · " on the Coordinator's tab (UN-093: the persona widget shows who is active); the project's static icon,
       // never its animated GIF (CFG-1392, the DEV 2026-12-09: "the tab buttons on the chat dont need a downscaled versino of
@@ -2189,6 +2185,9 @@ function fillLog(log) {
   // there (Q-1321-7) — says so under its log, and its input box is off (inputState)
   const ro = v && !isPersonaTab(p) ? Machines.readonly(v, FS) : null;
   if (ro) kids.push(el("div", { class: "sys ro", text: ro }));
+  // CFG-1766: the session list did not answer — this session is the last one AFOS saw, its status not known now
+  const stale = v && v.live && !isPersonaTab(p) ? Probe.label(p, FS, v.live) : null;
+  if (stale) kids.push(el("div", { class: "sys stale", text: stale }));
   inputState(p, ro);
   for (const n of notes[p] || []) kids.push(el("div", { class: "sys", text: n }));
   // a session shown twice (CFG-1455, experimental): its card in one copy only — the one he worked in last (the user: "questions go to
@@ -2196,7 +2195,10 @@ function fillLog(log) {
   const qhome = v && v.dialog ? qHomeOf(p) : null;
   if (v && v.dialog) kids.push(!qhome || qhome === "chat" ? questionCard(p, v.dialog) : qElsewhere(p, qhome));
   // CFG-1717: while the session runs a turn (a persona thinks), the chat's last line — the same node every time; the console's is in its box
-  if (v && v.view !== "console") kids.push(busyNode(log, p, v));
+  if (v && v.view !== "console") {
+    const bn = busyNode(log, p, v);
+    kids.push(bn, bn && bn.classList.contains("busy-dots") ? denyNode(log, p, v, "busy-deny") : null);   // CFG-1768: the auto-mode refusal under the dots
+  }
   // the question card is the same element as before (askCard): a cursor in its text field, and the field's selection, stay
   const ae = document.activeElement, inCard = ae && ae.closest && ae.closest(".qcard.ask") && kids.includes(ae.closest(".qcard.ask"));
   const sel = inCard && ae.tagName === "TEXTAREA" ? [ae.selectionStart, ae.selectionEnd] : null;
@@ -2274,7 +2276,8 @@ function consoleBox(log, p, v, keep = false) {   // keep: he reads away from the
   // the status line in place, only what changed in it (CFG-1392: it was a new line on every 4-s refresh); it has no listeners
   const st = conStatusEl(v.statusline || { project: p, status: v.live.status, model: null, context: { pct: v.live.context }, week: null, five: null });
   const oldSt = box.querySelector(":scope > .cl.status");
-  kids.push(conLine(box, p, v));   // CFG-1717: Claude Code's working line, or the idle line, right above the status line (busy-ui.js)
+  const cl = conLine(box, p, v);   // CFG-1717: Claude Code's working line, or the idle line, right above the status line (busy-ui.js)
+  kids.push(cl, cl && cl.classList.contains("busy") ? denyNode(box, p, v, "cl autodeny") : null);   // CFG-1768: the auto-mode refusal under it
   kids.push(oldSt ? Quiet.morph(oldSt, st) : st);
   syncChildren(box, keep ? keepOld(box, kids) : kids);
   return box;
@@ -2361,14 +2364,17 @@ let CHAT_POS = null;       // the log's place as render() found it before rebuil
 const qDraft = {};         // per project: the round's card and its half-given answers, kept across the 4-s refresh (CFG-1283)
 // A session waiting at an AskUserQuestion or a dialog: its question, its options, the user's pick answers it (UN-052).
 function questionCard(p, d) {
-  const answer = async (picks, text) => {
-    const r = await api(`/api/session/${encodeURIComponent(p)}/answer`, { picks, text });
-    toast(r.ok ? "Answered" : "Not answered — the question changed or is gone; look at its console");
+  const answer = async (picks, text, expect) => {   // expect (CFG-1768 F4): the dialog the card was drawn from — another one on the screen is never pressed
+    const r = await api(`/api/session/${encodeURIComponent(p)}/answer`, { picks, text, ...(expect ? { expect } : {}) });
+    toast(r.ok ? "Answered" : r.why === "changed" ? "Not pressed — the dialog on its screen is not the one this card showed; look at its console"
+      : r.why === "stale" ? "Not pressed — this page is older than AFOS; reload it, then pick again"
+      : "Not answered — the question changed or is gone; look at its console");
     if (r.ok) pinAnswered(p, null);   // answered from any tab: the pinned card moves on (CFG-1329, qpin-ui.js)
     setTimeout(refreshTab, 2000);
   };
   if (d.kind === "ask") return askCard(p, d);   // the whole round, held by the session's hook for AFOS: the answer goes into its slot (CFG-1395)
   if (d.kind === "permission") return permissionCard(p, d);   // a tool permission request held by afd-permission.sh (CFG-1542 S4)
+  if (d.kind === "auto-deny") return autoDenyCard(p, d, answer);   // CFG-1768: the approval prompt for a call auto mode blocked, read from the screen
   if (d.kind === "ask-console") return consoleAskCard(p, d);   // CFG-1503: no hook holds it — Claude Code's own picker is up in the console
   if (d.kind === "confidential") return el("div", { class: "qcard" }, el("b", { text: `${p} waits for you at its console.` }), el("div", { class: "w", text: "Confidential: the question stays there." }));
   if (d.kind === "console-only") return el("div", { class: "qcard" }, el("b", { text: `${p} waits at a question this view cannot read.` }), el("div", { class: "w", text: "Answer it in its console." }));
@@ -2428,6 +2434,31 @@ function permissionCard(p, d) {
     words, err, el("div", { class: "qfoot" }, el("div", { class: "qalt" }, deny, always), allow));
   update();
   return st.card;
+}
+// CFG-1768 (the user 2026-12-25: "afos commands must be on same level as direct console commands"): Claude Code's approval prompt for a
+// call its auto-mode classifier refused — read from the session's screen (aos/dialog.py parse_dialog, shown auto-deny; the shape is
+// COMPOSED until a real capture: setup/tests/fixtures/cfg1768/README.md) and drawn like the permission card: the tool, the call, the
+// classifier's reason, then the console's OWN options as buttons, their words from the screen. A click presses that option in the
+// pane through the driver's answer-dialog (the screen path, a labelled last resort) — never a key the console does not offer.
+function autoDenyCard(p, d, answer) {
+  const buttons = [];
+  let busy = false;
+  const pick = async (n) => {
+    if (busy) return;
+    busy = true; for (const b of buttons) b.disabled = true;
+    try { await answer([n], undefined, { shown: "auto-deny", tool: d.tool, what: d.what }); } finally { busy = false; for (const b of buttons) b.disabled = false; }   // F4: the card's own refusal goes with the click
+  };
+  const btn = (o, cls, title) => { const b = el("button", { class: cls, text: o.text, "data-n": o.n, title, onclick: () => pick(o.n) }); buttons.push(b); return b; };
+  const opts = d.options || [], yes = opts.find((o) => /^yes$/i.test(o.text)), no = opts.find((o) => /^no\b/i.test(o.text)), rest = opts.filter((o) => o !== yes && o !== no);
+  return el("div", { class: "qcard permission autodeny", "data-shown": "auto-deny" },
+    el("div", { class: "qhead" }, el("b", { text: d.label || `${p}: auto mode blocked a call — Claude Code asks you` }),
+      el("span", { class: "w", text: "Claude Code's auto-mode classifier refused this call during the turn; its console asks whether it may run now." })),
+    el("div", { class: "qq" }, el("div", { class: "qt" }, el("span", { class: "qh", text: d.tool || "?" })),
+      el("pre", { class: "qprev qwhat", text: d.what || "(the call could not be read from the screen)" }),
+      el("div", { class: "w qreason", text: `Auto mode: ${d.reason || "no reason could be read from the screen"}` })),
+    el("div", { class: "qfoot" }, el("div", { class: "qalt" }, no ? btn(no, "soft qdecline", "the call does not run; the session goes on without it") : null,
+      ...rest.map((o) => btn(o, "soft", "exactly what the console offers"))),
+      yes ? btn(yes, "solid qsend", "the refused call runs now, as if you had allowed it in the console") : null));
 }
 // CFG-1503 (the 2026-12-13 lockout: with the hook's slot gone, the card fell back to typing into a console that drew no picker and
 // every answer and Decline was refused): a question no live hook holds is Claude Code's OWN picker in the session's console. The

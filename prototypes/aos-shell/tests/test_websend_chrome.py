@@ -32,7 +32,12 @@ def desk(tmp_path, monkeypatch):
               "AFD_URL", "AFD_TOKEN", "CARE_DEFAULT_THRESHOLD"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("STUB", str(tmp_path))
-    fs = _exe(tmp_path / "fs.sh", FS_STUB.replace("  send|start) echo ok ;;", "  send|start|nudge) echo ok ;;"))   # the wake word is typed; nothing drains (CFG-1705)
+    # CFG-1768: `nudge … --line <text>` types his line as the free session's prompt. The stub keeps the typed lines aside ($STUB/typed-lines);
+    # websend.check.mjs writes them into the Coordinator's transcript at its "arrival" step, as Claude Code records a typed prompt —
+    # held back so the drawn queue can be observed first (the console records it at once). The bare word (an older caller) is just taken.
+    nudge_case = "  nudge) if [ \"$5\" = --line ]; then echo \"$6\" >> \"$STUB/typed-lines\"; echo \"typed the line into pid 11\"; else echo ok; fi ;;\n  send|start) echo ok ;;"
+    fs = _exe(tmp_path / "fs.sh", FS_STUB.replace("  send|start) echo ok ;;", nudge_case))
+    (tmp_path / "cfg-agent-fleet.jsonl").write_text("")   # the Coordinator's transcript the typed lines land in
     (tmp_path / "list.txt").write_text("cfg-agent-fleet: idle, pid 11, context 40 %\nwaity: idle, pid 14, context 30 %\n")
     fleet = tmp_path / "fleet"
     for d in ("cross-project", "setup/config", "global/foundation"):
@@ -50,7 +55,7 @@ def desk(tmp_path, monkeypatch):
     httpd = server.make_server(cfg)
     app = httpd.RequestHandlerClass.app
     app.session_record = lambda pid: {"status": "idle", "sessionId": {11: cfg.coordinator, 14: "waity"}.get(pid, f"s-{pid}")}   # never the host's /proc
-    app.transcript_for = lambda pid: None
+    app.transcript_for = lambda pid: str(tmp_path / "cfg-agent-fleet.jsonl") if pid == 11 else None   # CFG-1768: the Coordinator's rows, none for waity
     app.home = lambda: {"automation": {"connected": False, "note": "not here"}, "devices": []}   # no LAN probe
     app.dock.event({"event": "dock.tabs", "current": 10,
                     "windows": [{"id": 10, "tabs": [{"id": 101, "url": "https://example.org/form", "title": "A form", "active": True}]}]})
@@ -77,7 +82,9 @@ def test_a_web_tab_line_leaves_the_box_at_once_waits_in_the_coordinators_queue_a
     assert w["shown"]["visible"] is False, w["shown"]
     assert out["webEnabled"]["disabled"] is False, out["webEnabled"]
     t = out["webTaken"]
-    assert t["queue"][0]["state"] == "unknown" and t["shown"]["visible"] is False, t   # CFG-1705: in the Coordinator's outbox, awaiting its hook
+    # CFG-1768: the free Coordinator gets the line typed as its prompt and the server says delivered → "sent"; the entry leaves the queue
+    # once the Coordinator's transcript shows the line (the stub console here never writes one, so it stays, hidden on the web tab)
+    assert t["queue"][0]["state"] == "sent" and t["shown"]["visible"] is False, t
     assert t["toast"].startswith("Sent to the Coordinator — about the page you are viewing"), t["toast"]
     assert t["body"]["text"] == "fill the rest of this form" and t["body"]["page"] == {"tab": 101}, t["body"]
     # Send off (grey) and Enter ignored while the line is on its way into the queue; one entry, one POST
@@ -97,7 +104,12 @@ def test_a_web_tab_line_leaves_the_box_at_once_waits_in_the_coordinators_queue_a
     assert not any("[AFOS" in (i["text"] or "") for i in q["items"]), q["items"]
     # CFG-1441 B3 (the user: "Name them"): the browser by the page it shows — its host, then its title
     assert all(s.endswith("]") and "[AFOS view: desktop Mixed · typed in the chat · chat tab browser example.org: A form" in s for s in out["sentLines"]), out["sentLines"]
-    assert out["outbox"] and len([f for f in out["outbox"] if f.endswith(".json")]) == 2, out["outbox"]   # both lines in the Coordinator's outbox (CFG-1705)
+    # CFG-1768: the free Coordinator got both lines TYPED as its prompts (the driver's `--line`, the stub's transcript rows) — no outbox
+    # file, nothing for its hook to inject as hook text
+    assert not [f for f in (out["outbox"] or []) if f.endswith(".json")], out["outbox"]
+    calls = [l.rstrip("\x1f").split("\x1f") for l in (desk["tmp"] / "calls.log").read_text().splitlines()] if (desk["tmp"] / "calls.log").exists() else []
+    typed = [c[5].split(" [AFOS")[0] for c in calls if c[:2] == ["nudge", coord] and len(c) > 5 and c[4] == "--line"]   # his words before the page and view tails
+    assert typed[:2] == ["fill the rest of this form", "only once please"], (typed, calls)
     assert [i["text"] for i in out["coordArrived"]["items"]] == ["a refused one"], out["coordArrived"]
     assert "fill the rest of this form" in out["logLines"] and not any("[AFOS" in x for x in out["logLines"]), out["logLines"]
 

@@ -116,7 +116,10 @@ function fillPaneLog(log, p) {   // the tab's log as the chat draws it: its line
   // its own card, as in its tab (qpin-ui.js pins it nowhere else) — shown twice (CFG-1455), in the copy he worked in last only
   const qhome = v && v.dialog ? qHomeOf(p) : null;
   if (v && v.dialog) kids.push(!qhome || qhome === at ? questionCard(p, v.dialog) : qElsewhere(p, qhome));
-  if (v && v.view !== "console") kids.push(busyNode(log, p, v));   // CFG-1717: the working indicator, the log's last line (busy-ui.js)
+  if (v && v.view !== "console") {   // CFG-1717: the working indicator, the log's last line (busy-ui.js); CFG-1768: the auto-mode refusal under it
+    const bn = busyNode(log, p, v);
+    kids.push(bn, bn && bn.classList.contains("busy-dots") ? denyNode(log, p, v, "busy-deny") : null);
+  }
   syncChildren(log, kids);
   const place = () => { log.scrollTop = pos.stick ? log.scrollHeight : pos.top; if (!pos.stick) readerBack(log, anchor); };
   if (log.isConnected) place(); else requestAnimationFrame(place);

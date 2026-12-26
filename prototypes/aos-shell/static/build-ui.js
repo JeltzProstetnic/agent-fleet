@@ -22,22 +22,37 @@ function buildCheck(reported) {
 // afos-hands is the one that ships (hands_ext without a notice). A poll while no browser is paired (null: it reconnects after a
 // restart) or from a server without the field knows nothing new: the last word stands. Drawn only when its words change; it
 // never takes the focus. An ordinary notice sits above it meanwhile (noticeStack).
+// CFG-1772 follow-up (the owner: People and Entertainment "jump in height very fast … both widgets … the same way"): every flip
+// moves the band (noteBand) and so every widget in the columns under it. It hid on any poll without a notice — also one that does
+// not say the paired copy ships (the shipped manifest unread for a moment, a field missing). Now only a poll saying loaded ==
+// shipped hides it, and a show, a hide or new words need HANDS_AGREE polls in a row saying the same: one odd poll flashes nothing.
+const HANDS_AGREE = 2;
+let HANDS_NEXT = null;   // {word, n}: what the polls since the last change agree on, and how many in a row
+function handsWord(h) {   // the notice's words, "" (hide: the paired afos-hands is the one that ships) or null (nothing new)
+  if (!h || typeof h !== "object") return null;
+  if (typeof h.notice === "string" && h.notice) return h.notice;
+  const ships = h.notice === null && typeof h.loaded === "string" && h.loaded !== "" && h.loaded === h.shipped;
+  return ships ? "" : null;
+}
 function handsCheck(h) {
-  if (!h || typeof h !== "object") return;
-  const t = document.querySelector("#extnote"), text = typeof h.notice === "string" && h.notice ? h.notice : null;
-  if (!t) return;
-  if (text && t.dataset.text !== text) {
-    t.dataset.text = text;
-    t.replaceChildren(el("span", { text }));   // its ⟳ is drawn by the stylesheet: the words are the notice alone
-  }
-  t.hidden = !text;
-  if (!text) delete t.dataset.text;
+  const t = document.querySelector("#extnote"), word = handsWord(h);
+  if (!t || word === null) return;   // nothing new: neither a step towards a change nor away from one
+  if (word === (t.hidden ? "" : t.dataset.text || "")) { HANDS_NEXT = null; return; }
+  HANDS_NEXT = HANDS_NEXT && HANDS_NEXT.word === word ? { word, n: HANDS_NEXT.n + 1 } : { word, n: 1 };
+  if (HANDS_NEXT.n < HANDS_AGREE) return;
+  HANDS_NEXT = null;
+  if (word) {
+    t.dataset.text = word;
+    t.replaceChildren(el("span", { text: word }));   // its ⟳ is drawn by the stylesheet: the words are the notice alone
+  } else delete t.dataset.text;
+  t.hidden = !word;
   // a notice that stays covers nothing: the desk keeps its band free while it shows (style.css html.extnote-on) — never the
   // chat's input box and Send underneath it for as long as the old extension runs
-  document.documentElement.classList.toggle("extnote-on", !!text);
+  setClass(document.documentElement, "extnote-on", !!word);
   noticeStack();
   noteBand();
 }
+function setClass(n, c, on) { if (n.classList.contains(c) !== on) n.classList.toggle(c, on); }   // touched only when it changes
 // the notice's band is kept free only in the columns it lies over (style.css .col.noteband): the others reach the desk's bottom.
 // Its horizontal span decides, which the band's own padding never changes — so the observer below cannot loop. Again on every
 // resize of the desk or a column (a window resize, a column's width dragged, a column drawn) — app.js renderColumns calls it too.
@@ -48,7 +63,7 @@ function noteBand() {
   const cols = [...document.querySelectorAll("#desk > .col")];
   for (const c of cols) {
     const b = c.getBoundingClientRect();
-    c.classList.toggle("noteband", on && b.left < r.right && b.right > r.left);
+    setClass(c, "noteband", on && b.left < r.right && b.right > r.left);
   }
   if (typeof ResizeObserver === "undefined") return;
   if (!NOTE_RO) { NOTE_RO = new ResizeObserver(() => { if (document.documentElement.classList.contains("extnote-on")) noteBand(); }); }
