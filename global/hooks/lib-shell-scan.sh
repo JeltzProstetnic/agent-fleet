@@ -3,7 +3,12 @@
 # (CFG-674). Sourced by cfg-boundary-guard.sh; per-command extractors: lib-shell-write-cmds.sh.
 # Contract: the caller defines `_on_write_target ABS_PATH HOW`, sets _CWD to the directory
 # relative targets resolve against, and calls `_scan_text "$command"`. Redirect targets are
-# reported as they appear; command operands go through _flush_clause → _cmd_*. Heuristic by
+# reported as they appear; command operands go through _flush_clause → _cmd_*. Optionally the
+# caller also defines `_on_link_source ABS_PATH HOW`, called for each SOURCE operand of `ln`
+# (CFG-1770: a locked file linked elsewhere is written through the link), and
+# `_on_write_tree ABS_DIR HOW`, called when a recursive copy or a move would create names the
+# scanner cannot know under ABS_DIR (CFG-1770 F1: `cp -r src/. DIR`, `rsync -a src/ DIR`, a
+# glob, `-T`, shutil.copytree). Heuristic by
 # design: quoted strings and heredoc bodies are data, and a target that needs the command to
 # run to be known (variable, substitution, unknown cwd) is skipped, never guessed.
 

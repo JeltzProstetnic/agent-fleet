@@ -19,6 +19,11 @@
 # (measured 2026-12-24 ~18:5x): that session is woken only when BOTH its transcript says the turn is over but for the Workflow
 # call (lib-rs-turn.py) AND its screen shows that wait at an idle input box with no spinner hint (lib-rs-screen.py workflow); a
 # session mid-turn — the model answering, another tool running — is never typed into, whatever its screen says.
+# CFG-1775: a turn that ends while background agents it started still run is held by Claude Code too ("✻ Waiting for N background
+# agent(s) to finish") — and that wait takes NO line until they end (a watched session 2026-12-25: 50 min unreachable). Its record says
+# busy or shell; its transcript's turn_duration row carries pendingBackgroundAgentCount (lib-rs-turn.py over answers mid-turn
+# "waiting for N background agents to finish since …"), and with no readable transcript its screen says so (lib-rs-wait.py). Such a
+# session is `agent-wait`: nothing typed, the line waits in its outbox for the hook's next step.
 #   remote-session-nudge.sh <project|pid> --ordered "<the user's words>" [--word afos] [--self] [--caretaker <pid>]
 #   remote-session-nudge.sh <project|pid> --ordered "<the user's words>" --line "<his line>" [--self] [--caretaker <pid>]
 #                                                     CFG-1768 (the user 2026-12-25: "afos commands must be on same level as direct
@@ -29,10 +34,13 @@
 #                                                     line become spaces: ONE prompt, never an Enter mid-order. A line typed so is
 #                                                     the user's own prompt to Claude Code, with his authority — not hook text.
 #   remote-session-nudge.sh <project|pid> --probe     read-only, no gate, nothing typed: print the status the wake acts on —
-#                                                     idle | shell | workflow | busy | waiting | none — and exit 0 (2: no such
-#                                                     session). AFOS asks this before it treats a busy record as idle (aos/turn.py).
-#                                                     The status is the LAST line; for workflow (CFG-1756) the line before it is
-#                                                     `wait <json>` — lib-rs-screen.py workflow's line 2 (name, phase, runtime);
+#                                                     idle | shell | workflow | agent-wait | busy | waiting | none — and exit 0 (2:
+#                                                     no such session). AFOS asks this before it treats a busy record as idle
+#                                                     (aos/turn.py). The status is the LAST line; for workflow (CFG-1756) and
+#                                                     agent-wait (CFG-1775) the line before it is `wait <json>` — lib-rs-screen.py
+#                                                     workflow's line 2 (name, phase, runtime), or {"kind": "agents", "count",
+#                                                     "since", "launched", "oldest"} (epochs from the transcript; "oldest" the
+#                                                     screen's longest agent runtime when the screen was read, else null);
 #                                                     for a busy record whose screen shows the auto-mode classifier's refusal
 #                                                     (CFG-1768, lib-rs-screen.py autodeny: `bash blocked by auto mode · /permissions
 #                                                     · Auto mode: [<reason>`) a `deny <json>` line comes before the status too
@@ -85,7 +93,10 @@ rs_nudge_screen() {
     else RS_NUDGE_SCREEN=$(rs_screen_text "$1" 2>/dev/null) || return 1; fi
     [[ -n "$RS_NUDGE_SCREEN" ]]
 }
-rs_nudge_workflow_shown() { printf '%s\n' "$RS_NUDGE_SCREEN" | python3 -I "${RS_SCREEN_PY:-$RS_LIB_DIR/lib-rs-screen.py}" workflow 2>/dev/null; }
+# rs_nudge_wait_shown — the wait RS_NUDGE_SCREEN shows at the end of a turn, as lib-rs-wait.py wait prints it (the line, then its JSON
+# with "kind": "workflow" | "agents"); 1 when none. rs_nudge_workflow_shown: the same, the workflow kind only (the L1 re-read).
+rs_nudge_wait_shown() { printf '%s\n' "$RS_NUDGE_SCREEN" | python3 -I "${RS_WAIT_PY:-$RS_LIB_DIR/lib-rs-wait.py}" wait 2>/dev/null; }
+rs_nudge_workflow_shown() { local s; s=$(rs_nudge_wait_shown) && [[ "$s" == *'"kind": "workflow"'* ]] && printf '%s\n' "$s"; }
 rs_nudge_box_empty() { printf '%s\n' "$RS_NUDGE_SCREEN" | rs_box_empty_text; }
 # rs_nudge_deny — CFG-1768: the auto-mode refusal on the screen already read (RS_NUDGE_SCREEN), as lib-rs-screen.py autodeny's JSON;
 # 1 when the screen shows none (or was not read). Read-only, for --probe.
@@ -141,34 +152,54 @@ rs_nudge_taken() {
     return 1
 }
 
-# rs_workflow_wait <pid> — 0 when pid's record says busy but Claude Code has handed its prompt back while a Workflow runs
-# (CFG-1752): its screen shows "Waiting for N dynamic workflow(s) to finish" at an idle input box with no spinner hint
-# (lib-rs-screen.py workflow) AND its transcript's turn is over but for the Workflow call (lib-rs-turn.py over). Either alone is
-# never enough: the screen is what Claude Code draws, the transcript what the model has done — a turn in flight fails the second,
-# a stale or foreign screen the first. 1 + RS_REASON otherwise. Two reads, no wait. RS_SCREEN_PY / RS_TURN_PY (tests) name the libs.
-rs_workflow_wait() {
-    local tr why seen
-    RS_WORKFLOW_WAIT=""   # CFG-1756: the wait as lib-rs-screen.py reads it (its JSON line 2) — what --probe hands AFOS for the label
-    if ! rs_nudge_screen "$1" || ! seen=$(rs_nudge_workflow_shown); then
-        RS_REASON="its screen does not show Claude Code waiting for a workflow at an idle input box"; return 1
+# rs_agent_reason <why> — 0 + RS_AGENT_WAIT (the wait's JSON for --probe) when lib-rs-turn.py's mid-turn reason is CFG-1775's FORMAT
+# "waiting for N background agents to finish since <epoch|-> (oldest launched <epoch|->)"; 1 for any other reason.
+rs_agent_reason() {
+    [[ "$1" =~ ^waiting\ for\ ([0-9]+)\ background\ agents?\ to\ finish\ since\ ([0-9]+|-)\ \(oldest\ launched\ ([0-9]+|-)\) ]] || return 1
+    RS_AGENT_WAIT=$(printf '{"kind": "agents", "count": %s, "since": %s, "launched": %s, "oldest": null}' \
+                    "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]/#-/null}" "${BASH_REMATCH[3]/#-/null}")
+}
+
+# rs_nudge_turn <pid> — the turn behind a busy or shell record, the transcript first (lib-rs-turn.py over: ONE spawn), the screen
+# (lib-rs-wait.py wait: one capture) only where the transcript leaves room. RS_NUDGE_STATUS becomes
+#   agent-wait  CFG-1775: the last turn ended into Claude Code's foreground wait for its background agents — the transcript says so
+#               (rs_agent_reason), or, with NO readable transcript (rc 2), the screen shows "Waiting for N background agent(s) to
+#               finish" at the end of a turn; Claude Code takes no line until they end. RS_AGENT_WAIT = the wait's JSON
+#   workflow    CFG-1752: busy by its record, the transcript's turn over but for the Workflow call AND the screen shows "Waiting for N
+#               dynamic workflow(s) to finish" at an idle input box with no spinner hint (lib-rs-screen.py's rule). Either alone is
+#               never enough: the screen is what Claude Code draws, the transcript what the model has done — a turn in flight fails
+#               the second, a stale or foreign screen the first. RS_WORKFLOW_WAIT = its JSON (CFG-1756)
+#   (unchanged) busy mid-turn (RS_REASON says why; the screen is not even read), or shell with a transcript at rest.
+# RS_WAIT_PY / RS_TURN_PY (tests) name the libs.
+rs_nudge_turn() {
+    local pid="$1" tr why rc=0 seen
+    RS_AGENT_WAIT="" RS_WORKFLOW_WAIT=""
+    tr=$(rs_transcript_of "$pid" 2>/dev/null) || rc=2
+    (( rc )) || why=$(python3 -I "${RS_TURN_PY:-$RS_LIB_DIR/lib-rs-turn.py}" over "$tr" 2>/dev/null) || rc=$?
+    if (( rc == 1 )); then
+        rs_agent_reason "${why#*: }" && { RS_NUDGE_STATUS=agent-wait; return 0; }
+        RS_REASON="its transcript says the turn is not over (${why#*: })"; return 0
     fi
-    RS_WORKFLOW_WAIT=$(sed -n '2{/^{.*}$/p}' <<<"$seen")
-    tr=$(rs_transcript_of "$1" 2>/dev/null) || { RS_REASON="its transcript cannot be found"; return 1; }
-    if ! why=$(python3 -I "${RS_TURN_PY:-$RS_LIB_DIR/lib-rs-turn.py}" over "$tr" 2>/dev/null); then
-        RS_REASON="its transcript says the turn is not over (${why#*: })"; return 1
+    [[ "$RS_NUDGE_STATUS" == busy ]] || (( rc == 2 )) || return 0
+    if ! rs_nudge_screen "$pid" || ! seen=$(rs_nudge_wait_shown); then
+        RS_REASON="its screen does not show Claude Code waiting for a workflow at an idle input box"; return 0
+    fi
+    if [[ "$seen" == *'"kind": "agents"'* ]]; then RS_AGENT_WAIT=$(sed -n '2{/^{.*}$/p}' <<<"$seen"); RS_NUDGE_STATUS=agent-wait
+    elif (( rc == 2 )); then RS_REASON="its transcript cannot be found"
+    elif [[ "$RS_NUDGE_STATUS" == busy ]]; then RS_WORKFLOW_WAIT=$(sed -n '2{/^{.*}$/p}' <<<"$seen"); RS_NUDGE_STATUS=workflow
     fi
     return 0
 }
 
 # rs_nudge_status <pid> — RS_NUDGE_STATUS: the status the wake acts on — waiting (a dialog is up: rs_dialog_up, RS_DIALOG_EVIDENCE
 # set), idle, shell (CFG-1736: a background job only), workflow (CFG-1752: busy by its record, the prompt handed back while a
-# Workflow runs), busy, or "" without a record. Reads the record, the dialog guard and — for a busy record only — the screen and
-# the transcript, once each.
+# Workflow runs), agent-wait (CFG-1775: the turn held for background agents), busy, or "" without a record. Reads the record, the
+# dialog guard and — for a busy or shell record — the transcript and, where that leaves room, the screen, once each (rs_nudge_turn).
 rs_nudge_status() {
-    RS_NUDGE_STATUS="" RS_NUDGE_SCREEN=""
+    RS_NUDGE_STATUS="" RS_NUDGE_SCREEN="" RS_AGENT_WAIT="" RS_WORKFLOW_WAIT=""
     if rs_dialog_up "$1"; then RS_NUDGE_STATUS=waiting; return 0; fi
     RS_NUDGE_STATUS=$(rs_session_field "$1" status "$(rs_cc_dir_of "$1")")
-    [[ "$RS_NUDGE_STATUS" == busy ]] && rs_workflow_wait "$1" && RS_NUDGE_STATUS=workflow
+    [[ "$RS_NUDGE_STATUS" == busy || "$RS_NUDGE_STATUS" == shell ]] && rs_nudge_turn "$1"
     return 0
 }
 
@@ -187,6 +218,7 @@ rs_nudge() {
     rs_nudge_status "$pid"
     case "$RS_NUDGE_STATUS" in
         waiting) RS_REASON="$not: pid $pid shows a dialog (${RS_DIALOG_EVIDENCE:-record status waiting}) — $waits"; return 3 ;;
+        agent-wait) RS_REASON="$not: pid $pid is held by Claude Code waiting for its background agents to finish (CFG-1775) — it takes no line until they end; $waits for the session's next step"; return 3 ;;
         idle|shell|workflow) ;;
         *) RS_REASON="$not: pid $pid is ${RS_NUDGE_STATUS:-without a session record} — only an idle session takes $what; a busy one reads its outbox at its next step"
            return 3 ;;
@@ -264,10 +296,14 @@ if (( PROBE && DENY )); then   # CFG-1768: the record and, busy, the pane once �
     fi
     echo "${st:-none}"; exit 0
 fi
-if (( PROBE )); then   # CFG-1752: read-only — no gate, no key; CFG-1756: a workflow wait's JSON on the line before the status
+if (( PROBE )); then   # CFG-1752: read-only — no gate, no key; CFG-1756 / CFG-1775: a wait's JSON on the line before the status
     rs_nudge_status "$PID"
+    if [[ "$RS_NUDGE_STATUS" == busy && -z "$RS_NUDGE_SCREEN" ]]; then   # a mid-turn busy record: the status needed no screen (CFG-1775) — one read for the refusal
+        t=$(rs_input_target "$PID"); set -- "$PID" $t; rs_nudge_screen "$@" || RS_NUDGE_SCREEN=""
+    fi
     deny=$(rs_nudge_deny) && echo "deny $deny"   # CFG-1768: the auto-mode refusal on a busy record's screen, before the status
     [[ "$RS_NUDGE_STATUS" == workflow && -n "${RS_WORKFLOW_WAIT:-}" ]] && echo "wait $RS_WORKFLOW_WAIT"
+    [[ "$RS_NUDGE_STATUS" == agent-wait && -n "${RS_AGENT_WAIT:-}" ]] && echo "wait $RS_AGENT_WAIT"
     echo "${RS_NUDGE_STATUS:-none}"; exit 0
 fi
 rs_safety_check "$PID" "$CALLER" "$SELF" "$ORDERED" "$CARETAKER" || die "$RS_REASON" 3   # incl. the typing gate (CFG-1028)

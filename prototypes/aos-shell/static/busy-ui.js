@@ -15,19 +15,21 @@
 function busyOn(p, v) { return Busy.on({ fs: (typeof FS !== "undefined" && FS && FS.sessions && FS.sessions[p]) || null, view: v, persona: isPersonaTab(p) }); }
 // CFG-1756: a session waiting on a Workflow — one line, the same node every time, in the chat (at the log's end, right above
 // the input) and in the console (above the status line): Claude Code's ◯ of the progress row, the label ("waiting on workflow
-// <name> · 1/2 · 55m50s", the server's from the screen) and what a send does now
+// <name> · 1/2 · 55m50s", the server's from the screen) and what a send does now. CFG-1775: the same line for a turn Claude Code
+// holds for its background agents ("waiting for 2 background agents · 17m"), its hint and title per kind (Busy.waitHint / waitTitle)
 function wfNode(host, p, v, kind) {
   const fs = (typeof FS !== "undefined" && FS && FS.sessions && FS.sessions[p]) || null, w = Busy.wait({ fs, view: v });
   if (!w) return null;
-  const lab = Busy.waitLabel(w), all = `${lab} — ${Busy.WAIT_HINT}`;
+  const lab = Busy.waitLabel(w), hint = Busy.waitHint(w), all = `${lab} — ${hint}`;
   const n = (host._wf ||= el("div", { class: kind, role: "status" }, el("span", { class: "wglyph", text: "◯" }), " ",
     el("span", { class: "wlabel" }), el("span", { class: "whint" })));
   Quiet.text(n.querySelector(".wlabel"), lab);
-  Quiet.text(n.querySelector(".whint"), " — " + Busy.WAIT_HINT);
+  Quiet.text(n.querySelector(".whint"), " — " + hint);
   Quiet.attr(n, "aria-label", all);
-  Quiet.attr(n, "title", `${all}: a line you send is typed in and Claude Code takes it as when idle`);
+  Quiet.attr(n, "title", `${all}: ${Busy.waitTitle(w)}`);
   return n;
 }
+const WAIT_LINES = new Set(["workflow", "agents"]);   // Busy.line's words that draw the wait line (CFG-1756, CFG-1775)
 // CFG-1768 (the user 2026-12-25: "afos commands must be on same level as direct console commands"): the auto-mode classifier's
 // refusal while the turn runs — Claude Code's own row (`bash blocked by auto mode · /permissions · Auto mode: [<reason>]`) right
 // above its input box — as one line UNDER the working indicator: the chat's dots, the console's working line. The same node every
@@ -46,8 +48,8 @@ function denyNode(host, p, v, kind) {
 }
 // a chat log's indicator, or null while its session does not work; the same node every time
 function busyNode(host, p, v) {
-  if (!isPersonaTab(p) && Busy.line({ fs: (typeof FS !== "undefined" && FS && FS.sessions && FS.sessions[p]) || null, view: v }) === "workflow")
-    return wfNode(host, p, v, "busy-wf");   // CFG-1756
+  if (!isPersonaTab(p) && WAIT_LINES.has(Busy.line({ fs: (typeof FS !== "undefined" && FS && FS.sessions && FS.sessions[p]) || null, view: v })))
+    return wfNode(host, p, v, "busy-wf");   // CFG-1756 / CFG-1775
   if (!busyOn(p, v)) return null;
   const w = Busy.word(isPersonaTab(p));
   const n = (host._busy ||= el("div", { class: "busy-dots", role: "status" }, el("span", { class: "bd" }), el("span", { class: "bd" }), el("span", { class: "bd" }), el("span", { class: "bword" })));
@@ -60,7 +62,7 @@ function busyNode(host, p, v) {
 // set only when the line comes on the page or the turn changes, so a poll that finds it in place touches nothing
 function conLine(box, p, v) {
   const fs = (typeof FS !== "undefined" && FS && FS.sessions && FS.sessions[p]) || null, st = Busy.line({ fs, view: v });
-  if (st === "workflow") return wfNode(box, p, v, "cl wfwait");   // CFG-1756: not the idle cursor
+  if (WAIT_LINES.has(st)) return wfNode(box, p, v, "cl wfwait");   // CFG-1756: not the idle cursor; CFG-1775: not the working verb
   if (st === "idle") return (box._idle ||= el("div", { class: "cl idle", role: "status", "aria-label": "idle — waiting for you", title: "idle — waiting for you" },
     el("span", { class: "iglyph", text: "❯" }), " ", el("span", { class: "icur", text: "█" })));
   if (st !== "working") return null;

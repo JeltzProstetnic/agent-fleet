@@ -297,6 +297,60 @@ def test_the_label_says_only_what_the_screen_showed():
     assert L(None) is None and L({"kind": "other"}) is None
 
 
+# CFG-1775 (a watched session, 2026-12-25 ~21:2x–22:1x): a turn that ended while background agents still ran — Claude Code holds it ("✻ Waiting
+# for N background agent(s) to finish") and takes no line until they end; the record says busy or shell. The transcript's turn_duration
+# row carries pendingBackgroundAgentCount (Claude Code's own field; ccconsole.py draws the wait line from it): AFOS reads it in process
+# and labels the session, status "busy" (his lines wait in the page queue, as they would in the session), whatever the record said.
+T_EPOCH = 1798138200   # TS as epoch seconds
+AG_WAIT = [_row("user", message={"role": "user", "content": "run the gate"}, origin={"kind": "human"}),
+           _row("assistant", message={"role": "assistant", "content": [{"type": "tool_use", "id": "ag-call", "name": "Agent",
+                                                                        "input": {"description": "gate", "run_in_background": "true", "prompt": "x"}}]}),
+           _row("user", message={"role": "user", "content": [{"tool_use_id": "ag-call", "type": "tool_result", "content": "Async agent launched successfully.\nagentId: ag1"}]},
+                toolUseResult={"isAsync": True, "status": "async_launched", "agentId": "ag1"}),
+           _row("assistant", message={"role": "assistant", "content": [{"type": "text", "text": "A builder is on it."}]}),
+           _row("system", subtype="turn_duration", durationMs=1200, messageCount=9, pendingBackgroundAgentCount=1)]
+AG_DONE = AG_WAIT + [_row("user", message={"role": "user", "content": "<task-notification>\n<task-id>ag1</task-id>\n<status>completed</status>\n</task-notification>"},
+                          origin={"kind": "task-notification"})]
+
+
+def test_a_turn_held_for_background_agents_reads_busy_with_its_wait_from_the_transcript_alone(tmp_path, monkeypatch):
+    lib, probe = _lib(), _probe(tmp_path, monkeypatch, "shell")
+    held, done = write_rows(tmp_path / "held.jsonl", AG_WAIT), write_rows(tmp_path / "done.jsonl", AG_DONE)
+    assert lib.agents_state(held) == (1, T_EPOCH, T_EPOCH), "the lib's numbers: one agent, since the turn's end, launched at the Agent call"
+    assert turn.agents_wait(lib, held) == (1, T_EPOCH, T_EPOCH) and turn.agents_wait(lib, done) == (0, None, None)
+    for st in ("busy", "shell"):
+        status, wait = turn.effective_wait(st, 14, held, lib, probe)
+        assert status == "busy", st
+        assert {k: v for k, v in wait.items() if k != "label"} == {"kind": "agents", "count": 1, "since": T_EPOCH, "launched": T_EPOCH, "oldest": None}, wait
+        assert wait["label"].startswith("waiting for 1 background agent · "), wait["label"]   # the time held follows (the clock's)
+        assert turn.wait_shown(wait, True) == wait, "nothing confidential in it: shown whole"
+    assert _probes(tmp_path) == [], "the transcript alone: the driver is not asked"
+    assert turn.effective_wait("busy", 14, done, lib, probe) == ("busy", None), "the notification arrived: a notice the model answers — plain busy"
+    assert turn.effective_wait("shell", 14, done, lib, probe) == ("shell", None), "and shell stays shell"
+    assert turn.effective_wait("idle", 14, held, lib, probe) == ("idle", None), "an idle record is believed"
+    assert turn.effective_wait("shell", 14, held, None, probe) == ("shell", None) and turn.effective_wait("busy", 14, None, lib, probe) == ("busy", None)
+    assert turn.agents_wait(turn.load_lib(str(tmp_path / "probe.sh")), held) == (0, None, None), "no lib: no wait"
+
+
+def test_the_probes_agent_wait_word_and_the_agents_label(tmp_path, monkeypatch):
+    aw = {"kind": "agents", "count": 2, "oldest": "1h31m5s"}
+    lib, probe = _lib(), _probe(tmp_path, monkeypatch, "wait " + json.dumps(aw) + "\nagent-wait")
+    assert probe.read(14) == ("agent-wait", aw), "the probe's wait line travels with agent-wait too"
+    over = write_rows(tmp_path / "over.jsonl", WF_OPEN)
+    assert turn.effective_wait("busy", 14, over, lib, probe) == ("busy", dict(aw, label="waiting for 2 background agents · oldest 1h31m5s")), \
+        "the screen alone (this transcript says nothing of it): busy with the screen's label"
+    (tmp_path / "probe.word").write_text("wait " + json.dumps(WAIT) + "\nagent-wait\n")
+    assert turn.effective_wait("busy", 14, over, lib, probe) == ("busy", {"kind": "agents", "label": "waiting for background agents"}), "a wait line of another kind is no detail"
+    L = turn.wait_label
+    assert L({"kind": "agents"}) == "waiting for background agents"
+    assert L({"kind": "agents", "count": 1}) == "waiting for 1 background agent"
+    assert L({"kind": "agents", "count": 2, "since": 1000}, now=1000 + 17 * 60 + 5) == "waiting for 2 background agents · 17m"
+    assert L({"kind": "agents", "count": 2, "since": 1000, "oldest": "1h31m5s"}, now=1000 + 5400) == "waiting for 2 background agents · 1h30m · oldest 1h31m5s"
+    assert L({"kind": "agents", "count": 2, "since": 1000}) == "waiting for 2 background agents", "no clock: no time held"
+    assert L({"kind": "agents", "count": 0, "since": 1000}, now=900) == "waiting for background agents", "a count of 0 or a clock behind the start: the plain words"
+    assert L(WAIT) == "waiting on workflow nightly-sweep-1 · 1/2 · 55m50s", "the workflow label as before"
+
+
 def test_a_confidential_sessions_workflow_name_never_leaves_its_console():
     w = dict(WAIT, label=turn.wait_label(WAIT))
     assert turn.wait_shown(w, False) == w

@@ -169,6 +169,11 @@ R = {
   "wf-result": {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "wf1", "content": "started"}]}},
   "ended": {"type": "system", "subtype": "turn_duration", "durationMs": 1200, "content": "Turn duration: 1200 ms"},
   "queued": {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "and this", "commandMode": "prompt", "origin": {"kind": "human"}}},
+  # CFG-1775: a background agent launched asynchronously, the turn ended with it pending, its notification (real 2.1.348 shapes, test-rs-turn.sh)
+  "agent": {"type": "assistant", "message": {"role": "assistant", "id": "m3", "content": [{"type": "tool_use", "id": "ag-call", "name": "Agent", "input": {"description": "gate", "run_in_background": "true", "prompt": "x"}}]}},
+  "agent-launched": {"type": "user", "message": {"role": "user", "content": [{"tool_use_id": "ag-call", "type": "tool_result", "content": "Async agent launched successfully.\nagentId: ag1"}]}, "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": "ag1"}},
+  "ended-pending": {"type": "system", "subtype": "turn_duration", "durationMs": 1200, "messageCount": 9, "pendingBackgroundAgentCount": 1},
+  "agent-notice": {"type": "user", "message": {"role": "user", "content": "<task-notification>\n<task-id>ag1</task-id>\n<tool-use-id>ag-call</tool-use-id>\n<status>completed</status>\n</task-notification>"}, "origin": {"kind": "task-notification"}},
 }
 with open(f, "w", encoding="utf-8") as fh:
     for i, k in enumerate(kinds):
@@ -179,6 +184,9 @@ WF_LINE="✻ Waiting for 1 dynamic workflow to finish"
 WF_ROW="  ◯ backlog-sweep-1  ▰▰▰▱▱ 1/2 · 55m50s"
 # the screen measured 2026-12-24 ~18:5x (setup/tests/fixtures/cfg1752/README.md): the wait line and the progress row above an empty box
 n_wf_screen() { n_screen "● Starting the sweep as a workflow." "$WF_LINE" "" "$WF_ROW" "" "$RULE" "❯ " "$RULE" "  ⏵⏵ auto mode on"; }
+# CFG-1775: the COMPOSED agent-wait screen (setup/tests/fixtures/cfg1775/README.md): the wait line above the box, an agent row under the status row
+AW_LINE="✻ Waiting for 2 background agents to finish"
+n_aw_screen() { n_screen "● Two builders are on it." "$AW_LINE" "$RULE" "❯ " "$RULE" "  ⏵⏵ auto mode on · 2 background tasks · ↓ to manage" "" "  ● main" "  ◯ fable            Watching the gate log… 1h 31m 5s · ↓ 270.5k tokens"; }
 
 test_shell_record_woken() {   # CFG-1736's gap: AFOS treats "shell" as idle and wakes it, but this driver refused everything but idle
     n_setup
@@ -332,6 +340,47 @@ test_idle_wake_is_fast_on_a_crowded_proc() {
     n_teardown
 }
 run_test "15: CFG-1765: an idle wake stays under 2 s with 1,200 processes in /proc — one capture, at most two python3 spawns" test_idle_wake_is_fast_on_a_crowded_proc
+
+# CFG-1775 (a watched session, 2026-12-25 ~21:2x–22:1x): a turn ended while a background agent still ran — Claude Code held the turn ("✻ Waiting
+# for 1 background agent to finish") and took no line for 50 min; the record said shell or busy, so the CFG-1736 rule (shell = idle)
+# would have typed the word in, to queue there. Now the transcript's turn_duration row with pendingBackgroundAgentCount (lib-rs-turn.py)
+# makes the session `agent-wait`: nothing typed, the probe says so with the wait's JSON; with no readable transcript the screen
+# (lib-rs-wait.py) decides. The fixture rows' time is 2026-12-24T18:50Z = 1798138200.
+AW_JSON='{"kind": "agents", "count": 1, "since": 1798138200, "launched": 1798138200, "oldest": null}'
+test_agent_wait_refused_and_probed() {
+    n_setup
+    local out r st
+    for st in shell busy; do
+        n_status "$st"; n_transcript prompt agent agent-launched reply ended-pending
+        : > "$N_LOG"
+        r=$(n_nudge)
+        assert_eq 3 "${r%% *}" "$st record, the turn ended with an agent pending: not woken (rc+ms: $r; err: $(cat "$TEST_TMPDIR/err"))"
+        assert_eq "" "$(n_keys)" "$st: nothing typed"
+        assert_file_contains "$TEST_TMPDIR/err" "waiting for its background agents" "$st: the reason names the wait"
+        assert_file_contains "$TEST_TMPDIR/err" "waits in its outbox" "$st: and that the line waits"
+        assert_eq 0 "$(grep -c '^capture-pane' "$N_LOG" || true)" "$st: the transcript decides — the screen is not read"
+        out=$(bash "$NUDGE" "$N_PID" --probe 2>/dev/null)
+        assert_eq "wait $AW_JSON|agent-wait" "$(tr '\n' '|' <<<"$out" | sed 's/|$//')" "$st: --probe: the wait's JSON (count, since, launched from the transcript; oldest null), then agent-wait (got: $out)"
+    done
+    n_transcript prompt agent agent-launched reply ended-pending agent-notice   # the agent ended: its notification is a notice the model answers
+    n_status busy; out=$(bash "$NUDGE" "$N_PID" --probe 2>/dev/null); assert_eq busy "$out" "the notification arrived, a busy record: busy, mid-turn as before"
+    n_status shell; r=$(n_nudge); assert_eq 0 "${r%% *}" "a shell record after it: woken as before (CFG-1736) (rc+ms: $r; err: $(cat "$TEST_TMPDIR/err"))"
+    # no readable transcript (an older Claude Code, a session before its first prompt): the screen decides, read once
+    rm -f "$CC/projects/-x/sid-$N_PID.jsonl"; : > "$N_LOG"
+    n_status busy; n_aw_screen
+    out=$(bash "$NUDGE" "$N_PID" --probe 2>/dev/null)
+    assert_eq 'wait {"kind": "agents", "count": 2, "oldest": "1h31m5s"}|agent-wait' "$(tr '\n' '|' <<<"$out" | sed 's/|$//')" "no transcript, busy, the screen shows the wait: agent-wait with the screen's JSON (got: $out)"
+    assert_eq 1 "$(grep -c '^capture-pane' "$N_LOG" || true)" "one capture"
+    : > "$N_LOG"; n_status shell; r=$(n_nudge)
+    assert_eq 3 "${r%% *}" "no transcript, shell, the screen shows the wait: not woken (rc+ms: $r)"
+    assert_eq "" "$(n_keys)" "nothing typed"
+    assert_eq 1 "$(grep -c '^capture-pane' "$N_LOG" || true)" "the one read serves the status check"
+    : > "$N_LOG"; n_status shell; n_screen "● done" "" "$RULE" "❯ " "$RULE" "  x [Opus] ▓░░ 21%"
+    r=$(n_nudge); assert_eq 0 "${r%% *}" "no transcript, shell, an idle screen: woken as before (rc+ms: $r; err: $(cat "$TEST_TMPDIR/err"))"
+    assert_eq 2 "$(grep -c '^capture-pane' "$N_LOG" || true)" "that read served the box check too, then the one proof read after Enter (CFG-1768 F3): two captures"
+    n_teardown
+}
+run_test "23: CFG-1775: a turn ended with background agents pending → agent-wait: rc 3, nothing typed, --probe with the wait's JSON; without a transcript the screen decides" test_agent_wait_refused_and_probed
 
 # ---- CFG-1768 (the user 2026-12-25 16:3x: "afos commands must be on same level as direct console commands"): his WHOLE line typed
 # as the prompt of a free session — `--line "<text>"` instead of the wake word, through the same checks and the same two writes;

@@ -13,6 +13,9 @@
 # Also requires: pre_deploy_checks (from pre-deploy.sh)
 # Also requires: check_template_drift, check_personal_data_leaks (from check.sh)
 # Also requires: clean_marketplace_plugins (from setup.sh)
+# deploy_startup_offers lives in deploy-offers.sh (CFG-1596; this file is past the 600-line split line)
+# shellcheck disable=SC1091
+source "$(dirname "${BASH_SOURCE[0]}")/deploy-offers.sh"
 
 # ---- DEPLOY: Copy from repo → live (for non-symlink setups or project rules) ----
 cmd_deploy() {
@@ -86,6 +89,9 @@ cmd_deploy() {
 
     # Deploy settings.json to cc-mirror config (merges base template + live secrets)
     deploy_settings
+
+    # Answer Claude Code's one-time startup offers in the active config dir (CFG-1596; a warning at worst)
+    deploy_startup_offers
 
     # Check live settings.json for missing critical blocks
     check_settings_health

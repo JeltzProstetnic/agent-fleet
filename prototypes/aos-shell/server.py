@@ -1771,10 +1771,19 @@ class App:
     def status_wait(self, pid, status, path):
         """CFG-1756: status_now's word and, for a workflow wait, what the screen says about it — {"kind": "workflow", "name",
         "phase", "phases", "runtime", "tokens", "count", "label"} (aos/turn.py effective_wait) — else None. One probe, one cache
-        entry, for both: the page's label ("waiting on workflow <name> · 1/2 · 55m50s") rides beside the status, never in it."""
-        if status != "busy" or not pid:
+        entry, for both: the page's label ("waiting on workflow <name> · 1/2 · 55m50s") rides beside the status, never in it.
+        CFG-1775: a busy OR shell record whose transcript says the turn is held for background agents reads "busy" with
+        {"kind": "agents", …} — read in process, no probe (aos/turn.py agents_wait)."""
+        if status not in ("busy", "shell") or not pid:
             return status, None
-        return self._cached(f"turn-{pid}", DIALOG_TTL, lambda: turn.effective_wait(status, pid, path, self.turn_lib, self.turn_probe))
+        # one entry per pid (DIALOG_TTL), good only for the status it was read under: a turn's end (busy → shell) is seen at once,
+        # never after the busy read's TTL (CFG-1775, which brought shell records here)
+        key, hit = f"turn-{pid}", self._cache.get(f"turn-{pid}")
+        if hit and time.time() - hit[0] < DIALOG_TTL and isinstance(hit[1], tuple) and len(hit[1]) == 2 and hit[1][0] == status:
+            return hit[1][1]
+        val = turn.effective_wait(status, pid, path, self.turn_lib, self.turn_probe)
+        self._cache[key] = (time.time(), (status, val))
+        return val
 
     def live_now(self, live, path):
         """The listed session with its status as it is NOW (CFG-1218): the list is cached 10 s, so its own record is
@@ -2370,7 +2379,8 @@ class App:
                 s["why"] = failed or gpu
                 s["state"] = pstate.session_state(s.pop("_status"), question=s["question"], gpu=bool(gpu), failed=failed,
                                                   restarting=(s["autocls"] or {}).get("state") in ("woken", "running"))
-                if s.get("wait") and s["state"] != "idle":   # CFG-1756: an error, the GPU queue or a restart says more
+                # CFG-1756: an error, the GPU queue or a restart says more; CFG-1775: an agents wait rides with "working" (the turn is held), not idle
+                if s.get("wait") and s["state"] != ("working" if s["wait"].get("kind") == "agents" else "idle"):
                     s["wait"] = None
                 if s.get("wait") and not s["why"]:   # the hover's why: "waiting on workflow <name> · 1/2 · 55m50s"
                     s["why"] = s["wait"].get("label")

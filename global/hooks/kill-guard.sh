@@ -139,17 +139,37 @@ _FK_RE='(^|[^A-Za-z0-9_.-])flatpak([[:space:]]+-[^[:space:]]+)*[[:space:]]+kill'
 _kcmd=$(printf '%s \n' "$CMD" | sed -E "s/${_FK_RE}([[:space:]])/\\1flatpak_kill\\3/g")
 
 # ── kill [-SIG] <pid>… ────────────────────────────────────────────────────────
-# -0 probes without signalling and -l only lists names: neither kills anything.
-if printf '%s' "$_kcmd" | grep -qE '(^|[;&|(]|&&|\|\||[[:space:]])kill([[:space:]]|$)' \
-   && ! printf '%s' "$_kcmd" | grep -qE '(^|[[:space:]])kill[[:space:]]+(-0|-l|-L)([[:space:]]|$)'; then
-    _seg=$(printf '%s' "$_kcmd" | grep -oE '(^|[;&|[:space:]])kill([[:space:]]+-[^[:space:]]+)*[[:space:]]+[^;&|)]+' | head -1)
-    for _t in $(printf '%s' "$_seg" | sed -E 's/^[^k]*kill//' | tr ' ' '\n'); do
-        case "$_t" in
-            ''|-*|%*|\$*|\`*|*'$('*) continue ;;   # flags, job specs, anything unresolved
-            *[!0-9]*) continue ;;
-        esac
-        _is_ours "$_t" || { _targets="$_targets $_t"; _how="kill"; }
-    done
+# -0 probes without signalling and -l only lists names: neither kills anything. EVERY kill segment is judged on its
+# own (CFG-1771: a probe anywhere used to switch the whole check off, and only the first segment was read — so
+# `kill -0 X && kill -9 X` or `kill <ours>; kill -9 <foreign>` passed); only a segment that is itself a probe or a
+# list is skipped.
+# Options are read as kill(1) reads them: only before the first pid or `--`; the token after -s/-n is a signal, not a
+# pid; -0/-l/-L make the segment a probe or a list only in that option position (`kill -9 <F> -l` still kills F —
+# CFG-1771 review, measured on bash 5.2 and util-linux kill). `(kill …)` and `\kill …` are kill(1) too.
+if printf '%s' "$_kcmd" | grep -qE '(^|[;&|(]|&&|\|\||[[:space:]])\\?kill([[:space:]]|$)'; then
+    while IFS= read -r _seg; do
+        _args=$(printf '%s' "$_seg" | sed -E 's/^[^k]*kill//')
+        _opt=1 _sig=0 _skip=0 _pids=""
+        for _t in $(printf '%s' "$_args" | tr ' ' '\n'); do
+            if [ "$_sig" = 1 ]; then _sig=0; continue; fi
+            if [ "$_opt" = 1 ]; then
+                case "$_t" in
+                    --) _opt=0; continue ;;
+                    -0|-l|-L) _skip=1; break ;;
+                    -s|-n) _sig=1; continue ;;
+                    -*) continue ;;
+                    *) _opt=0 ;;
+                esac
+            fi
+            case "$_t" in
+                ''|-*|%*|\$*|\`*|*'$('*) continue ;;   # pgids, job specs, anything unresolved
+                *[!0-9]*) continue ;;
+            esac
+            _pids="$_pids $_t"
+        done
+        [ "$_skip" = 1 ] && continue
+        for _t in $_pids; do _is_ours "$_t" || { _targets="$_targets $_t"; _how="kill"; }; done
+    done < <(printf '%s' "$_kcmd" | grep -oE '(^|[;&|([:space:]])\\?kill([[:space:]]+-[^[:space:]]+)*[[:space:]]+[^;&|)]+')
 fi
 
 # ── pkill / killall <name-or-pattern> ─────────────────────────────────────────

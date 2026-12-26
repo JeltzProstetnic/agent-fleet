@@ -223,6 +223,16 @@
   the persona dot, the session view's `live` (chat and console) and the remote snapshot. A confidential session's workflow name
   stays in its console (the label says "waiting on a workflow · 1/2 · 55m50s").
 
+### CFG-1775 — a session parked waiting for its background agents is labelled, not treated as idle (2026-12-25; a session sat on "✻ Waiting for N background agent(s) to finish" for ~50 min, unreachable)
+- Claude Code holds a turn that ended while background agents still run and takes no line until they end; its record says busy or
+  shell, so the CFG-1736 rule (shell = idle) sent the wake word in, to queue there, and AFOS's lines sat as "queued" with no word why.
+- The transcript says it exactly — the `turn_duration` row's `pendingBackgroundAgentCount`, the same field the console view already
+  draws the wait line from: the fleet's `lib-rs-turn.py` now answers mid-turn for it, and `aos/turn.py` reads it in process (no probe):
+  such a session is "busy" with `wait {"kind": "agents", "count", "since", "launched", "oldest"}` for busy AND shell records.
+- The chat and the console show the wait's line in place of the working verb — "◯ waiting for 2 background agents · 17m — your line
+  waits in its outbox until they finish" — the tab's dot stays the busy pulse, the tile's hover says the same; the driver's probe
+  answers `agent-wait` (the screen alone, `lib-rs-wait.py`, where no transcript can be read) and the driver types nothing into it.
+
 ### CFG-1753 — what a session opens on its own arrives as a background tab (2026-12-24; the user: "always do it in the background except if told explicitly sth like open xy for me")
 - A web page, PDF or other result a session opens without your order is a tab in the browser widget (or its place) that is not
   shown: YouTube playing there keeps playing, nothing takes the focus, no tab switches; a short notice says it arrived, and a

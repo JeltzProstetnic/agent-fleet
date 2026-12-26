@@ -18,6 +18,7 @@ a read of the pane and the files; the wake itself stays with server._wake throug
 is never restarted or ended as idle while its workflow runs.
 """
 import importlib.util
+import time
 import json
 import os
 import subprocess
@@ -130,10 +131,11 @@ class TurnProbe:
         self.script, self.timeout = script, timeout
 
     def read_all(self, pid):
-        """{"status", "wait", "deny"}: the status word — idle | shell | workflow | busy | waiting | none, the LAST line; None when the
-        script is missing, fails or does not answer in time — and the lines before it, each its own: for workflow the `wait <json>`
-        (CFG-1756: lib-rs-screen.py's name, phase, runtime), for any status the `deny <json>` (CFG-1768: the auto-mode classifier's
-        refusal on the screen, lib-rs-screen.py autodeny — kind "autodeny", else None)."""
+        """{"status", "wait", "deny"}: the status word — idle | shell | workflow | agent-wait | busy | waiting | none, the LAST line;
+        None when the script is missing, fails or does not answer in time — and the lines before it, each its own: for workflow and
+        agent-wait the `wait <json>` (CFG-1756: lib-rs-screen.py's name, phase, runtime; CFG-1775: {"kind": "agents", "count", …}),
+        for any status the `deny <json>` (CFG-1768: the auto-mode classifier's refusal on the screen, lib-rs-screen.py autodeny —
+        kind "autodeny", else None)."""
         none = {"status": None, "wait": None, "deny": None}
         if not self.script or not os.path.isfile(self.script):
             return none
@@ -145,10 +147,11 @@ class TurnProbe:
         if r.returncode != 0 or not lines or not lines[-1]:
             return none
         status, wait, deny = lines[-1], None, None
+        kind = {"workflow": "workflow", "agent-wait": "agents"}.get(status)   # the wait line's kind for that status, else no wait
         for x in lines[:-1]:
-            if status == "workflow" and x.startswith("wait "):
+            if kind and x.startswith("wait "):
                 got = _json(x[5:])
-                wait = got if isinstance(got, dict) and got.get("kind") == "workflow" else None
+                wait = got if isinstance(got, dict) and got.get("kind") == kind else None
             elif x.startswith("deny "):
                 got = _json(x[5:])
                 deny = got if isinstance(got, dict) and got.get("kind") == "autodeny" else None
@@ -178,21 +181,45 @@ class TurnProbe:
         return None
 
     def status(self, pid):
-        """idle | shell | workflow | busy | waiting | none — or None when the script is missing, fails or does not answer in time."""
+        """idle | shell | workflow | agent-wait | busy | waiting | none — or None when the script is missing, fails or does not answer in time."""
         return self.read(pid)[0]
 
 
+def agents_wait(lib, path):
+    """CFG-1775, the first signal: (n, since, launched) when the transcript's last turn ended into Claude Code's foreground wait for
+    its background agents — lib-rs-turn.py agents_state: the turn_duration row's pendingBackgroundAgentCount, its time, the oldest
+    pending launch — else (0, None, None): no lib, an older lib without it, no transcript, or one it cannot read."""
+    if lib is None or not path or not callable(getattr(lib, "agents_state", None)):
+        return 0, None, None
+    try:
+        n, since, launched = lib.agents_state(path)
+    except Exception:  # noqa: BLE001
+        return 0, None, None
+    return (n, since, launched) if isinstance(n, int) and n > 0 else (0, None, None)
+
+
 def effective_wait(status, pid, path, lib, probe):
-    """(status, wait) AFOS acts on for a session whose record says `status`: "busy" reads as "shell" only when both signals agree —
-    the transcript (lib, in process) says the turn is over but for Workflow calls AND the driver's probe answers `workflow`;
-    anything else, and every other status, is returned as it is. `wait` (CFG-1756) is what the screen says about the workflow
-    wait — {"kind": "workflow", "name", "phase", "phases", "runtime", "tokens", "count"}, at least the kind — for a "shell" that
-    is a workflow wait; None otherwise."""
-    if status != "busy":
+    """(status, wait) AFOS acts on for a session whose record says `status`.
+    CFG-1775: a busy or shell record whose transcript says the last turn ended into Claude Code's wait for its background agents reads
+    as "busy" — the turn is held and no line goes through until they end — with `wait` {"kind": "agents", "count", "since", "launched",
+    "oldest": None, "label"}; the transcript alone decides, the driver is not asked. Otherwise, as before: "busy" reads as "shell"
+    only when both signals agree — the transcript (lib, in process) says the turn is over but for Workflow calls AND the driver's
+    probe answers `workflow`; a probe answering `agent-wait` (the screen alone, where no transcript could be read here) is the agents
+    wait again, "busy". Anything else, and every other status, is returned as it is. `wait` (CFG-1756) is what the screen says about
+    the workflow wait — {"kind": "workflow", "name", "phase", "phases", "runtime", "tokens", "count"}, at least the kind — for a
+    "shell" that is a workflow wait; None otherwise."""
+    if status not in ("busy", "shell"):
         return status, None
-    if not turn_over(lib, path):
-        return "busy", None
+    n, since, launched = agents_wait(lib, path)
+    if n:
+        wait = {"kind": "agents", "count": n, "since": since, "launched": launched, "oldest": None}
+        return "busy", dict(wait, label=wait_label(wait, time.time()))
+    if status != "busy" or not turn_over(lib, path):
+        return status, None
     word, wait = probe.read(pid) if probe is not None else (None, None)
+    if word == "agent-wait":
+        wait = dict(wait or {"kind": "agents"})
+        return "busy", dict(wait, label=wait_label(wait, time.time()))
     if word != "workflow":
         return "busy", None
     wait = dict(wait or {"kind": "workflow"})
@@ -201,8 +228,8 @@ def effective_wait(status, pid, path, lib, probe):
 
 def wait_shown(wait, confidential):
     """The wait as the page may show it: a confidential session's workflow name never leaves its console (as its worktree's,
-    CFG-1531) — the kind, phase and runtime stay, the label is made again without the name."""
-    if not wait or not confidential:
+    CFG-1531) — the kind, phase and runtime stay, the label is made again without the name. An agents wait carries no name: whole."""
+    if not wait or not confidential or wait.get("kind") == "agents":
         return wait
     w = {k: v for k, v in wait.items() if k not in ("name", "label")}
     return dict(w, name=None, label=wait_label(w))
@@ -211,9 +238,30 @@ def wait_shown(wait, confidential):
 NAME_MAX = 48   # characters of a workflow's name in the label; a longer one is cut with …
 
 
-def wait_label(wait):
+def _hm(sec):
+    return f"{sec // 3600}h{sec % 3600 // 60}m" if sec >= 3600 else f"{sec // 60}m"
+
+
+def _agents_label(wait, now):
+    """CFG-1775: "waiting for N background agents", then how long the turn has been held ("17m", from `since` and `now`) and the
+    oldest agent's runtime as the screen showed it ("oldest 14m23s") — each only when known."""
+    count = wait.get("count")
+    count = count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else None
+    parts = [f"waiting for {count} background agent{'' if count == 1 else 's'}" if count else "waiting for background agents"]
+    since = wait.get("since")
+    if isinstance(since, (int, float)) and not isinstance(since, bool) and now is not None and now >= since:
+        parts.append(_hm(int(now - since)))
+    if wait.get("oldest"):
+        parts.append(f"oldest {wait['oldest']}")
+    return " · ".join(parts)
+
+
+def wait_label(wait, now=None):
     """CFG-1756: the words AFOS shows for a workflow wait — "waiting on workflow <name> · <phase>/<n> · <runtime>", each part only
-    when the screen showed it ("waiting on a workflow" when it showed none); None for no workflow wait."""
+    when the screen showed it ("waiting on a workflow" when it showed none); CFG-1775: for an agents wait, _agents_label (`now`
+    gives it the time held); None for no wait."""
+    if isinstance(wait, dict) and wait.get("kind") == "agents":
+        return _agents_label(wait, now)
     if not isinstance(wait, dict) or wait.get("kind") != "workflow":
         return None
     name, count = wait.get("name"), wait.get("count") if isinstance(wait.get("count"), int) else 1

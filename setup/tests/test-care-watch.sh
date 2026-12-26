@@ -24,6 +24,7 @@ setup_env() {
     export CARE_PROC="$TEST_TMPDIR/proc" CARE_CLAUDE_PID=1001 CARE_POLL=1
     export CARE_CC_DIR="$TEST_TMPDIR/cc" CARE_SIDECAR_DIR="$TEST_TMPDIR/sidecars"
     export CARE_STATUS_FILE="$TEST_TMPDIR/accounts/status.json"
+    export TMP_INODES_PCT=101   # CFG-1767: the host's real /tmp use never adds a line here (test-care-watch-tmp.sh tests it)
     # CFG-1467: the ledger is read from the caretaker project's care pending file — a fixture dir here, never
     # the registry's real row; the tmux job records likewise
     export CARE_LEDGER_DIR="$TEST_TMPDIR/cfg-agent-fleet" CARE_JOBS_DIR="$TEST_TMPDIR/jobs"

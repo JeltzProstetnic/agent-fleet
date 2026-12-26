@@ -130,10 +130,11 @@ _cmd_sed() {
     for a in "${files[@]+"${files[@]}"}"; do _check "$a" "sed -i"; done
 }
 
-# cp / install / ln / rsync: the destination is the last operand, or -t DIR.
+# cp / install / ln / rsync: the destination is the last operand, or -t DIR; what lands UNDER it is
+# judged per source by _copy_into (CFG-1770 F1).
 _cmd_copy() {
     local cmd="$1"; shift
-    local -a args=("$@") pos=(); local tdir="" mkdirs=0 j=0 a
+    local -a args=("$@") pos=(); local tdir="" mkdirs=0 rec=0 notarget=0 j=0 a
     while [[ $j -lt ${#args[@]} ]]; do
         a="${args[$j]}"
         case "$a" in
@@ -143,12 +144,22 @@ _cmd_copy() {
             -S) [[ "$cmd" != rsync ]] && { j=$((j + 2)); continue; }; j=$((j + 1)) ;;
             -m|-o|-g) [[ "$cmd" == install ]] && { j=$((j + 2)); continue; }; j=$((j + 1)) ;;
             -d) [[ "$cmd" == install ]] && mkdirs=1; j=$((j + 1)) ;;
-            -e|-T|-B|-M|-f) [[ "$cmd" == rsync ]] && { j=$((j + 2)); continue; }; j=$((j + 1)) ;;
-            -*) j=$((j + 1)) ;;
+            -e|-T|-B|-M|-f) [[ "$cmd" == rsync ]] && { j=$((j + 2)); continue; }; [[ "$a" == -T ]] && notarget=1; j=$((j + 1)) ;;
+            --no-target-directory) notarget=1; j=$((j + 1)) ;;
+            --recursive|--archive) rec=1; j=$((j + 1)) ;;
+            -*) [[ "$cmd" == cp || "$cmd" == rsync ]] && [[ "$a" =~ ^-[A-Za-z]*[rRa] ]] && rec=1
+                [[ "$cmd" == cp && "$a" =~ ^-[A-Za-z]*T ]] && notarget=1; j=$((j + 1)) ;;
             *)  pos+=("$a"); j=$((j + 1)) ;;
         esac
     done
-    if [[ -n "$tdir" ]]; then _check "$tdir" "$cmd -t"; return 0; fi
+    if [[ "$cmd" == ln ]] && type _on_link_source &>/dev/null; then
+        # CFG-1770: a link's SOURCE operands too, for a caller that locks files — linking a locked
+        # file elsewhere and writing the link is a write to it. Optional callback; absent = unchanged.
+        local -a srcs=("${pos[@]+"${pos[@]}"}")
+        [[ -z "$tdir" && ${#srcs[@]} -ge 2 ]] && unset 'srcs[-1]'
+        for a in "${srcs[@]+"${srcs[@]}"}"; do _resolve "$a" && _on_link_source "$_R" "ln source"; done
+    fi
+    if [[ -n "$tdir" ]]; then _check "$tdir" "$cmd -t"; _copy_into "$cmd" "$rec" "$tdir" "${pos[@]+"${pos[@]}"}"; return 0; fi
     if [[ $mkdirs -eq 1 ]]; then for a in "${pos[@]+"${pos[@]}"}"; do _check "$a" "install -d"; done; return 0; fi
     [[ ${#pos[@]} -ge 2 ]] || return 0
     local dest="${pos[-1]}"
@@ -157,32 +168,60 @@ _cmd_copy() {
         [[ "$dest" == *:* && "${dest%%:*}" != */* ]] && return 0   # host:path is remote
     fi
     _check "$dest" "$cmd destination"
+    if [[ $notarget -eq 1 ]]; then _copy_into "$cmd" "$rec" "$dest" "."; else _copy_into "$cmd" "$rec" "$dest" "${pos[@]:0:${#pos[@]}-1}"; fi
 }
 
-# mv / mkdir / touch / truncate / tee: every operand is written (mv: or removed).
+# _copy_into CMD REC DEST SRC… — what a copy or move creates UNDER DEST (CFG-1770 F1): DEST/basename(SRC)
+# for a named source; a contents form (`dir/.`, `.`, a glob, rsync's `dir/`) copied recursively (REC=1;
+# mv always) creates names the hook cannot know → the optional `_on_write_tree DEST HOW` callback.
+_copy_into() {
+    local cmd="$1" rec="$2" dest="$3"; shift 3
+    local s b tree
+    for s in "$@"; do
+        b="${s//\"/}"; b="${b//\'/}"; tree=0
+        case "$b" in .|*/.|*'*'*|*'?'*|*'['*) tree=1 ;; esac
+        [[ "$cmd" == rsync && "$b" == */ ]] && tree=1
+        if [[ $tree -eq 1 ]]; then
+            [[ $rec -eq 1 ]] && type _on_write_tree &>/dev/null && _resolve "$dest" && _on_write_tree "$_R" "$cmd into"
+            continue
+        fi
+        b="${b%/}"; b="${b##*/}"
+        [[ -n "$b" && "$b" != '.' && "$b" != '..' ]] || continue
+        _check "$dest/$b" "$cmd into"
+    done
+}
+
+# mv / mkdir / touch / truncate / tee: every operand is written (mv: or removed; what mv creates under its
+# destination is judged per source by _copy_into, CFG-1770 F1).
 _cmd_operands() {
     local cmd="$1"; shift
-    local -a args=("$@"); local j=0 a
+    local -a args=("$@") pos=(); local j=0 a tdir="" notarget=0
     while [[ $j -lt ${#args[@]} ]]; do
         a="${args[$j]}"
         case "$a" in
-            --) j=$((j + 1)); while [[ $j -lt ${#args[@]} ]]; do _check "${args[$j]}" "$cmd"; j=$((j + 1)); done; break ;;
-            -t) [[ "$cmd" == mv ]] && _check "${args[$((j + 1))]:-}" "mv -t"
+            --) j=$((j + 1)); while [[ $j -lt ${#args[@]} ]]; do _check "${args[$j]}" "$cmd"; pos+=("${args[$j]}"); j=$((j + 1)); done; break ;;
+            -t) [[ "$cmd" == mv ]] && { tdir="${args[$((j + 1))]:-}"; _check "$tdir" "mv -t"; }
                 if [[ "$cmd" == mv || "$cmd" == touch ]]; then j=$((j + 2)); else j=$((j + 1)); fi ;;
-            --target-directory=*) [[ "$cmd" == mv ]] && _check "${a#--target-directory=}" "mv -t"; j=$((j + 1)) ;;
+            --target-directory=*) [[ "$cmd" == mv ]] && { tdir="${a#--target-directory=}"; _check "$tdir" "mv -t"; }; j=$((j + 1)) ;;
             -S) [[ "$cmd" == mv ]] && { j=$((j + 2)); continue; }; j=$((j + 1)) ;;
             -m) [[ "$cmd" == mkdir ]] && { j=$((j + 2)); continue; }; j=$((j + 1)) ;;
             -d|-r) [[ "$cmd" == touch || "$cmd" == truncate ]] && { j=$((j + 2)); continue; }; j=$((j + 1)) ;;
             -s) [[ "$cmd" == truncate ]] && { j=$((j + 2)); continue; }; j=$((j + 1)) ;;
-            -*) j=$((j + 1)) ;;
-            *)  _check "$a" "$cmd"; j=$((j + 1)) ;;
+            -*) [[ "$cmd" == mv && ( "$a" == --no-target-directory || "$a" =~ ^-[A-Za-z]*T ) ]] && notarget=1; j=$((j + 1)) ;;
+            *)  _check "$a" "$cmd"; pos+=("$a"); j=$((j + 1)) ;;
         esac
     done
+    [[ "$cmd" == mv && $notarget -eq 0 ]] || return 0
+    if [[ -n "$tdir" ]]; then _copy_into mv 1 "$tdir" "${pos[@]+"${pos[@]}"}"; return 0; fi
+    [[ ${#pos[@]} -ge 2 ]] && _copy_into mv 1 "${pos[-1]}" "${pos[@]:0:${#pos[@]}-1}"
+    return 0
 }
 
-# Interpreter literals anywhere in TEXT (heredoc bodies included): open(path, 'w'|'a'|'x'…), Path(path).write_text/bytes.
+# Interpreter literals anywhere in TEXT (heredoc bodies included): open(path, 'w'|'a'|'x'…), Path(path).write_text/bytes,
+# and the two-argument os. / shutil. calls with a literal destination (CFG-1770 F2, _scan_py_two_arg).
 _scan_interpreter_literals() {
     local text="$1" s q="'\"" open_re path_re
+    _scan_py_two_arg "$text"
     [[ "$text" == *"open("* || "$text" == *".write_text("* || "$text" == *".write_bytes("* ]] || return 0
     open_re="open\\([${q}]([^${q}]+)[${q}][[:space:]]*,[[:space:]]*(mode[[:space:]]*=[[:space:]]*)?[${q}]([wax][^${q}]*)[${q}]"
     path_re="Path\\([${q}]([^${q}]+)[${q}]\\)\\.write_(text|bytes)\\("
@@ -196,4 +235,21 @@ _scan_interpreter_literals() {
         _check "${BASH_REMATCH[1]}" "Path(...).write_${BASH_REMATCH[2]}()"
         s="${s#*"${BASH_REMATCH[0]}"}"
     done
+}
+
+# os.symlink/rename/replace/link(src, dst) and shutil.copy/copy2/copyfile/move/copytree(src, dst) with literal
+# arguments: dst is written, so is dst/basename(src) when dst is a directory; copytree merges unknown names
+# into dst (_on_write_tree). Quoted-string detection only — an f-string or a variable is not seen.
+_scan_py_two_arg() {
+    local s="$1" q="'\"" re fn src dst
+    [[ "$s" == *"os."* || "$s" == *"shutil."* ]] || return 0
+    re="(os\\.(symlink|rename|replace|link)|shutil\\.(copy|copy2|copyfile|move|copytree))\\([[:space:]]*[${q}]([^${q}]+)[${q}][[:space:]]*,[[:space:]]*[${q}]([^${q}]+)[${q}]"
+    while [[ "$s" =~ $re ]]; do
+        fn="${BASH_REMATCH[1]}"; src="${BASH_REMATCH[4]}"; dst="${BASH_REMATCH[5]}"
+        s="${s#*"${BASH_REMATCH[0]}"}"
+        _check "$dst" "$fn(..., dst)"
+        _copy_into "$fn" 0 "$dst" "$src"
+        [[ "$fn" == shutil.copytree ]] && type _on_write_tree &>/dev/null && _resolve "$dst" && _on_write_tree "$_R" "$fn(..., dst)"
+    done
+    return 0
 }

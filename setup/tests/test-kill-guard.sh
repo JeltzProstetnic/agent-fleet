@@ -96,6 +96,71 @@ t_allows_kill_zero_probe() {
 }
 run_test "allows kill -0 (liveness probe)" t_allows_kill_zero_probe
 
+# CFG-1771 (CFG-1764 review 3, F7): a `kill -0|-l|-L` anywhere switched the whole kill(1) check off, and only the
+# FIRST kill segment was judged — so a probe or one of our own pids in front let a foreign kill through.
+t_blocks_foreign_kill_after_probe() {
+    local pid; pid=$(_foreign_pid)
+    [ -n "$pid" ] || return 1
+    local rc; rc=$(_rc "kill -0 $pid && kill -9 $pid")
+    kill -9 "$pid" 2>/dev/null
+    echo "    measured rc=$rc for 'kill -0 <foreign> && kill -9 <foreign>'"
+    assert_eq "2" "$rc" "a probe in front must not switch the check off for the kill after it"
+}
+run_test "blocks a foreign kill that follows a kill -0 probe (CFG-1771)" t_blocks_foreign_kill_after_probe
+
+t_blocks_foreign_kill_in_second_segment() {
+    sleep 60 & local own=$!
+    local pid; pid=$(_foreign_pid)
+    [ -n "$pid" ] || { kill "$own" 2>/dev/null; return 1; }
+    local rc; rc=$(_rc "kill $own; kill -9 $pid")
+    kill -9 "$pid" 2>/dev/null; kill "$own" 2>/dev/null
+    echo "    measured rc=$rc for 'kill <own>; kill -9 <foreign>'"
+    assert_eq "2" "$rc" "every kill segment is judged, not only the first"
+}
+run_test "blocks a foreign kill in a later segment (CFG-1771)" t_blocks_foreign_kill_in_second_segment
+
+t_allows_probe_then_own_kill() {
+    sleep 60 & local own=$!
+    local pid; pid=$(_foreign_pid)
+    [ -n "$pid" ] || { kill "$own" 2>/dev/null; return 1; }
+    local rc; rc=$(_rc "kill -0 $pid; kill -l; kill $own")
+    kill -9 "$pid" 2>/dev/null; kill "$own" 2>/dev/null
+    echo "    measured rc=$rc for 'kill -0 <foreign>; kill -l; kill <own>'"
+    assert_eq "0" "$rc" "probes and lists stay free; a kill of our own pid after them passes"
+}
+run_test "allows probe + list + own kill in one line (CFG-1771)" t_allows_probe_then_own_kill
+
+# CFG-1771 review: -0/-l/-L act only in OPTION position — `kill -9 <F> -l` still kills F (measured bash 5.2 builtin
+# and util-linux kill), so a trailing -l must not skip the segment.
+t_blocks_trailing_list_flag() {
+    local pid; pid=$(_foreign_pid)
+    [ -n "$pid" ] || return 1
+    local r1 r2; r1=$(_rc "kill -9 $pid -l"); r2=$(_rc "kill -s KILL $pid -0")
+    kill -9 "$pid" 2>/dev/null
+    echo "    measured rc=$r1/$r2 for 'kill -9 <F> -l' / 'kill -s KILL <F> -0'"
+    assert_eq "2/2" "$r1/$r2" "a -l/-0 after the pids does not make the kill a list or a probe"
+}
+run_test "blocks a foreign kill with a trailing -l/-0 (CFG-1771 review)" t_blocks_trailing_list_flag
+
+t_allows_signal_number_after_s() {
+    sleep 60 & local own=$!
+    local r1 r2; r1=$(_rc "kill -s 15 $own"); r2=$(_rc "kill -n 9 $own")
+    kill "$own" 2>/dev/null
+    echo "    measured rc=$r1/$r2 for 'kill -s 15 <own>' / 'kill -n 9 <own>'"
+    assert_eq "0/0" "$r1/$r2" "the signal number after -s/-n is no pid"
+}
+run_test "allows kill -s <num> / -n <num> of its own pid (CFG-1771 review)" t_allows_signal_number_after_s
+
+t_blocks_subshell_and_escaped_kill() {
+    local pid; pid=$(_foreign_pid)
+    [ -n "$pid" ] || return 1
+    local r1 r2; r1=$(_rc "(kill -9 $pid)"); r2=$(_rc "\\kill -9 $pid")
+    kill -9 "$pid" 2>/dev/null
+    echo "    measured rc=$r1/$r2 for '(kill -9 <F>)' / '\\kill -9 <F>'"
+    assert_eq "2/2" "$r1/$r2" "a subshell or an escaped kill is still kill(1)"
+}
+run_test "blocks a foreign kill in a subshell or escaped (CFG-1771 review)" t_blocks_subshell_and_escaped_kill
+
 t_allows_job_spec() {
     assert_eq "0" "$(_rc 'kill %1')" "a job spec belongs to the caller's own shell"
 }

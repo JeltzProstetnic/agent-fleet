@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# cfg-boundary-guard.sh — PreToolUse hook: the cross-project write boundary.
+# cfg-boundary-guard.sh — PreToolUse hook: the cross-project write boundary, and the write
+# lock on the consent record (CFG-1770).
 #
-# ONE policy, three tools. ~/.claude/* and <config-repo>/global/* are owned by the
+# ONE policy, five tools. ~/.claude/* and <config-repo>/global/* are owned by the
 # config repo. A session whose project is not the config repo may not write there,
-# except the runtime allowlist below. Write and Edit are judged by file_path. Bash is
-# judged by a HEURISTIC (CFG-674): the command text is parsed for write-ish constructs
-# (lib-shell-scan.sh + lib-shell-write-cmds.sh), each target is resolved, and a target
-# inside the owned area blocks. Before CFG-674 the hook returned on anything but
-# Write/Edit, so `sed -i`, a heredoc, `tee`, `cp` or `git apply` wrote unguarded what
-# the identical Edit call was refused.
+# except the runtime allowlist below. Write, Edit, NotebookEdit and MultiEdit are judged
+# by their path. Bash is judged by a HEURISTIC (CFG-674): the command text is parsed for
+# write-ish constructs (lib-shell-scan.sh + lib-shell-write-cmds.sh), each target is
+# resolved, and a target inside the owned area blocks. Before CFG-674 the hook returned on
+# anything but Write/Edit, so `sed -i`, a heredoc, `tee`, `cp` or `git apply` wrote
+# unguarded what the identical Edit call was refused.
 #
 # Detecting every write in arbitrary shell is undecidable. This raises the cost of an
 # ACCIDENTAL breach; it does not close the class. Under-blocking is the designed
@@ -27,6 +28,26 @@
 # interpreters beyond the python literal forms, and any relative target after a cd the
 # hook could not resolve.
 #
+# CONSENT RECORD (CFG-1770; the gap was found by the CFG-1764 security review):
+# ~/.local/state/fleet-consent/ holds the owner's recorded answers (answers.jsonl), which
+# every MG-OK gate trusts (lib-agent-gate.sh). Its only legitimate writer is the consent
+# recorder — consent-record.sh / afd-ask.sh calling lib-agent-gate.sh `record` — a hook
+# PROCESS, never a tool call. So a tool-call path that resolves (realpath: ~, ../, symlinks)
+# into that dir is refused from EVERY session, the config repo's own included; the Bash arm
+# refuses the same write constructs onto it, plus any `ln` whose SOURCE lies in it (link
+# the record elsewhere, then write the link), plus — the CFG-1764 risk review's F1/F2 —
+# what a copy or move creates UNDER its destination (DEST/basename(SRC) per source; a
+# recursive copy of names the hook cannot know — `dir/.`, a glob, `-T`, rsync's `dir/` —
+# into the record's dir or any ancestor of it), and python's two-argument literals
+# (os.symlink/rename/replace/link, shutil.copy/copy2/copyfile/move/copytree). The text
+# filter names the dir and its parent (`.local/state`). Reading stays free. The dir named
+# by FLEET_CONSENT_LOG, when set, is locked as well, beside the default. NOT SEEN: a Bash
+# command that reaches the dir through a PRE-EXISTING symlink without naming it, a
+# contents-copy into a higher ancestor (`~/.local/`, `~`) or an archive extraction
+# (tar, unzip, git clone) into the parent — the text filter skips them; rm (a denial, not
+# a forgery); without jq the fallback parsers are first-match only; and everything the
+# heuristic above skips.
+#
 # Exit 2 + stderr = block. Exit 0 = allow.
 
 INPUT=$(cat)
@@ -36,9 +57,11 @@ INPUT=$(cat)
 # payload so an unexpected key order can never switch the guard off.
 _classify() {
     case "$1" in
-        *'"tool_name":"Write"'*|*'"tool_name": "Write"'*) TOOL=Write ;;
-        *'"tool_name":"Edit"'*|*'"tool_name": "Edit"'*)   TOOL=Edit ;;
-        *'"tool_name":"Bash"'*|*'"tool_name": "Bash"'*)   TOOL=Bash ;;
+        *'"tool_name":"Write"'*|*'"tool_name": "Write"'*)               TOOL=Write ;;
+        *'"tool_name":"Edit"'*|*'"tool_name": "Edit"'*)                 TOOL=Edit ;;
+        *'"tool_name":"MultiEdit"'*|*'"tool_name": "MultiEdit"'*)       TOOL=MultiEdit ;;
+        *'"tool_name":"NotebookEdit"'*|*'"tool_name": "NotebookEdit"'*) TOOL=NotebookEdit ;;
+        *'"tool_name":"Bash"'*|*'"tool_name": "Bash"'*)                 TOOL=Bash ;;
     esac
 }
 TOOL=""
@@ -46,14 +69,35 @@ _classify "${INPUT%%\"tool_input\"*}"
 [[ -n "$TOOL" ]] || _classify "$INPUT"
 [[ -n "$TOOL" ]] || exit 0
 
+# ── The consent record's locked dirs (CFG-1770) ──────────────────────────────
+
+_CONSENT_DIRS=("$HOME/.local/state/fleet-consent")
+[[ -n "${FLEET_CONSENT_LOG:-}" && "$FLEET_CONSENT_LOG" == */* ]] && _CONSENT_DIRS+=("${FLEET_CONSENT_LOG%/*}")
+
+# _consent_named TEXT → 0 when TEXT names a locked dir, or its parent (a copy INTO the parent can
+# create the dir — F1), at all: the Bash text filter.
+_consent_named() {
+    local d p
+    for d in "${_CONSENT_DIRS[@]}"; do
+        [[ "$1" == *"${d##*/}"* ]] && return 0
+        p="${d%/*}"
+        [[ "$p" == */*/* && "$1" == *"${p#"${p%/*/*}"/}"* ]] && return 0
+    done
+    return 1
+}
+
 # Bash fast path, before any subprocess or repo detection: the owned area cannot be
-# named without ".claude" or "global" in the text, and a target the hook could not
-# resolve is skipped anyway. The two exceptions are git apply / patch, whose targets
-# live inside the patch. Checked on the tool_input part of the payload only —
-# transcript_path lives under ~/.claude on vanilla installs and would defeat it.
+# named without ".claude" or "global" in the text, the consent dir not without its name,
+# and a target the hook could not resolve is skipped anyway. The two exceptions are git
+# apply / patch, whose targets live inside the patch. Checked on the tool_input part of
+# the payload only — transcript_path lives under ~/.claude on vanilla installs and would
+# defeat it.
+_NAMES_CONSENT=0
 if [[ "$TOOL" == Bash ]]; then
     _TI="${INPUT#*\"tool_input\"}"
-    if [[ "$_TI" != *".claude"* && "$_TI" != *global* && "$_TI" != *apply* && "$_TI" != *patch* ]]; then
+    _consent_named "$_TI" && _NAMES_CONSENT=1
+    if [[ $_NAMES_CONSENT -eq 0 && "$_TI" != *".claude"* && "$_TI" != *global* \
+          && "$_TI" != *apply* && "$_TI" != *patch* ]]; then
         exit 0
     fi
 fi
@@ -68,12 +112,14 @@ CONFIG_REPO_NAME="$(basename "$CONFIG_REPO")"
 CLAUDE_DIR="$HOME/.claude/"
 CFG_GLOBAL="$CONFIG_REPO/global/"
 
-# The config repo's own sessions may write anywhere in the owned area.
+# The config repo's own sessions may write anywhere in the owned area — the consent lock
+# below still applies to them.
 # For CONFIG_REPO/* paths: CONFIG_REPO is the authoritative project identity.
 # For ~/.claude/* paths: PROJECT_DIR/PWD (symlinks resolve to cfg, defeating git-based detection).
 _PROJECT="${PROJECT_DIR:-$PWD}"
+_CFG_SESSION=0
 if [[ "$_PROJECT" == "$CONFIG_REPO" || "$_PROJECT" == "$CONFIG_REPO/"* ]]; then
-    exit 0
+    _CFG_SESSION=1
 fi
 
 # Allowlist: runtime state files that any project may write
@@ -98,26 +144,73 @@ _owned() {
     return 0
 }
 
-# _block PATH [HOW] — HOW names the Bash construct; empty for Write/Edit.
+# _block PATH [HOW] — HOW names the Bash construct; empty for the file tools.
 _block() {
     if [[ -n "${2:-}" ]]; then
-        echo "BLOCKED: $1 is owned by ${CONFIG_REPO_NAME} — this Bash command would write it via $2. Create a cross-project inbox item instead of editing directly. Rule: ~/.claude/* and ~/${CONFIG_REPO_NAME}/global/* are cfg-exclusive; Write and Edit are refused there too, so a shell write is not a bypass." >&2
+        echo "BLOCKED: $1 is owned by ${CONFIG_REPO_NAME} — this Bash command would write it via $2. Create a cross-project inbox item instead of editing directly. Rule: ~/.claude/* and ~/${CONFIG_REPO_NAME}/global/* are cfg-exclusive; Write, Edit, NotebookEdit and MultiEdit are refused there too, so a shell write is not a bypass." >&2
     else
         echo "BLOCKED: $1 is owned by ${CONFIG_REPO_NAME}. Create a cross-project inbox item instead of editing directly. Rule: ~/.claude/* and ~/${CONFIG_REPO_NAME}/global/* are cfg-exclusive." >&2
     fi
     exit 2
 }
 
-# ── Write / Edit arm (unchanged policy) ──────────────────────────────────────
+# ── Consent record lock (CFG-1770) ───────────────────────────────────────────
+
+# _real PATH → _RP: PATH with ~ expanded and canonicalised (symlinks followed, missing
+# components allowed). Without realpath: the literal path, / noise collapsed — the direct
+# spelling is still caught, symlink resolution is lost.
+_real() {
+    local p="${1/#\~/$HOME}"
+    if _RP=$(realpath -m -- "$p" 2>/dev/null) && [[ -n "$_RP" ]]; then return 0; fi
+    while [[ "$p" == *//* ]]; do p="${p//\/\//\/}"; done
+    while [[ "$p" == *"/./"* ]]; do p="${p//\/.\//\/}"; done
+    p="${p%/.}"; p="${p%/}"
+    _RP="${p:-/}"
+}
+
+# _consent_init — the literal and the canonical form of every locked dir, computed once.
+_CONSENT_PATS=()
+_consent_init() {
+    local d
+    [[ ${#_CONSENT_PATS[@]} -eq 0 ]] || return 0
+    for d in "${_CONSENT_DIRS[@]}"; do
+        _CONSENT_PATS+=("${d%/}")
+        _real "$d"; _CONSENT_PATS+=("${_RP%/}")
+    done
+}
+
+# _in_consent PATH → 0 when PATH resolves to a locked dir or anything below it; the dir hit is in _CONSENT_HIT.
+_in_consent() {
+    local c
+    _consent_init
+    _real "$1"
+    for c in "${_CONSENT_PATS[@]}"; do
+        if [[ "$_RP" == "$c" || "$_RP" == "$c/"* ]]; then _CONSENT_HIT="$c"; return 0; fi
+    done
+    return 1
+}
+
+# _consent_block PATH [HOW] — HOW names the Bash construct; empty for the file tools.
+_consent_block() {
+    local via="" what="is"
+    [[ -n "${2:-}" ]] && via=" — this Bash command would write it via $2"
+    _real "$1"; [[ "$_CONSENT_HIT" == "$_RP/"* ]] && what="is a parent of"
+    echo "BLOCKED: $1 $what the fleet consent record (${_CONSENT_HIT}/)${via}. It holds the owner's recorded answers, which the MG-OK gates trust; only the consent recorder — the AskUserQuestion hook consent-record.sh (lib-agent-gate.sh record), a hook process — may write it, and a tool call writing there would forge an answer. Reading it is allowed." >&2
+    exit 2
+}
+
+# ── File-tool arm (Write / Edit / NotebookEdit / MultiEdit) ──────────────────
 
 if [[ "$TOOL" != Bash ]]; then
     FILE_PATH=""
     if command -v jq &>/dev/null; then
-        FILE_PATH=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty' 2>/dev/null)
+        FILE_PATH=$(printf '%s' "$INPUT" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty' 2>/dev/null)
     else
-        FILE_PATH=$(echo "$INPUT" | grep -oE '"file_path"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
+        FILE_PATH=$(printf '%s' "$INPUT" | grep -oE '"(file_path|notebook_path)"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
     fi
     [ -z "$FILE_PATH" ] && exit 0
+    _in_consent "$FILE_PATH" && _consent_block "$FILE_PATH"
+    [[ $_CFG_SESSION -eq 1 ]] && exit 0
     RESOLVED_PATH="${FILE_PATH/#\~/$HOME}"
     _owned "$RESOLVED_PATH" && _block "$FILE_PATH"
     exit 0
@@ -133,15 +226,34 @@ else
           | sed 's/.*"command"[^"]*"\([^"]*\)"/\1/')
 fi
 [ -z "$CMD" ] && exit 0
+# The config repo may write its own area; for its sessions only the consent lock is left to judge.
+[[ $_CFG_SESSION -eq 1 && $_NAMES_CONSENT -eq 0 ]] && exit 0
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib-shell-scan.sh"
 if ! type _scan_text &>/dev/null; then
-    echo "cfg-boundary-guard: lib-shell-scan.sh not deployed — Bash arm inactive, Write/Edit arm unaffected"
+    echo "cfg-boundary-guard: lib-shell-scan.sh not deployed — Bash arm inactive, file-tool arm unaffected"
     exit 0
 fi
 
-# The scanner's callback: one call per resolved write target.
-_on_write_target() { _owned "$1" "$2" && _block "$1" "$2"; return 0; }
+# The scanner's callbacks: one call per resolved write target; one per `ln` source operand; one per
+# recursive copy of unknown names under DEST (F1) — refused when DEST is a locked dir, inside one,
+# or an ancestor of one, since the copy could carry the dir in.
+_on_write_target() {
+    _in_consent "$1" && _consent_block "$1" "$2"
+    [[ $_CFG_SESSION -eq 0 ]] && _owned "$1" "$2" && _block "$1" "$2"
+    return 0
+}
+_on_link_source() { _in_consent "$1" && _consent_block "$1" "$2"; return 0; }
+_on_write_tree() {
+    local c
+    _consent_init; _real "$1"
+    for c in "${_CONSENT_PATS[@]}"; do
+        if [[ "$_RP" == "$c" || "$_RP" == "$c/"* || ( "$_RP" != / && "$c" == "$_RP/"* ) ]]; then
+            _CONSENT_HIT="$c"; _consent_block "$1" "$2 (a recursive copy of unknown names)"
+        fi
+    done
+    return 0
+}
 
 _CWD="$_PROJECT"
 _scan_text "$CMD"

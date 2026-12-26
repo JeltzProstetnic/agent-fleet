@@ -37,6 +37,12 @@
 #                         CARE_JOB_DONE_<label>_<job> <rc> (log <path>)   Q-CFG-IDLE: a tmux-launch.sh job that session launched
 #                                                  (session_id in the job's .meta) ended while it sits idle — once per launch; the
 #                                                  caretaker wakes it with the result (lib-care-idle.sh)
+#                         CARE_AGENT_WAIT_<label>_<pid> <min> min (agents: <n>, oldest <age>)   CFG-1775: the session ended a turn
+#                                                  while background agents it started still ran; Claude Code holds the turn ("✻ Waiting
+#                                                  for N background agent(s) to finish") and takes no line — the record shell or busy, the
+#                                                  transcript's turn_duration row with pendingBackgroundAgentCount (lib-rs-turn.py's reason
+#                                                  in LIVE_WHY); at CARE_AGENT_WAIT_MIN min (15), then every CARE_AGENT_WAIT_REPEAT (30);
+#                                                  never idle here: no CARE_IDLE, a wanted restart BLOCKED (lib-care-agentwait.sh)
 #                         CARE_LEDGER_DUE <id> <trigger>  an open item of the caretaker's ledger (the `## Ledger`
 #                                                  section of the care pending file, lib-care-ledger.sh) whose
 #                                                  machine-checkable trigger holds — the clock, an account's 7-day or
@@ -72,11 +78,12 @@
 #                                                  state dir so no arming wipes it); once per message — told= is written into
 #                                                  the message itself (lib-care-peer.sh), so a new shift repeats nothing.
 #                                                  Information: nothing types, nothing restarts (slices B/C give kinds actions)
+#                         TMP_INODES: <pct>% — top: <dir> (<n> files), …   CFG-1767: /tmp inode use ≥ 80 %, once per crossing
+#                                                  and per 5-point rise (tmp-inode-check.sh --once; CARE_TMP_CHECK overrides)
 #   always                CARE_OFF                 the arming this watch started under ended (`care off`, or a
 #                                                  new arming replaced it); exit 0
 #   refusals              CARE_WATCH_FOREIGN (exit 3: run in a session that is not the caretaker),
-#                         CARE_WATCH_BROKEN (exit 2: lib-care.sh, lib-care-ledger.sh, lib-care-restart.sh, lib-care-peer.sh,
-#                         lib-care-idle.sh or lib-care-mode.sh not found, or flock missing)
+#                         CARE_WATCH_BROKEN (exit 2: lib-care.sh or one of lib-care-{ledger,restart,peer,idle,mode,agentwait}.sh not found, or flock missing)
 # <label> = the session's project directory basename (a worktree counts as its project), the name
 # remote-session.sh resolves. Sessions by discovery, never a list: every live process whose argv0 is
 # claude or claude.exe (Claude Code's ugrep helpers share its comm, not its argv0) with an interactive
@@ -118,7 +125,7 @@
 # (min, 15), CARE_RESTART_RETRY (s, 600), CARE_RESTART_LAUNCH (the job
 # launcher, default tmux-launch.sh beside this script; tests pass a stand-in), CARE_RS_CMD (remote-session.sh beside
 # this script), CARE_TURN_PY (lib-rs-turn.py beside this script; CFG-1700), CARE_BG_MIN_AGE (s, 30),
-# CARE_MODE_FILE (the work mode, default ~/.afd-care.mode; CFG-1761),
+# CARE_MODE_FILE (the work mode, default ~/.afd-care.mode; CFG-1761), CARE_AGENT_WAIT_MIN (min, 15) + CARE_AGENT_WAIT_REPEAT (min, 30; CFG-1775),
 # CARE_LIB (lib-care-ledger.sh and lib-care-restart.sh are read beside it), CARE_TEST_HOLD (tests only: seconds to
 # hold the lock between reading armed and writing active), CARE_NOW (tests only: the epoch the 5-hour, 7-day, idle
 # and ledger checks take as now), plus lib-care.sh's CARE_FILE, CARE_STATE_DIR, CARE_AFK_FILE, CARE_LOG,
@@ -134,8 +141,8 @@ if [[ -z "$LIB_DIR" ]]; then
     echo "CARE_WATCH_BROKEN: lib-care.sh not found ($CARE_LIB); the watch cannot run"
     exit 2
 fi
-# the libs beside lib-care.sh, in this order: idle (Q-CFG-IDLE) after restart, whose job readers it uses; mode (CFG-1761) last
-for _l in ledger restart peer idle mode; do
+# the libs beside lib-care.sh, in this order: idle (Q-CFG-IDLE) after restart, whose job readers it uses; mode (CFG-1761); agentwait (CFG-1775) last
+for _l in ledger restart peer idle mode agentwait; do
     source "$LIB_DIR/lib-care-$_l.sh" 2>/dev/null && continue
     echo "CARE_WATCH_BROKEN: lib-care-$_l.sh not found beside $LIB_DIR/lib-care.sh (redeploy: sync.sh deploy); the watch cannot run"
     exit 2
@@ -456,6 +463,7 @@ emit() {
     care_mode_events      # CFG-1761 (lib-care-mode.sh): CARE_MODE once per change of the work mode; first, so the idle lines' mode is the one told
     care_idle_events      # Q-CFG-IDLE (lib-care-idle.sh): CARE_IDLE every CARE_IDLE_MIN while a session stays idle …
     care_job_events       # … and CARE_JOB_DONE once per tmux-launch job that ended while the session that launched it sits idle
+    care_agentwait_events # CFG-1775 (lib-care-agentwait.sh): CARE_AGENT_WAIT for a turn held for background agents, at 15 min and every 30
     care_peer_events      # CFG-1634 S2: another machine's caretaker's messages, once each (told= in the message, lib-care-peer.sh); first, so a peer's restart-request is queued for this poll's restarts
     care_restart_events   # CFG-1638: asks, finished restart jobs, and the restarts to launch after the lock (RESTART_QUEUE)
     case "$1" in
@@ -528,6 +536,8 @@ scan() {
     RESTART_QUEUE=()
     care_locked emit "$acct" "$d7" || true
     care_restart_launch   # CFG-1638: the restarts emit queued, launched outside the lock (tmux-launch.sh takes a moment)
+    # CFG-1767: TMP_INODES once per crossing of 80 % and per 5-point rise (its mark in the state dir); fails open
+    timeout -k 2 20 bash "${CARE_TMP_CHECK:-$SCRIPT_DIR/tmp-inode-check.sh}" --once "$CARE_D/tmp-inodes" 2>/dev/null </dev/null || true
 }
 
 # fleet_sync — CFG-1667 S4: this caretaker's beat to the server (`afd fleet beat --care`: the lead by the server's rules

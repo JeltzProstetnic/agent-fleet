@@ -99,6 +99,7 @@ afd_asked_annotate() {
     local out=""
     [[ ( "$1" == *'"reply_to"'* || "$1" == *'"for_question"'* ) && -f "$(_afd_asked_dir)/.asked.jsonl" ]] \
         && out=$(AFD_ASKED_LINE="$1" _afd_asked_py annotate)
+    [[ "$out" == *late_answer_to* ]] && _afd_late_lib && afd_late_consent "$out"   # CFG-1688
     printf '%s\n' "${out:-$1}"
 }
 
@@ -110,8 +111,23 @@ afd_asked_annotate() {
 # neither is a question answered in time. A correction after a first late answer is labelled too, so a
 # waiting relay never takes it; only the first records the late event.
 afd_asked_late_route() {
+    local out
     [[ -f "$(_afd_asked_dir)/.asked.jsonl" ]] || return 0
-    AFD_ASKED_LINE="$1" _afd_asked_py lead "${2:-}"
+    out=$(AFD_ASKED_LINE="$1" _afd_asked_py lead "${2:-}")
+    [[ "$out" == *' {'* ]] && _afd_late_lib && afd_late_consent "${out#* }"   # CFG-1688: recorded like an answer in time
+    [[ -n "$out" ]] && printf '%s\n' "$out"
+    return 0
+}
+
+# _afd_late_lib — lib-afd-late-consent.sh (CFG-1688) on first need; 1 when it cannot load.
+_afd_late_lib() {
+    declare -F afd_late_consent >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-late-consent.sh" 2>/dev/null
+    declare -F afd_late_consent >/dev/null
+}
+# afd_asked_save_input <q> <hook payload> — see lib-afd-late-consent.sh (called by afd-ask.sh)
+afd_asked_save_input() {
+    _afd_late_lib || return 0
+    afd_late_save_input "$@"
 }
 
 # afd_reask <afd cli> — the Telegram `re-ask`: prints "<re-sent> <defaults summarised>".

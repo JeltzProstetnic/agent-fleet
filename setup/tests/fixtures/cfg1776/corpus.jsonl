@@ -1,0 +1,94 @@
+{"label": "ask", "text": "Rename plan ready: 14 images get dated names, 3 go to trash (listed above). Should I apply it?"}
+{"label": "ask", "text": "The afos-hands notice is drafted in tmp/notice.md. Want me to send it to AFOS now or hold it for the morning?"}
+{"label": "ask", "text": "Two candidates fit: PRN-2260 (the catalog post) and PRN-2263 (the deploy restart). Tell me which one to take first."}
+{"label": "ask", "text": "Both fixes pass locally. Shall I merge cfg1770-build into main, or do you want the risk review first?"}
+{"label": "ask", "text": "I can either keep the 4090 lease or hand card 1 to the render. Which do you prefer?"}
+{"label": "ask", "text": "Let me know whether the Telegram wording is fine before I wire it."}
+{"label": "ask", "text": "Everything is committed. Do you want the handover now or after the E2E run finishes?"}
+{"label": "ask", "text": "Q-1776-WIRE: wire the Stop hook now or after the real-transcript measurement?"}
+{"label": "ask", "text": "The builder found two conflicting rules in session-care.md. How do you want them resolved — keep Run item 29 or the Telegram wording?"}
+{"label": "ask", "text": "I stopped before deleting: 3 duplicates in ~/Downloads match the DMS copies. Delete them?"}
+{"label": "ask", "text": "Ready to push. Should I include the manifest rows in the same commit?"}
+{"label": "ask", "text": "Options:\n\nWhich one?\n\n1. Opus one-for-one\n2. Wait for Fable credits"}
+{"label": "ask", "text": "The test fails only on the Z8 (newer SQLite). Shall I skip it there, or dig into the schema check?"}
+{"label": "ask", "text": "Draft reply is in drafts/reply-signify.md. Tell me if the tone works for a first letter."}
+{"label": "ask", "text": "Do you want me to file the inbox item for localva now?"}
+{"label": "ask", "text": "Next step needs your word: the vault re-encrypt would rotate every machine's key. Go ahead?"}
+{"label": "ask", "text": "Built and tested (17/17). Deploy to the NUC tonight, or wait for the WSL check?"}
+{"label": "ask", "text": "One open point — which account should the new session use, ultra or max?"}
+{"label": "ask", "text": "I have the list of 6 stale pending files. Want me to demote them to reference in one commit?"}
+{"label": "ask", "text": "The afk flag is still on from 19:3x. Are you back at the console?"}
+{"label": "ask", "text": "**Repo:** clean.\n\nFable is out for the week — should I run the review on Opus one-for-one?"}
+{"label": "ask", "text": "Soll ich die Datei jetzt löschen?"}
+{"label": "ask", "text": "Summary above. Proceed?"}
+{"label": "ask", "text": "Two decisions remain:\n\n- Q-1776-A: merge now or after E2E?\n- Q-1776-B: keep the 5 % gate?"}
+{"label": "report", "text": "Shipped: 21/21 tests pass, commit 8f3e2a1 on cfg1776-build. Nothing left for you to do."}
+{"label": "report", "text": "Verdict: the hook is safe to deploy; the only open item is the Z8 baseline, tracked as CFG-1431."}
+{"label": "report", "text": "The failure was a race, not a logic bug, right? No: measured, the text row lands ~20 ms after the Stop hooks return. Fixed by judging the payload field."}
+{"label": "report", "text": "Why did it loop? Because the second Stop saw a new prompt row. The state file now keys on the prompt uuid, so the second stop passes."}
+{"label": "report", "text": "Shutdown complete. Next: /clear"}
+{"label": "report", "text": "The owner had asked \"why are you asking at the console???\" — that is the bug this fixes. Done."}
+{"label": "report", "text": "The hook runs this:\n```\nafd afk?\nshould I?\n```\nThe command above is what the hook runs."}
+{"label": "report", "text": "Natural stop here — `cls` if you want it."}
+{"label": "report", "text": "| Suite | Result |\n|---|---|\n| test-x | 20/20 |\n| test-y | 7/7 |\n\nAll green."}
+{"label": "report", "text": "Measured: 3 of 40 turns hit (7.5 %), all three true questions. The rate is under the gate."}
+{"label": "report", "text": "Note for the record: the Z8 ships uutils coreutils, so `tail -3` is rejected; write `tail -n 3`."}
+{"label": "report", "text": "I wonder whether the 5 % gate is too strict, but that is MG's call and it is parked as Q-1776-GATE in the handover."}
+{"label": "report", "text": "Committed. The handover names the two decisions with their IDs; both are parked under DND."}
+{"label": "report", "text": "> should I apply it?\n\nThat was the line that never reached AFOS. The hook now blocks it."}
+{"label": "report", "text": "The URL https://example.org/search?q=afos returns 404 — the page moved."}
+{"label": "report", "text": "Is it done? Yes. Is it deployed? Not yet — the deploy runs at session end."}
+{"label": "report", "text": "What's next: the E2E on the Z8, then the manifest rows."}
+{"label": "report", "text": "The question in the test name (\"does it block?\") is the fixture's, not mine."}
+{"label": "report", "text": "Done — 3 files changed, see the diff above."}
+{"label": "report", "text": "Result: the detector found 0 hits in 42 report-shaped texts, 19 of 20 ask-shaped texts; the miss is a one-word 'Proceed?'."}
+{"label": "report", "text": "FYI: the gpi state lists one running job (z8-gate e2e, 41 %); I left it alone."}
+{"label": "report", "text": "The rule reads: 'tell the user on Telegram' — my edit changes it to AFOS while he is at it."}
+{"label": "report", "text": "He will tell me tomorrow; until then the item stays [>]."}
+{"label": "report", "text": "Blocked by the auto-mode classifier: the Artifact tool is denied, so the chart is a PNG in tmp/."}
+{"label": "report", "text": "Background: the poll ran every 10 s. Now it runs every 60 s and skips when nothing changed."}
+{"label": "report", "text": "The handover is written; `cls` is due at 62 %."}
+{"label": "report", "text": "No regressions: 371 suites, 16 failed on the Z8 as in the baseline (compare Z8 against Z8, never WSL)."}
+{"label": "report", "text": "Recommendation: the clean solution is the state file; the workaround (stop_hook_active alone) would miss Telegram-woken turns."}
+{"label": "report", "text": "I asked myself whether the window should be 1 MiB; it is, as SHUTDOWN_FOLLOW_WINDOW's."}
+{"label": "report", "text": "Who owns the fix? cfg-agent-fleet, per the registry. Filed as CFG-1777 at P2."}
+{"label": "report", "text": "Should-I-ask markers: the detector lists them in PHRASES."}
+{"label": "report", "text": "Tests: 17 pass. The suite runs in 4 s."}
+{"label": "report", "text": "Telegram relay confirmed: the user's answer came back as option 2 (Approve with the AFOS edit)."}
+{"label": "report", "text": "Known limitation: the warning on exit 0 is swallowed by safe-run.sh; it goes to the log file too."}
+{"label": "report", "text": "Q-1767-RULE was answered: approve with the AFOS edit. Applied to session-care.md Run item 29."}
+{"label": "report", "text": "Thanks — noted in decisions.md under 'Stop hooks'."}
+{"label": "report", "text": "Can't reproduce: the bug disappeared on retry, and I traced the state difference to the stale pid file (now logged as CFG-1778)."}
+{"label": "report", "text": "You asked why it loops: the second Stop saw the feedback row as a new prompt. Fixed."}
+{"label": "report", "text": "Good catch. The fixture used `tail -3`, which the Z8 rejects; it is `tail -n 3` now."}
+{"label": "report", "text": "The clock reads 00:5x on 2026-12-26; 'tonight' in your order I take as until 06:00 today."}
+{"label": "report", "text": "The other persona handed back. Next item: CFG-1776."}
+{"label": "report", "text": "- state file written\n- exit 2 with the message\n- log line\n\nAll three verified in the test."}
+{"label": "report", "text": "Pending: the real-transcript measurement (run `python3 setup/scripts/lib-prose-question.py measure …` from the main session)."}
+{"label": "report", "text": "Summary: 2 commits, 0 pushes, 1 open decision (Q-1776-WIRE, parked)."}
+{"label": "report", "text": "The user wants the clean solution; the workaround is listed as such."}
+{"label": "report", "text": "It's done when the Z8 E2E says PASS — it is at 60 % now."}
+{"label": "report", "text": "I'll wait for the E2E result before saying 'done'."}
+{"label": "report", "text": "Reading the doc took the bulk of the time; the fix itself is 12 lines."}
+{"label": "report", "text": "Warning only — never a block: in burn mode this turn ends with 0 agents and 0 jobs."}
+{"label": "report", "text": "What a day. Six prose questions lost to the console; from tonight the hook catches them."}
+{"label": "report", "text": "The date is 2026-12-25 (?) according to the log; the row itself carries no timestamp."}
+{"label": "report", "text": "## Open questions?\n\nNone left."}
+{"label": "report", "text": "Parked under DND as Q-1776-GATE: whether the 5 % gate stays. I kept working on the manifest rows."}
+{"label": "report", "text": "Telegram reply sent: \"[cfg] done, 21/21, nothing to decide\"."}
+{"label": "report", "text": "The subagent asked \"should I commit?\" — I answered no in the brief; it returned findings as text."}
+{"label": "report", "text": "If you want the Opus run instead, say so tomorrow; tonight nothing is launched."}
+{"label": "report", "text": "The remaining risk is small: a feedback row CC shapes differently than measured. The stop_hook_active guard covers it for 5 minutes."}
+{"label": "report", "text": "Checked the premise first: the feature worked; the reporter misread the dashboard row."}
+{"label": "report", "text": "Left as is. The duplicate in ~/Downloads may exist for a reason; a copy verified elsewhere is no grounds to delete it."}
+{"label": "report", "text": "I did not run it: the command needs sudo and the Z8 password is not in the lan-sudo store here."}
+{"label": "report", "text": "Open items for the next session:\n\n1. Is the window large enough?\n2. Does CC write a uuid on every row?"}
+{"label": "report", "text": "Open points (for me, next session):\n\n- does the fast path cover the wake word?\n- is 1 MiB enough on a large project's transcripts?"}
+{"label": "report", "text": "A watcher will tell me when it ends, and then template-push, E2E, and Q-CFG-REL5 follow."}
+{"label": "report", "text": "The log can tell me which step failed; I read it after the run."}
+{"label": "report", "text": "It would let me know about a stale lease, so no poll is needed."}
+{"label": "ask", "text": "Shipped, 3 commits.\n\nStill open from earlier: does an \"afos-hands … reload it\" notice appear and disappear above the taskbar while the widgets jump?"}
+{"label": "ask", "text": "Open point: do you want the Z8 baseline refreshed before the merge?"}
+{"label": "ask", "text": "Left for you: which account should the new session use, ultra or max?"}
+{"label": "ask", "text": "If you prefer the Opus run, tell me which items it should take."}
+{"label": "ask", "text": "Decision needed — please let me know whether the 5 % gate stays."}

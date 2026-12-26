@@ -176,3 +176,6 @@ live-AFD guard. Tell-tale: a suite suddenly several times slower right after a c
 
 ## A PATH stub harness that appends the inherited PATH reaches the live tools
 2026-12-25 21:51 (a project's test suite, fixed there): a script test ran a bash script under subprocess with fake tools as PATH stubs, building PATH as `<stubs>:` + the inherited PATH. `~/.local/bin` (the fleet's real `afd`) was on it, so a test that dropped its `afd` stub fell through to the real one and sent 4 real Telegram lines. A script-test harness sets PATH to `<stubs>:/usr/bin:/bin`, never the inherited PATH, and HOME to a tmp dir when the script derives paths from HOME.
+## Big test runs keep their scratch off /tmp
+
+A big pytest run (`-n 8`, many tmp_path fixtures) takes `--basetemp` on disk, e.g. `pytest -n 8 --basetemp ~/.cache/<project>-pytest`, and boxes clone under `~/.cache/fleet-boxes` (`afx testbox new --git` without `--dir`), never /tmp: on the Z8 /tmp is a tmpfs of 1,048,576 inodes, and on 2026-12-25 one project's pytest basetemps (~788k inodes) and finished boxes' clones (~117k) filled it twice, so every session's temp writes failed (`TMP_INODES:` at SessionStart and in the care watch names the top consumers at 80 %; CFG-1767).

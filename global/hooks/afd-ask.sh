@@ -183,7 +183,7 @@ declare -F afd_console_open >/dev/null && afd_console_open "$ASK_SID" "${NOTIF_I
 # so stop instead of eating the next reply.
 CC_PID="${AFD_RELAY_PARENT_PID:-}"
 [[ -z "$CC_PID" ]] && declare -F afd_claude_pid >/dev/null && CC_PID=$(afd_claude_pid)
-(( TG )) && declare -F afd_asked_begin >/dev/null && afd_asked_begin "$NOTIF_ID" "$ME" "$ASK_SID" "$CC_PID" "$WAIT" "$QUESTION"
+(( TG )) && declare -F afd_asked_begin >/dev/null && { afd_asked_begin "$NOTIF_ID" "$ME" "$ASK_SID" "$CC_PID" "$WAIT" "$QUESTION"; afd_asked_save_input "$NOTIF_ID" "$INPUT"; }   # +input: CFG-1688
 if (( TG )); then DEADLINE=$(( $(date +%s) + WAIT )); else DEADLINE=$(( T0 + HOLD )); fi
 ANSWER=""; ANSWER_ID=""; ANSWER_HOW=""; SLOT=""; GONE_AT=""
 (( TG )) && declare -F afd_ask_begin >/dev/null && afd_ask_begin
