@@ -591,6 +591,27 @@ test_forward_files_server_copy_under_lock() {
 }
 run_test "b: afd forward --id fetches the message, lists the open question, files it under the lock" test_forward_files_server_copy_under_lock
 
+# CFG-1042 (CFG-1784 review R8): created_at is the server's ingestion time — a message queued through an outage looks
+# hours younger. The server stores Telegram's own send time as tg_date; the filed line's timestamp prefers it.
+test_forward_timestamp_prefers_tg_date() {
+    setup_env
+    stub_start
+    tg_notif 1181 "lenient" message telegram Sam '{"tg_date":"2026-12-26 09:00:00"}'
+    tg_notif 1182 "strict"
+    waiting alpha 1154; asked 1154 alpha
+    local rc=0 out
+    out=$(fwd "$HOME/cfg-agent-fleet" alpha --id 1181 2>&1) || rc=$?
+    assert_eq "0" "$rc" "forwarded (rc=$rc, out: $out)"
+    local line; line=$(queue_of alpha | head -n 1)
+    assert_eq "2026-12-26 09:00:00" "$(field "$line" timestamp)" "the filed line's timestamp is Telegram's send time (tg_date), not the server's created_at (queue: $line)"
+    rc=0; out=$(fwd "$HOME/cfg-agent-fleet" alpha --id 1182 2>&1) || rc=$?
+    stub_stop
+    assert_eq "0" "$rc" "the second forward is filed too (rc=$rc, out: $out)"
+    line=$(queue_of alpha | tail -n 1)
+    assert_eq "2026-11-15 11:27:03" "$(field "$line" timestamp)" "without tg_date (a row from before CFG-1042) it is created_at, as before (queue: $line)"
+}
+run_test "b: a forwarded line's timestamp is tg_date when the server has it (CFG-1042 R8), created_at otherwise" test_forward_timestamp_prefers_tg_date
+
 test_forward_refuses_command_line_text_and_bad_ids() {
     setup_env
     stub_start

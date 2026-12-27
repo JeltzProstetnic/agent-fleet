@@ -29,15 +29,15 @@
 #       B1). Filed, with the server's text and persona, into <project>'s queue under the queue lock,
 #       marked redirected, forwarded_from = the calling project — only a row with source telegram,
 #       type message and the shape telegram.js gives an inbound message (machine and channel "all",
-#       never sent to Telegram: no tg_message_id, no delivered_at). RESIDUAL RISK (review 3 S-4): any
-#       token holder can still mint that exact shape — `afd notify all "…" --type message --source
-#       telegram` (POST /api/notify passes type and source through) on machine and channel "all"
-#       keeps tg_message_id and delivered_at NULL whenever its Telegram send fails (a text over 4096
-#       characters; parse errors are retried as plain text) or Telegram is off — and PATCH
-#       /api/notifications/<id> can reset tg_message_id and delivered_at of a delivered row to NULL.
-#       `afd messages` then delivers such a row like the user's own, with or without this command.
-#       Only the server can close it: CFG-1042 (POST refuses source telegram / type message, PATCH
-#       refuses client-set tg_message_id / delivered_at). The text's leading question number decides
+#       never sent to Telegram: no tg_message_id, no delivered_at). Review 3 S-4 found any token
+#       holder could mint that exact shape (`afd notify all "…" --type message --source telegram`
+#       with a failed or disabled Telegram send) or launder a delivered one through PATCH; since
+#       CFG-1042 the server refuses both (POST /api/notify 403 INBOUND_ONLY for source telegram /
+#       type message, PATCH /api/notifications/<id> 403 INTERNAL_ONLY for anything but status
+#       delivered) and the client refuses the flags, so the shape check here is a second line, kept
+#       for a server not yet at CFG-1042. The filed line's timestamp is the server's tg_date
+#       (Telegram's own send time, CFG-1784 review R8) when it has one, else created_at (the
+#       server's ingestion time). The text's leading question number decides
 #       first (Q-1039-F-FWD): another project's question is refused, one that is only the number is
 #       refused, <project>'s timed-out (not late-answered) question makes it a late answer to that
 #       one, a question of <project> closed any other way binds it there so no relay takes it (review
@@ -326,10 +326,10 @@ def server_copy(i):
     if str(n.get("id")) != i: return refused("the server copy is #%s, not #%s" % (n.get("id"), i))
     if n.get("source") != "telegram" or n.get("type") != "message":
         return refused("#%s is not a Telegram message from the user (source %s, type %s): only those are forwarded" % (i, n.get("source"), n.get("type")))
-    # S-A stopgap: the shape telegram.js gives an inbound message; a row minted through POST /api/notify
-    # is refused unless it copies that shape exactly (CFG-1042 closes the rest on the server).
+    # S-A: the shape telegram.js gives an inbound message. The server refuses to mint or launder it since
+    # CFG-1042; this check stays as a second line (a server not yet at CFG-1042, a row from before it).
     if n.get("machine") != "all" or n.get("channel") != "all" or n.get("tg_message_id") is not None or n.get("delivered_at") is not None:
-        return refused("#%s does not have the shape of a message the user sent on Telegram (machine %s, channel %s, sent to Telegram: %s): only those are forwarded; the server-side fix for minted rows is CFG-1042"
+        return refused("#%s does not have the shape of a message the user sent on Telegram (machine %s, channel %s, sent to Telegram: %s): only those are forwarded (the server refuses to mint this shape since CFG-1042; this check is its second line)"
                        % (i, n.get("machine"), n.get("channel"), "yes" if n.get("tg_message_id") is not None or n.get("delivered_at") is not None else "no"))
     if not isinstance(n.get("message"), str) or not n["message"].strip(): return refused("#%s has no text" % i)
     return n
@@ -340,7 +340,7 @@ def line():
     n = server_copy(i)
     if n is None: return
     text = n["message"]
-    d = {"id": int(i), "message": text, "timestamp": str(n.get("created_at") or ""), "persona": n.get("persona"),
+    d = {"id": int(i), "message": text, "timestamp": str(n.get("tg_date") or n.get("created_at") or ""), "persona": n.get("persona"),
          "redirected": True, "forwarded_from": E["AFD_FWD_FROM"], "forwarded_at": int(time.time())}
     L, rest = split_lead(text)
     r = records().get(L, {}) if L else {}
