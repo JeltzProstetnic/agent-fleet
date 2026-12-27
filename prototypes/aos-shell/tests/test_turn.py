@@ -313,14 +313,18 @@ AG_DONE = AG_WAIT + [_row("user", message={"role": "user", "content": "<task-not
                           origin={"kind": "task-notification"})]
 
 
-def test_a_turn_held_for_background_agents_reads_busy_with_its_wait_from_the_transcript_alone(tmp_path, monkeypatch):
+# CFG-1796 (fleet-care 2026-12-27 00:00; the user: "messages not going through"): AFOS held his line as "queued — busy, 1 ahead"
+# while the project's screen showed "Waiting for 2 background agents to finish" over an EMPTY prompt — Claude Code takes a typed line
+# while background agents run. Such a turn is over for DELIVERY: status "shell" (CFG-1736's idle), the agents wait riding with it
+# as the label; a turn in flight stays busy (the lib's mid-turn rule, unchanged).
+def test_a_turn_ended_with_only_background_agents_pending_reads_shell_with_its_wait_from_the_transcript_alone(tmp_path, monkeypatch):
     lib, probe = _lib(), _probe(tmp_path, monkeypatch, "shell")
     held, done = write_rows(tmp_path / "held.jsonl", AG_WAIT), write_rows(tmp_path / "done.jsonl", AG_DONE)
     assert lib.agents_state(held) == (1, T_EPOCH, T_EPOCH), "the lib's numbers: one agent, since the turn's end, launched at the Agent call"
     assert turn.agents_wait(lib, held) == (1, T_EPOCH, T_EPOCH) and turn.agents_wait(lib, done) == (0, None, None)
     for st in ("busy", "shell"):
         status, wait = turn.effective_wait(st, 14, held, lib, probe)
-        assert status == "busy", st
+        assert status == "shell", (st, status)
         assert {k: v for k, v in wait.items() if k != "label"} == {"kind": "agents", "count": 1, "since": T_EPOCH, "launched": T_EPOCH, "oldest": None}, wait
         assert wait["label"].startswith("waiting for 1 background agent · "), wait["label"]   # the time held follows (the clock's)
         assert turn.wait_shown(wait, True) == wait, "nothing confidential in it: shown whole"
@@ -330,6 +334,20 @@ def test_a_turn_held_for_background_agents_reads_busy_with_its_wait_from_the_tra
     assert turn.effective_wait("idle", 14, held, lib, probe) == ("idle", None), "an idle record is believed"
     assert turn.effective_wait("shell", 14, held, None, probe) == ("shell", None) and turn.effective_wait("busy", 14, None, lib, probe) == ("busy", None)
     assert turn.agents_wait(turn.load_lib(str(tmp_path / "probe.sh")), held) == (0, None, None), "no lib: no wait"
+
+
+@pytest.mark.parametrize("rows,why", [
+    (AG_WAIT[:3], "the launch's result is in and the model answers it — no turn end"),
+    (AG_WAIT[:4], "the reply is written but its turn_duration row is not"),
+    (AG_WAIT + [prompt("his line went in")], "his line reached it: the model answers it now"),
+    (AG_WAIT[:3] + [call("Bash", "b9", command="ls")], "another tool runs beside the agent"),
+], ids=["answering", "no-end", "prompted", "tool"])
+def test_a_turn_in_flight_beside_background_agents_stays_busy(tmp_path, monkeypatch, rows, why):
+    """CFG-1796's limit: only a turn that ENDED with agents pending is free; a turn in flight is busy, whatever runs beside it."""
+    lib, probe = _lib(), _probe(tmp_path, monkeypatch, "agent-wait")
+    path = write_rows(tmp_path / "mid.jsonl", rows)
+    assert turn.effective_wait("busy", 14, path, lib, probe)[0] == "busy", why
+    assert _probes(tmp_path) == [], "mid-turn: the screen is not read"
 
 
 def test_the_probes_agent_wait_word_and_the_agents_label(tmp_path, monkeypatch):

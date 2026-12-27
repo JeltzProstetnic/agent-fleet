@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# PreToolUse hook on Agent|Task: refuse a subagent launch ONCE at >= 90 % of the active account's 7-day limit
-# (CFG-1435) or >= 60 % of its 5-hour window (CFG-1452), or when 2+ of this session's subagents already run. The
-# budget is the cswap status file; one refusal names every reason. The identical call (same session_id, same
-# tool_input) within 10 minutes passes, once. The wording names no person: the hook ships to the public template.
-#
+# PreToolUse hook on Agent|Task: refuse a subagent launch ONCE at >= 90 % of the account's 7-day limit (CFG-1435) or
+# >= 60 % of its 5-hour window (CFG-1452) — the session's own account when `afx swap session` pinned it, else the active
+# one (CFG-1787) — or when 2+ of this session's subagents already run. Budget: the cswap status file; one refusal names
+# every reason; the identical call (same session_id, tool_input) within 10 min passes, once. No person named (template).
 # Running subagents count for launches by the session itself (a payload with agent_id comes from inside a subagent: its
 # helpers are not capped, the budget still is): <dir>/<sid>/subagents/agent-<id>.{meta.json,jsonl}. A top-level agent
 # (no parentAgentId) counts only when THIS transcript shows the session started it — its meta toolUseId appears in it,
@@ -13,13 +12,12 @@
 # after the process started (AGENT_BUDGET_GATE_SINCE / /proc). Calls of one message reach the hook before their agents
 # have files, so each launch let through is recorded (<state>/launches) and counts for START_GRACE seconds only: one
 # that a later hook of the chain refused (agent-launch-gate exit 2, CFG-1759) never gets files and stops counting then.
-# Decisions are serialised under a lock. Fail open: unreadable status → no budget reason; unwritable state dir,
-# malformed stdin, python failure → pass; a missing or malformed transcript proves no start, so nothing counts from it.
-# Knobs: CSWAP_STATUS_FILE, AGENT_BUDGET_GATE_STATE_DIR, AGENT_BUDGET_GATE_SINCE (process start epoch; tests).
-# _python3 (lib-portable.sh, CFG-1087): on native Windows a bare python3 can be the Store stub. Fallback without the lib.
+# Decisions are serialised under a lock. Fail open: unreadable status → no budget reason; unwritable state dir, malformed
+# stdin, python failure → pass; a missing or malformed transcript proves no start, so nothing counts from it. Knobs:
+# CSWAP_STATUS_FILE, AGENT_BUDGET_GATE_STATE_DIR, AGENT_BUDGET_GATE_SINCE (process start epoch; tests), AFLEET_ACCOUNT_STORE
+# (the session's store link). _python3 (lib-portable.sh, CFG-1087): native Windows' bare python3 can be the Store stub.
 source "$(dirname "${BASH_SOURCE[0]}")/lib-portable.sh" 2>/dev/null || true
 type _python3 >/dev/null 2>&1 || _python3() { python3 "$@"; }
-
 STATE_BASE="${XDG_STATE_HOME:-$HOME/.local/state}"
 STATUS="${CSWAP_STATUS_FILE:-$STATE_BASE/cswap-fleet/status.json}"
 STATE_DIR="${AGENT_BUDGET_GATE_STATE_DIR:-$STATE_BASE/agent-budget-gate}"
@@ -40,14 +38,17 @@ if not isinstance(d, dict) or d.get("tool_name") not in ("Agent", "Task") or not
     sys.exit(0)
 ti, now, main = d["tool_input"], time.time(), not d.get("agent_id")
 
-
 def budget():
-    """'the active account <alias> is at <pct>% of its 7-day limit (resets …) and at …', or '' (none, or unreadable)."""
+    """'<the active account | this session's account> <alias> is at <pct>% of its 7-day limit …', or ''."""
     try:
         with open(status_path) as fh:
             st = json.load(fh)
         accts, num = [a for a in (st.get("accounts") or []) if isinstance(a, dict)], st.get("activeAccountNumber")
-        a = next((a for a in accts if a.get("active") is True), None) or next(
+        link = os.environ.get("AFLEET_ACCOUNT_STORE") or ""    # CFG-1787: the store link `afx swap session` points
+        pin = re.search(r"/claude-swap/sessions/(\d+)-[^/]*$", os.path.realpath(link) if os.path.islink(link) else "")
+        a = next((a for a in accts if pin and a.get("number") == int(pin.group(1))), None)
+        who = "this session's account" if a is not None else "the active account"
+        a = a or next((a for a in accts if a.get("active") is True), None) or next(
             (a for a in accts if num is not None and a.get("number") == num), None)
         parts, usage = [], a.get("usage") or {}
         for key, limit, what in (("sevenDay", LIMIT_7D, "7-day limit"), ("fiveHour", LIMIT_5H, "5-hour window")):
@@ -58,7 +59,7 @@ def budget():
         alias = a.get("alias") or "account #%s" % a.get("number")
     except Exception:
         return ""
-    return "the active account %s is at %s" % (alias, " and at ".join(parts)) if parts else ""
+    return "%s %s is at %s" % (who, alias, " and at ".join(parts)) if parts else ""
 
 def since():
     """When this session's process started: the knob, else the nearest claude ancestor's start (/proc), else None."""
@@ -159,7 +160,6 @@ def launched():
         with open(os.path.join(ld, "%s-%s" % (sidh, hashlib.sha256(key.encode()).hexdigest()[:24])), "w") as fh:
             fh.write("%s\t%s" % (d.get("tool_use_id") or "", ti.get("description") or ""))
     sys.exit(0)
-
 
 ld = os.path.join(state_dir, "launches")
 os.makedirs(ld, mode=0o700, exist_ok=True)

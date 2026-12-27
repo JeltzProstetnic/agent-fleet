@@ -39,10 +39,18 @@ PEER_LIB=""
 for _f in "${CARE_PEER_LIB:-}" "$SCRIPT_DIR/../../global/hooks/lib-care-peer.sh" "$HOME/.claude/hooks/lib-care-peer.sh"; do
     [[ -n "$_f" ]] && source "$_f" 2>/dev/null && { PEER_LIB="$_f"; break; }
 done
-if [[ -z "$PEER_LIB" ]]; then
-    echo '{"ok": false, "error": "CARE_PEER_BROKEN: lib-care-peer.sh not found beside lib-care.sh (redeploy: sync.sh deploy); nothing done"}'
+if [[ -z "$PEER_LIB" ]] || ! source "$(dirname "$PEER_LIB")/lib-care-order.sh" 2>/dev/null; then
+    echo '{"ok": false, "error": "CARE_PEER_BROKEN: lib-care-peer.sh or lib-care-order.sh not found beside lib-care.sh (redeploy: sync.sh deploy); nothing done"}'
     exit 4
 fi
+# order_ok <kind> <text> <sessions> — CFG-1793: an order names exactly one project and carries a text; its answers a text
+order_ok() {
+    case "$1" in
+        order) [[ -n "${2//[[:space:]]/}" && -n "$3" && "$3" != *" "* ]] ;;
+        order-taken|order-stale) [[ -n "${2//[[:space:]]/}" ]] ;;
+        *) return 0 ;;
+    esac
+}
 PY3="${CARE_PEER_PY3:-/usr/bin/python3}"; [[ -x "$PY3" ]] || PY3="$(command -v python3 || echo python3)"
 MACHINES="${CARE_PEER_MACHINES:-$HOME/.config/afos/machines.json}"
 HOP_TIMEOUT="${CARE_PEER_TIMEOUT:-20}"
@@ -81,6 +89,7 @@ in_cmd() {
     care_peer_machine_ok "$from" || fail 2 "in: from must be a machine id (lower-case letters, digits, -; at most 16)"
     for s in $sessions; do care_peer_id_ok "$s" || fail 2 "in: sessions must be plain session labels" "$id"; done
     [[ "$kind" != going-down || -n "${ordered//[[:space:]]/}" ]] || fail 2 "in: going-down needs the user words (--ordered); refused" "$id"
+    order_ok "$kind" "$text" "$sessions" || fail 2 "in: $kind needs a text (an order also exactly one project in sessions); refused" "$id"
     text="${text//$'\n'/ }"; text="${text//$'\r'/ }"; ordered="${ordered//$'\n'/ }"; ordered="${ordered//$'\r'/ }"
     care_peer_paths
     mkdir -p "$CARE_PEER_IN" 2>/dev/null || fail 4 "in: cannot create $CARE_PEER_IN" "$id"
@@ -217,6 +226,7 @@ out_cmd() {
     care_peer_machine_ok "$to" || fail 2 "out: <machine> must be a machine id as machines.json has it (lower-case letters, digits, -)"
     care_peer_kind_ok "$kind" || fail 2 "out: kind must be one of${CARE_PEER_KINDS% }"
     [[ "$kind" != going-down || -n "${ordered//[[:space:]]/}" ]] || fail 2 "out: going-down needs the user words: --ordered \"<what the user said>\"; nothing sent"
+    order_ok "$kind" "$text" "$sessions" || fail 2 "out: $kind needs --text and (for order) exactly one project: afx care peer <machine> order <project> \"<text>\"; nothing sent"
     this=$(this_machine) && care_peer_machine_ok "$this" || fail 4 "out: this machine's id is unknown — no \`this\` in $MACHINES (CARE_PEER_THIS names it); nothing sent"
     [[ -n "${CARE_PEER_RUNNER:-}" ]] || hop_argv "$to" || fail 4 "out: $to is not a reachable machine in $MACHINES (needs id, host and the key); nothing sent"
     care_peer_paths
@@ -227,6 +237,7 @@ out_cmd() {
     P_id="$id" P_at="$now" P_kind="$kind" P_from="$this" P_to="$to" P_text="$text" P_sessions="$sessions" P_ordered="$ordered" P_told="" P_error=""
     care_peer_write "$CARE_PEER_OUT/$id" || fail 4 "out: $CARE_PEER_OUT/$id could not be written; nothing sent" "$id"
     care_peer_log "out: $kind $id to=$to${ordered:+ ordered=\"$ordered\"} queued"
+    [[ "$kind" != order ]] || care_order_sent_add "$id" "$to" "$sessions" "$text" || care_peer_log "out: order $id — the sent record could not be written (no stale line for it)"
     send_file "$CARE_PEER_OUT/$id"
 }
 

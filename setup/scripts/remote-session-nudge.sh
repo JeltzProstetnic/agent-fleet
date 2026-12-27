@@ -23,7 +23,9 @@
 # agent(s) to finish") — and that wait takes NO line until they end (a watched session 2026-12-25: 50 min unreachable). Its record says
 # busy or shell; its transcript's turn_duration row carries pendingBackgroundAgentCount (lib-rs-turn.py over answers mid-turn
 # "waiting for N background agents to finish since …"), and with no readable transcript its screen says so (lib-rs-wait.py). Such a
-# session is `agent-wait`: nothing typed, the line waits in its outbox for the hook's next step.
+# session is `agent-wait`. CFG-1796 (fleet-care 2026-12-27: a project showed that wait over an EMPTY prompt and the user's lines never went in):
+# Claude Code takes a typed line during that wait, so an agent-wait the TRANSCRIPT confirms (the turn ended, turn_duration written)
+# is typed into like shell; one seen on the screen alone is refused, the line waits in its outbox for the hook's next step.
 #   remote-session-nudge.sh <project|pid> --ordered "<the user's words>" [--word afos] [--self] [--caretaker <pid>]
 #   remote-session-nudge.sh <project|pid> --ordered "<the user's words>" --line "<his line>" [--self] [--caretaker <pid>]
 #                                                     CFG-1768 (the user 2026-12-25: "afos commands must be on same level as direct
@@ -164,7 +166,8 @@ rs_agent_reason() {
 # (lib-rs-wait.py wait: one capture) only where the transcript leaves room. RS_NUDGE_STATUS becomes
 #   agent-wait  CFG-1775: the last turn ended into Claude Code's foreground wait for its background agents — the transcript says so
 #               (rs_agent_reason), or, with NO readable transcript (rc 2), the screen shows "Waiting for N background agent(s) to
-#               finish" at the end of a turn; Claude Code takes no line until they end. RS_AGENT_WAIT = the wait's JSON
+#               finish" at the end of a turn. RS_AGENT_WAIT = the wait's JSON; RS_AGENT_SRC = transcript | screen (CFG-1796:
+#               only the transcript's verdict is typed into)
 #   workflow    CFG-1752: busy by its record, the transcript's turn over but for the Workflow call AND the screen shows "Waiting for N
 #               dynamic workflow(s) to finish" at an idle input box with no spinner hint (lib-rs-screen.py's rule). Either alone is
 #               never enough: the screen is what Claude Code draws, the transcript what the model has done — a turn in flight fails
@@ -173,18 +176,18 @@ rs_agent_reason() {
 # RS_WAIT_PY / RS_TURN_PY (tests) name the libs.
 rs_nudge_turn() {
     local pid="$1" tr why rc=0 seen
-    RS_AGENT_WAIT="" RS_WORKFLOW_WAIT=""
+    RS_AGENT_WAIT="" RS_WORKFLOW_WAIT="" RS_AGENT_SRC=""
     tr=$(rs_transcript_of "$pid" 2>/dev/null) || rc=2
     (( rc )) || why=$(python3 -I "${RS_TURN_PY:-$RS_LIB_DIR/lib-rs-turn.py}" over "$tr" 2>/dev/null) || rc=$?
     if (( rc == 1 )); then
-        rs_agent_reason "${why#*: }" && { RS_NUDGE_STATUS=agent-wait; return 0; }
+        rs_agent_reason "${why#*: }" && { RS_NUDGE_STATUS=agent-wait RS_AGENT_SRC=transcript; return 0; }
         RS_REASON="its transcript says the turn is not over (${why#*: })"; return 0
     fi
     [[ "$RS_NUDGE_STATUS" == busy ]] || (( rc == 2 )) || return 0
     if ! rs_nudge_screen "$pid" || ! seen=$(rs_nudge_wait_shown); then
         RS_REASON="its screen does not show Claude Code waiting for a workflow at an idle input box"; return 0
     fi
-    if [[ "$seen" == *'"kind": "agents"'* ]]; then RS_AGENT_WAIT=$(sed -n '2{/^{.*}$/p}' <<<"$seen"); RS_NUDGE_STATUS=agent-wait
+    if [[ "$seen" == *'"kind": "agents"'* ]]; then RS_AGENT_WAIT=$(sed -n '2{/^{.*}$/p}' <<<"$seen"); RS_NUDGE_STATUS=agent-wait RS_AGENT_SRC=screen
     elif (( rc == 2 )); then RS_REASON="its transcript cannot be found"
     elif [[ "$RS_NUDGE_STATUS" == busy ]]; then RS_WORKFLOW_WAIT=$(sed -n '2{/^{.*}$/p}' <<<"$seen"); RS_NUDGE_STATUS=workflow
     fi
@@ -196,7 +199,7 @@ rs_nudge_turn() {
 # Workflow runs), agent-wait (CFG-1775: the turn held for background agents), busy, or "" without a record. Reads the record, the
 # dialog guard and — for a busy or shell record — the transcript and, where that leaves room, the screen, once each (rs_nudge_turn).
 rs_nudge_status() {
-    RS_NUDGE_STATUS="" RS_NUDGE_SCREEN="" RS_AGENT_WAIT="" RS_WORKFLOW_WAIT=""
+    RS_NUDGE_STATUS="" RS_NUDGE_SCREEN="" RS_AGENT_WAIT="" RS_WORKFLOW_WAIT="" RS_AGENT_SRC=""
     if rs_dialog_up "$1"; then RS_NUDGE_STATUS=waiting; return 0; fi
     RS_NUDGE_STATUS=$(rs_session_field "$1" status "$(rs_cc_dir_of "$1")")
     [[ "$RS_NUDGE_STATUS" == busy || "$RS_NUDGE_STATUS" == shell ]] && rs_nudge_turn "$1"
@@ -218,7 +221,8 @@ rs_nudge() {
     rs_nudge_status "$pid"
     case "$RS_NUDGE_STATUS" in
         waiting) RS_REASON="$not: pid $pid shows a dialog (${RS_DIALOG_EVIDENCE:-record status waiting}) — $waits"; return 3 ;;
-        agent-wait) RS_REASON="$not: pid $pid is held by Claude Code waiting for its background agents to finish (CFG-1775) — it takes no line until they end; $waits for the session's next step"; return 3 ;;
+        agent-wait) [[ "${RS_AGENT_SRC:-}" == transcript ]] || {   # CFG-1796: the turn over by its transcript = free; the screen alone never types
+            RS_REASON="$not: pid $pid's screen shows Claude Code waiting for its background agents to finish but its transcript cannot confirm the turn is over (CFG-1775); $waits for the session's next step"; return 3; } ;;
         idle|shell|workflow) ;;
         *) RS_REASON="$not: pid $pid is ${RS_NUDGE_STATUS:-without a session record} — only an idle session takes $what; a busy one reads its outbox at its next step"
            return 3 ;;

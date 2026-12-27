@@ -33,6 +33,8 @@ source "$(dirname "$0")/test-helpers.sh"
 
 # The hook's defaults sit under XDG_STATE_HOME when it is set: keep every default inside the sandbox HOME.
 unset XDG_STATE_HOME CSWAP_STATUS_FILE AGENT_BUDGET_GATE_STATE_DIR
+# CFG-1787: the hook reads the session's own account store link; a host run must not see the real session's.
+unset AFLEET_ACCOUNT_STORE
 
 HOOK="$REPO_ROOT/global/hooks/agent-budget-gate.sh"
 SAFE_RUN="$REPO_ROOT/global/hooks/safe-run.sh"
@@ -68,9 +70,9 @@ PY
 write_status() {
     local p="${2:-$TEST_TMPDIR/status.json}"
     mkdir -p "$(dirname "$p")"
-    python3 - "$1" "$p" "${3:-Dec 17 20:00}" "${4:-}" "${5:-14:00}" <<'PY'
+    python3 - "$1" "$p" "${3:-Dec 17 20:00}" "${4:-}" "${5:-14:00}" "${ULTRA_PCT:-100}" <<'PY'
 import json, sys
-pct, path, clock, five, fclock = sys.argv[1:6]
+pct, path, clock, five, fclock, ultra = sys.argv[1:7]
 seven = {"pct": None if pct == "null" else float(pct), "resetsAt": "2026-12-17T19:00:00.934518+00:00",
          "countdown": "6d 23h", "clock": clock}
 if clock == "-":
@@ -83,9 +85,9 @@ if five:
         del usage["fiveHour"]["clock"]
 d = {"schemaVersion": 1, "activeAccountNumber": 2, "accounts": [
     {"number": 1, "email": "a@example.test", "active": False, "usageStatus": "ok", "alias": "ultra",
-     "threshold": 95.0, "usage": {"sevenDay": {"pct": 100.0, "resetsAt": "2026-12-15T21:00:00+00:00",
+     "threshold": 95.0, "usage": {"sevenDay": {"pct": float(ultra), "resetsAt": "2026-12-15T21:00:00+00:00",
                                                "countdown": "5d 1h", "clock": "Dec 15 22:00"},
-                                  "fiveHour": {"pct": 100.0, "clock": "12:00"}}},
+                                  "fiveHour": {"pct": float(ultra), "clock": "12:00"}}},
     {"number": 2, "email": "b@example.test", "active": True, "usageStatus": "ok", "alias": "max",
      "threshold": None, "usage": usage}]}
 with open(path, "w") as fh:
@@ -830,6 +832,71 @@ test_unreadable_transcript_fails_open() {
     assert_eq "0||" "$RC|$OUT|$ERR" "unreadable transcript: nothing proven, pass, silent"
 }
 run_test "CFG-1759(e): an unreadable transcript fails open" test_unreadable_transcript_fails_open
+
+# ── CFG-1787: A HOT-SWAPPED SESSION IS JUDGED BY ITS OWN ACCOUNT ─────────────
+# `afx swap session` (cc-account-store.sh pin) points the session's store link AFLEET_ACCOUNT_STORE at claude-swap's
+# profile dir <data>/claude-swap/sessions/<N>-<email>; a link to the mirror (the default lineage) or no link at all
+# means the machine's active account. 2026-12-26: a session pinned to max at 0 % was refused for "the active account
+# ultra is at 91%".
+
+# store_link <account number|mirror> — the session's store link in the shape cc-account-store.sh makes; prints it.
+store_link() {
+    local target link="$TEST_TMPDIR/stores/sess-$SID"
+    if [ "$1" = mirror ]; then target="$TEST_TMPDIR/mirror"
+    else target="$TEST_TMPDIR/share/claude-swap/sessions/$1-x_example.test"; fi
+    mkdir -p "$target" "$(dirname "$link")"
+    ln -sfn "$target" "$link"
+    printf '%s' "$link"
+}
+
+test_pinned_low_passes_while_active_high() {
+    ULTRA_PCT=0 write_status 95
+    AFLEET_ACCOUNT_STORE="$(store_link 1)" run_hook "$(payload "Build CFG-1787 a")"
+    measured
+    assert_eq "0||" "$RC|$OUT|$ERR" "pinned to ultra at 0 % while the active max is at 95 %: passes, silent"
+}
+run_test "CFG-1787: a session pinned to a low account passes although the active one is over the limit" \
+    test_pinned_low_passes_while_active_high
+
+test_pinned_high_refused_naming_it() {
+    ULTRA_PCT=92 write_status 10
+    AFLEET_ACCOUNT_STORE="$(store_link 1)" run_hook "$(payload "Build CFG-1787 b")"
+    measured
+    assert_eq "2" "$RC" "pinned to ultra at 92 % while the active max is at 10 %: refused" || return 1
+    assert_contains "$ERR" "this session's account ultra is at 92%" "names the pinned account it judged" || return 1
+    assert_not_contains "$ERR" "the active account" "does not call the pinned account the active one"
+}
+run_test "CFG-1787: a session pinned to an account over the limit is refused, naming that account" \
+    test_pinned_high_refused_naming_it
+
+test_default_lineage_link_uses_active() {
+    ULTRA_PCT=0 write_status 95
+    AFLEET_ACCOUNT_STORE="$(store_link mirror)" run_hook "$(payload "Build CFG-1787 c")"
+    measured
+    assert_eq "2" "$RC" "a link to the mirror (default lineage) is judged by the active account" || return 1
+    assert_contains "$ERR" "the active account max is at 95%" "names the active account"
+}
+run_test "CFG-1787: a store link on the default lineage is judged by the active account" \
+    test_default_lineage_link_uses_active
+
+test_pin_to_unknown_account_uses_active() {
+    ULTRA_PCT=0 write_status 95
+    AFLEET_ACCOUNT_STORE="$(store_link 7)" run_hook "$(payload "Build CFG-1787 d")"
+    measured
+    assert_eq "2" "$RC" "a pin to an account missing from the status file falls back to the active account" || return 1
+    assert_contains "$ERR" "the active account max is at 95%" "names the active account"
+}
+run_test "CFG-1787: a pin to an account the status file lacks falls back to the active account" \
+    test_pin_to_unknown_account_uses_active
+
+test_missing_store_link_uses_active() {
+    ULTRA_PCT=0 write_status 95
+    AFLEET_ACCOUNT_STORE="$TEST_TMPDIR/stores/sess-none" run_hook "$(payload "Build CFG-1787 e")"
+    measured
+    assert_eq "2" "$RC" "a store path that is not a link is judged by the active account" || return 1
+    assert_contains "$ERR" "the active account max is at 95%" "names the active account"
+}
+run_test "CFG-1787: a store path that is no link is judged by the active account" test_missing_store_link_uses_active
 
 # ── PASS SILENTLY ────────────────────────────────────────────────────────────
 

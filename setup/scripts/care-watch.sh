@@ -142,8 +142,10 @@ if [[ -z "$LIB_DIR" ]]; then
     echo "CARE_WATCH_BROKEN: lib-care.sh not found ($CARE_LIB); the watch cannot run"
     exit 2
 fi
-# the libs beside lib-care.sh, in this order: idle (Q-CFG-IDLE) after restart, whose job readers it uses; mode (CFG-1761); agentwait (CFG-1775) last
-for _l in ledger restart peer idle mode agentwait; do
+# the libs beside lib-care.sh, in this order: idle (Q-CFG-IDLE) after restart, whose job readers it uses; mode (CFG-1761); agentwait (CFG-1775);
+# order (CFG-1793: peer orders typed here and confirmed back) after peer, whose fields it reads; remote (CFG-1794: idle sessions
+# on the other machines) after idle and mode, whose count and tag it uses
+for _l in ledger restart peer order idle mode agentwait remote; do
     source "$LIB_DIR/lib-care-$_l.sh" 2>/dev/null && continue
     echo "CARE_WATCH_BROKEN: lib-care-$_l.sh not found beside $LIB_DIR/lib-care.sh (redeploy: sync.sh deploy); the watch cannot run"
     exit 2
@@ -463,6 +465,7 @@ emit() {
     for label in $CARE_SCOPE; do gone_once "$label"; done
     care_mode_events      # CFG-1761 (lib-care-mode.sh): CARE_MODE once per change of the work mode; first, so the idle lines' mode is the one told
     care_idle_events      # Q-CFG-IDLE (lib-care-idle.sh): CARE_IDLE every CARE_IDLE_MIN while a session stays idle …
+    care_remote_idle_events   # CFG-1794 (lib-care-remote.sh): … and on the other machines, from scan's fetch
     care_job_events       # … and CARE_JOB_DONE once per tmux-launch job that ended while the session that launched it sits idle
     care_agentwait_events # CFG-1775 (lib-care-agentwait.sh): CARE_AGENT_WAIT for a turn held for background agents, at 15 min and every 30
     care_peer_events      # CFG-1634 S2: another machine's caretaker's messages, once each (told= in the message, lib-care-peer.sh); first, so a peer's restart-request is queued for this poll's restarts
@@ -535,8 +538,10 @@ scan() {
     acct=$(account)
     d7=$(seven_day_lines)
     RESTART_QUEUE=()
+    care_remote_fetch     # CFG-1794: the other machines' sessions (a read-only hop each), before the lock
     care_locked emit "$acct" "$d7" || true
     care_restart_launch   # CFG-1638: the restarts emit queued, launched outside the lock (tmux-launch.sh takes a moment)
+    care_order_deliver    # CFG-1793: peer orders typed into their sessions and judged, outside the lock (lib-care-order.sh)
     # CFG-1767: TMP_INODES once per crossing of 80 % and per 5-point rise (its mark in the state dir); fails open
     timeout -k 2 20 bash "${CARE_TMP_CHECK:-$SCRIPT_DIR/tmp-inode-check.sh}" --once "$CARE_D/tmp-inodes" 2>/dev/null </dev/null || true
     timeout -k 2 10 bash "${CARE_INOTIFY_CHECK:-$SCRIPT_DIR/inotify-check.sh}" --once "$CARE_D/inotify" 2>/dev/null </dev/null || true   # CFG-1791

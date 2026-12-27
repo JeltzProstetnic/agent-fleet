@@ -142,6 +142,28 @@ discover_afd() {
     done
 }
 
+# >>> live-state-guard (CFG-1798; test-live-state-guard.sh sources this block)
+LIVE_GUARD_PY="${LIVE_STATE_GUARD_PY:-${SCRIPT_DIR:-.}/live-state-guard.py}"
+# live_guard_wrap NAME CMD… — runs CMD; if it wrote test data into the real user's consent record or box registry
+# (live-state-guard.py: the 42 suites without test-helpers.sh too), it fails with rc 1, else CMD's rc
+live_guard_wrap() {
+    local name="$1" snap rc=0; shift
+    snap="$(python3 -I "$LIVE_GUARD_PY" snapshot - 2>/dev/null)" ||
+        { snap=""; echo "WARNING: live-state-guard snapshot failed — $name runs unguarded (CFG-1798)" >&2; }
+    "$@" || rc=$?
+    if [[ -n "$snap" ]] && ! printf '%s' "$snap" | python3 -I "$LIVE_GUARD_PY" verify -; then
+        printf "LIVE STATE BREACH: suite %s wrote the live consent record or box registry (CFG-1798)\n" "$name" >&2
+        return 1
+    fi
+    return "$rc"
+}
+# <<< live-state-guard
+
+# run_suite_isolated CMD… — CMD in a subshell, the AFD lock fd closed, no controlling terminal (see run_suite)
+run_suite_isolated() {
+    ( if [[ -n "$AFD_GUARD_FD" ]]; then exec {AFD_GUARD_FD}>&-; fi; exec setsid --wait "$@" </dev/null )
+}
+
 # fail_suite NAME — count NAME as a failed suite
 fail_suite() {
     ((TOTAL_SUITES++)) || true
@@ -284,7 +306,8 @@ run_suite() {
     # now including the ones that own a terminal. --wait propagates the child's exit status.
     # The AFD test lock's fd ($AFD_GUARD_FD, once open) is closed first: a server a suite leaks must
     # not hold the lock.
-    if ( if [[ -n "$AFD_GUARD_FD" ]]; then exec {AFD_GUARD_FD}>&-; fi; exec setsid --wait "$@" </dev/null ); then
+    # CFG-1798: live_guard_wrap fails the suite when it wrote the live consent record or box registry.
+    if live_guard_wrap "$name" run_suite_isolated "$@"; then
         ((TOTAL_SUITES++)) || true
         ((PASSED_SUITES++)) || true
     else

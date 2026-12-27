@@ -16,6 +16,16 @@ _ASSERT_FAIL_FILE=""
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
+# CFG-1798: on 2026-12-27 two suites run directly on the host wrote 17 test answers into the LIVE consent record (the
+# sandbox HOME did not cover a writer locked to the real path). The live consent record and box registry of the real
+# user are fingerprinted here and judged in suite_summary (live-state-guard.py; run.sh does the same around every suite).
+_LIVE_GUARD_PY="${LIVE_STATE_GUARD_PY:-$SCRIPT_DIR/live-state-guard.py}"
+_LIVE_GUARD_SNAP=""
+if [[ -f "$_LIVE_GUARD_PY" ]]; then
+    _LIVE_GUARD_SNAP="$(python3 -I "$_LIVE_GUARD_PY" snapshot - 2>/dev/null)" ||
+        { _LIVE_GUARD_SNAP=""; echo "WARNING: live-state-guard snapshot failed — this suite runs unguarded (CFG-1798)" >&2; }
+fi
+
 # No test may reach a real desktop dialog: a real kdialog titled "T" popped up on the user's
 # screen mid-suite (2026-10-29, test-ask-passphrase.sh). Without a display, kdialog and
 # zenity are never selected and cannot draw.
@@ -247,7 +257,12 @@ suite_summary() {
         printf "  ${YELLOW}Skipped: %d${RESET}\n" "$TESTS_SKIPPED"
     fi
     printf "\n"
-    [[ $TESTS_FAILED -eq 0 ]]
+    local _live_ok=0
+    if [[ -n "$_LIVE_GUARD_SNAP" ]] && ! printf '%s' "$_LIVE_GUARD_SNAP" | python3 -I "$_LIVE_GUARD_PY" verify -; then
+        printf "${RED}  LIVE STATE BREACH: this suite wrote the live consent record or box registry (CFG-1798)${RESET}\n\n"
+        _live_ok=1
+    fi
+    [[ $TESTS_FAILED -eq 0 && $_live_ok -eq 0 ]]
 }
 
 # ── Assertions ───────────────────────────────────────────────────────────────

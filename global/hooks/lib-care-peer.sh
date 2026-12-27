@@ -12,13 +12,14 @@
 # the channel is this machine's, not one shift's (as the design's ~/.afd-care.peer sidecar, §5, sits outside too). For the
 # same reason the once-only mark of a surfaced message lives IN the message (told=), never in the watch's `seen` file,
 # which every arming clears: a re-armed watch, or the next shift's, repeats nothing.
-# kinds: note going-down down-ready bring-back restart-request lead-offer lead-accept. An id is a plain token
+# kinds: note going-down down-ready bring-back restart-request lead-offer lead-accept, and order order-taken order-stale
+# (CFG-1793, lib-care-order.sh: an order is typed by the receiving watch and confirmed back). An id is a plain token
 # ([A-Za-z0-9][A-Za-z0-9._-]{0,63}: a file name, never a path); a machine id is AFOS's (aos/machines.py _ID,
 # [a-z0-9][a-z0-9-]{0,15}). Knobs: CARE_PEER_DIR, CARE_PEER_LOG (~/.claude/logs/care-peer.log), CARE_PEER_KEEP (s a told
 # message is kept, 604800 = 7 days), CARE_NOW (tests: the clock). Sourced by care-watch.sh (care_peer_events, under the care
 # lock in the active shift) and care-peer.sh. Pure bash. Tests: setup/tests/test-care-peer.sh, test-care-watch.sh.
 
-CARE_PEER_KINDS=" note going-down down-ready bring-back restart-request lead-offer lead-accept "
+CARE_PEER_KINDS=" note going-down down-ready bring-back restart-request lead-offer lead-accept order order-taken order-stale "   # order*: CFG-1793 (lib-care-order.sh)
 CARE_PEER_ID_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
 CARE_PEER_MACHINE_RE='^[a-z0-9][a-z0-9-]{0,15}$'
 CARE_PEER_KEEP="${CARE_PEER_KEEP:-604800}"; [[ "$CARE_PEER_KEEP" =~ ^[0-9]+$ ]] || CARE_PEER_KEEP=604800
@@ -90,9 +91,15 @@ care_peer_events() {
             [[ "$P_told" =~ ^[0-9]+$ ]] && (( now - P_told > CARE_PEER_KEEP )) && rm -f "$f" 2>/dev/null
             continue
         fi
-        if [[ "$P_kind" == restart-request ]]; then echo "$(care_peer_line) — $(care_peer_restart)"; else care_peer_line; fi
+        case "$P_kind" in
+            restart-request) echo "$(care_peer_line) — $(care_peer_restart)" ;;
+            order) care_peer_line; declare -F care_order_take >/dev/null && care_order_take ;;   # CFG-1793: typed after the lock
+            order-taken|order-stale) if declare -F care_order_in >/dev/null; then care_order_in; else care_peer_line; fi ;;
+            *) care_peer_line ;;
+        esac
         P_told="$now"; care_peer_write "$f" || true
     done
+    declare -F care_order_sent_events >/dev/null && care_order_sent_events   # CFG-1793: no confirmation within 5 min
     return 0
 }
 

@@ -28,23 +28,23 @@ const Busy = (() => {
   function line({ fs = null, view = null } = {}) {
     if (!view || !view.live || view.confidential || view.dialog) return null;
     const w = wait({ fs, view });
-    if (on({ fs, view })) return w && w.kind === "agents" ? "agents" : "working";   // CFG-1775: a turn held for background agents — its own line
+    if (on({ fs, view })) return "working";
     const st = fs && fs.live ? fs.state : view.live.state || (WORKS(view.live.status) ? "working" : "idle");
     if (st !== "idle") return null;
-    return w && w.kind === "workflow" ? "workflow" : "idle";   // CFG-1756: a workflow wait is not idling
+    return w ? w.kind : "idle";   // CFG-1756 / CFG-1796: a workflow or background-agents wait is not idling — its own line
   }
   // CFG-1756 (the user 2026-12-24 19:1x: "in the real console this is recognizable, in afos console mode it looks too similar to
   // idling"): a session that only waits on a Workflow (status "shell", state idle — CFG-1752) carries the server's `wait`
   // ({kind: "workflow", name, phase, phases, runtime, label}, from its screen's progress row). The fleet state (every 5 s) wins
   // over the view's own read. A line he sends now is typed in and Claude Code takes it as when idle — the hint says so.
-  // CFG-1775: a session whose turn Claude Code holds for its background agents ("✻ Waiting for N background agents to finish";
-  // status "busy", state working) carries {kind: "agents", count, since, launched, oldest, label}: the same line in place of the
-  // working verb; a line he sends waits in the session's outbox until they end — its hint says that.
+  // CFG-1775 / CFG-1796: a session whose turn ended with background agents still running ("✻ Waiting for N background agents to
+  // finish" over an empty prompt; status "shell", state idle) carries {kind: "agents", count, since, launched, oldest, label}: the
+  // same kind of line; Claude Code takes a typed line then (fleet-care 2026-12-27), so a line he sends goes in now — the hint says so.
   const WAITS = {
     workflow: { label: "waiting on a workflow", hint: "it reads your line now; the workflow keeps running",
                 title: "a line you send is typed in and Claude Code takes it as when idle" },
-    agents: { label: "waiting for background agents", hint: "your line waits in its outbox until they finish",
-              title: "Claude Code holds the turn until its background agents end; a line you send waits in the session's outbox and its hooks deliver it when it goes on (CFG-1775)" },
+    agents: { label: "waiting for background agents", hint: "it reads your line now; its agents keep running",
+              title: "its turn is over while its background agents run: a line you send is typed in and Claude Code takes it as when idle (CFG-1796)" },
   };
   const isWait = (w) => !!w && typeof w === "object" && Object.prototype.hasOwnProperty.call(WAITS, w.kind);
   function wait({ fs = null, view = null } = {}) {
@@ -55,7 +55,7 @@ const Busy = (() => {
   const waitHint = (w) => (isWait(w) ? WAITS[w.kind].hint : "");
   const waitTitle = (w) => (isWait(w) ? WAITS[w.kind].title : "");
   const WAIT_HINT = WAITS.workflow.hint;   // the workflow's, as before
-  const dot = (d, w) => (d === "idle" && isWait(w) && w.kind === "workflow" ? "workflow" : d);   // a tab's dot: the workflow's own ring, never the idle blink; an agents wait keeps the busy pulse
+  const dot = (d, w) => (d === "idle" && isWait(w) ? "workflow" : d);   // a tab's dot: the waiting ring (a workflow's or background agents'), never the idle blink
   // CFG-1768 (the user 2026-12-25: "afos commands must be on same level as direct console commands"): Claude Code's auto-mode
   // classifier refused a call during the turn — the console shows `bash blocked by auto mode · /permissions · Auto mode: [<reason>]`
   // right above its input box while the spinner runs. The server reads it off the busy session's screen (`deny`, a real 2.1.348

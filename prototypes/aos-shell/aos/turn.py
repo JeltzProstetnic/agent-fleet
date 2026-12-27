@@ -200,12 +200,14 @@ def agents_wait(lib, path):
 
 def effective_wait(status, pid, path, lib, probe):
     """(status, wait) AFOS acts on for a session whose record says `status`.
-    CFG-1775: a busy or shell record whose transcript says the last turn ended into Claude Code's wait for its background agents reads
-    as "busy" — the turn is held and no line goes through until they end — with `wait` {"kind": "agents", "count", "since", "launched",
-    "oldest": None, "label"}; the transcript alone decides, the driver is not asked. Otherwise, as before: "busy" reads as "shell"
-    only when both signals agree — the transcript (lib, in process) says the turn is over but for Workflow calls AND the driver's
-    probe answers `workflow`; a probe answering `agent-wait` (the screen alone, where no transcript could be read here) is the agents
-    wait again, "busy". Anything else, and every other status, is returned as it is. `wait` (CFG-1756) is what the screen says about
+    CFG-1775 / CFG-1796: a busy or shell record whose transcript says the last turn ENDED (its turn_duration row written) with only
+    background agents pending reads as "shell" — Claude Code shows "Waiting for N background agents to finish" over an empty prompt
+    and takes a typed line (fleet-care 2026-12-27: the user's line to a project sat queued for it) — with `wait` {"kind": "agents", "count",
+    "since", "launched", "oldest": None, "label"}; the transcript alone decides, the driver is not asked. A turn in flight beside
+    the agents is no agents wait (the lib resets the count on every later row) and stays busy. Otherwise, as before: "busy" reads
+    as "shell" only when both signals agree — the transcript (lib, in process) says the turn is over but for Workflow calls AND the
+    driver's probe answers `workflow`; a probe answering `agent-wait` against such a transcript (the two disagree) stays "busy"
+    with the agents label. Anything else, and every other status, is returned as it is. `wait` (CFG-1756) is what the screen says about
     the workflow wait — {"kind": "workflow", "name", "phase", "phases", "runtime", "tokens", "count"}, at least the kind — for a
     "shell" that is a workflow wait; None otherwise."""
     if status not in ("busy", "shell"):
@@ -213,7 +215,7 @@ def effective_wait(status, pid, path, lib, probe):
     n, since, launched = agents_wait(lib, path)
     if n:
         wait = {"kind": "agents", "count": n, "since": since, "launched": launched, "oldest": None}
-        return "busy", dict(wait, label=wait_label(wait, time.time()))
+        return "shell", dict(wait, label=wait_label(wait, time.time()))
     if status != "busy" or not turn_over(lib, path):
         return status, None
     word, wait = probe.read(pid) if probe is not None else (None, None)

@@ -864,8 +864,13 @@ test_missing_lib_is_reported() {
     RC=0; OUT=$(CARE_ONCE=1 CARE_LIB="$TEST_TMPDIR/libs/lib-care.sh" bash "$WATCH" 2>&1) || RC=$?
     assert_eq "2" "$RC" "lib-care.sh without lib-care-peer.sh beside it: exit 2 (out: $OUT)"
     assert_contains "$OUT" "CARE_WATCH_BROKEN: lib-care-peer.sh" "naming the missing lib"
-    # Q-CFG-IDLE: lib-care-idle.sh (the idle sessions and the jobs they wait for) is deployed beside them too
+    # CFG-1793: lib-care-order.sh (peer orders typed here and confirmed back) is deployed beside them too
     cp "$REPO_ROOT/global/hooks/lib-care-peer.sh" "$TEST_TMPDIR/libs/"
+    RC=0; OUT=$(CARE_ONCE=1 CARE_LIB="$TEST_TMPDIR/libs/lib-care.sh" bash "$WATCH" 2>&1) || RC=$?
+    assert_eq "2" "$RC" "lib-care.sh without lib-care-order.sh beside it: exit 2 (out: $OUT)"
+    assert_contains "$OUT" "CARE_WATCH_BROKEN: lib-care-order.sh" "naming the missing lib"
+    # Q-CFG-IDLE: lib-care-idle.sh (the idle sessions and the jobs they wait for) is deployed beside them too
+    cp "$REPO_ROOT/global/hooks/lib-care-order.sh" "$TEST_TMPDIR/libs/"
     RC=0; OUT=$(CARE_ONCE=1 CARE_LIB="$TEST_TMPDIR/libs/lib-care.sh" bash "$WATCH" 2>&1) || RC=$?
     assert_eq "2" "$RC" "lib-care.sh without lib-care-idle.sh beside it: exit 2 (out: $OUT)"
     assert_contains "$OUT" "CARE_WATCH_BROKEN: lib-care-idle.sh" "naming the missing lib"

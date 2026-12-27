@@ -229,6 +229,15 @@
   the persona dot, the session view's `live` (chat and console) and the remote snapshot. A confidential session's workflow name
   stays in its console (the label says "waiting on a workflow · 1/2 · 55m50s").
 
+### CFG-1796 — a turn that ended with only background agents running takes your line at once (2026-12-27; the user: "messages not going through")
+- AFOS held a line to a project as "queued — busy, 1 ahead" while its screen showed "Waiting for 2 background agents to finish" over an
+  EMPTY prompt; Claude Code takes a typed line during that wait. CFG-1775's "takes no line" was wrong for typed lines.
+- A busy or shell record whose transcript says the turn ENDED (turn_duration written) with only background agents pending now reads
+  "shell" (free, as CFG-1736's background shell): the line is typed at once, a queued one on the next poll; the wait still rides as
+  the label ("waiting for 2 background agents · 17m — it reads your line now; its agents keep running"), the tab's dot is the
+  waiting ring. A turn in flight beside the agents stays busy, a held question still holds the line, and the driver types only on
+  the transcript's verdict (the screen alone still refuses). The caretaker still never restarts such a session.
+
 ### CFG-1775 — a session parked waiting for its background agents is labelled, not treated as idle (2026-12-25; a session sat on "✻ Waiting for N background agent(s) to finish" for ~50 min, unreachable)
 - Claude Code holds a turn that ended while background agents still run and takes no line until they end; its record says busy or
   shell, so the CFG-1736 rule (shell = idle) sent the wake word in, to queue there, and AFOS's lines sat as "queued" with no word why.

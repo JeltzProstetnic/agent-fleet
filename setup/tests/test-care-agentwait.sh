@@ -183,7 +183,7 @@ run_test "care-watch.sh end to end: CARE_AGENT_WAIT at 16 and 46 min from a real
 test_missing_lib_is_broken() {
     setup_env; arm 75
     mkdir -p "$TEST_TMPDIR/libs"
-    cp "$REPO_ROOT"/global/hooks/lib-care.sh "$REPO_ROOT"/global/hooks/lib-care-{match,ledger,restart,peer,idle,mode}.sh "$TEST_TMPDIR/libs/"
+    cp "$REPO_ROOT"/global/hooks/lib-care.sh "$REPO_ROOT"/global/hooks/lib-care-{match,ledger,restart,peer,order,idle,mode,remote}.sh "$TEST_TMPDIR/libs/"
     RC=0; OUT=$(CARE_ONCE=1 CARE_LIB="$TEST_TMPDIR/libs/lib-care.sh" bash "$WATCH" 2>&1) || RC=$?
     assert_eq "2" "$RC" "lib-care.sh without lib-care-agentwait.sh beside it: exit 2 (out: $OUT)"
     assert_contains "$OUT" "CARE_WATCH_BROKEN: lib-care-agentwait.sh" "naming the missing lib"

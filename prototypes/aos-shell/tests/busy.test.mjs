@@ -166,24 +166,26 @@ test("the dot: a workflow wait is its own dot, not idle; a question, an error or
 });
 
 // CFG-1775 (a session, 2026-12-25: a turn ended with a background agent still running — Claude Code held it, "✻ Waiting for 1 background
-// agent to finish", and took no line for 50 min): the server's wait {kind: "agents"} rides with status busy / state working; the chat and
-// console show the wait's line in place of the working verb, the hint says a send waits in the outbox; the dot stays the busy pulse.
+// agent to finish"): the server's wait {kind: "agents"} labels it; the chat and console show the wait's line.
 const AWAIT = { kind: "agents", count: 2, since: 1000, launched: 1000, oldest: null, label: "waiting for 2 background agents · 17m" };
 
-test("an agent wait: its own line while the session works; label, hint and title per kind; the dot stays busy", () => {
-  assert.equal(B.line({ fs: { live: true, state: "working", wait: AWAIT }, view: view({ status: "busy" }) }), "agents");
-  assert.equal(B.line({ fs: null, view: view({ status: "busy", wait: AWAIT }) }), "agents", "the view's own read");
-  assert.equal(B.line({ fs: { live: true, state: "working", wait: null }, view: view({ status: "busy", wait: AWAIT }) }), "working", "the fleet state is newer: a plain turn");
-  assert.equal(B.line({ fs: { live: true, state: "idle", wait: AWAIT }, view: view({ status: "shell" }) }), "idle", "an agents wait beside an idle state is not the workflow line");
-  assert.equal(B.line({ fs: null, view: view({ status: "busy", wait: AWAIT }, { dialog: { kind: "ask" } }) }), null, "a question wins");
-  assert.equal(B.on({ fs: { live: true, state: "working", wait: AWAIT }, view: view({ status: "busy" }) }), true, "it IS work for the tab's dot and the dots");
-  assert.deepEqual(B.wait({ fs: null, view: view({ status: "busy", wait: AWAIT }) }), AWAIT);
+// CFG-1796 (fleet-care 2026-12-27: the user's line to a project sat queued while its screen showed that wait over an EMPTY prompt): Claude Code
+// takes a typed line during it, so the server sends the agents wait with status "shell" / state idle — the wait's line in place of the
+// idle glyph, the hint says the line goes in now, the tab's dot the waiting ring (not the idle blink, not the busy pulse).
+test("an agent wait: its own line while the session is free; label, hint and title per kind; the dot is the waiting ring", () => {
+  assert.equal(B.line({ fs: { live: true, state: "idle", wait: AWAIT }, view: view({ status: "shell" }) }), "agents");
+  assert.equal(B.line({ fs: null, view: view({ status: "shell", wait: AWAIT }) }), "agents", "the view's own read");
+  assert.equal(B.line({ fs: { live: true, state: "working", wait: null }, view: view({ status: "shell", wait: AWAIT }) }), "working", "the fleet state is newer: a turn runs");
+  assert.equal(B.line({ fs: { live: true, state: "idle", wait: null }, view: view({ status: "shell", wait: AWAIT }) }), "idle", "the fleet state is newer: the agents ended");
+  assert.equal(B.line({ fs: null, view: view({ status: "shell", wait: AWAIT }, { dialog: { kind: "ask" } }) }), null, "a question wins");
+  assert.equal(B.on({ fs: { live: true, state: "idle", wait: AWAIT }, view: view({ status: "shell" }) }), false, "it is NOT work: the send queue types his line");
+  assert.deepEqual(B.wait({ fs: null, view: view({ status: "shell", wait: AWAIT }) }), AWAIT);
   assert.equal(B.waitLabel(AWAIT), AWAIT.label);
   assert.equal(B.waitLabel({ kind: "agents" }), "waiting for background agents", "no label from the server: the plain words");
-  assert.equal(B.waitHint(AWAIT), "your line waits in its outbox until they finish");
+  assert.equal(B.waitHint(AWAIT), "it reads your line now; its agents keep running");
   assert.equal(B.waitHint(WAIT), B.WAIT_HINT, "the workflow's hint as before");
-  assert.ok(B.waitTitle(AWAIT).includes("outbox") && B.waitTitle(WAIT).includes("as when idle"), "a title per kind");
+  assert.ok(B.waitTitle(AWAIT).includes("as when idle") && !B.waitTitle(AWAIT).includes("outbox"), "the title says the line is taken now");
   assert.equal(B.waitHint({ kind: "other" }), "", "an unknown kind: nothing");
-  assert.equal(B.dot("idle", AWAIT), "idle", "no ring for an agents wait: its state is working, its dot the busy pulse");
+  assert.equal(B.dot("idle", AWAIT), "workflow", "the waiting ring, as for a workflow: free, but not idling");
   assert.equal(B.dot("busy", AWAIT), "busy");
 });

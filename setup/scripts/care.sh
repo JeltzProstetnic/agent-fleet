@@ -249,6 +249,8 @@ peer() {
     if [[ "${1-}" == retry && $# -eq 1 ]]; then exec "${BASH:-bash}" "$cp" retry; fi
     (( $# >= 2 )) || usage
     to="$1" kind="$2"; shift 2
+    # CFG-1793: `peer <machine> order <project> "<text>"` — the first word is the project
+    if [[ "$kind" == order && $# -ge 1 && "$1" != --* ]]; then args+=(--sessions "[\"$1\"]"); shift; fi
     while (( $# )); do
         case "$1" in
             --text|--ordered|--sessions) (( $# >= 2 )) || usage; args+=("$1" "$2"); shift 2 ;;

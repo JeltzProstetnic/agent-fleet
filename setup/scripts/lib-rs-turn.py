@@ -21,6 +21,9 @@ ccconsole.py draws the wait line from it). `over` then answers `mid-turn: waitin
 call whose result says it was launched asynchronously (toolUseResult status async_launched / isAsync, or "Async agent launched"),
 less those a `<task-notification>` row names afterwards by task-id or tool-use-id — except one saying the agent "may resume on
 its own" (it stopped with background work of its own; Claude Code still counts it).
+CFG-1796 (fleet-care 2026-12-27 00:00): the "takes no line" above was wrong for TYPED lines — a project showed that wait over an empty
+prompt and Claude Code takes a typed line then; AFOS and remote-session-nudge.sh type into such a session (the agents' wait is no
+turn in flight). `over` still answers mid-turn for it on purpose: the caretaker must not restart a session whose agents still run.
 
 Why this exists: Claude Code 2.1.348 writes the session record's status "busy" for the whole time a Workflow runs, though the
 turn is over, the screen shows the empty `❯` prompt under "✻ Waiting for 1 dynamic workflow to finish" and a typed line is
@@ -152,7 +155,8 @@ def agent_wait_reason(st):
     """The FORMAT other scripts parse (module docstring): the count, the wait's start and the oldest pending launch, then the why."""
     n, since, launched = st["pending"], st["since"], min((t for t, _ in st["launched"].values() if t is not None), default=None)
     return (f"waiting for {n} background agent{'s' if n != 1 else ''} to finish since {since if since is not None else '-'} "
-            f"(oldest launched {launched if launched is not None else '-'}) — Claude Code holds the turn and takes no line until they end (CFG-1775)")
+            f"(oldest launched {launched if launched is not None else '-'}) — the turn's work is done, its agents still run (CFG-1775); "
+            f"a typed line is taken (CFG-1796)")
 
 
 def judge(events):

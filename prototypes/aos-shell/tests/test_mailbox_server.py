@@ -922,3 +922,53 @@ def test_chat_mode_turns_working_again_the_moment_a_line_reaches_the_session_and
     assert v["messages"][-1]["role"] == "user" and v["messages"][-1]["text"] == "while the workflow runs", v["messages"][-1]
     r = _post(base + "/api/session/waity/send", {"text": "and another", "send": "pg-next"})
     assert r["label"] == "queued — busy" and _nudges(shell) == [], r
+
+
+# ---- CFG-1796 (fleet-care 2026-12-27 00:00; the user: "messages not going through"): his line sat "queued — busy, 1 ahead" while
+# the project's turn had ENDED — "Waiting for 2 background agents to finish" over an empty prompt, which takes a typed line. A turn that
+# ended with only background agents pending (the transcript's turn_duration row, pendingBackgroundAgentCount) is free for delivery:
+# typed at once like CFG-1736's shell; a turn in flight beside them stays busy, and a held question still holds the line. ----
+from test_turn import AG_WAIT  # noqa: E402
+
+
+@pytest.mark.parametrize("record", ["busy", "shell"])
+def test_a_turn_ended_with_only_background_agents_pending_takes_his_line_at_once(shell, record):
+    base = shell["base"]
+    _nudge_stub(shell)
+    _workflow(shell, rows=AG_WAIT, word="busy")   # a probe that would say busy is never asked: the transcript decides
+    _idle(shell, status=record)
+    shell["app"]._cache.pop("turn-14", None)
+    v = _view(base, "waity")
+    assert v["live"]["status"] == "shell" and v["live"]["wait"]["kind"] == "agents", v["live"]
+    assert v["live"]["wait"]["label"].startswith("waiting for 1 background agent"), v["live"]["wait"]
+    st = _get(base + "/api/fleet-state")["sessions"]["waity"]
+    assert st["state"] == "idle" and (st.get("wait") or {}).get("kind") == "agents", st
+    r = _post(base + "/api/session/waity/send", {"text": "to proj-a while its builders run", "send": "pg-ag"})
+    assert r["ok"] is True and r["label"] == "delivered" and _typed(shell) == ["to proj-a while its builders run"], (r, _typed(shell))
+    assert _outbox(shell) == [] and _probes(shell) == [], (_outbox(shell), _probes(shell))
+
+
+def test_a_line_queued_mid_turn_is_typed_on_the_next_poll_once_the_turn_ends_into_the_agents_wait(shell):
+    base, app = shell["base"], shell["app"]
+    _nudge_stub(shell, hook=False)
+    _workflow(shell, rows=AG_WAIT[:3], word="busy")   # the launch's result is in, the model answers it: in flight
+    r = _post(base + "/api/session/waity/send", {"text": "after its turn", "send": "pg-ag2"})
+    assert r["why"] == "queued" and r["label"] == "queued — busy" and _typed(shell) == [], r
+    write_rows(shell["trs"][14], AG_WAIT)   # the turn ended; one background agent still runs
+    app._cache.pop("turn-14", None)
+    app.NUDGE_GAP = 0
+    v = _view(base, "waity")
+    assert v["live"]["status"] == "shell" and _typed(shell) == ["after its turn"], (v["live"], _typed(shell))
+    assert v["sends"][0]["state"] == "delivered", v["sends"]
+
+
+def test_a_question_held_beside_the_agents_wait_still_holds_the_line(shell):
+    from test_dialog_round import hold_slot
+    base = shell["base"]
+    _nudge_stub(shell)
+    _workflow(shell, rows=AG_WAIT, word="busy")
+    _idle(shell, status="shell")
+    hold_slot(shell["tmp"], "waity", {"id": "toolu_q1796", "questions": []})
+    shell["app"]._cache.pop("sessions", None)
+    r = _post(base + "/api/session/waity/send", {"text": "not into a question", "send": "pg-ag3"})
+    assert r["ok"] is False and r["why"] == "queued" and r["hold"] == "question" and _typed(shell) == [], (r, _typed(shell))

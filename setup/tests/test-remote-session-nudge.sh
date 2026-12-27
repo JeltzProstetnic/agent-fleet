@@ -346,22 +346,33 @@ run_test "15: CFG-1765: an idle wake stays under 2 s with 1,200 processes in /pr
 # would have typed the word in, to queue there. Now the transcript's turn_duration row with pendingBackgroundAgentCount (lib-rs-turn.py)
 # makes the session `agent-wait`: nothing typed, the probe says so with the wait's JSON; with no readable transcript the screen
 # (lib-rs-wait.py) decides. The fixture rows' time is 2026-12-24T18:50Z = 1798138200.
+# CFG-1796 (fleet-care 2026-12-27 00:00): that premise was wrong for delivery — a project's screen showed the wait over an EMPTY prompt and
+# Claude Code takes a typed line then. A turn that ENDED with agents pending (the transcript says so) is typed into like shell; the
+# probe still says agent-wait with the JSON (AFOS's label); mid-turn, a held question, or the screen alone (no transcript) refuse.
 AW_JSON='{"kind": "agents", "count": 1, "since": 1798138200, "launched": 1798138200, "oldest": null}'
-test_agent_wait_refused_and_probed() {
+test_agent_wait_typed_and_probed() {
     n_setup
     local out r st
     for st in shell busy; do
         n_status "$st"; n_transcript prompt agent agent-launched reply ended-pending
         : > "$N_LOG"
         r=$(n_nudge)
-        assert_eq 3 "${r%% *}" "$st record, the turn ended with an agent pending: not woken (rc+ms: $r; err: $(cat "$TEST_TMPDIR/err"))"
-        assert_eq "" "$(n_keys)" "$st: nothing typed"
-        assert_file_contains "$TEST_TMPDIR/err" "waiting for its background agents" "$st: the reason names the wait"
-        assert_file_contains "$TEST_TMPDIR/err" "waits in its outbox" "$st: and that the line waits"
-        assert_eq 0 "$(grep -c '^capture-pane' "$N_LOG" || true)" "$st: the transcript decides — the screen is not read"
+        assert_eq 0 "${r%% *}" "$st record, the turn ended with an agent pending: woken (rc+ms: $r; err: $(cat "$TEST_TMPDIR/err"))"
+        assert_eq "send-keys -t %7 -l -- afos|send-keys -t %7 Enter|" "$(n_keys)" "$st: two writes, as into an idle session"
         out=$(bash "$NUDGE" "$N_PID" --probe 2>/dev/null)
         assert_eq "wait $AW_JSON|agent-wait" "$(tr '\n' '|' <<<"$out" | sed 's/|$//')" "$st: --probe: the wait's JSON (count, since, launched from the transcript; oldest null), then agent-wait (got: $out)"
     done
+    n_status busy; n_transcript prompt agent agent-launched   # the launch's result is in: the model answers it — a turn in flight (record busy, as Claude Code writes it then)
+    : > "$N_LOG"; r=$(n_nudge)
+    assert_eq 3 "${r%% *}" "mid-turn beside a background agent: not woken (rc+ms: $r)"
+    assert_eq "" "$(n_keys)" "mid-turn: nothing typed"
+    n_transcript prompt agent agent-launched reply ended-pending
+    printf '{"pid": %s, "sid": "sid-%s", "project": "x", "mode": "afos", "at": 1, "tool_input": {"questions": []}}\n' "$$" "$N_PID" > "$AFD_MSG_DIR/.ask/sid-$N_PID.json"
+    : > "$N_LOG"; r=$(n_nudge)
+    assert_eq 3 "${r%% *}" "the agents wait with a question held for the user: not woken (rc+ms: $r)"
+    assert_eq "" "$(n_keys)" "held question: nothing typed"
+    assert_file_contains "$TEST_TMPDIR/err" "question is held" "the reason names the question"
+    rm -f "$AFD_MSG_DIR/.ask/sid-$N_PID.json"
     n_transcript prompt agent agent-launched reply ended-pending agent-notice   # the agent ended: its notification is a notice the model answers
     n_status busy; out=$(bash "$NUDGE" "$N_PID" --probe 2>/dev/null); assert_eq busy "$out" "the notification arrived, a busy record: busy, mid-turn as before"
     n_status shell; r=$(n_nudge); assert_eq 0 "${r%% *}" "a shell record after it: woken as before (CFG-1736) (rc+ms: $r; err: $(cat "$TEST_TMPDIR/err"))"
@@ -372,15 +383,16 @@ test_agent_wait_refused_and_probed() {
     assert_eq 'wait {"kind": "agents", "count": 2, "oldest": "1h31m5s"}|agent-wait' "$(tr '\n' '|' <<<"$out" | sed 's/|$//')" "no transcript, busy, the screen shows the wait: agent-wait with the screen's JSON (got: $out)"
     assert_eq 1 "$(grep -c '^capture-pane' "$N_LOG" || true)" "one capture"
     : > "$N_LOG"; n_status shell; r=$(n_nudge)
-    assert_eq 3 "${r%% *}" "no transcript, shell, the screen shows the wait: not woken (rc+ms: $r)"
+    assert_eq 3 "${r%% *}" "no transcript, shell, the screen shows the wait: not woken — the screen alone never types (rc+ms: $r)"
     assert_eq "" "$(n_keys)" "nothing typed"
+    assert_file_contains "$TEST_TMPDIR/err" "waiting for its background agents" "the reason names the wait"
     assert_eq 1 "$(grep -c '^capture-pane' "$N_LOG" || true)" "the one read serves the status check"
     : > "$N_LOG"; n_status shell; n_screen "● done" "" "$RULE" "❯ " "$RULE" "  x [Opus] ▓░░ 21%"
     r=$(n_nudge); assert_eq 0 "${r%% *}" "no transcript, shell, an idle screen: woken as before (rc+ms: $r; err: $(cat "$TEST_TMPDIR/err"))"
     assert_eq 2 "$(grep -c '^capture-pane' "$N_LOG" || true)" "that read served the box check too, then the one proof read after Enter (CFG-1768 F3): two captures"
     n_teardown
 }
-run_test "23: CFG-1775: a turn ended with background agents pending → agent-wait: rc 3, nothing typed, --probe with the wait's JSON; without a transcript the screen decides" test_agent_wait_refused_and_probed
+run_test "23: CFG-1775/1796: a turn ended with background agents pending → agent-wait: typed like idle, --probe with the wait's JSON; mid-turn, a held question or the screen alone → rc 3" test_agent_wait_typed_and_probed
 
 # ---- CFG-1768 (the user 2026-12-25 16:3x: "afos commands must be on same level as direct console commands"): his WHOLE line typed
 # as the prompt of a free session — `--line "<text>"` instead of the wake word, through the same checks and the same two writes;

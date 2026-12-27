@@ -1772,8 +1772,8 @@ class App:
         """CFG-1756: status_now's word and, for a workflow wait, what the screen says about it — {"kind": "workflow", "name",
         "phase", "phases", "runtime", "tokens", "count", "label"} (aos/turn.py effective_wait) — else None. One probe, one cache
         entry, for both: the page's label ("waiting on workflow <name> · 1/2 · 55m50s") rides beside the status, never in it.
-        CFG-1775: a busy OR shell record whose transcript says the turn is held for background agents reads "busy" with
-        {"kind": "agents", …} — read in process, no probe (aos/turn.py agents_wait)."""
+        CFG-1775 / CFG-1796: a busy OR shell record whose transcript says the turn ended with only background agents pending reads
+        "shell" (free: his line is typed) with {"kind": "agents", …} — read in process, no probe (aos/turn.py agents_wait)."""
         if status not in ("busy", "shell") or not pid:
             return status, None
         # one entry per pid (DIALOG_TTL), good only for the status it was read under: a turn's end (busy → shell) is seen at once,
@@ -2379,8 +2379,8 @@ class App:
                 s["why"] = failed or gpu
                 s["state"] = pstate.session_state(s.pop("_status"), question=s["question"], gpu=bool(gpu), failed=failed,
                                                   restarting=(s["autocls"] or {}).get("state") in ("woken", "running"))
-                # CFG-1756: an error, the GPU queue or a restart says more; CFG-1775: an agents wait rides with "working" (the turn is held), not idle
-                if s.get("wait") and s["state"] != ("working" if s["wait"].get("kind") == "agents" else "idle"):
+                # CFG-1756: an error, the GPU queue or a restart says more; CFG-1796: an agents wait rides with idle too (the turn is over)
+                if s.get("wait") and s["state"] != "idle":
                     s["wait"] = None
                 if s.get("wait") and not s["why"]:   # the hover's why: "waiting on workflow <name> · 1/2 · 55m50s"
                     s["why"] = s["wait"].get("label")
