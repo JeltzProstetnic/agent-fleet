@@ -14,7 +14,7 @@ _run() {   # source the module as config-check.sh does; prints WARNINGS
     source "$CHECK"
     printf '%s' "$WARNINGS"
 }
-_root() { export TMP_ROOT="$TEST_TMPDIR/root"; mkdir -p "$TMP_ROOT/pytest-of-x/a"; : > "$TMP_ROOT/pytest-of-x/a/f"; }
+_root() { export TMP_ROOT="$TEST_TMPDIR/root" INOTIFY_PROC="$TEST_TMPDIR/no-proc"; mkdir -p "$TMP_ROOT/pytest-of-x/a"; : > "$TMP_ROOT/pytest-of-x/a/f"; }
 
 t_high_is_surfaced() {
     _root; CONFIG_REPO="$REPO_ROOT"; PROJECT_DIR="$TEST_TMPDIR/proj"
@@ -50,5 +50,27 @@ t_hung_script_is_bounded() {
     unset TMP_ROOT
 }
 run_test "a hung script is cut by TMP_INODES_CHECK_TIMEOUT and adds nothing" t_hung_script_is_bounded
+
+# CFG-1791: the same module surfaces the INOTIFY line of setup/scripts/inotify-check.sh (a fixture /proc)
+_proc() {   # <max> <n inotify fds of one pasta>
+    export INOTIFY_PROC="$TEST_TMPDIR/proc"; mkdir -p "$INOTIFY_PROC/sys/fs/inotify" "$INOTIFY_PROC/4242/fd"
+    echo "$1" > "$INOTIFY_PROC/sys/fs/inotify/max_user_instances"; echo pasta > "$INOTIFY_PROC/4242/comm"
+    local i; for i in $(seq 1 "$2"); do ln -s 'anon_inode:inotify' "$INOTIFY_PROC/4242/fd/$i"; done
+}
+t_inotify_surfaced() {
+    _root; _proc 10 9; CONFIG_REPO="$REPO_ROOT"
+    local w; w=$(TMP_INODES_PCT=101 _run)
+    assert_contains "$w" "INOTIFY: 9/10 user inotify instances (90%) — top: pasta (9)" "a high inotify use reaches WARNINGS ($w)"
+    assert_not_contains "$w" "TMP_INODES" "alone when /tmp is fine"
+    unset TMP_ROOT INOTIFY_PROC
+}
+run_test "CFG-1791: at 80 % inotify instances the INOTIFY line is in WARNINGS" t_inotify_surfaced
+
+t_inotify_quiet() {
+    _root; _proc 10 2; CONFIG_REPO="$REPO_ROOT"
+    assert_eq "" "$(TMP_INODES_PCT=101 _run)" "below 80 %: WARNINGS unchanged"
+    unset TMP_ROOT INOTIFY_PROC
+}
+run_test "CFG-1791: below 80 % inotify instances: nothing" t_inotify_quiet
 
 suite_summary

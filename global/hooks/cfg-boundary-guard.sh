@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # cfg-boundary-guard.sh — PreToolUse hook: the cross-project write boundary, and the write
-# lock on the consent record (CFG-1770).
+# locks on the consent record (CFG-1770) and the box registry (CFG-1786).
 #
 # ONE policy, five tools. ~/.claude/* and <config-repo>/global/* are owned by the
 # config repo. A session whose project is not the config repo may not write there,
@@ -48,6 +48,18 @@
 # a forgery); without jq the fallback parsers are first-match only; and everything the
 # heuristic above skips.
 #
+# BOX REGISTRY (CFG-1786): ~/.local/state/fleet-boxes/<name>.json records each subagent box's
+# container, worktree and write paths; the subagent guards (lib-agent-gate.sh) read it. Its
+# writer is setup/scripts/testbox.sh (afx testbox new/rm/gc), whose own `>` runs inside the
+# script — invisible to the Bash arm, so no allowlist is needed. Locked exactly like the consent
+# record (the same code, kind `registry`), with two differences: `mkdir` / `install -d` pass
+# (an empty dir forges no entry; the dir is made by hand on a fresh machine), and the dir named
+# by TESTBOX_STATE_DIR, when set and absolute, is locked beside the default. The basename
+# `fleet-boxes` is also the box worktrees' parent (~/.cache/fleet-boxes/), so a command naming a
+# worktree takes the full scan (tens of ms) and is then allowed. This lock is the TRIPWIRE: the
+# guards verify every box against podman (lib-agent-gate.sh box_verify), so a forged entry that
+# gets past the text heuristic still widens nothing.
+#
 # Exit 2 + stderr = block. Exit 0 = allow.
 
 INPUT=$(cat)
@@ -69,16 +81,27 @@ _classify "${INPUT%%\"tool_input\"*}"
 [[ -n "$TOOL" ]] || _classify "$INPUT"
 [[ -n "$TOOL" ]] || exit 0
 
-# ── The consent record's locked dirs (CFG-1770) ──────────────────────────────
+# ── The locked dirs: consent record (CFG-1770), box registry (CFG-1786) ──────
 
-_CONSENT_DIRS=("$HOME/.local/state/fleet-consent")
-[[ -n "${FLEET_CONSENT_LOG:-}" && "$FLEET_CONSENT_LOG" == */* ]] && _CONSENT_DIRS+=("${FLEET_CONSENT_LOG%/*}")
+# _LOCKED_DIRS[i] is locked as kind _LOCKED_KINDS[i]: `consent` — the owner's recorded answers,
+# written by the consent recorder only; `registry` — the fleet-testbox registry, written by
+# testbox.sh only. Order matters for the message when one path is a parent of both (the
+# consent dir, first, names it).
+_LOCKED_DIRS=() _LOCKED_KINDS=()
+_lock() { _LOCKED_DIRS+=("$1"); _LOCKED_KINDS+=("$2"); }
+_lock "$HOME/.local/state/fleet-consent" consent
+[[ -n "${FLEET_CONSENT_LOG:-}" && "$FLEET_CONSENT_LOG" == */* ]] && _lock "${FLEET_CONSENT_LOG%/*}" consent
+_lock "$HOME/.local/state/fleet-boxes" registry
+[[ "${TESTBOX_STATE_DIR:-}" == /?* ]] && _lock "${TESTBOX_STATE_DIR%/}" registry
+# `podman` — the user's podman configuration (CFG-1786 round 4 A3): a mounts.conf there would add a mount to EVERY box,
+# a storage.conf move its root; the gate admits only the mounts it has measured, so a change here is a tripwire too
+_lock "$HOME/.config/containers" podman
 
-# _consent_named TEXT → 0 when TEXT names a locked dir, or its parent (a copy INTO the parent can
+# _locked_named TEXT → 0 when TEXT names a locked dir, or its parent (a copy INTO the parent can
 # create the dir — F1), at all: the Bash text filter.
-_consent_named() {
+_locked_named() {
     local d p
-    for d in "${_CONSENT_DIRS[@]}"; do
+    for d in "${_LOCKED_DIRS[@]}"; do
         [[ "$1" == *"${d##*/}"* ]] && return 0
         p="${d%/*}"
         [[ "$p" == */*/* && "$1" == *"${p#"${p%/*/*}"/}"* ]] && return 0
@@ -87,16 +110,16 @@ _consent_named() {
 }
 
 # Bash fast path, before any subprocess or repo detection: the owned area cannot be
-# named without ".claude" or "global" in the text, the consent dir not without its name,
+# named without ".claude" or "global" in the text, a locked dir not without its name,
 # and a target the hook could not resolve is skipped anyway. The two exceptions are git
 # apply / patch, whose targets live inside the patch. Checked on the tool_input part of
 # the payload only — transcript_path lives under ~/.claude on vanilla installs and would
 # defeat it.
-_NAMES_CONSENT=0
+_NAMES_LOCKED=0
 if [[ "$TOOL" == Bash ]]; then
     _TI="${INPUT#*\"tool_input\"}"
-    _consent_named "$_TI" && _NAMES_CONSENT=1
-    if [[ $_NAMES_CONSENT -eq 0 && "$_TI" != *".claude"* && "$_TI" != *global* \
+    _locked_named "$_TI" && _NAMES_LOCKED=1
+    if [[ $_NAMES_LOCKED -eq 0 && "$_TI" != *".claude"* && "$_TI" != *global* \
           && "$_TI" != *apply* && "$_TI" != *patch* ]]; then
         exit 0
     fi
@@ -154,7 +177,7 @@ _block() {
     exit 2
 }
 
-# ── Consent record lock (CFG-1770) ───────────────────────────────────────────
+# ── Locked-dir check (CFG-1770 / CFG-1786) ───────────────────────────────────
 
 # _real PATH → _RP: PATH with ~ expanded and canonicalised (symlinks followed, missing
 # components allowed). Without realpath: the literal path, / noise collapsed — the direct
@@ -168,34 +191,44 @@ _real() {
     _RP="${p:-/}"
 }
 
-# _consent_init — the literal and the canonical form of every locked dir, computed once.
-_CONSENT_PATS=()
-_consent_init() {
-    local d
-    [[ ${#_CONSENT_PATS[@]} -eq 0 ]] || return 0
-    for d in "${_CONSENT_DIRS[@]}"; do
-        _CONSENT_PATS+=("${d%/}")
-        _real "$d"; _CONSENT_PATS+=("${_RP%/}")
+# _locked_init — the literal and the canonical form of every locked dir, each with its kind, computed once.
+_LOCKED_PATS=() _LOCKED_PAT_KINDS=()
+_locked_init() {
+    local i
+    [[ ${#_LOCKED_PATS[@]} -eq 0 ]] || return 0
+    for i in "${!_LOCKED_DIRS[@]}"; do
+        _LOCKED_PATS+=("${_LOCKED_DIRS[$i]%/}"); _LOCKED_PAT_KINDS+=("${_LOCKED_KINDS[$i]}")
+        _real "${_LOCKED_DIRS[$i]}"; _LOCKED_PATS+=("${_RP%/}"); _LOCKED_PAT_KINDS+=("${_LOCKED_KINDS[$i]}")
     done
 }
 
-# _in_consent PATH → 0 when PATH resolves to a locked dir or anything below it; the dir hit is in _CONSENT_HIT.
-_in_consent() {
-    local c
-    _consent_init
+# _in_locked PATH → 0 when PATH resolves to a locked dir or anything below it; the dir hit is in _LOCK_HIT, its kind in _LOCK_KIND.
+_in_locked() {
+    local i
+    _locked_init
     _real "$1"
-    for c in "${_CONSENT_PATS[@]}"; do
-        if [[ "$_RP" == "$c" || "$_RP" == "$c/"* ]]; then _CONSENT_HIT="$c"; return 0; fi
+    for i in "${!_LOCKED_PATS[@]}"; do
+        if [[ "$_RP" == "${_LOCKED_PATS[$i]}" || "$_RP" == "${_LOCKED_PATS[$i]}/"* ]]; then
+            _LOCK_HIT="${_LOCKED_PATS[$i]}"; _LOCK_KIND="${_LOCKED_PAT_KINDS[$i]}"; return 0
+        fi
     done
     return 1
 }
 
-# _consent_block PATH [HOW] — HOW names the Bash construct; empty for the file tools.
-_consent_block() {
+# _lock_block PATH [HOW] — the refusal for the locked dir hit (_LOCK_HIT / _LOCK_KIND); HOW names the Bash
+# construct, empty for the file tools. The registry lets a bare `mkdir` / `install -d` through (CFG-1786).
+_lock_block() {
     local via="" what="is"
+    [[ "$_LOCK_KIND" == registry && ( "${2:-}" == mkdir || "${2:-}" == "install -d" ) ]] && return 0
     [[ -n "${2:-}" ]] && via=" — this Bash command would write it via $2"
-    _real "$1"; [[ "$_CONSENT_HIT" == "$_RP/"* ]] && what="is a parent of"
-    echo "BLOCKED: $1 $what the fleet consent record (${_CONSENT_HIT}/)${via}. It holds the owner's recorded answers, which the MG-OK gates trust; only the consent recorder — the AskUserQuestion hook consent-record.sh (lib-agent-gate.sh record), a hook process — may write it, and a tool call writing there would forge an answer. Reading it is allowed." >&2
+    _real "$1"; [[ "$_LOCK_HIT" == "$_RP/"* ]] && what="is a parent of"
+    if [[ "$_LOCK_KIND" == registry ]]; then
+        echo "BLOCKED: $1 $what the fleet-testbox registry (${_LOCK_HIT}/)${via}. It records each subagent box's container, worktree and write paths, which the subagent guards (lib-agent-gate.sh) read; a tool call writing there would forge a box's grant. Only testbox.sh (afx testbox new/rm/gc), from inside the script, writes it. Reading it is allowed." >&2
+    elif [[ "$_LOCK_KIND" == podman ]]; then
+        echo "BLOCKED: $1 $what the user's podman configuration (${_LOCK_HIT}/)${via}. A mounts.conf or containers.conf there changes what every fleet-testbox box mounts, a storage.conf where podman keeps them; the subagent gate (lib-agent-gate.sh) admits a box only with the mounts it has measured, so this dir is locked like the box registry (CFG-1786). MG edits it by hand if podman needs it. Reading it is allowed." >&2
+    else
+        echo "BLOCKED: $1 $what the fleet consent record (${_LOCK_HIT}/)${via}. It holds the owner's recorded answers, which the MG-OK gates trust; only the consent recorder — the AskUserQuestion hook consent-record.sh (lib-agent-gate.sh record), a hook process — may write it, and a tool call writing there would forge an answer. Reading it is allowed." >&2
+    fi
     exit 2
 }
 
@@ -209,7 +242,7 @@ if [[ "$TOOL" != Bash ]]; then
         FILE_PATH=$(printf '%s' "$INPUT" | grep -oE '"(file_path|notebook_path)"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
     fi
     [ -z "$FILE_PATH" ] && exit 0
-    _in_consent "$FILE_PATH" && _consent_block "$FILE_PATH"
+    _in_locked "$FILE_PATH" && _lock_block "$FILE_PATH"
     [[ $_CFG_SESSION -eq 1 ]] && exit 0
     RESOLVED_PATH="${FILE_PATH/#\~/$HOME}"
     _owned "$RESOLVED_PATH" && _block "$FILE_PATH"
@@ -226,8 +259,8 @@ else
           | sed 's/.*"command"[^"]*"\([^"]*\)"/\1/')
 fi
 [ -z "$CMD" ] && exit 0
-# The config repo may write its own area; for its sessions only the consent lock is left to judge.
-[[ $_CFG_SESSION -eq 1 && $_NAMES_CONSENT -eq 0 ]] && exit 0
+# The config repo may write its own area; for its sessions only the locked dirs are left to judge.
+[[ $_CFG_SESSION -eq 1 && $_NAMES_LOCKED -eq 0 ]] && exit 0
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib-shell-scan.sh"
 if ! type _scan_text &>/dev/null; then
@@ -239,17 +272,18 @@ fi
 # recursive copy of unknown names under DEST (F1) — refused when DEST is a locked dir, inside one,
 # or an ancestor of one, since the copy could carry the dir in.
 _on_write_target() {
-    _in_consent "$1" && _consent_block "$1" "$2"
+    _in_locked "$1" && _lock_block "$1" "$2"
     [[ $_CFG_SESSION -eq 0 ]] && _owned "$1" "$2" && _block "$1" "$2"
     return 0
 }
-_on_link_source() { _in_consent "$1" && _consent_block "$1" "$2"; return 0; }
+_on_link_source() { _in_locked "$1" && _lock_block "$1" "$2"; return 0; }
 _on_write_tree() {
-    local c
-    _consent_init; _real "$1"
-    for c in "${_CONSENT_PATS[@]}"; do
+    local i c
+    _locked_init; _real "$1"
+    for i in "${!_LOCKED_PATS[@]}"; do
+        c="${_LOCKED_PATS[$i]}"
         if [[ "$_RP" == "$c" || "$_RP" == "$c/"* || ( "$_RP" != / && "$c" == "$_RP/"* ) ]]; then
-            _CONSENT_HIT="$c"; _consent_block "$1" "$2 (a recursive copy of unknown names)"
+            _LOCK_HIT="$c"; _LOCK_KIND="${_LOCKED_PAT_KINDS[$i]}"; _lock_block "$1" "$2 (a recursive copy of unknown names)"
         fi
     done
     return 0

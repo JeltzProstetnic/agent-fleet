@@ -79,7 +79,8 @@
 #                                                  the message itself (lib-care-peer.sh), so a new shift repeats nothing.
 #                                                  Information: nothing types, nothing restarts (slices B/C give kinds actions)
 #                         TMP_INODES: <pct>% — top: <dir> (<n> files), …   CFG-1767: /tmp inode use ≥ 80 %, once per crossing
-#                                                  and per 5-point rise (tmp-inode-check.sh --once; CARE_TMP_CHECK overrides)
+#                                                  and per 5-point rise (tmp-inode-check.sh --once; CARE_TMP_CHECK overrides);
+#                                                  INOTIFY: <used>/<max> … the same for inotify instances (CFG-1791, CARE_INOTIFY_CHECK)
 #   always                CARE_OFF                 the arming this watch started under ended (`care off`, or a
 #                                                  new arming replaced it); exit 0
 #   refusals              CARE_WATCH_FOREIGN (exit 3: run in a session that is not the caretaker),
@@ -538,6 +539,7 @@ scan() {
     care_restart_launch   # CFG-1638: the restarts emit queued, launched outside the lock (tmux-launch.sh takes a moment)
     # CFG-1767: TMP_INODES once per crossing of 80 % and per 5-point rise (its mark in the state dir); fails open
     timeout -k 2 20 bash "${CARE_TMP_CHECK:-$SCRIPT_DIR/tmp-inode-check.sh}" --once "$CARE_D/tmp-inodes" 2>/dev/null </dev/null || true
+    timeout -k 2 10 bash "${CARE_INOTIFY_CHECK:-$SCRIPT_DIR/inotify-check.sh}" --once "$CARE_D/inotify" 2>/dev/null </dev/null || true   # CFG-1791
 }
 
 # fleet_sync — CFG-1667 S4: this caretaker's beat to the server (`afd fleet beat --care`: the lead by the server's rules
