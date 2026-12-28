@@ -17,8 +17,8 @@
 # Switch time: an "on" flag holds its switch time; a switch-off leaves it in <flag>.off
 # (afd_mode_stamp_off, `afd afk|dnd off`, the Telegram switch), shown only when that stamp is newer
 # than this session's marker — otherwise the line says when the change was noticed.
-# LIMITATION: both flags are per machine; sessions on another machine never see this one's switch,
-# and a Telegram switch lands on whichever machine polls first (`dnd` is acknowledged with its host).
+# Since CFG-1667 (fleet modes switched on 2026-12-28) the flags mirror the fleet server's modes whenever this machine's afd
+# client talks to it; a session's first turn pulls once (_afd_mode_pull), so a machine idle for hours is not read stale.
 
 [[ "${_LIB_AFD_MODE_LOADED:-}" == "true" ]] && return 0
 _LIB_AFD_MODE_LOADED="true"
@@ -44,6 +44,7 @@ afd_mode_check() {
     local seen=""
     AFD_MODE_LINES=""
     _afd_mode_marker "${1-}" || return 0
+    [[ -s "$AFD_MODE_MARKER" ]] || _afd_mode_pull   # CFG-1667: a new session reads the fleet's modes, not a stale flag
     afd_mode_now
     { IFS= read -r seen < "$AFD_MODE_MARKER"; } 2>/dev/null
     [[ "$seen" == "$AFD_MODE_NOW" ]] && return 0
@@ -56,6 +57,17 @@ afd_mode_check() {
     # A change that cannot be recorded is not reported: it would repeat on every turn (re-review 3).
     _afd_mode_write || AFD_MODE_LINES=""
     return 0
+}
+
+# _afd_mode_pull — CFG-1667 follow-up: AFK/DND live on the fleet server and a machine's flags are mirrored whenever its afd
+# client talks to it; a machine with no live session polls nothing, so a NEW session's first turn read a flag hours stale
+# (2026-12-28: WSL showed AFK off 70 min after the switch). Only on a session's first turn (no marker yet): one bounded
+# `afd fleet beat` (AFD_MODE_PULL_TIMEOUT s, default 3), which mirrors the server's modes into the flags. No client, a
+# server that is down or old, a timeout: the flags as they are. Later turns stay on the fast path (no subprocess).
+_afd_mode_pull() {
+    local cli="$HOME/.local/bin/afd"
+    [[ -x "$cli" ]] || return 0
+    timeout "${AFD_MODE_PULL_TIMEOUT:-3}" "$cli" fleet beat >/dev/null 2>&1 </dev/null || true
 }
 
 # afd_mode_seen <sid> [afk|dnd] — record that session's own switch silently. With a field, only

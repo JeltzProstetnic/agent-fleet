@@ -28,6 +28,11 @@ echo "$*" >> "$HOME/afd-calls.log"
 if [[ "$1" == "messages" && -f "$HOME/pending.jsonl" ]]; then
     cat "$HOME/pending.jsonl"; rm -f "$HOME/pending.jsonl"
 fi
+# CFG-1667 follow-up: `fleet beat` mirrors the server's modes into the flags (FLEET_AFK=on|off), or hangs (FLEET_SLEEP)
+if [[ "$1 $2" == "fleet beat" ]]; then
+    [[ -n "${FLEET_SLEEP:-}" ]] && sleep "$FLEET_SLEEP"
+    case "${FLEET_AFK:-}" in on) date -u +%Y-%m-%dT%H:%M:%SZ > "$HOME/.afd-afk" ;; off) rm -f "$HOME/.afd-afk" ;; esac
+fi
 exit 0
 EOF
     chmod +x "$HOME/.local/bin/afd"
@@ -170,6 +175,41 @@ test_fast_path_runs_nothing() {
     assert_eq "$before" "$(stat -c %Y.%N "$(marker s1)")" "and the marker is not rewritten"
 }
 run_test "9: the fast path needs no external command" test_fast_path_runs_nothing
+
+# CFG-1667 follow-up (2026-12-28): AFK/DND live on the fleet server; a machine's flags are mirrored whenever its afd client
+# talks to the server. A machine with no live session polls nothing, so a NEW session's first turn read a flag hours stale
+# (a second machine showed AFK off for 70 min after the user switched it on). The first turn — no marker yet — pulls once (`afd fleet beat`,
+# bounded), then reads the flags; later turns stay on the fast path.
+test_first_turn_pulls_the_fleet_modes() {
+    setup_env
+    FLEET_AFK=on check s1
+    assert_contains "$(cat "$HOME/afd-calls.log" 2>/dev/null)" "fleet beat" "the first turn pulls the fleet modes" || return 1
+    assert_contains "$OUT" "AFK_STATE: on" "and reports the server's AFK, though no flag was set before (out: $OUT)" || return 1
+    : > "$HOME/afd-calls.log"
+    FLEET_AFK=off check s1
+    assert_eq "" "$(cat "$HOME/afd-calls.log")" "a later turn does not pull (fast path)"
+}
+run_test "CFG-1667: a new session's first turn pulls the fleet modes before reading the flags" test_first_turn_pulls_the_fleet_modes
+
+test_first_turn_pull_is_bounded() {
+    setup_env
+    local t0=$SECONDS
+    FLEET_SLEEP=10 FLEET_AFK=on AFD_MODE_PULL_TIMEOUT=1 check s1
+    local took=$(( SECONDS - t0 ))
+    echo "    measured: ${took} s"
+    assert_eq 1 "$(( took < 4 ))" "a hanging pull is cut at its bound (${took} s)" || return 1
+    assert_not_contains "$OUT" "AFK_STATE" "the flags as they are (none): nothing to report (out: $OUT)"
+}
+run_test "CFG-1667: the first-turn pull is bounded; on timeout the flags as they are" test_first_turn_pull_is_bounded
+
+test_first_turn_without_cli_is_unchanged() {
+    setup_env
+    rm -f "$HOME/.local/bin/afd"; touch "$HOME/.afd-afk"
+    check s1
+    assert_contains "$OUT" "AFK_STATE: on" "no afd client: the local flag, as before (out: $OUT)" || return 1
+    assert_eq "" "$ERR" "and nothing on stderr"
+}
+run_test "CFG-1667: without an afd client the first turn reads the flags as before" test_first_turn_without_cli_is_unchanged
 
 # Re-review item 3 (exp4): without a writable marker the first-turn line repeated on EVERY turn and
 # "Permission denied" leaked to the model. A marker that cannot be written now means silence.
