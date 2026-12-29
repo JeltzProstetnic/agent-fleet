@@ -31,6 +31,11 @@ R = {
   "bash-result": {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "b1", "content": "x"}]}},
   "ended": {"type": "system", "subtype": "turn_duration", "durationMs": 1200, "content": "Turn duration: 1200 ms"},
   "queued": {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "and this", "commandMode": "prompt", "origin": {"kind": "human"}}},
+  # CFG-1810: Claude Code's queue rows — a background task's notification enqueued, then removed unsubmitted (cfg 2026-12-29 16:28)
+  "q-enqueue": {"type": "queue-operation", "operation": "enqueue", "content": "<task-notification>\n<task-id>bv1</task-id>\n</task-notification>"},
+  "q-remove": {"type": "queue-operation", "operation": "remove", "content": "<task-notification>\n<task-id>bv1</task-id>\n</task-notification>"},
+  "q-dequeue": {"type": "queue-operation", "operation": "dequeue", "content": "<task-notification>\n<task-id>bv1</task-id>\n</task-notification>"},
+  "q-enqueue2": {"type": "queue-operation", "operation": "enqueue", "content": "another line"},
   # CFG-1775: a background agent's launch and its end, in the shapes of a real 2.1.348 transcript (aos-shell tests/fixtures/cc_real_pairs.json)
   "agent": {"type": "assistant", "message": {"role": "assistant", "id": "m3", "content": [{"type": "tool_use", "id": "ag-call", "name": "Agent", "input": {"description": "gate", "run_in_background": "true", "prompt": "x"}}]}},
   "agent-early": {"type": "assistant", "timestamp": "2026-12-24T18:30:00.000Z", "message": {"role": "assistant", "id": "m4", "content": [{"type": "tool_use", "id": "ag-call-2", "name": "Agent", "input": {"description": "older", "prompt": "y"}}]}},
@@ -158,6 +163,23 @@ t_agent_wait_ends_with_the_notification() {
     assert_eq "1 0 - -" "$r" "agents after the notification: none, exit 1"
 }
 run_test "CFG-1775: the notification that ends the wait is a notice the model answers; then the turn is over as before" t_agent_wait_ends_with_the_notification
+
+t_removed_queue_line_is_not_queued() {
+    local r
+    r=$(tr_over prompt reply ended q-enqueue q-remove)
+    assert_eq 0 "${r%% *}" "CFG-1810: a line enqueued then removed unsubmitted queues nothing — the ended turn is over ($r)"
+    r=$(tr_over prompt agent agent-launched reply ended-pending2 q-enqueue q-remove)
+    assert_eq 1 "${r%% *}" "CFG-1810: the agent wait after an enqueue+remove pair (rc+out: $r)"
+    assert_contains "$r" "waiting for 2 background agents" "is the agent wait (typed into, CFG-1796), not a queued line"
+    assert_not_contains "$r" "queued line" "no queued line is claimed"
+    r=$(tr_over prompt reply ended q-enqueue)
+    assert_contains "$r" "queued line" "a line enqueued and not removed still waits to be submitted ($r)"
+    r=$(tr_over prompt reply ended q-enqueue q-dequeue)
+    assert_contains "$r" "queued line" "a dequeued line is being submitted now ($r)"
+    r=$(tr_over prompt reply ended q-enqueue q-enqueue2 q-remove)
+    assert_contains "$r" "queued line" "a remove cancels only its own line; the other still waits ($r)"
+}
+run_test "CFG-1810: a queue-operation remove cancels its enqueue — only a line still queued holds the turn" t_removed_queue_line_is_not_queued
 
 t_agents_verb() {
     local r

@@ -74,7 +74,7 @@ PY
 
 # care_remote_idle_events — (S is emit's) the remote idle lines (see the header)
 care_remote_idle_events() {
-    local d f m now at label pid sid since care min n k told tag="" fresh cur=" "
+    local d f m now at label pid sid since care min n k told tag="" fresh cur=" " _CI_LEDGER_READ=""
     d=$(_cr_dir); printf -v now '%(%s)T' -1; now="${CARE_NOW:-$now}"
     fresh="${CARE_REMOTE_FRESH:-$(( 3 * ${CARE_POLL:-120} ))}"; [[ "$fresh" =~ ^[0-9]+$ ]] || fresh=360
     declare -F care_mode_tag >/dev/null && tag=" $(care_mode_tag)"
@@ -89,7 +89,10 @@ care_remote_idle_events() {
             (( now >= since )) || continue
             min=$(( (now - since) / 60 )); n=$(( min / ${_CI_IDLE_MIN:-30} )); told=0
             for k in "${!S[@]}"; do [[ "$k" == "ridle $m $sid "* ]] && { told="${k##* }"; unset 'S[$k]'; }; done
-            (( n > told && n >= 1 )) && echo "CARE_IDLE_${label}_$min$tag (on $m, pid $pid)"
+            if (( n > told && n >= 1 )); then
+                echo "CARE_IDLE_${label}_$min$tag (on $m, pid $pid)"
+                declare -F care_idle_orders > /dev/null && care_idle_orders "$label"   # CFG-1801: the project's ledger orders
+            fi
             S["ridle $m $sid $n"]=1
         done < <(tail -n +2 "$f")
     done

@@ -114,15 +114,37 @@ def _scan(events):
                     st["open"][b["id"]] = str(b.get("name") or "a tool")
                     if st["open"][b["id"]] in AGENT_TOOLS:
                         st["calls"][b["id"]] = _epoch(e.get("timestamp"))
-            st.update(last=("assistant",), ended=False, queued=False, pending=0)
+            st.update(last=("assistant",), ended=False, queued=False, pending=0, waiting=[])
         elif kind == "user":
             _scan_user(st, e)
         elif kind == "system" and e.get("subtype") == "turn_duration":
             n = e.get("pendingBackgroundAgentCount")
             st.update(ended=True, pending=n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0, since=_epoch(e.get("timestamp")))
-        elif kind == "queue-operation" or (kind == "attachment" and (e.get("attachment") or {}).get("type") == "queued_command"):
+        elif kind == "queue-operation":
+            _scan_queue(st, e)
+        elif kind == "attachment" and (e.get("attachment") or {}).get("type") == "queued_command":
             st["queued"] = True
+    st["queued"] = st["queued"] or bool(st.get("waiting"))
     return st
+
+
+def _scan_queue(st, e):
+    """CFG-1810: Claude Code's queue rows — `enqueue` puts a line in, `dequeue` takes it out to submit it (still queued until its
+    user row resets the scan), `remove` drops it unsubmitted. Only a line still in the queue holds the turn: a background task's
+    notification enqueued and removed while the session sat idle (cfg 2026-12-29 16:28) read as 'a queued line is about to be
+    submitted' for good, and AFOS refused every typed line of the owner's while background agents ran."""
+    waiting = st.setdefault("waiting", [])
+    op, content = e.get("operation"), e.get("content")
+    if op == "remove":
+        if content in waiting:
+            waiting.remove(content)
+        return
+    if op == "dequeue":
+        if content in waiting:
+            waiting.remove(content)
+        st["queued"] = True
+        return
+    waiting.append(content)
 
 
 def _scan_user(st, e):
@@ -148,7 +170,7 @@ def _scan_user(st, e):
             del st["launched"][aid]
     st.update(last=("user", "a tool result is in and the model answers it" if results else
                     f"a prompt or notice{' (marked meta)' if meta else ''} waits for its reply"),
-              ended=False, queued=False, pending=0)
+              ended=False, queued=False, pending=0, waiting=[])
 
 
 def agent_wait_reason(st):

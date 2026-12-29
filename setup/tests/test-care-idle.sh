@@ -17,7 +17,8 @@ run_lib() {
     SEEN="$TEST_TMPDIR/seen"; [[ -f "$SEEN" ]] || : > "$SEEN"
     export CARE_MODE_FILE="${CARE_MODE_FILE:-$TEST_TMPDIR/care.mode}"   # CFG-1761: the idle lines carry the work mode; a fixture file, never ~/.afd-care.mode
     OUT=$(LIVE_LINES="$(printf '%s\n' "$@")" CARE_NOW="$now" bash -c '
-        source "$1/global/hooks/lib-care.sh" && source "$1/global/hooks/lib-care-restart.sh" && source "$1/global/hooks/lib-care-idle.sh" || exit 9
+        source "$1/global/hooks/lib-care.sh" && source "$1/global/hooks/lib-care-ledger.sh" && source "$1/global/hooks/lib-care-restart.sh" \
+            && source "$1/global/hooks/lib-care-idle.sh" || exit 9
         declare -A S=(); LIVE=()
         while IFS= read -r l; do [[ -n "$l" ]] && S["$l"]=1; done < "$2"
         while IFS= read -r l; do [[ -n "$l" ]] && LIVE+=("$l"); done <<< "$LIVE_LINES"
@@ -81,6 +82,66 @@ test_knob_zero_or_garbage_is_the_default() {
     assert_eq "CARE_IDLE_alpha_29 save+warm" "$OUT" "CARE_IDLE_MIN=10: told (the third ten-minute period) (out: $OUT)"
 }
 run_test "care_idle_events: CARE_IDLE_MIN 0 or garbage falls back to 30" test_knob_zero_or_garbage_is_the_default
+
+# CFG-1801 (fleet-care lrn FC-5 F1, the owner 2026-12-29): two sessions sat idle ~3 h with free GPUs while a free-text
+# ledger item said "<project> never idle" — such items were only listed every 30 min. Now every CARE_IDLE line is followed by the
+# action of each open ledger item whose trigger or action names that project as a whole word, any case.
+ledger_fixture() {   # <file> <item line>… — a care pending file with those ledger items
+    mkdir -p "$(dirname "$1")"; local f="$1"; shift
+    { printf '<!-- Action: present -->\n# care\n\n## Ledger — conditional orders\n'; printf '%s\n' "$@"; printf '\n## Notes\n'; } > "$f"
+}
+test_idle_line_carries_the_project_orders() {
+    export CARE_JOBS_DIR="$TEST_TMPDIR/jobs" CARE_LEDGER_FILE="$TEST_TMPDIR/fc/docs/pending-care-2026-12-29.md"; unset CARE_IDLE_MIN
+    ledger_fixture "$CARE_LEDGER_FILE" \
+        "- L-71 · trigger: always · action: PROJX never idle: give it the next GPU job · order: max work" \
+        "- L-72 · trigger: projx idle · action: start its render lane · order: renders" \
+        "- ~~L-73~~ done 01:00 · trigger: always · action: projx: done item · order: x" \
+        "- L-74 · trigger: always · action: projxography is not the project, nor projx-render · order: x" \
+        "- L-75 · trigger: at 09:00 · action: wake alpha · order: y" \
+        "- L-76 · trigger: 5h reset · action: tell projy and projx to resume · order: z"
+    local p a; p=$(live 2001 sess-p projx "${TI}000"); a=$(live 2002 sess-a alpha "$(( TI + 600 ))000")
+    run_lib $(( TI + 31 * 60 )) "$p" "$a"
+    assert_eq "$(printf '%s\n' "CARE_IDLE_projx_31 save+warm" "CARE_IDLE_ORDER_projx L-71: PROJX never idle: give it the next GPU job" \
+        "CARE_IDLE_ORDER_projx L-72: start its render lane" "CARE_IDLE_ORDER_projx L-76: tell projy and projx to resume")" "$OUT" \
+        "the idle line, then one line per open item naming projx in trigger or action (any case, whole word; never a struck item, projxography or projx-render)" || return 1
+    run_lib $(( TI + 41 * 60 )) "$p" "$a"
+    assert_eq "$(printf '%s\n' "CARE_IDLE_alpha_31 save+warm" "CARE_IDLE_ORDER_alpha L-75: wake alpha")" "$OUT" \
+        "alpha's idle line carries only alpha's order; projx, told this half hour, prints nothing" || return 1
+    run_lib $(( TI + 62 * 60 )) "$p"
+    assert_contains "$OUT" "CARE_IDLE_ORDER_projx L-72: start its render lane" "a repeated idle line carries the orders again" || return 1
+}
+run_test "care_idle_events: each CARE_IDLE line is followed by the open ledger orders naming that project (CFG-1801)" test_idle_line_carries_the_project_orders
+
+test_idle_orders_capped_and_cut() {
+    export CARE_JOBS_DIR="$TEST_TMPDIR/jobs" CARE_LEDGER_FILE="$TEST_TMPDIR/fc/docs/pending-care-2026-12-29.md"; unset CARE_IDLE_MIN
+    local long i items=(); long=$(printf 'beta %.0s' {1..60})
+    for i in 1 2 3 4 5 6 7; do items+=("- L-$i · trigger: beta free · action: job $i for beta · order: o"); done
+    items[0]="- L-1 · trigger: beta free · action: ${long% } · order: o"
+    ledger_fixture "$CARE_LEDGER_FILE" "${items[@]}"
+    run_lib $(( TI + 31 * 60 )) "$(live 2003 sess-b beta "${TI}000")"
+    local first; first=$(sed -n 2p <<< "$OUT")
+    assert_eq "7|CARE_IDLE_ORDER_beta +2 more" "$(wc -l <<< "$OUT" | tr -d ' ')|$(tail -n 1 <<< "$OUT")" "five items, then '+2 more' (out: $OUT)" || return 1
+    assert_eq "1" "$(( ${#first} <= 200 ))" "a long action is cut (measured ${#first} chars: $first)" || return 1
+    assert_contains "$first" "…" "the cut is marked" || return 1
+    unset CARE_LEDGER_FILE
+    rm -f "$TEST_TMPDIR/seen"
+    run_lib $(( TI + 31 * 60 )) "$(live 2003 sess-b beta "${TI}000")"
+    assert_eq "CARE_IDLE_beta_31 save+warm" "$OUT" "no ledger file: the idle line alone (out: $OUT)" || return 1
+}
+run_test "care_idle_events: at most 5 order lines then '+N more'; a long action cut; none without a ledger (CFG-1801)" test_idle_orders_capped_and_cut
+
+test_idle_orders_match_the_registry_name() {   # the label is the dir basename; the registry may name the project otherwise
+    export CARE_JOBS_DIR="$TEST_TMPDIR/jobs" CARE_LEDGER_FILE="$TEST_TMPDIR/fc/docs/pending-care-2026-12-29.md"; unset CARE_IDLE_MIN
+    export CARE_REGISTRY="$TEST_TMPDIR/registry.md"
+    printf '| Project | Priority | Parent | Path |\n|---|---|---|---|\n| delta | P2 | — | `~/delta-repo` |\n' > "$CARE_REGISTRY"
+    ledger_fixture "$CARE_LEDGER_FILE" "- L-9 · trigger: always · action: keep Delta busy · order: o" \
+        "- L-10 · trigger: always · action: delta-repo tests first · order: o" "- L-11 · trigger: always · action: deltas elsewhere · order: o"
+    run_lib $(( TI + 31 * 60 )) "$(live 2004 sess-d delta-repo "${TI}000")"
+    unset CARE_REGISTRY
+    assert_eq "$(printf '%s\n' "CARE_IDLE_delta-repo_31 save+warm" "CARE_IDLE_ORDER_delta-repo L-9: keep Delta busy" \
+        "CARE_IDLE_ORDER_delta-repo L-10: delta-repo tests first")" "$OUT" "matched by the registry name and by the label (out: $OUT)" || return 1
+}
+run_test "care_idle_events: the orders match the project's registry name as well as its label (CFG-1801)" test_idle_orders_match_the_registry_name
 
 meta() {   # <log> <launch id> [sid] [project] — a tmux-launch .meta
     mkdir -p "$(dirname "$1")"

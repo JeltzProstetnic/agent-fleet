@@ -15,6 +15,8 @@
 #                                  told (an older "idle <sid> <since>" mark reads as 1); pruned when the stretch ends (busy, a
 #                                  new since, a new session id, gone). <mode> = the work mode, "burn+warm" … (CFG-1761,
 #                                  lib-care-mode.sh care_mode_tag), so the caretaker's recipe needs no lookup
+#   CARE_IDLE_ORDER_<label> L-<n>: <action>
+#                                  CFG-1801: after each CARE_IDLE line, the open ledger items naming that project (care_idle_orders)
 #   CARE_JOB_DONE_<label>_<job> <rc> (log <path>)
 #                                  a tmux-launch.sh job whose .meta names a watched live session (session_id:, written by the
 #                                  launcher from the claude above the launching shell) ended — <log>.exit, else the log's own
@@ -33,7 +35,7 @@ _CI_JOBS_DIR="${CARE_JOBS_DIR:-${TMUX_LAUNCH_JOBS_DIR:-${XDG_CACHE_HOME:-$HOME/.
 # care_idle_events — (S is emit's) CARE_IDLE_<label>_<min> for every watched session idle CARE_IDLE_MIN minutes or more, again
 # each time another CARE_IDLE_MIN has passed; the marks of stretches that ended are pruned
 care_idle_events() {
-    local now l sid label since min n k told cur=" " lim="" limd="" tag=""
+    local now l sid label since min n k told cur=" " lim="" limd="" tag="" _CI_LEDGER_READ=""
     printf -v now '%(%s)T' -1; now="${CARE_NOW:-$now}"
     declare -F care_mode_tag >/dev/null && tag=" $(care_mode_tag)"   # CFG-1761: the line carries the work mode (lib-care-mode.sh)
     for l in ${LIVE[@]+"${LIVE[@]}"}; do
@@ -48,6 +50,7 @@ care_idle_events() {
             [[ "$lim" == *" $label "* ]] && continue
         fi
         echo "CARE_IDLE_${label}_$min$tag"
+        care_idle_orders "$label"
         unset "S[$k]" "S[$k $told]"; S["$k $n"]=1
     done
     for k in "${!S[@]}"; do
@@ -55,6 +58,35 @@ care_idle_events() {
         read -r _ sid since _ <<< "$k"
         [[ "$cur" == *" idle $sid $since "* ]] || unset 'S[$k]'
     done
+    return 0
+}
+
+# care_idle_orders <label> — (CFG-1801) after a CARE_IDLE line: "CARE_IDLE_ORDER_<label> L-<n>: <action>" for each open item
+# of the caretaker's ledger (lib-care-ledger.sh's file and parser, read once per caller that declares _CI_LEDGER_READ local)
+# whose trigger or action names the project — its label or its registry name — as a whole word (letters, digits, _ and - are
+# word characters), any case; at most _CI_ORDERS_MAX lines, then "CARE_IDLE_ORDER_<label> +<n> more"; an action longer than
+# _CI_ORDER_CUT characters is cut with "…". Nothing without the ledger lib or a ledger file.
+_CI_ORDERS_MAX=5 _CI_ORDER_CUT=160
+care_idle_orders() {
+    local label="$1" names="${1,,}" w i t a f n=0 hit
+    declare -F care_ledger_scan > /dev/null || return 0
+    if [[ -z "${_CI_LEDGER_READ:-}" ]]; then
+        _CI_LEDGER_READ=1
+        f=$(care_ledger_file 2>/dev/null) && care_ledger_scan "$f" || LEDGER_N=0
+    fi
+    (( ${LEDGER_N:-0} )) || return 0
+    declare -F care_registry_rows > /dev/null \
+        && names="$names $(care_registry_rows | awk -F'|' -v l="$label" '{ d = $2; sub(/.*\//, "", d) } d == l { print tolower($1) }')"
+    for (( i = 0; i < LEDGER_N; i++ )); do
+        [[ "${LEDGER_STATE[i]}" == open ]] || continue
+        t="${LEDGER_TRIGGER[i],,} · ${LEDGER_ACTION[i],,}" hit=""
+        for w in $names; do [[ "$t" =~ (^|[^a-z0-9_-])"$w"([^a-z0-9_-]|$) ]] && { hit=1; break; }; done
+        [[ -n "$hit" ]] || continue
+        n=$(( n + 1 )); (( n <= _CI_ORDERS_MAX )) || continue
+        a="${LEDGER_ACTION[i]}"; (( ${#a} > _CI_ORDER_CUT )) && a="${a:0:_CI_ORDER_CUT}…"
+        echo "CARE_IDLE_ORDER_${label} ${LEDGER_ID[i]}: $a"
+    done
+    (( n > _CI_ORDERS_MAX )) && echo "CARE_IDLE_ORDER_${label} +$(( n - _CI_ORDERS_MAX )) more"
     return 0
 }
 

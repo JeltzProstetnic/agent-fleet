@@ -43,7 +43,7 @@ sess() {   # <project> <pid> <status> <idle_s|null> [caretaker true|false]
 poll() {
     OUT=$(CARE_NOW="$1" bash -c '
         r="$1"; seen="$2"
-        source "$r/global/hooks/lib-care.sh" && source "$r/global/hooks/lib-care-restart.sh" && source "$r/global/hooks/lib-care-idle.sh" \
+        source "$r/global/hooks/lib-care.sh" && source "$r/global/hooks/lib-care-ledger.sh" && source "$r/global/hooks/lib-care-restart.sh" && source "$r/global/hooks/lib-care-idle.sh" \
             && source "$r/global/hooks/lib-care-mode.sh" && source "$r/global/hooks/lib-care-remote.sh" || exit 9
         declare -A S=(); LIVE=()
         while IFS= read -r l; do [[ -n "$l" ]] && S["$l"]=1; done < "$seen"
@@ -78,6 +78,17 @@ test_repeats_like_local() {
     assert_contains "$OUT" "CARE_IDLE_proj-a_30" "a new stretch is told again at 30"
 }
 run_test "the remote line repeats every half hour and restarts with a new stretch, like the local one" test_repeats_like_local
+
+test_remote_idle_carries_orders() {   # CFG-1801: the remote CARE_IDLE line carries the project's open ledger orders too
+    setup_env
+    export CARE_LEDGER_FILE="$TEST_TMPDIR/docs/pending-care-x.md"; mkdir -p "$TEST_TMPDIR/docs"
+    printf '<!-- Action: present -->\n## Ledger\n- L-73 · trigger: always · action: proj-a never idle · order: o\n- L-74 · trigger: always · action: proj-b only · order: o\n' > "$CARE_LEDGER_FILE"
+    snap "$(sess proj-a 3306162 idle 1900)"; poll "$T0"
+    unset CARE_LEDGER_FILE
+    assert_contains "$OUT" "$(printf 'CARE_IDLE_proj-a_31 save+warm (on wsl, pid 3306162)\nCARE_IDLE_ORDER_proj-a L-73: proj-a never idle')" "the order line follows the remote idle line" || return 1
+    assert_not_contains "$OUT" "L-74" "another project's order is not"
+}
+run_test "a remote idle line is followed by the project's open ledger orders (CFG-1801)" test_remote_idle_carries_orders
 
 test_unreachable_is_silent() {
     setup_env

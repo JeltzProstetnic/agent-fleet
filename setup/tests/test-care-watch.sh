@@ -1080,6 +1080,18 @@ test_ledger_standby_and_absent() {
 }
 run_test "the ledger: silent in standby, without a care pending file, or with a demoted one; CARE_LEDGER_FILE overrides" test_ledger_standby_and_absent
 
+test_idle_carries_ledger_orders() {   # CFG-1801 (fleet-care lrn FC-5 F1): the standing order reaches the caretaker with the idle line
+    setup_env
+    arm active 1700000000
+    ledger '- L-73 · trigger: always · action: alpha never idle: next GPU job · order: owner: max work' \
+        '- L-74 · trigger: at 19:00 2099-01-01 · action: beta only · order: owner: y'
+    rec 2001 sess-a "$TEST_TMPDIR/alpha" idle "$TI" "$TI"
+    CARE_NOW=$(( TI + 31 * 60 )) watch_once
+    assert_eq "$(printf '%s\n' "CARE_IDLE_alpha_31 save+warm" "CARE_IDLE_ORDER_alpha L-73: alpha never idle: next GPU job")" \
+        "$(grep '^CARE_IDLE' <<< "$OUT")" "the idle line, then alpha's open ledger order; beta's is not shown (out: $OUT) (err: $(cat "$TEST_TMPDIR/err"))"
+}
+run_test "CARE_IDLE is followed by CARE_IDLE_ORDER_<label> for each open ledger item naming the project (CFG-1801)" test_idle_carries_ledger_orders
+
 # ── active: caretaker-driven restarts and `afx care ask` (CFG-1638) ─────────────
 # The owner 2026-12-21: "i would prefer a solution with less token use on each single session. The caretaking project
 # should carry the main cognitive load for caretaking mechanics. Also automation would be better than rules as always"

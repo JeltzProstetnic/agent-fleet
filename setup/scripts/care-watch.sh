@@ -34,6 +34,8 @@
 #                                                  idle for hours; lib-care-idle.sh); <mode> = the work mode, "burn+warm" …
 #                                                  (CFG-1761), so the caretaker's recipe (session-care.md §Work modes) needs
 #                                                  no lookup — under save+cold the session is still reported
+#                         CARE_IDLE_ORDER_<label> L-<n>: <action>   CFG-1801: right after each CARE_IDLE line (local or remote), one
+#                                                  per open ledger item naming that project, at most 5, then "+<n> more"
 #                         CARE_JOB_DONE_<label>_<job> <rc> (log <path>)   Q-CFG-IDLE: a tmux-launch.sh job that session launched
 #                                                  (session_id in the job's .meta) ended while it sits idle — once per launch; the
 #                                                  caretaker wakes it with the result (lib-care-idle.sh)
