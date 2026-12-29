@@ -879,6 +879,11 @@ test_missing_lib_is_reported() {
     RC=0; OUT=$(CARE_ONCE=1 CARE_LIB="$TEST_TMPDIR/libs/lib-care.sh" bash "$WATCH" 2>&1) || RC=$?
     assert_eq "2" "$RC" "lib-care.sh without lib-care-mode.sh beside it: exit 2 (out: $OUT)"
     assert_contains "$OUT" "CARE_WATCH_BROKEN: lib-care-mode.sh" "naming the missing lib"
+    # CFG-171 split (2026-12-28): lib-care-usage.sh (the account / 5-hour / 7-day / ledger events) is deployed beside them too
+    cp "$REPO_ROOT"/global/hooks/lib-care-{mode,agentwait,remote}.sh "$TEST_TMPDIR/libs/"
+    RC=0; OUT=$(CARE_ONCE=1 CARE_LIB="$TEST_TMPDIR/libs/lib-care.sh" bash "$WATCH" 2>&1) || RC=$?
+    assert_eq "2" "$RC" "lib-care.sh without lib-care-usage.sh beside it: exit 2 (out: $OUT)"
+    assert_contains "$OUT" "CARE_WATCH_BROKEN: lib-care-usage.sh" "naming the missing lib"
 }
 run_test "a missing lib-care.sh (or lib-care-ledger.sh, lib-care-restart.sh, lib-care-peer.sh, lib-care-idle.sh, lib-care-mode.sh) is an event, not silence" test_missing_lib_is_reported
 

@@ -6,6 +6,10 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DRIVER="$REPO_ROOT/setup/scripts/afleet-local-model.sh"
 AFLEET="$REPO_ROOT/setup/scripts/afleet.sh"
+# afleet.sh was split at the 600-line line (CFG-171, CFG-1799): picker in afleet-pre.sh, launch in afleet-launch.sh.
+AFLEET_PRE="$REPO_ROOT/setup/scripts/afleet-pre.sh"
+AFLEET_LAUNCH="$REPO_ROOT/setup/scripts/afleet-launch.sh"
+AFLEET_ALL=("$AFLEET" "$AFLEET_PRE" "$AFLEET_LAUNCH")
 INSTALL="$REPO_ROOT/setup/install.sh"
 CONF="$REPO_ROOT/setup/config/local-models.conf"
 LEAN="$REPO_ROOT/setup/config-local"
@@ -26,6 +30,7 @@ printf '\n== afleet local-model mode ==\n'
 # --- static ------------------------------------------------------------------
 bash -n "$DRIVER"  2>/dev/null && ok "driver syntax valid"  || bad "driver syntax valid"
 bash -n "$AFLEET"  2>/dev/null && ok "afleet.sh syntax valid" || bad "afleet.sh syntax valid"
+for f in "$AFLEET_PRE" "$AFLEET_LAUNCH"; do bash -n "$f" 2>/dev/null && ok "$(basename "$f") syntax valid" || bad "$(basename "$f") syntax valid"; done
 bash -n "$INSTALL" 2>/dev/null && ok "install.sh syntax valid" || bad "install.sh syntax valid"
 if [[ -f "$CONF" ]]; then ok "local-models.conf exists"; else skip "local-models.conf exists" "$NO_CONF"; fi
 
@@ -69,12 +74,12 @@ chk "lists aliases for error messages" "$(alm_list_aliases)" "alpha beta"
 alm_resolve "#" 2>/dev/null && bad "comment line is not an alias" || ok "comment line is not an alias"
 
 # --- no silent cloud fallback (the core safety property) ---------------------
-grep -q "no cloud fallback" "$AFLEET" && ok "afleet aborts rather than falling back to cloud" \
+grep -q "no cloud fallback" "${AFLEET_ALL[@]}" && ok "afleet aborts rather than falling back to cloud" \
   || bad "afleet aborts rather than falling back to cloud"
-grep -q "AFLEET_LOCAL_MODEL" "$AFLEET" && ok "afleet exports the local-model marker" \
+grep -q "AFLEET_LOCAL_MODEL" "${AFLEET_ALL[@]}" && ok "afleet exports the local-model marker" \
   || bad "afleet exports the local-model marker"
 # mclaude hardcodes CLAUDE_CONFIG_DIR, so local mode must NOT go through it.
-grep -q "claude-code/bin/claude" "$AFLEET" && ok "local mode execs the CC entrypoint directly" \
+grep -q "claude-code/bin/claude" "${AFLEET_ALL[@]}" && ok "local mode execs the CC entrypoint directly" \
   || bad "local mode execs the CC entrypoint directly"
 
 # --- real conf sanity --------------------------------------------------------
@@ -118,9 +123,9 @@ else bad "picks the Q4 file, not the larger Q8 beside it" "$(cat "$TMP/q.out")";
 
 # --- MCP mode selection (CFG-506) -------------------------------------------
 # Default MUST be none: 13 servers' tool definitions do not fit a local context.
-grep -q 'MCP_MODE="none"' "$AFLEET" && ok "MCP defaults to none" || bad "MCP defaults to none"
-grep -q '^\s*-mcp)' "$AFLEET"  && ok "-mcp flag is parsed" || bad "-mcp flag is parsed"
-grep -q '^\s*mcp-)' "$AFLEET"  && ok "mcp- flag is parsed" || bad "mcp- flag is parsed"
+grep -q 'MCP_MODE="none"' "${AFLEET_ALL[@]}" && ok "MCP defaults to none" || bad "MCP defaults to none"
+grep -q '^\s*-mcp)' "${AFLEET_ALL[@]}"  && ok "-mcp flag is parsed" || bad "-mcp flag is parsed"
+grep -q '^\s*mcp-)' "${AFLEET_ALL[@]}"  && ok "mcp- flag is parsed" || bad "mcp- flag is parsed"
 # Both must be matched BEFORE the -* and * catch-alls, or those swallow them.
 MCPL=$(grep -n '^\s*-mcp)' "$AFLEET" | cut -d: -f1)
 DASHL=$(grep -n '^\s*-\*)' "$AFLEET" | head -1 | cut -d: -f1)
@@ -132,7 +137,7 @@ MINL=$(grep -n '^\s*mcp-)' "$AFLEET" | cut -d: -f1)
 if [ -n "$MINL" ] && [ -n "$STARL" ] && [ "$MINL" -lt "$STARL" ]; then
   ok "mcp- is matched before the positional catch-all"
 else bad "mcp- is matched before the positional catch-all" "min=$MINL star=$STARL"; fi
-grep -q 'ALM_MCP_MINIMAL' "$AFLEET" && ok "minimal set is configurable" || bad "minimal set is configurable"
+grep -q 'ALM_MCP_MINIMAL' "${AFLEET_ALL[@]}" && ok "minimal set is configurable" || bad "minimal set is configurable"
 if [[ -f "$CONF" ]]; then
   grep -q 'mcp-' "$CONF" && ok "conf documents the MCP flags" || bad "conf documents the MCP flags"
 else skip "conf documents the MCP flags" "$NO_CONF"; fi
@@ -155,9 +160,9 @@ done
 chk "readonly declares zero MCP servers" \
   "$(python3 -c "import json;print(len(json.load(open('$RO/.mcp.json')).get('mcpServers',{})))")" "0"
 # A flag must never be able to widen a safety profile.
-grep -q 'readonly" \]\] && MCP_MODE="none"' "$AFLEET" && ok "readonly forces MCP none, ignoring -mcp" \
+grep -q 'readonly" \]\] && MCP_MODE="none"' "${AFLEET_ALL[@]}" && ok "readonly forces MCP none, ignoring -mcp" \
   || bad "readonly forces MCP none, ignoring -mcp"
-grep -q 'readonly) _pdir="config-readonly"' "$AFLEET" && ok "profile maps to its own config dir" \
+grep -q 'readonly) _pdir="config-readonly"' "${AFLEET_ALL[@]}" && ok "profile maps to its own config dir" \
   || bad "profile maps to its own config dir"
 grep -q 'no public messages' "$RO/CLAUDE.md" && ok "readonly prompt forbids outward-facing output" \
   || bad "readonly prompt forbids outward-facing output"
@@ -170,14 +175,14 @@ grep -q 'no public messages' "$RO/CLAUDE.md" && ok "readonly prompt forbids outw
 # lot. LM Studio then built a ~4,880-rule GBNF and llama.cpp refused it — every turn
 # of that session failed. A profile that merely DECLARES no servers is not enough;
 # the shim has to tell CC to ignore every other MCP source.
-grep -q -- '--strict-mcp-config' "$AFLEET" \
+grep -q -- '--strict-mcp-config' "${AFLEET_ALL[@]}" \
   && ok "local shim passes --strict-mcp-config" || bad "local shim passes --strict-mcp-config"
-grep -q -- '--mcp-config' "$AFLEET" \
+grep -q -- '--mcp-config' "${AFLEET_ALL[@]}" \
   && ok "local shim names its own .mcp.json via --mcp-config" \
   || bad "local shim names its own .mcp.json via --mcp-config"
 # --strict-mcp-config without --mcp-config means NO servers ever, which would
 # silently break the -mcp / mcp- flags rather than honouring them.
-SHIMBLK=$(sed -n '/cat > "\$_shim" <<SHIM$/,/^SHIM$/p' "$AFLEET")
+SHIMBLK=$(sed -n '/cat > "\$_shim" <<SHIM$/,/^SHIM$/p' "$AFLEET_LAUNCH")
 grep -q -- '--mcp-config' <<<"$SHIMBLK" && grep -q -- '--strict-mcp-config' <<<"$SHIMBLK" \
   && ok "both MCP flags are in the generated shim, not merely in the file" \
   || bad "both MCP flags are in the generated shim, not merely in the file" "$SHIMBLK"
@@ -188,10 +193,10 @@ grep -q -- '--mcp-config' <<<"$SHIMBLK" && grep -q -- '--strict-mcp-config' <<<"
 # emits `char{0,524288}` and trips "number of repetitions exceeds sane defaults".
 # It is a BUILT-IN tool, so it fires with zero MCP servers and on every model.
 # Measured: with Workflow disallowed the same request parses and answers.
-grep -q -- '--disallowedTools' "$AFLEET" \
+grep -q -- '--disallowedTools' "${AFLEET_ALL[@]}" \
   && ok "local shim disallows the tool that breaks GBNF" \
   || bad "local shim disallows the tool that breaks GBNF"
-grep -q -- 'disallowedTools Workflow' "$AFLEET" \
+grep -q -- 'disallowedTools Workflow' "${AFLEET_ALL[@]}" \
   && ok "the disallowed tool is Workflow specifically" \
   || bad "the disallowed tool is Workflow specifically"
 
@@ -219,7 +224,7 @@ done
 # name and no size, and statusline-command.sh then falls back to 1,000,000 — a
 # 16k session would render as 2% full when it is nearly gone. The pinned context
 # from local-models.conf is known at launch, so the shim must pass it through.
-grep -q 'AFLEET_LOCAL_CTX' "$AFLEET" \
+grep -q 'AFLEET_LOCAL_CTX' "${AFLEET_ALL[@]}" \
   && ok "shim exports the pinned context for the statusline" \
   || bad "shim exports the pinned context for the statusline"
 grep -q 'AFLEET_LOCAL_CTX' "$STATUSLINE" \

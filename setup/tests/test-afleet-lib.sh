@@ -451,9 +451,9 @@ test_no_refresh_without_registry() {
 run_test "does nothing when there is no registry.md" test_no_refresh_without_registry
 
 test_picker_calls_freshness_check() {
-    assert_file_contains "$REPO_ROOT/setup/scripts/afleet.sh" "ensure_dashboard_cache_fresh" "run_picker must refresh a stale cache"
+    assert_file_contains "$REPO_ROOT/setup/scripts/afleet-pre.sh" "ensure_dashboard_cache_fresh" "run_picker must refresh a stale cache"
 }
-run_test "afleet.sh picker calls ensure_dashboard_cache_fresh" test_picker_calls_freshness_check
+run_test "afleet-pre.sh picker calls ensure_dashboard_cache_fresh" test_picker_calls_freshness_check
 
 # ── afleet_project_preflight (CFG-817) ──────────────────────────────────────
 # A project set up by hand (no new-project.sh) still gets its MCP choice

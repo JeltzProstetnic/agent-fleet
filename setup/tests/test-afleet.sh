@@ -665,8 +665,10 @@ test_every_cli_launch_line_carries_extra_args() {
     # without an initial prompt). Each must carry the extra args, or --ide works on one
     # platform and silently not on another.
     local n_launch n_extra
-    n_launch=$(grep -c -E '(-c "\$MCLAUDE|^[[:space:]]+"\$MCLAUDE")' "$SCRIPT")
-    n_extra=$(grep -c -E '(-c "\$MCLAUDE|^[[:space:]]+"\$MCLAUDE").*_cc_extra' "$SCRIPT")
+    # launch_mclaude lives in afleet-launch.sh since the 600-line split (CFG-1799).
+    local launch_file; launch_file="$(dirname "$SCRIPT")/afleet-launch.sh"
+    n_launch=$(grep -c -E '(-c "\$MCLAUDE|^[[:space:]]+"\$MCLAUDE")' "$launch_file")
+    n_extra=$(grep -c -E '(-c "\$MCLAUDE|^[[:space:]]+"\$MCLAUDE").*_cc_extra' "$launch_file")
     assert_eq "6" "$n_launch" "six CLI launch lines are expected (measured $n_launch)" || return 1
     assert_eq "$n_launch" "$n_extra" "every CLI launch line passes \$_cc_extra (launch lines: $n_launch, with the extra args: $n_extra)"
 }

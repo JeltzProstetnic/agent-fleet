@@ -10,6 +10,10 @@ set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 AFLEET="$REPO_ROOT/setup/scripts/afleet.sh"
+# afleet.sh was split at the 600-line line (CFG-171, CFG-1799): picker in afleet-pre.sh, launch in afleet-launch.sh.
+AFLEET_PRE="$REPO_ROOT/setup/scripts/afleet-pre.sh"
+AFLEET_LAUNCH="$REPO_ROOT/setup/scripts/afleet-launch.sh"
+AFLEET_ALL=("$AFLEET" "$AFLEET_PRE" "$AFLEET_LAUNCH")
 MENU="$REPO_ROOT/setup/scripts/afleet-model-menu.sh"
 LIB="$REPO_ROOT/setup/scripts/afleet-lib.sh"
 CONF="$REPO_ROOT/setup/config/local-models.conf"
@@ -146,9 +150,9 @@ grep -q '\[@\]%b model' "$LIB" && ok "project picker advertises [@] for the mode
   || bad "project picker advertises [@] for the model submenu"
 grep -q '\[m\]%b model' "$LIB" && bad "the old [m] hint must be gone — it could never fire" \
   || ok "the old [m] hint is gone"
-grep -q '"\$sel" == "@"' "$AFLEET" && ok "picker accepts @ as the model shortcut" \
+grep -q '"\$sel" == "@"' "$AFLEET_PRE" && ok "picker accepts @ as the model shortcut" \
   || bad "picker accepts @ as the model shortcut"
-grep -q 'grep -qx "m"' "$AFLEET" && bad "the 'm' collision guard must be gone with the 'm' key" \
+grep -q 'grep -qx "m"' "${AFLEET_ALL[@]}" && bad "the 'm' collision guard must be gone with the 'm' key" \
   || ok "no collision guard left behind"
 # Regression: '@' must never be a project label, or the shortcut breaks the same way.
 LABELS=$(printf '%s\n' "$(parse_dashboard_cache 2>/dev/null | PICKER_SHOW_ALL=1 build_display_list 2>/dev/null | cut -d'|' -f1)")
@@ -159,17 +163,17 @@ else ok "no project row is labelled @"; fi
 # --- lockout safety ---------------------------------------------------------
 # The menu must be sourced lazily, behind a syntax guard, and never on the boot
 # path — a fault in it costs a submenu, not the whole launcher.
-grep -q 'bash -n "$menu"' "$AFLEET" && ok "menu is sourced behind a bash -n guard" \
+grep -q 'bash -n "$menu"' "$AFLEET_PRE" && ok "menu is sourced behind a bash -n guard" \
   || bad "menu is sourced behind a bash -n guard"
 chk "afleet resolves the menu module in exactly one place (lazy source only)" \
-  "$(grep -c '_AFLEET_DIR/afleet-model-menu\.sh' "$AFLEET")" "1"
+  "$(cat "${AFLEET_ALL[@]}" | grep -c '_AFLEET_DIR/afleet-model-menu\.sh')" "1"
 # That one place must be inside run_model_picker, not the boot path.
-if [ "$(grep -n '_AFLEET_DIR/afleet-model-menu\.sh' "$AFLEET" | cut -d: -f1)" \
-     -gt "$(grep -n '^run_model_picker()' "$AFLEET" | cut -d: -f1)" ]; then
+if [ "$(grep -n '_AFLEET_DIR/afleet-model-menu\.sh' "$AFLEET_PRE" | cut -d: -f1)" \
+     -gt "$(grep -n '^run_model_picker()' "$AFLEET_PRE" | cut -d: -f1)" ]; then
   ok "menu module is only resolved inside run_model_picker"
 else bad "menu module is only resolved inside run_model_picker"; fi
 chk "both pickers quit on q" \
-  "$(grep -c 'sel" == "q" || "\$sel" == "Q" \]\] && exit 0' "$AFLEET")" "2"
+  "$(cat "${AFLEET_ALL[@]}" | grep -c 'sel" == "q" || "\$sel" == "Q" \]\] && exit 0')" "2"
 
 printf '\n  %d passed, %d failed\n\n' "$PASS" "$FAIL"
 [[ $FAIL -eq 0 ]]
