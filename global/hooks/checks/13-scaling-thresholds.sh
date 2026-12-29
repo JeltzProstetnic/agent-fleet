@@ -27,6 +27,8 @@ _check_files() {
         [ -f "$f" ] || continue
         lines=$(wc -l < "$f" 2>/dev/null | tr -d ' ')
         [ "$lines" -le "$soft" ] 2>/dev/null && continue
+        # A reasoned exemption in the header (first 10 lines): `# scaling-exempt: <ID> <reason>` (CFG-1799).
+        head -n 10 "$f" 2>/dev/null | grep -qE '^#[[:space:]]*scaling-exempt:[[:space:]]+[A-Z][A-Z0-9]*-[0-9]+[[:space:]]+[^[:space:]]' && continue
         fname="${f#"$CONFIG_REPO"/}"
         if [ "$lines" -gt "$hard" ]; then
             _scaling_violations="${_scaling_violations:+$_scaling_violations; }${fname} (${lines}L) HARD LIMIT — must split ($label, hard=$hard)"

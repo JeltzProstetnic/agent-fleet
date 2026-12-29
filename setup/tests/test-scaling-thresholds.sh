@@ -233,6 +233,44 @@ test_non_matching_ignored() {
 run_test "non-matching file types are ignored" test_non_matching_ignored
 
 # Test 18: Summary line appears when there are violations
+# CFG-1799 (MG Q-1799-LOCK, 2026-12-29): a file whose header records a reasoned exemption is skipped.
+make_exempt_file() {
+    local path="$1" lines="$2" marker="$3" at="${4:-2}"
+    mkdir -p "$(dirname "$path")"
+    { seq 1 $((at - 1)); echo "$marker"; seq "$((at + 1))" "$lines"; } > "$path"
+}
+
+test_exempt_marker_skips_file() {
+    make_exempt_file "$TEST_TMPDIR/config-repo/setup/scripts/lock.sh" 977 \
+        "# scaling-exempt: CFG-1799 HEAD's copy is evaluated as one file"
+    local output
+    output=$(run_check)
+    echo "    measured: [$output]"
+    assert_not_contains "$output" "lock.sh" "a file with a reasoned scaling-exempt header is not reported"
+}
+run_test "scaling-exempt header with ID and reason — skipped" test_exempt_marker_skips_file
+
+test_exempt_marker_without_reason_still_warns() {
+    make_exempt_file "$TEST_TMPDIR/config-repo/setup/scripts/bare.sh" 700 "# scaling-exempt: CFG-1799"
+    make_exempt_file "$TEST_TMPDIR/config-repo/setup/scripts/noid.sh" 700 "# scaling-exempt: because it is big"
+    local output
+    output=$(run_check)
+    echo "    measured: [$output]"
+    assert_contains "$output" "bare.sh" "an exemption with no reason does not count" || return 1
+    assert_contains "$output" "noid.sh" "an exemption with no backlog ID does not count"
+}
+run_test "scaling-exempt without ID or reason — still warns" test_exempt_marker_without_reason_still_warns
+
+test_exempt_marker_outside_header_still_warns() {
+    make_exempt_file "$TEST_TMPDIR/config-repo/setup/scripts/deep.sh" 700 \
+        "# scaling-exempt: CFG-1799 buried in the body" 50
+    local output
+    output=$(run_check)
+    echo "    measured: [$output]"
+    assert_contains "$output" "deep.sh" "only a marker in the first 10 lines counts"
+}
+run_test "scaling-exempt below the header — still warns" test_exempt_marker_outside_header_still_warns
+
 test_summary_line() {
     make_file "$TEST_TMPDIR/config-repo/setup/scripts/a.sh" 450
     make_file "$TEST_TMPDIR/config-repo/setup/scripts/b.sh" 650

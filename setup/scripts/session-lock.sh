@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # session-lock.sh — PID-based session lock for same-machine protection (CFG-146)
+# scaling-exempt: CFG-1799 lib-cfg-held.sh and rotate-session.sh evaluate HEAD's copy as ONE file; a split makes that check delete live locks (docs/research/cfg1799-session-lock-split-risk-2026-12-28.md)
 #
 # Library of functions for managing session locks. Source this file, then call:
 #   acquire_lock <project_dir> [session_id]

@@ -50,6 +50,11 @@
 # Also here: afd_answer_meta (how a relay takes a line: provenance + the leading question number
 # stripped, review S4) and _afd_fwd_delivery (the label and text of a line delivered outside a
 # relay, with continuation lines of a forwarded or rerouted message indented, review B1/S5).
+# And afd_server_message (CFG-1800): the server's copy of ONE Telegram message by id, fetched through
+# `afd message --id` and accepted with the same inbound-shape check as (b) — the text the idle waiter
+# types into an idle session as the user's prompt (lib-afd-typed.sh), never a queue line (CFG-1042) —
+# with the row's status, acknowledged_at and reply_to (the typed route's freshness and target checks,
+# review F3), and afd_server_origin_tag: the leading [project] tag of the row a Reply points at.
 #
 # Sources lib-afd-msg.sh (beside it) for the queue dir, project names, markers and the lock; that
 # lib loads this one lazily (circular sourcing is cut by both load guards). Needs python3.
@@ -101,7 +106,9 @@ afd_answer_meta() { AFD_FWD_LINE="$1" AFD_FWD_Q="$2" _afd_fwd_py answer; }
 # re-ask does not send that question again (review S5).
 _afd_fwd_delivery() {
     local line="$1"
-    [[ "$line" == *'"for_question"'* ]] && _afd_asked_lib && line=$(afd_asked_annotate "$line")
+    # a line labelled late already (the idle waiter annotates once, for both its routes — CFG-1800) is not annotated again:
+    # the late event and its consent record (CFG-1688) are written once
+    [[ "$line" == *'"for_question"'* && "$line" != *'"late_answer_to"'* ]] && _afd_asked_lib && line=$(afd_asked_annotate "$line")
     AFD_FWD_LINE="$line" AFD_FWD_ME="$2" _afd_fwd_py deliver
 }
 
@@ -181,6 +188,56 @@ _afd_forward_said() {
         *)     echo "$how. No $3 relay is waiting, so it is not taken as an answer: it arrives as an ordinary Telegram message at $3's next prompt (or idle wake), or at its next start when no $3 session is live." ;;
     esac
     return 0
+}
+
+# _afd_server_fetch <id> <who> — the server's row #<id> as the afd CLI prints it (`afd message --id <id>` = GET
+# /api/notifications/<id>, read-only; AFD_CLI, default ~/.local/bin/afd, bounded by AFD_SERVER_MSG_TIMEOUT s, default 12).
+# 1 with the reason on stderr (prefixed <who>): not a message id, no CLI, the fetch failed (the server away, no such id,
+# an old CLI without the verb answers nothing). Nothing here reads a queue file (CFG-1042 — ~/.afd-msgs is writable by
+# any agent).
+_afd_server_fetch() {
+    local id="${1:-}" who="${2:-afd_server_message}" cli="${AFD_CLI:-$HOME/.local/bin/afd}" raw="" rc=0
+    [[ "$id" =~ ^[1-9][0-9]{0,14}$ ]] || { echo "$who: '$id' is not a Telegram message id (a positive number of at most 15 digits)" >&2; return 1; }
+    [[ -x "$cli" ]] || { echo "$who: no afd CLI at $cli — the server copy of #$id cannot be fetched" >&2; return 1; }
+    raw=$(timeout -k 2 "${AFD_SERVER_MSG_TIMEOUT:-12}" "$cli" message --id "$id" 2>/dev/null </dev/null) || rc=$?
+    [[ $rc -eq 0 && -n "$raw" ]] || { echo "$who: the server copy of #$id could not be fetched (afd message --id rc $rc)" >&2; return 1; }
+    printf '%s\n' "$raw"
+}
+
+# afd_server_message <id> — CFG-1800 (the owner 2026-12-29, Q-CFG-1800 "Type it as a prompt"): the SERVER's copy of the
+# user's Telegram message #<id>, for the typed delivery of afd-idle-wake.sh (lib-afd-typed.sh). Fetched (_afd_server_fetch)
+# and accepted only with the inbound Telegram shape server_copy checks for `afd forward`: source telegram, type message,
+# machine and channel "all", never sent to Telegram, a text. Prints ONE JSON object {"id", "message", "persona",
+# "timestamp", "status", "acknowledged_at", "reply_to"} (timestamp = the server's tg_date, else created_at; the last three
+# as the server holds them — the typed route reads its freshness and its Reply target from them, review F3). 1 with the
+# reason on stderr otherwise: the fetch failed, a copy under another id, a row that is not his message. What gets typed
+# is what the server holds under that id.
+afd_server_message() {
+    local id="${1:-}" raw out
+    raw=$(_afd_server_fetch "$id" afd_server_message) || return 1
+    out=$(AFD_FWD_ID="$id" AFD_FWD_NOTIF="$raw" _afd_fwd_py text)
+    case "$out" in
+        "ok "*)        printf '%s\n' "${out#ok }"; return 0 ;;
+        "refused - "*) echo "afd_server_message: ${out#refused - }" >&2; return 1 ;;
+        *)             echo "afd_server_message: could not read the server copy of #$id (python3?)" >&2; return 1 ;;
+    esac
+}
+
+# afd_server_origin_tag <id> — CFG-1800 (review F3): the leading "[project]" tag of the server's row #<id> — the row a
+# Telegram Reply's reply_to points at, i.e. what a SESSION sent (afd notify all "[project] …") — lowercased, as the server
+# derives reply_to_project (db.js REPLY_ORIGIN_TAG), and only when it is a project-like name ([A-Za-z0-9_.-]+). Prints
+# nothing (rc 0) for a row without such a tag or under another id; 1 when the row cannot be fetched. No shape check: the
+# origin is an outbound row, and only its tag is read.
+afd_server_origin_tag() {
+    local id="${1:-}" raw
+    raw=$(_afd_server_fetch "$id" afd_server_origin_tag) || return 1
+    printf '%s' "$raw" | _python3 -I -c '
+import json, re, sys
+try: d = json.load(sys.stdin)
+except ValueError: d = None
+m = re.match(r"^\[([^\]\s]+)\]", str(d.get("message", ""))) if isinstance(d, dict) and str(d.get("id")) == sys.argv[1] else None
+tag = m.group(1).lower() if m else ""
+print(tag if re.fullmatch(r"[A-Za-z0-9_.-]+", tag, re.ASCII) else "")' "$id" 2>/dev/null
 }
 
 # A quoted heredoc, not a single-quoted string: one apostrophe in the program must not end it (N5).
@@ -400,5 +457,16 @@ def deliver():
     clean = lambda s: re.sub(r"[\x1f\r\n]", " ", str(s or ""))
     print("\x1f".join([clean(str(d.get("timestamp", ""))[:16]), clean(d.get("persona")), clean(" ".join(labels))])); print(text)
 
-{"route": route, "show": show, "line": line, "answer": answer, "deliver": deliver}[mode]()
+def text():
+    """CFG-1800: the server copy of Telegram message #AFD_FWD_ID for the typed delivery (lib-afd-typed.sh) — "ok <json>"
+    with its id, text, persona, time (tg_date, else created_at), status, acknowledged_at and reply_to when it has the
+    inbound shape (server_copy, the check `afd forward` applies), "refused - <why>" otherwise. The caller types this
+    text and frames it from these fields, so nothing but the server's row shapes it (review F1/F3)."""
+    i = E["AFD_FWD_ID"]; n = server_copy(i)
+    if n is None: return
+    print("ok " + json.dumps({"id": int(i), "message": n["message"], "persona": n.get("persona"),
+                              "timestamp": str(n.get("tg_date") or n.get("created_at") or ""),
+                              "status": n.get("status"), "acknowledged_at": n.get("acknowledged_at"), "reply_to": n.get("reply_to")}))
+
+{"route": route, "show": show, "line": line, "answer": answer, "deliver": deliver, "text": text}[mode]()
 PY

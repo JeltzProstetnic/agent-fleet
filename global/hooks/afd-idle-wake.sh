@@ -54,6 +54,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib-autocls.sh" 2>/dev/null || true
 # CFG-1589: the last fleet session ended — fleet-care.sh down records it as a flag (lib-fleet-care.sh), and only the
 # fleet-care session's own waiter wakes it, once, with FLEET_CARE_END; it runs its own end. Nobody types into it.
 source "$(dirname "${BASH_SOURCE[0]}")/lib-fleet-care.sh" 2>/dev/null || true
+# CFG-1800: an IDLE session gets a Telegram message TYPED as the user's prompt (lib-afd-typed.sh → remote-session-nudge.sh
+# --line, AFOS's typer) instead of this hook's exit-2 wake; without the lib every message goes by the wake, as before.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-typed.sh" 2>/dev/null || true
 WAITER_START=$(date +%s)
 mode_note() {
     declare -F afd_mode_check >/dev/null || return 0
@@ -139,6 +142,60 @@ trap stop_quietly TERM
 # sleep in the background so SIGTERM is acted on at once, not after the poll interval.
 nap() { sleep "$POLL" & wait $! 2>/dev/null; }
 
+# CFG-1800 (the owner 2026-12-29 00:37, Q-CFG-1800 "Type it as a prompt"): an IDLE session gets the taken message(s) TYPED as
+# the user's prompt (lib-afd-typed.sh → remote-session-nudge.sh --line, AFOS's typer, CFG-1768) instead of the exit-2 wake:
+# Claude Code's auto-mode classifier reads Stop-hook feedback as system text, not the user, and refused the action his late
+# Telegram answer had authorized (a project session, 2026-12-28 23:51 / 23:56), while a typed prompt passes. Everything typed
+# is read as the user speaking (risk review 2026-12-29), so the whole line comes from the SERVER's row of each message by id
+# (afd message --id, the inbound shape checked — afd_typed_row: his text, its time, its persona, its reply_to) plus a fixed
+# label vocabulary; the queue line (writable by any agent, CFG-1042) only selects a label and supplies a digit-validated id
+# (afd_typed_selectors), and the PARKED_REPLY hint (agent-writable state) stays in the stderr wake (F2). A message is typed
+# only when the server handed it out within AFD_TYPED_MAX_AGE (120 s) AND it points at this project — its @tag, or the
+# [project] tag of the row it replies to, or neither (F3) — and when his text fits AFD_TYPED_MAX_CHARS (4096, Telegram's
+# own limit); one message failing any check sends the WHOLE batch down the stderr route (a batch is never split, never
+# doubled, never truncated). Every batch leaves one audit line in ~/.claude/logs/afk.log (afd_typed_audit, F4).
+# Returns 0 = typed and taken: the messages are delivered, the caller exits 0 and the turn they start ends with a new waiter.
+# 1 = not typed: the exit-2 wake carries them — busy (today's route for a running turn), a dialog, a held question, no tmux
+# pane, a draft in the box, no typer, no server copy, stale, another project's, over the cap; typed but not proven taken (the
+# typer's rc 4) adds TYPED_NOTE, naming the message ids, to it (F5).
+# TERM is held while the typer runs (a requeue mid-typing would double a taken message); the ending marker, which SessionEnd
+# writes BEFORE its TERM (config-auto-sync.sh Phase -4), is read right after: taken → nothing to requeue (the prompt is in
+# the session), anything else → stop_quietly requeues as before. Uses IDS, QLINES, reply_to and PARKED of the caller.
+TYPED_NOTE=""
+typed_deliver() {
+    declare -F afd_typed_type >/dev/null || return 1
+    (( ${#IDS[@]} )) || return 1
+    local i row t p age r g text late fwd block labels entries=() texts=() line ordered rc chars=0 ids
+    ids=$(IFS=,; echo "${IDS[*]}")
+    if [[ -n "$PARKED" ]]; then afd_typed_audit "$ME" "$PARENT" "$ids" wake "a Reply to the DND-end line: its PARKED_REPLY hint goes by the wake only"; return 1; fi
+    for i in "${!IDS[@]}"; do
+        row=$(afd_typed_row "${IDS[i]}" 2>/dev/null) || { afd_typed_audit "$ME" "$PARENT" "$ids" wake "no accepted server copy of #${IDS[i]}"; return 1; }
+        IFS=$'\x1f' read -r t p age r g text <<< "$row"
+        afd_typed_fresh "$age" || { afd_typed_audit "$ME" "$PARENT" "$ids" wake "#${IDS[i]} was acknowledged ${age:+$age s ago}${age:-at no known time}, over AFD_TYPED_MAX_AGE ${AFD_TYPED_MAX_AGE:-120} s"; return 1; }
+        afd_typed_target_ok "$ME" "$g" "$r" || { afd_typed_audit "$ME" "$PARENT" "$ids" wake "#${IDS[i]}: $AFD_TYPED_REASON"; return 1; }
+        IFS=$'\x1f' read -r late fwd block <<< "$(afd_typed_selectors "${QLINES[i]}")"
+        [[ -n "$block" ]] && { afd_typed_audit "$ME" "$PARENT" "$ids" wake "#${IDS[i]} is marked $block: that label goes by the wake"; return 1; }
+        chars=$(( chars + ${#text} ))
+        (( chars > ${AFD_TYPED_MAX_CHARS:-4096} )) && { afd_typed_audit "$ME" "$PARENT" "$ids" wake "his text exceeds ${AFD_TYPED_MAX_CHARS:-4096} characters: never truncated"; return 1; }
+        labels=""
+        [[ -n "$fwd" ]] && labels="(forwarded from Telegram #${IDS[i]})"
+        [[ -n "$late" ]] && labels="${labels:+$labels }(late answer to your AFK question #$late)"
+        [[ -z "$labels" && -n "$r" ]] && labels="(reply to #$r)"
+        entries+=("$(afd_typed_entry "$t" "$p" "$labels" "$text")"); texts+=("$text")
+    done
+    line=$(afd_typed_line "$ME" "$reply_to" "${entries[@]}")
+    ordered=$(printf '%s | ' "${texts[@]}"); ordered="${ordered% | }"
+    trap '' TERM
+    afd_typed_type "$PARENT" "$line" "$ordered" "$ME" "$ids"; rc=$?
+    trap stop_quietly TERM
+    if session_ending; then (( rc == 0 )) && MESSAGES=""; stop_quietly; fi
+    case "$rc" in
+        0) MESSAGES=""; return 0 ;;
+        4) TYPED_NOTE="(CFG-1800: Telegram message(s) #${ids//,/, #} — the text above — were also typed into this session's input box as a prompt and Enter was not proven taken — ${AFD_TYPED_REASON:-no reason given}. If the same words sit in the box, they are THIS message, not a new one.)" ;;
+    esac
+    return 1
+}
+
 while (( $(date +%s) < DEADLINE )); do
     kill -0 "$PARENT" 2>/dev/null || exit 0
     session_ending && stop_quietly
@@ -186,28 +243,32 @@ while (( $(date +%s) < DEADLINE )); do
     MESSAGES=$(afd_take_messages "$ME")
     if [[ -n "$MESSAGES" ]]; then
         session_ending && stop_quietly   # marked between the check and the take: requeue, no wake
+        # One "[time] (persona: X) (label) text" each for the stderr wake; the label (redirected, forwarded, routed, late
+        # answer, reply) and indented continuation lines come from afd_delivery_label (CFG-1039). A line bound to a question
+        # that timed out while it was queued is labelled late ONCE here (lib-afd-asked.sh), so both routes see it — the typed
+        # route reads only the label's id from the line (afd_typed_selectors), never its text.
+        ENTRIES=() QLINES=() IDS=() reply_to=""
+        while IFS= read -r line; do
+            [[ -n "$line" ]] || continue
+            [[ "$line" == *'"for_question"'* && "$line" != *'"late_answer_to"'* ]] && _afd_asked_lib && line=$(afd_asked_annotate "$line")
+            { IFS=$'\x1f' read -r ts persona label; msg=$(cat); } < <(afd_delivery_label "$line" "$ME")
+            id=$(afd_message_id "$line")
+            QLINES+=("$line"); ENTRIES+=("[$ts] ${persona:+(persona: $persona) }${label:+$label }$msg"); IDS+=("${id:-0}")
+            # CFG-1080: name the user's newest message, so the reply passes DND (afd checks #N with the server)
+            [[ "$id" =~ ^[0-9]+$ ]] && (( id > ${reply_to:-0} )) && reply_to="$id"
+        done <<< "$MESSAGES"
+        # CFG-1430 (C1): his Reply to this project's DND-end line — the replied-to text and the one command
+        PARKED=""; if declare -F parked_reply_hint >/dev/null && parked_reply_hint "$MESSAGES"; then PARKED="$PARKED_REPLY_LINE"; fi
+        # CFG-1800: typed as the user's prompt when the session is idle (typed_deliver above); else the wake, as before
+        if typed_deliver; then release_pidfile; exit 0; fi
         release_pidfile
         mode_note
         {
             echo "=== Telegram message(s) for this project (woke this idle session, CFG-777) ==="
-            # One "[time] (persona: X) (label) text" each; the label (redirected, forwarded, routed, late
-            # answer, reply) and indented continuation lines come from afd_delivery_label (CFG-1039).
-            while IFS= read -r line; do
-                [[ -n "$line" ]] || continue
-                { IFS=$'\x1f' read -r ts persona label; msg=$(cat); } < <(afd_delivery_label "$line" "$ME")
-                echo "[$ts] ${persona:+(persona: $persona) }${label:+$label }$msg"
-            done <<< "$MESSAGES"
-            # CFG-1080: name the user's newest message, so the reply passes DND (afd checks #N with the server)
-            reply_to=$(printf '%s\n' "$MESSAGES" | _python3 -I -c 'import json, sys
-ids = []
-for l in sys.stdin:
-    try: i = json.loads(l).get("id")
-    except Exception: continue
-    if isinstance(i, int): ids.append(i)
-print(max(ids) if ids else "")' 2>/dev/null)
+            printf '%s\n' "${ENTRIES[@]}"
             echo "Reply via: afd notify all \"[$ME] your reply\" --channel telegram${reply_to:+ --reply-to $reply_to}"
-            # CFG-1430 (C1): his Reply to this project's DND-end line — the replied-to text and the one command
-            if declare -F parked_reply_hint >/dev/null && parked_reply_hint "$MESSAGES"; then echo "$PARKED_REPLY_LINE"; fi
+            [[ -n "$PARKED" ]] && echo "$PARKED"
+            [[ -n "$TYPED_NOTE" ]] && echo "$TYPED_NOTE"
             echo "==="
         } >&2
         exit 2
