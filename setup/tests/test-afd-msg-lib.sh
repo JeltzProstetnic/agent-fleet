@@ -902,4 +902,78 @@ EOF
 }
 run_test "CFG-1667 (Q-1667-CAREUP): care on fleet-wide arms this machine's fleet-care, or starts it" test_fleet_care_on_arms_fleet_care
 
+# ── CFG-1809 fix round (review 2026-12-29): a forwarded line is type-only — the take leaves it (fail closed, LOW-1), the idle
+# waiter takes forwarded lines alone (MED-3); a label names REGISTERED projects only (LOW-2) ──
+fwd_line() { printf '{"id":%s,"message":"%s","timestamp":"t","persona":"Bot","redirected":true,"forwarded_from":"gamma"}' "$1" "$2"; }
+ord_line() { printf '{"id":%s,"message":"%s","timestamp":"t","persona":"Bot"}' "$1" "$2"; }
+line_ids() { python3 -c 'import json,sys; print(",".join(str(json.loads(l)["id"]) for l in sys.stdin if l.strip()))'; }
+
+test_take_leaves_forwarded_and_only_forwarded_takes_them() {
+    setup_env; mkdir -p "$AFD_MSG_DIR"
+    printf '%s\n' "$(ord_line 700 one)" "$(fwd_line 701 fwd-one)" "$(ord_line 702 two)" "$(fwd_line 703 fwd-two)" > "$AFD_MSG_DIR/beta.jsonl"
+    local got; got=$(afd_take_messages beta)
+    assert_eq "700,702" "$(line_ids <<< "$got")" "the ordinary lines are taken, in order (got: $got)"
+    assert_not_contains "$got" "forwarded_from" "a forwarded line is not: type-only (CFG-1809)"
+    assert_eq "701,703" "$(line_ids < "$AFD_MSG_DIR/beta.jsonl")" "the forwarded lines stay queued, in order (queue: $(cat "$AFD_MSG_DIR/beta.jsonl"))"
+    assert_eq "" "$(ls "$AFD_MSG_DIR"/beta.jsonl.* 2>/dev/null)" "no temp file left behind"
+    got=$(afd_take_messages beta --only-forwarded)
+    assert_eq "701,703" "$(line_ids <<< "$got")" "--only-forwarded takes them (got: $got)"
+    assert_eq "" "$(cat "$AFD_MSG_DIR/beta.jsonl" 2>/dev/null)" "and leaves the queue empty"
+    # --only-forwarded takes nothing ordinary and never the pool
+    printf '%s\n' "$(ord_line 704 three)" > "$AFD_MSG_DIR/beta.jsonl"
+    echo '{"id":705,"message":"pooled","timestamp":"t","persona":"Bot","pooled":1}' > "$AFD_MSG_DIR/.untagged.jsonl"
+    assert_eq "" "$(afd_take_messages beta --only-forwarded)" "no forwarded line: nothing"
+    assert_eq "704" "$(line_ids < "$AFD_MSG_DIR/beta.jsonl")" "the ordinary line untouched"
+    assert_file_contains "$AFD_MSG_DIR/.untagged.jsonl" '"pooled"' "the pool untouched"
+    printf '%s\n' "$(fwd_line 706 fwd-three)" >> "$AFD_MSG_DIR/beta.jsonl"
+    assert_eq "706" "$(line_ids <<< "$(afd_take_messages beta --only-forwarded)")" "a forwarded line among ordinary ones: it alone"
+    assert_eq "704" "$(line_ids < "$AFD_MSG_DIR/beta.jsonl")" "the ordinary line still there"
+    assert_file_contains "$AFD_MSG_DIR/.untagged.jsonl" '"pooled"' "the pool still untouched"
+}
+run_test "CFG-1809 MED-3: a take leaves forwarded lines; --only-forwarded takes only them, never the pool" test_take_leaves_forwarded_and_only_forwarded_takes_them
+
+test_take_split_fails_closed() {
+    setup_env; mkdir -p "$AFD_MSG_DIR"
+    printf '%s\n' "$(ord_line 710 one)" "$(fwd_line 711 fwd)" > "$AFD_MSG_DIR/beta.jsonl"
+    local before saved got; before=$(cat "$AFD_MSG_DIR/beta.jsonl"); saved=$(declare -f _python3)
+    _python3() { return 1; }   # python fails mid-take
+    got=$(afd_take_messages beta)
+    assert_eq "" "$got" "python failed: NOTHING is handed out — a forwarded line never reaches the prompt hook as context (LOW-1; got: $got)"
+    assert_eq "$before" "$(cat "$AFD_MSG_DIR/beta.jsonl")" "the queue is as it was: no line lost, none doubled"
+    got=$(afd_take_messages beta --only-forwarded)
+    assert_eq "" "$got" "nor by the forwarded take (got: $got)"
+    assert_eq "$before" "$(cat "$AFD_MSG_DIR/beta.jsonl")" "the queue still as it was"
+    eval "$saved"
+    assert_eq "" "$(ls "$AFD_MSG_DIR"/beta.jsonl.* 2>/dev/null)" "no temp file left behind"
+    assert_eq "710" "$(line_ids <<< "$(afd_take_messages beta)")" "python back: the ordinary line is taken"
+}
+run_test "CFG-1809 LOW-1: a failed split hands out nothing and leaves the queue untouched" test_take_split_fails_closed
+
+test_registered_projects_from_the_registry() {
+    setup_env
+    export AFD_REGISTRY="$HOME/registry.md"
+    cat > "$AFD_REGISTRY" << 'EOF'
+| Machine ID | Platform | Home | Location | Claude Code | Notes |
+|---|---|---|---|---|---|
+| `box-one` | Linux | `/home/user/` | Home | Deployed | Primary |
+
+| Project | Priority | Parent | Path | GitHub Remote | Machines | Type | Phase | Notes |
+|---------|----------|--------|------|--------------|----------|------|-------|-------|
+| MixedCase | P1 | — | `~/MixedCase` | `x/MixedCase` (public) | box-one | research | active | notes |
+| child-proj | P3 | parent-proj | `~/parent-proj/subdir` | — | box-one | code | active | — |
+| odd-path | P2 | — | `~/odd-path (build/canonical)` | — | box-one | config | active | — |
+| retired | P6 | — | `~/retired` | — | — | — | — | — |
+EOF
+    local got; got=$(_afd_registered_projects)
+    assert_eq $'child-proj\nmixedcase\nodd-path\nsubdir' "$got" "the Project column and the Path's basename of every P1–P5 row, lowercased, sorted; machines and other rows not (got: $got)"
+    rm -f "$AFD_REGISTRY"
+    assert_eq "" "$(_afd_registered_projects)" "no registry: nothing"
+    unset AFD_REGISTRY; export CONFIG_REPO="$TEST_TMPDIR/repo"; mkdir -p "$CONFIG_REPO"; : > "$CONFIG_REPO/sync.sh"
+    printf '%s\n' "| Project | Priority | Parent | Path | GitHub Remote | Machines | Type | Phase | Notes |" "|---|---|---|---|---|---|---|---|---|" \
+        "| beta | P2 | — | \`~/beta\` | — | — | — | — | — |" > "$CONFIG_REPO/registry.md"
+    assert_eq "beta" "$(_afd_registered_projects)" "else the config repo's registry.md (lib-detect-repo.sh)"
+    unset CONFIG_REPO
+}
+run_test "CFG-1809 LOW-2: _afd_registered_projects reads the registry's project rows (AFD_REGISTRY, else the config repo's)" test_registered_projects_from_the_registry
+
 suite_summary
