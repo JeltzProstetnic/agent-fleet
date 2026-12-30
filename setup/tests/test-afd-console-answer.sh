@@ -41,12 +41,15 @@ case "$1" in
     echo "Notification #$n sent to all" ;;
   poll) cat "$AFD_MSG_DIR/.console/"* >> "$HOME/slot.hist" 2>/dev/null; exit 1 ;;
   messages) [[ -f "$HOME/pending.jsonl" ]] && { cat "$HOME/pending.jsonl"; rm -f "$HOME/pending.jsonl"; } ;;
+  message|questions) exec python3 "$AFD_MOCK_PY" "$@" ;;
 esac
 exit 0
 EOF
     chmod +x "$HOME/.local/bin/afd"
     touch "$HOME/.afd-afk"
 }
+# shellcheck source=lib-afd-late-fixtures.sh
+source "$(dirname "$0")/lib-afd-late-fixtures.sh"   # CFG-1784: the server rows a late answer is judged from (AFD_MOCK_PY exported)
 
 REC() { echo "$AFD_MSG_DIR/.asked.jsonl"; }
 SLOT() { echo "$AFD_MSG_DIR/.console/$1"; }
@@ -171,24 +174,33 @@ route() { ( source "$MSG_LIB"; afd_route_messages proj-a ) 2>/dev/null; }
 
 test_late_telegram_reply_gets_one_line_and_is_dropped() {
     setup_env
-    mkdir -p "$AFD_MSG_DIR"
+    mkdir -p "$AFD_MSG_DIR" "$HOME/notifs"
+    # CFG-1784: the facts are the server's rows (the questions, his messages) and the consent record (the console answer to
+    # #42 with ref "#42", source console; the in-time Telegram answer to #40, ref "#40 m100") — never the record below
     record '{"ev":"asked","q":42,"project":"proj-a","sid":"s1","pid":"1","question":"Which way?","wait":20,"at":1}' \
-           '{"ev":"outcome","q":42,"outcome":"answered","told":"","via":"console","answer":"2","at":2}' \
-           '{"ev":"asked","q":40,"project":"proj-a","sid":"s1","pid":"1","question":"Old one?","wait":20,"at":1}' \
-           '{"ev":"outcome","q":40,"outcome":"answered","told":"","via":"tagged","answer":"yes","at":2}'
-    printf '%s\n' "$(msg 120 '1' '"reply_to":42,"reply_to_project":"proj-a"')" \
-                  "$(msg 121 '42 1')" \
-                  "$(msg 122 'later' '"reply_to":40,"reply_to_project":"proj-a"')" > "$HOME/pending.jsonl"
+           '{"ev":"outcome","q":42,"outcome":"answered","told":"","via":"console","answer":"2","at":2}'
+    local now; now=$(date +%s)
+    afd_fx_question 40 proj-a $((now - 900)) '{"questions":[{"question":"Old one?","header":"Old","options":[{"label":"yes"},{"label":"no"}]}]}' s1
+    afd_fx_question 42 proj-a $((now - 600)) '{"questions":[{"question":"Which way?","header":"Way","options":[{"label":"left"},{"label":"right"}]}]}' s1
+    afd_fx_inbound 100 '@proj-a yes' $((now - 800))
+    mkdir -p "$HOME/.local/state/fleet-consent"
+    printf '{"time":"%s","session":"s1","header":"Old","question":"Old one?","answer":"yes","source":"telegram","ref":"#40 m100"}\n{"time":"%s","session":"s1","header":"Way","question":"Which way?","answer":"2","source":"console","ref":"#42"}\n' \
+        "$(date -d "@$((now - 800))" +%Y-%m-%dT%H:%M:%S)" "$(date -d "@$((now - 300))" +%Y-%m-%dT%H:%M:%S)" >> "$HOME/.local/state/fleet-consent/answers.jsonl"
+    afd_fx_inbound 120 '1' "$now" '{"reply_to":42}'; afd_fx_inbound 121 '42 1' "$now"; afd_fx_inbound 122 'later' "$now" '{"reply_to":40}'
+    { afd_fx_line 120; afd_fx_line 121; afd_fx_line 122; } > "$HOME/pending.jsonl"
     route
     local q; q=$(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null)
-    assert_not_contains "$q" '"id":120,' "a Reply to the console-answered question is not delivered (queue: $q)"
-    assert_not_contains "$q" '"id":121,' "nor a line leading with its number"
-    assert_contains "$q" '"id":122,' "a Reply to a question answered on Telegram is delivered as before"
+    assert_not_contains "$q" '"id": 120,' "a Reply to the console-answered question is not delivered (queue: $q)"
+    assert_not_contains "$q" '"id": 121,' "nor a line leading with its number"
+    assert_contains "$q" '"id": 122,' "a Reply with free text to a question answered on Telegram is delivered as his words (queue: $q)"
+    assert_contains "$q" "already answered on Telegram" "labelled with the answer it already has (queue: $q)"
     assert_file_not_exists "$AFD_MSG_DIR/.untagged.jsonl" "nothing is pooled"
-    assert_eq "2" "$(sent_count)" "one Telegram line per dropped reply (sent: $(cat "$HOME/notify.jsonl" 2>/dev/null))"
+    assert_eq "3" "$(sent_count)" "one Telegram line per refused reply (sent: $(cat "$HOME/notify.jsonl" 2>/dev/null))"
     assert_eq "[proj-a] already answered at the console: 2" "$(sent 1)" "the line names the project and his console answer"
     assert_eq "[proj-a] already answered at the console: 2" "$(sent 2)" "for the numbered form too"
+    assert_contains "$(sent 3)" "#40 was already answered on Telegram (#100): yes" "the Reply to the Telegram-answered question is told so (sent: $(sent 3))"
     assert_eq "" "$(events late)" "no late event is recorded for a question that was answered"
+    assert_eq "2" "$(grep -c . "$HOME/.local/state/fleet-consent/answers.jsonl")" "nothing is recorded (lines: $(grep -c . "$HOME/.local/state/fleet-consent/answers.jsonl"))"
 }
 run_test "5: a late Telegram reply to a console-answered question gets 'already answered at the console: <answer>' and is dropped" test_late_telegram_reply_gets_one_line_and_is_dropped
 

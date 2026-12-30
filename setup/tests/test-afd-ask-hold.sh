@@ -51,11 +51,20 @@ case "$1" in
     echo "Notification #$n sent to all" ;;
   poll) [[ -f "$HOME/poll.reply" ]] && { cat "$HOME/poll.reply"; exit 0; }; exit 1 ;;
   messages) [[ -f "$HOME/pending.jsonl" ]] && { cat "$HOME/pending.jsonl"; rm -f "$HOME/pending.jsonl"; } ;;
+  message|questions) exec python3 "$AFD_MOCK_PY" "$@" ;;
 esac
 exit 0
 EOF
     chmod +x "$HOME/.local/bin/afd"
 }
+# shellcheck source=lib-afd-late-fixtures.sh
+source "$(dirname "$0")/lib-afd-late-fixtures.sh"   # CFG-1784: the server rows a late answer is judged from (AFD_MOCK_PY exported)
+# consent_line <header> <answer> <ref> <source> — a line of the consent record as the relay writes it
+consent_line() {
+    mkdir -p "$(dirname "$FLEET_CONSENT_LOG")"
+    printf '{"time":"%s","session":"s1","header":"%s","question":"q","answer":"%s","source":"%s","ref":"%s"}\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$1" "$2" "$4" "$3" >> "$FLEET_CONSENT_LOG"
+}
+ROUND3='{"questions":[{"question":"Q-R1: which layout?","header":"Layout","options":[{"label":"One card"},{"label":"Two cards"}]},{"question":"Q-R2: extras?","header":"Extras","multiSelect":true,"options":[{"label":"Descriptions"},{"label":"Previews"},{"label":"Nothing extra"}]},{"question":"Q-R3: theme?","header":"Theme","options":[{"label":"Dark"},{"label":"Light"}]}]}'
 
 ASK() { echo "$AFD_MSG_DIR/.ask/$1.json"; }      # the held question
 ANS() { echo "$AFD_MSG_DIR/.ask/$1.answer"; }    # the answer back
@@ -277,7 +286,9 @@ test_decline_and_chat_about_are_denies_in_claude_codes_words() {
     assert_contains "$(hso permissionDecisionReason)" "STOP what you are doing and wait for the user to tell you how to proceed" "including its STOP sentence"
     assert_contains "$(hso permissionDecisionReason)" "AFOS" "and naming where he declined"
     assert_file_not_exists "$(ASK s5)" "Decline through the slot ends the question: the slot is gone (CFG-1503)"
-    assert_file_not_exists "$(consent_file)" "a decline is no answer: nothing in the consent record"
+    # CFG-1784: a decline IS recorded — as the answer "declined", unmapped (it unlocks nothing), so a later bare Telegram
+    # number cannot bind to the declined question (lib-afd-late-bind.sh)
+    assert_eq "declined|False|afos" "$(consent_field 1 answer)|$(consent_field 1 mapped)|$(consent_field 1 source)" "a decline is recorded as 'declined', unmapped, from AFOS (consent: $(cat "$(consent_file)" 2>/dev/null))"
     afos_answer s6 '{"kind":"chat","line":"what does layout mean here, exactly?","via":"afos"}'
     ask round3 s6
     afos_off
@@ -437,11 +448,12 @@ run_test "12: AFK on, AFOS not running: exactly today's Telegram relay" test_afk
 
 test_late_telegram_reply_to_an_afos_answered_question() {
     setup_env; mkdir -p "$AFD_MSG_DIR"
-    printf '%s\n' '{"ev":"asked","q":42,"project":"proj-a","sid":"s1","pid":"1","question":"Which way?","wait":20,"at":1}' \
-                  '{"ev":"outcome","q":42,"outcome":"answered","told":"","via":"afos","answer":"Beta","at":2}' >> "$(REC)"
-    printf '{"id":120,"message":"1","timestamp":"t","persona":"Bot","reply_to":42,"reply_to_project":"proj-a"}\n' > "$HOME/pending.jsonl"
+    # CFG-1784: the facts are the server's question row and the consent record's AFOS answer (source afos, ref "#42")
+    afd_fx_question 42 proj-a $(( $(date +%s) - 600 )) '{"questions":[{"question":"Which way?","header":"Way","options":[{"label":"Alpha"},{"label":"Beta"}]}]}' s1
+    consent_line Way Beta '#42' afos
+    afd_fx_inbound 120 '1' "$(date +%s)" '{"reply_to":42}'; afd_fx_line 120 > "$HOME/pending.jsonl"
     ( source "$MSG_LIB"; afd_route_messages proj-a ) >/dev/null 2>&1
-    assert_not_contains "$(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null)" '"id":120,' "the late Reply is not delivered"
+    assert_not_contains "$(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null)" '"id": 120,' "the late Reply is not delivered"
     assert_eq "[proj-a] already answered in AFOS: Beta" "$(sent 1)" "one line back, naming AFOS (sent: $(cat "$HOME/notify.jsonl" 2>/dev/null))"
 }
 run_test "13: a late Telegram reply to a question AFOS answered gets 'already answered in AFOS: <answer>' and is dropped" test_late_telegram_reply_to_an_afos_answered_question
@@ -792,14 +804,17 @@ test_a_declined_or_unanswered_relay_records_nothing() {
     rm -f "$HOME/poll.reply"
     assert_eq "2" "$RC" "declined on Telegram (rc=$RC)"
     assert_contains "$ERR" "declined to answer this question via Telegram" "as before (err: $ERR)"
-    assert_file_not_exists "$(consent_file)" "a decline is no answer: nothing recorded"
+    # CFG-1784: a decline is recorded as "declined" under every header of the round, unmapped (it unlocks nothing): it closes
+    # the questions for a later bare Telegram number (lib-afd-late-bind.sh)
+    assert_eq "declined|declined|False|telegram|#42" "$(consent_field 1 answer)|$(consent_field 2 answer)|$(consent_field 1 mapped)|$(consent_field 1 source)|$(consent_field 1 ref)" "a decline is recorded as 'declined' for both questions, unmapped, with the question's ref (consent: $(cat "$(consent_file)" 2>/dev/null))"
+    assert_eq "2" "$(grep -c . "$(consent_file)")" "two lines, one per question of the round"
     AFK_WAIT=3 ask round2 s56
     assert_eq "2" "$RC" "unanswered (rc=$RC)"
     assert_contains "$ERR" "No answer via Telegram" "the timeout text (err: $ERR)"
-    assert_file_not_exists "$(consent_file)" "a timeout records nothing either"
-    assert_eq "2" "$(gate_ok Q-1572-A)" "MG-OK: Q-1572-A is refused (err: $(cat "$TEST_TMPDIR/gate.err"))"
+    assert_eq "2" "$(grep -c . "$(consent_file)")" "a timeout records nothing"
+    assert_eq "2" "$(gate_ok Q-1572-A)" "MG-OK: Q-1572-A is refused — a decline unlocks nothing (err: $(cat "$TEST_TMPDIR/gate.err"))"
 }
-run_test "28: a declined or unanswered Telegram relay records nothing (CFG-1572)" test_a_declined_or_unanswered_relay_records_nothing
+run_test "28: a declined Telegram relay records 'declined' (unmapped), an unanswered one records nothing (CFG-1572, CFG-1784)" test_a_declined_or_unanswered_relay_records_nothing
 
 # ── CFG-1573: afd-ask.sh runs parked-header-check.sh BEFORE any relay ──────
 # The two hooks ran in parallel (one settings.json entry, two hooks): afd-ask.sh relayed the question to Telegram / AFOS,
@@ -900,25 +915,31 @@ run_test "32: several questions map only when every token is an option number or
 
 test_late_telegram_reply_after_a_chat_close_is_delivered() {
     setup_env; mkdir -p "$AFD_MSG_DIR"
+    # CFG-1784: a chat close is recorded nowhere as an answer, so the server's question row stands open — the Telegram
+    # answer is bound and recorded from it (lib-afd-late-bind.sh); the record's outcome below grants and refuses nothing
     printf '%s\n' '{"ev":"asked","q":3071,"project":"proj-a","sid":"s1","pid":"1","question":"Q-R1: which layout?","wait":20,"at":1}' \
                   '{"ev":"outcome","q":3071,"outcome":"chat","told":"","via":"console","answer":"chat: afos self ersizing bug is back","at":2}' >> "$(REC)"
-    printf '{"id":3073,"message":"@proj-a 3071 1 3 1","timestamp":"t","persona":"Bot"}\n' > "$HOME/pending.jsonl"
+    afd_fx_question 3071 proj-a $(( $(date +%s) - 600 )) "$ROUND3" s1
+    afd_fx_inbound 3073 '@proj-a 3071 1 3 1' "$(date +%s)"; afd_fx_line 3073 > "$HOME/pending.jsonl"
     ( source "$MSG_LIB"; afd_route_messages proj-a ) >/dev/null 2>&1
     assert_contains "$(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null)" '3071 1 3 1' "the Telegram answer after a chat close reaches the session (queue: $(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null))"
     assert_contains "$(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null)" '"late_answer_to": 3071' "labelled as the late answer to #3071"
     assert_eq "0" "$(sent_count)" "no 'already answered' notice (sent: $(cat "$HOME/notify.jsonl" 2>/dev/null))"
-    printf '{"id":3075,"message":"1","timestamp":"t","persona":"Bot","reply_to":3071,"reply_to_project":"proj-a"}\n' > "$HOME/pending.jsonl"
+    assert_eq "One card|Nothing extra|Dark" "$(python3 -c 'import json,sys; L=[json.loads(l) for l in open(sys.argv[1])]; print("|".join(r["answer"] for r in L))' "$FLEET_CONSENT_LOG" 2>/dev/null)" "recorded onto the round as the relay would have mapped '1 3 1' (consent: $(cat "$FLEET_CONSENT_LOG" 2>/dev/null))"
+    afd_fx_inbound 3075 '1' "$(date +%s)" '{"reply_to":3071}'; afd_fx_line 3075 > "$HOME/pending.jsonl"
     ( source "$MSG_LIB"; afd_route_messages proj-a ) >/dev/null 2>&1
-    assert_contains "$(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null)" '3075' "a Telegram Reply to it is delivered too"
-    assert_eq "0" "$(sent_count)" "still no notice"
+    assert_contains "$(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null)" '3075' "a Telegram Reply to it afterwards is delivered as his words (queue: $(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null))"
+    assert_eq "1" "$(sent_count)" "with one notice: the round already has its late answer (sent: $(cat "$HOME/notify.jsonl" 2>/dev/null))"
+    assert_contains "$(sent 1)" "#3071 was already answered late" "naming it (sent: $(sent 1))"
 }
-run_test "33: a Telegram answer after a console chat line closed the question is delivered as a late answer, never dropped (CFG-1608)" test_late_telegram_reply_after_a_chat_close_is_delivered
+run_test "33: a Telegram answer after a console chat line closed the question is bound and recorded as a late answer, never dropped (CFG-1608)" test_late_telegram_reply_after_a_chat_close_is_delivered
 
 test_late_telegram_reply_after_a_console_pick_is_still_dropped() {
     setup_env; mkdir -p "$AFD_MSG_DIR"
-    printf '%s\n' '{"ev":"asked","q":3071,"project":"proj-a","sid":"s1","pid":"1","question":"Q-R1: which layout?","wait":20,"at":1}' \
-                  '{"ev":"outcome","q":3071,"outcome":"answered","told":"","via":"console","answer":"Q-R1 → One card","at":2}' >> "$(REC)"
-    printf '{"id":3073,"message":"@proj-a 3071 1 3 1","timestamp":"t","persona":"Bot"}\n' > "$HOME/pending.jsonl"
+    # CFG-1784: the console pick is a consent line (source console, ref "#3071"); the server holds the question row
+    afd_fx_question 3071 proj-a $(( $(date +%s) - 600 )) "$ROUND3" s1
+    consent_line Layout 'Q-R1 → One card' '#3071' console
+    afd_fx_inbound 3073 '@proj-a 3071 1 3 1' "$(date +%s)"; afd_fx_line 3073 > "$HOME/pending.jsonl"
     ( source "$MSG_LIB"; afd_route_messages proj-a ) >/dev/null 2>&1
     assert_not_contains "$(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null)" '3073' "a late answer to a question picked at the console is dropped"
     assert_eq "[proj-a] already answered at the console: Q-R1 → One card" "$(sent 1)" "with the one notice (sent: $(cat "$HOME/notify.jsonl" 2>/dev/null))"

@@ -54,6 +54,73 @@ _afd_take_file() {
     rm -f "$tmp"
 }
 
+# _afd_take_file_split <file> <ordinary|forwarded> — print and remove the lines of ONE kind of <file>: forwarded = `afd forward`
+# filed (forwarded_from set), ordinary = every other line; the other kind stays, in order. CFG-1809 (a): a forwarded line is
+# type-only — the idle waiter takes forwarded lines alone (afd_take_messages --only-forwarded), the prompt hook never gets one.
+# Fail closed (review LOW-1): the file is rewritten by ONE atomic replace and the taken lines are printed only after it, so a
+# crash anywhere leaves every line in <file> and prints nothing — a forwarded line can never fall to the prompt hook as context,
+# and no line is doubled; a line appended to the old inode meanwhile is re-appended (as _afd_queue_rewrite does). Under _afd_locked.
+_afd_take_file_split() {
+    local q="$1" want="$2"
+    [[ -s "$q" ]] || return 0
+    if ! grep -q '"forwarded_from"' "$q" 2>/dev/null; then   # fast path: no forwarded line in the file
+        [[ "$want" == ordinary ]] && _afd_take_file "$q"
+        return 0
+    fi
+    _python3 -I -c '
+import json, os, sys
+f, want = sys.argv[1], sys.argv[2]
+keep, take = [], []
+fh = open(f, "rb")
+for l in fh.read().decode(errors="surrogateescape").splitlines():
+    if not l: continue
+    try: d = json.loads(l)
+    except ValueError: d = None
+    fwd = isinstance(d, dict) and bool(d.get("forwarded_from"))
+    (take if fwd == (want == "forwarded") else keep).append(l)
+if not take: sys.exit(0)
+tmp = f + ".tmp"
+with open(tmp, "wb") as out: out.write("".join(x + "\n" for x in keep).encode(errors="surrogateescape"))
+os.replace(tmp, f)
+tail = fh.read()   # appended to the old inode after we parsed it (an append whose lock wait gave up)
+if tail:
+    with open(f, "ab") as out: out.write(tail if tail.endswith(b"\n") else tail + b"\n")
+sys.stdout.buffer.write("".join(x + "\n" for x in take).encode(errors="surrogateescape")); sys.stdout.flush()' "$q" "$want" 2>/dev/null \
+        || rm -f "$q.tmp" 2>/dev/null
+    return 0
+}
+_afd_take_file_but_forwarded() { _afd_take_file_split "$1" ordinary; }
+_afd_take_file_only_forwarded() { _afd_take_file_split "$1" forwarded; }
+
+# afd_forwarded_waiting <me> — "<id>\x1f<forwarded_from>" for each forwarded line left in <me>'s queue (ids digits only;
+# the sender as the line has it — the caller validates it before showing it)
+afd_forwarded_waiting() {
+    local q; q="$(_afd_msg_dir)/$1.jsonl"
+    grep -q '"forwarded_from"' "$q" 2>/dev/null || return 0
+    _python3 -I -c '
+import json, re, sys
+for l in open(sys.argv[1], errors="replace"):
+    try: d = json.loads(l)
+    except ValueError: continue
+    if not isinstance(d, dict) or not d.get("forwarded_from"): continue
+    i = str(d.get("id", ""))
+    if re.fullmatch(r"[1-9][0-9]{0,14}", i, re.ASCII): print(i + "\x1f" + re.sub(r"[\x00-\x1f\x7f]", " ", str(d["forwarded_from"])))' "$q" 2>/dev/null
+}
+
+# afd_forwarded_notice <me> — for the prompt hook (afk-deactivate.sh), one line per forwarded line waiting in <me>'s queue:
+# "Telegram #N forwarded[ by <from>] is waiting; it will be typed when you are idle" — the sender only as a REGISTERED project's
+# exact name (_afd_registered_projects, CFG-1809 LOW-2), else left out; nothing of the line's text.
+afd_forwarded_notice() {
+    local id from reg="" loaded=""
+    while IFS=$'\x1f' read -r id from; do
+        [[ "$id" =~ ^[0-9]+$ ]] || continue
+        [[ -n "$loaded" ]] || { reg=$(_afd_registered_projects); loaded=1; }
+        [[ "$from" =~ ^[a-z0-9][a-z0-9_.-]{0,63}$ ]] && grep -qxF -- "$from" <<< "$reg" || from=""
+        echo "Telegram #$id forwarded${from:+ by $from} is waiting; it will be typed when you are idle"
+    done < <(afd_forwarded_waiting "$1")
+    return 0
+}
+
 # afd_pool_add <json line> — pool an untagged line, stamped with the time it was pooled
 # (the tier-2 grace in lib-afd-ask.sh runs from it).
 afd_pool_add() {

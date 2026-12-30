@@ -135,6 +135,7 @@ MESSAGES=""
 session_ending() { [[ -f "$ENDING" ]]; }
 stop_quietly() {
     [[ -n "$MESSAGES" ]] && printf '%s\n' "$MESSAGES" >> "$DIR/$ME.jsonl" 2>/dev/null
+    [[ -n "${FWD_BAD:-}" ]] && printf '%s\n' "$FWD_BAD" >> "$DIR/$ME.jsonl" 2>/dev/null   # round 4 MED-A: the lines split off a forwarded batch are not lost either
     release_pidfile
     exit 0
 }
@@ -161,39 +162,199 @@ nap() { sleep "$POLL" & wait $! 2>/dev/null; }
 # TERM is held while the typer runs (a requeue mid-typing would double a taken message); the ending marker, which SessionEnd
 # writes BEFORE its TERM (config-auto-sync.sh Phase -4), is read right after: taken → nothing to requeue (the prompt is in
 # the session), anything else → stop_quietly requeues as before. Uses IDS, QLINES, reply_to and PARKED of the caller.
-TYPED_NOTE=""
+# CFG-1809 (a) (the owner 2026-12-29, Q-1809-BUILD "Build (a) now"): a line `afd forward <project> --id N` filed (forwarded_from)
+# is judged by afd_typed_fwd_ok — the server's tg_date within AFD_TYPED_FWD_MAX_AGE (6 h) instead of the 120-s acknowledgement
+# (stamped when the FIRST session polled it), not already used in the consent record — and labelled "(forwarded by <from> from
+# Telegram #N, sent <time> UTC)"; one whose own @tag/Reply already names this project takes the ordinary checks. It is
+# type-only: the prompt hook leaves it queued (lib-afd-msg.sh afd_take_messages). Fix round (Fable review 2026-12-29, the owner
+# Q-1809-FIX): MED-3 — this waiter takes ORDINARY lines first and forwarded lines (--only-forwarded) only when there were none,
+# so a batch is never mixed (FWD_BATCH) and an ordinary line failing the typed checks never drags a forwarded one to the wake;
+# MED-1 (Q-1809-REPLAY "Once per target") — every message this project gets is recorded in the consent record (afd_typed_record:
+# forwarded-typed / typed on the typer's rc 0 or 4, wake on the stderr wake), and afd_typed_fwd_ok refuses a forward of a message
+# this project already got — a repeat is DROPPED (fwd_wake_entries), another project may still get it once; MED-2 (Q-1809-WAIT
+# "Wait for idle") — a typer refusal is judged by its kind (afd_typed_refusal_kind): a BUSY turn requeues and holds the lines for
+# AFD_TYPED_FWD_GAP s (600; the next Stop's waiter tries at once) and never counts a try, however long — the 6-h cap is the outer
+# bound; IDLE but refused (a dialog, a draft, a held question) counts ONE try per waiter (per Stop), the wake after
+# AFD_TYPED_FWD_TRIES (3) or AFD_TYPED_FWD_WINDOW (1800 s); STRUCTURAL (no typer, no tmux pane, no record) falls back to the wake at
+# once — each with a "forwarded-wait …" line in the AFK log. LOW-3 — a forwarded line the wake carries shows the SERVER row's
+# time, persona, text and age, its sender only as a registered project (lib-afd-forward.sh deliver); LOW-4 — the audit line of a
+# forwarded batch carries fwd=<ids>. Re-review round 2 (batch19): MED-1 — a telegram-late binding "#Q m<N>" exempts a forwarded late
+# answer from the used-check, and the late label is typed, only when the SERVER's row of Q carries this project's tag
+# (lib-afd-typed.sh _afd_typed_late_mine); the owner's answer to another project's question, planted here, is dropped unlabelled;
+# LOW-1 — a delivery the consent record could not take is marked locally (typed_record → afd_typed_done_mark), so a replay is dropped.
+# Round 3: a server that does not answer (for the forwarded line's row, or for the question its late binding names) never drops his
+# order and never types it unverified — the batch is HELD like a busy turn (typed_fwd_hold unavailable: requeued, no try, judged again
+# at the next Stop); once the server answers the ownership rule decides (typed with the label / dropped); the 6-h cap stays the outer
+# bound — expired while the server is still down (by tg_date, or by the first hold's stamp when the row itself is out of reach) → the
+# wake carries it without a late label, logged. Round 4 MED-A: only a forwarded line with a message id can be held — a line without one
+# (or with a non-numeric one) is planted (`afd forward` always stamps the id), can neither be typed nor judged, and leaves the batch at
+# the take (fwd_split_bad → FWD_BAD): it goes by the wake, the old refusal, and never holds or drags a genuine line taken with it.
+TYPED_NOTE=""; FWD_HOLD_UNTIL=0; FWD_BATCH=""; FWD_BAD=""; FWD_TRIED=""; RECORDED=""
+# typed_check <i> — message i of the batch: TYPED_ENTRY, TYPED_TEXT (his text), TYPED_FWD=1 when the forward route took it; 1 with TYPED_WHY
+typed_check() {
+    local i="$1" row t p age r g text sent id late fwd block labels="" rc=0
+    TYPED_ENTRY="" TYPED_TEXT="" TYPED_WHY="" TYPED_FWD="" TYPED_HOLD=""
+    IFS=$'\x1f' read -r late fwd block <<< "$(afd_typed_selectors "${QLINES[i]}")"
+    if ! row=$(afd_typed_row "${IDS[i]}" 2>/dev/null); then
+        TYPED_WHY="no accepted server copy of #${IDS[i]}"
+        # round 3: a FORWARDED line while the server does not answer at all is HELD (TYPED_HOLD) — never judged from the queue line, never
+        # dropped; round 4 MED-A: only a line with a message id can be held — one without (planted: `afd forward` always stamps it) is refused
+        [[ -n "$fwd" && "${IDS[i]}" =~ ^[1-9][0-9]{0,14}$ ]] && declare -F afd_typed_server_answers >/dev/null && ! afd_typed_server_answers "${IDS[i]}" && { TYPED_HOLD=1; TYPED_WHY="the server did not answer for #${IDS[i]}: held for the next Stop"; }
+        return 1
+    fi
+    IFS=$'\x1f' read -r t p age r g text sent id <<< "$row"
+    [[ -n "$block" ]] && { TYPED_WHY="#${IDS[i]} is marked $block: that label goes by the wake"; return 1; }
+    if [[ -n "$fwd" ]]; then
+        afd_typed_fwd_ok "$ME" "$row" || rc=$?
+        (( rc == 1 )) && { TYPED_WHY="#${IDS[i]}: $AFD_TYPED_REASON"; return 1; }
+        (( rc == 3 )) && { TYPED_HOLD=1; TYPED_WHY="#${IDS[i]}: $AFD_TYPED_REASON"; return 1; }   # round 3: the server silent on its late binding's question — held
+        (( rc == 0 )) && { TYPED_FWD=1; labels=$(afd_typed_fwd_label "$id" "$(afd_typed_fwd_from "${QLINES[i]}")" "$t"); }
+    fi
+    if [[ -z "$TYPED_FWD" ]]; then
+        afd_typed_fresh "$age" || { TYPED_WHY="#${IDS[i]} was acknowledged ${age:+$age s ago}${age:-at no known time}, over AFD_TYPED_MAX_AGE ${AFD_TYPED_MAX_AGE:-120} s"; return 1; }
+        afd_typed_target_ok "$ME" "$g" "$r" || { TYPED_WHY="#${IDS[i]}: $AFD_TYPED_REASON"; return 1; }
+        [[ -n "$fwd" ]] && labels="(forwarded from Telegram #${IDS[i]})"
+    fi
+    # CFG-1784 / CFG-1804 (2): the late label only for a binding the consent record holds — never from the queue line alone — and
+    # only for THIS project's question (the server's row of #late; batch19 re-review round 2 MED-1)
+    [[ -n "$late" ]] && declare -F afd_typed_late_ok >/dev/null && afd_typed_late_ok "$late" "${IDS[i]}" "$ME" && labels="${labels:+$labels }(late answer to your AFK question #$late)"
+    [[ -z "$labels" && -n "$r" ]] && labels="(reply to #$r)"
+    TYPED_ENTRY=$(afd_typed_entry "$t" "$p" "$labels" "$text"); TYPED_TEXT="$text"
+}
+# typed_fwd_hold <kind> — the typer refused a forwarded batch (IDS; MED-2): structural → 1, the wake at once; busy → the batch goes
+# back into the queue and is held here, no try counted, 0; idle → one try per waiter (FWD_TRIED), due (3 tries / 30 min) → 1, else
+# requeued and held, 0. Each outcome leaves a "forwarded-wait" line in the AFK log.
+typed_fwd_hold() {
+    local kind="${1:-idle}" id due="" list why="${AFD_TYPED_REASON:-no reason given}"
+    list=$(IFS=,; echo "${IDS[*]}"); why="${why//[[:cntrl:]]/ }"
+    if [[ "$kind" == structural ]]; then
+        for id in "${IDS[@]}"; do afd_typed_fwd_clear "$id"; done
+        _afd_fleet_log "forwarded-wait project=$ME ids=$list fallback=wake why=nothing to type into: $why"
+        return 1
+    fi
+    if [[ "$kind" == unavailable ]]; then   # round 3: the server silent — held, no try; the cap measured from the first hold bounds it
+        for id in "${IDS[@]}"; do declare -F afd_typed_fwd_held >/dev/null && afd_typed_fwd_held "$id" && due=1; done
+        if [[ -n "$due" ]]; then
+            for id in "${IDS[@]}"; do afd_typed_fwd_clear "$id"; done
+            _afd_fleet_log "forwarded-wait project=$ME ids=$list fallback=wake why=held ${AFD_TYPED_FWD_MAX_AGE:-21600} s (AFD_TYPED_FWD_MAX_AGE) while the server did not answer: $why — carried without a late label"
+            return 1
+        fi
+    fi
+    if [[ "$kind" == idle ]]; then
+        for id in "${IDS[@]}"; do
+            [[ " $FWD_TRIED " == *" $id "* ]] || { afd_typed_fwd_try "$id"; FWD_TRIED+=" $id"; }
+            afd_typed_fwd_due "$id" && due=1
+        done
+        if [[ -n "$due" ]]; then
+            for id in "${IDS[@]}"; do afd_typed_fwd_clear "$id"; done
+            _afd_fleet_log "forwarded-wait project=$ME ids=$list fallback=wake why=idle but refused ${AFD_TYPED_FWD_TRIES:-3} times or for ${AFD_TYPED_FWD_WINDOW:-1800} s: $why"
+            return 1
+        fi
+    fi
+    _afd_locked _afd_append_line "$DIR/$ME.jsonl" "$MESSAGES"; MESSAGES=""
+    FWD_HOLD_UNTIL=$(( $(date +%s) + ${AFD_TYPED_FWD_GAP:-600} ))
+    _afd_fleet_log "forwarded-wait project=$ME ids=$list held=requeued, typed at the next Stop ($kind: $why)"
+    return 0
+}
+# typed_record <source> [consumed] — MED-1: this project got the batch (IDS): one consent-record line each (RECORDED=1). When the
+# record cannot be written (re-review LOW-new) and the batch is gone — typed and taken, or shown by the wake ("consumed") — the local
+# marker refuses a replay into this project instead (afd_typed_done_mark, re-review round 2 LOW-1), logged beside the failed record;
+# the typer's rc 4 leaves it to the wake that follows, which records or marks itself.
+typed_record() {
+    declare -F afd_typed_record >/dev/null || return 0
+    if afd_typed_record "$1" "$ME" "${IDS[@]}"; then RECORDED=1
+    elif [[ -n "${2:-}" ]] && declare -F afd_typed_done_mark >/dev/null; then afd_typed_done_mark "$ME" "${IDS[@]}"; fi
+    return 0
+}
 typed_deliver() {
     declare -F afd_typed_type >/dev/null || return 1
     (( ${#IDS[@]} )) || return 1
-    local i row t p age r g text late fwd block labels entries=() texts=() line ordered rc chars=0 ids
-    ids=$(IFS=,; echo "${IDS[*]}")
-    if [[ -n "$PARKED" ]]; then afd_typed_audit "$ME" "$PARENT" "$ids" wake "a Reply to the DND-end line: its PARKED_REPLY hint goes by the wake only"; return 1; fi
+    local i entries=() texts=() line ordered rc chars=0 ids fwd
+    ids=$(IFS=,; echo "${IDS[*]}"); fwd="${FWD_BATCH:+$ids}"; RECORDED=""
+    if [[ -n "$PARKED" ]]; then afd_typed_audit "$ME" "$PARENT" "$ids" wake "a Reply to the DND-end line: its PARKED_REPLY hint goes by the wake only" "$fwd"; return 1; fi
     for i in "${!IDS[@]}"; do
-        row=$(afd_typed_row "${IDS[i]}" 2>/dev/null) || { afd_typed_audit "$ME" "$PARENT" "$ids" wake "no accepted server copy of #${IDS[i]}"; return 1; }
-        IFS=$'\x1f' read -r t p age r g text <<< "$row"
-        afd_typed_fresh "$age" || { afd_typed_audit "$ME" "$PARENT" "$ids" wake "#${IDS[i]} was acknowledged ${age:+$age s ago}${age:-at no known time}, over AFD_TYPED_MAX_AGE ${AFD_TYPED_MAX_AGE:-120} s"; return 1; }
-        afd_typed_target_ok "$ME" "$g" "$r" || { afd_typed_audit "$ME" "$PARENT" "$ids" wake "#${IDS[i]}: $AFD_TYPED_REASON"; return 1; }
-        IFS=$'\x1f' read -r late fwd block <<< "$(afd_typed_selectors "${QLINES[i]}")"
-        [[ -n "$block" ]] && { afd_typed_audit "$ME" "$PARENT" "$ids" wake "#${IDS[i]} is marked $block: that label goes by the wake"; return 1; }
-        chars=$(( chars + ${#text} ))
-        (( chars > ${AFD_TYPED_MAX_CHARS:-4096} )) && { afd_typed_audit "$ME" "$PARENT" "$ids" wake "his text exceeds ${AFD_TYPED_MAX_CHARS:-4096} characters: never truncated"; return 1; }
-        labels=""
-        [[ -n "$fwd" ]] && labels="(forwarded from Telegram #${IDS[i]})"
-        [[ -n "$late" ]] && labels="${labels:+$labels }(late answer to your AFK question #$late)"
-        [[ -z "$labels" && -n "$r" ]] && labels="(reply to #$r)"
-        entries+=("$(afd_typed_entry "$t" "$p" "$labels" "$text")"); texts+=("$text")
+        if ! typed_check "$i"; then
+            # round 3: the server did not answer for a forwarded line (its row, or its late binding's question) — held like a busy
+            # turn, no try counted, judged again at the next Stop; past the cap typed_fwd_hold hands it to the wake (no late label)
+            if [[ -n "$TYPED_HOLD" && -n "$FWD_BATCH" ]]; then
+                afd_typed_audit "$ME" "$PARENT" "$ids" hold "$TYPED_WHY" "$fwd"; AFD_TYPED_REASON="$TYPED_WHY"
+                typed_fwd_hold unavailable && return 2
+            else afd_typed_audit "$ME" "$PARENT" "$ids" wake "$TYPED_WHY" "$fwd"; fi
+            return 1
+        fi
+        chars=$(( chars + ${#TYPED_TEXT} ))
+        (( chars > ${AFD_TYPED_MAX_CHARS:-4096} )) && { afd_typed_audit "$ME" "$PARENT" "$ids" wake "his text exceeds ${AFD_TYPED_MAX_CHARS:-4096} characters: never truncated" "$fwd"; return 1; }
+        entries+=("$TYPED_ENTRY"); texts+=("$TYPED_TEXT")
     done
     line=$(afd_typed_line "$ME" "$reply_to" "${entries[@]}")
     ordered=$(printf '%s | ' "${texts[@]}"); ordered="${ordered% | }"
     trap '' TERM
-    afd_typed_type "$PARENT" "$line" "$ordered" "$ME" "$ids"; rc=$?
+    afd_typed_type "$PARENT" "$line" "$ordered" "$ME" "$ids" "$fwd"; rc=$?
     trap stop_quietly TERM
+    # MED-1: typed (or in the box, rc 4) = this project got it — recorded before anything else can happen to the batch; a record that
+    # could not be written leaves RECORDED empty (re-review LOW-new, fail closed): on rc 0 the batch is consumed, so the local marker
+    # stands in (round 2 LOW-1); on rc 4 the wake route that follows records (or marks) on its own
+    case "$rc" in
+        0) typed_record "${FWD_BATCH:+forwarded-}typed" consumed ;;
+        4) typed_record "${FWD_BATCH:+forwarded-}typed" ;;
+    esac
     if session_ending; then (( rc == 0 )) && MESSAGES=""; stop_quietly; fi
     case "$rc" in
-        0) MESSAGES=""; return 0 ;;
+        0) MESSAGES=""; [[ -n "$FWD_BATCH" ]] && for i in "${IDS[@]}"; do afd_typed_fwd_clear "$i"; done; return 0 ;;
+        3) [[ -n "$FWD_BATCH" ]] && typed_fwd_hold "$AFD_TYPED_KIND" && return 2 ;;
         4) TYPED_NOTE="(CFG-1800: Telegram message(s) #${ids//,/, #} — the text above — were also typed into this session's input box as a prompt and Enter was not proven taken — ${AFD_TYPED_REASON:-no reason given}. If the same words sit in the box, they are THIS message, not a new one.)" ;;
     esac
     return 1
+}
+# fwd_wake_entries — LOW-3: a forwarded batch goes by the wake with each line's SERVER row (afd_typed_row: time, persona, text,
+# age; the queue line's own never) and its sender only as a registered project (lib-afd-forward.sh deliver); a line this project
+# already got, or one used as an IN-TIME answer (the consent record, _afd_typed_used), is DROPPED, logged (MED-1). A forwarded LATE
+# answer is kept: its telegram-late binding (recorded by `afd forward` before delivery) is why it arrives labelled, never a use
+# (batch19 re-review HIGH-1). Rebuilds ENTRIES, IDS and reply_to; 1 when nothing is left to wake for.
+fwd_wake_entries() {
+    local i row t p age r g text sent id ts persona label msg rc kept=() ids=()
+    reply_to=""
+    for i in "${!IDS[@]}"; do
+        # a batch this waiter just recorded (typed, Enter unproven: rc 4) is not "already got" — the wake with its note IS the delivery
+        if [[ -z "$RECORDED" ]] && declare -F _afd_typed_used >/dev/null; then
+            _afd_typed_used "${IDS[i]}" "$ME"; rc=$?
+            if (( rc == 0 )); then
+                _afd_fleet_log "forwarded-wait project=$ME ids=${IDS[i]} dropped=already delivered to $ME or used as an answer (the consent record: ${AFD_TYPED_USED_WHY:-no detail})"
+                afd_typed_fwd_clear "${IDS[i]}"; continue
+            fi
+            # round 3: past the cap with the server still silent on its late binding's question: carried, the late label withheld
+            (( rc == 2 )) && _afd_fleet_log "forwarded-wait project=$ME ids=${IDS[i]} unjudged=${AFD_TYPED_USED_WHY:-the server did not answer}: carried by the wake without a late label"
+        fi
+        t="" p="" text="" sent="" row=""
+        if declare -F afd_typed_row >/dev/null && row=$(afd_typed_row "${IDS[i]}" 2>/dev/null); then IFS=$'\x1f' read -r t p age r g text sent id <<< "$row"; fi
+        { IFS=$'\x1f' read -r ts persona label; msg=$(cat); } < <(AFD_FWD_ROW="${row:+1}" AFD_FWD_SENT="$t" AFD_FWD_AGE="$sent" AFD_FWD_PERSONA="$p" AFD_FWD_TEXT="$text" afd_delivery_label "${QLINES[i]}" "$ME")
+        kept+=("${ts:+[$ts] }${persona:+(persona: $persona) }${label:+$label }$msg"); ids+=("${IDS[i]}")
+        [[ "${IDS[i]}" =~ ^[0-9]+$ ]] && (( IDS[i] > ${reply_to:-0} )) && reply_to="${IDS[i]}"
+    done
+    ENTRIES=("${kept[@]}"); IDS=("${ids[@]}")
+    (( ${#ENTRIES[@]} ))
+}
+
+# fwd_split_bad — round 4 MED-A: a forwarded line whose id is not a message id (^[1-9][0-9]{0,14}$) can neither be typed (no server row)
+# nor held (nothing the server could answer for): it leaves the batch into FWD_BAD and goes by the wake, so it never holds — or drags —
+# a genuine line taken with it. Only bad lines → they are the batch (the old refusal: the wake at once).
+fwd_split_bad() {
+    local line good="" id
+    FWD_BAD=""
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        id=$(afd_message_id "$line")
+        if [[ "$id" =~ ^[1-9][0-9]{0,14}$ ]]; then good+="$line"$'\n'; else FWD_BAD+="$line"$'\n'; fi
+    done <<< "$MESSAGES"
+    MESSAGES="${good%$'\n'}"; FWD_BAD="${FWD_BAD%$'\n'}"
+    [[ -z "$MESSAGES" && -n "$FWD_BAD" ]] && { MESSAGES="$FWD_BAD"; FWD_BAD=""; }
+    return 0
+}
+# fwd_take_bad — the FWD_BAD lines join this waiter's wake: QLINES/IDS (id 0: no row, no used-check), MESSAGES (requeued on TERM)
+fwd_take_bad() {
+    local line
+    while IFS= read -r line; do [[ -n "$line" ]] && { QLINES+=("$line"); IDS+=(0); }; done <<< "$FWD_BAD"
+    MESSAGES="${MESSAGES:+$MESSAGES$'\n'}$FWD_BAD"; FWD_BAD=""
 }
 
 while (( $(date +%s) < DEADLINE )); do
@@ -240,7 +401,12 @@ while (( $(date +%s) < DEADLINE )); do
     # A waiting AskUserQuestion relay owns this project's queue (2026-10-20, #406/#408).
     if afd_question_waiting "$ME"; then nap; continue; fi
     session_ending && stop_quietly
-    MESSAGES=$(afd_take_messages "$ME")
+    # CFG-1809 (MED-3): ordinary lines first; forwarded lines (type-only) alone, and only when there were none — never while this
+    # waiter holds them after a refused try
+    FWD_BATCH="" FWD_BAD=""; MESSAGES=$(afd_take_messages "$ME")
+    if [[ -z "$MESSAGES" ]] && (( $(date +%s) >= FWD_HOLD_UNTIL )); then
+        MESSAGES=$(afd_take_messages "$ME" --only-forwarded); [[ -n "$MESSAGES" ]] && { FWD_BATCH=1; fwd_split_bad; }   # MED-A: id-less lines aside
+    fi
     if [[ -n "$MESSAGES" ]]; then
         session_ending && stop_quietly   # marked between the check and the take: requeue, no wake
         # One "[time] (persona: X) (label) text" each for the stderr wake; the label (redirected, forwarded, routed, late
@@ -250,7 +416,7 @@ while (( $(date +%s) < DEADLINE )); do
         ENTRIES=() QLINES=() IDS=() reply_to=""
         while IFS= read -r line; do
             [[ -n "$line" ]] || continue
-            [[ "$line" == *'"for_question"'* && "$line" != *'"late_answer_to"'* ]] && _afd_asked_lib && line=$(afd_asked_annotate "$line")
+            [[ "$line" == *'"for_question"'* || "$line" == *'"late_answer_to"'* ]] && _afd_asked_lib && line=$(afd_asked_annotate "$line" "$ME")   # CFG-1784: an in-time-routed line the relay never took is judged (server facts by id); the label comes from the consent record
             { IFS=$'\x1f' read -r ts persona label; msg=$(cat); } < <(afd_delivery_label "$line" "$ME")
             id=$(afd_message_id "$line")
             QLINES+=("$line"); ENTRIES+=("[$ts] ${persona:+(persona: $persona) }${label:+$label }$msg"); IDS+=("${id:-0}")
@@ -260,7 +426,15 @@ while (( $(date +%s) < DEADLINE )); do
         # CFG-1430 (C1): his Reply to this project's DND-end line — the replied-to text and the one command
         PARKED=""; if declare -F parked_reply_hint >/dev/null && parked_reply_hint "$MESSAGES"; then PARKED="$PARKED_REPLY_LINE"; fi
         # CFG-1800: typed as the user's prompt when the session is idle (typed_deliver above); else the wake, as before
-        if typed_deliver; then release_pidfile; exit 0; fi
+        TRC=0; typed_deliver || TRC=$?
+        # typed: the id-less lines split off the batch (MED-A) wait in the queue for the next Stop's wake
+        (( TRC == 0 )) && { [[ -n "$FWD_BAD" ]] && _afd_locked _afd_append_line "$DIR/$ME.jsonl" "$FWD_BAD"; release_pidfile; exit 0; }
+        # CFG-1809: a forwarded batch went back into the queue for the next Stop — with id-less lines beside it, those go by the wake now
+        if (( TRC == 2 )); then [[ -n "$FWD_BAD" ]] || { nap; continue; }; MESSAGES=""; QLINES=() IDS=(); fi
+        [[ -n "$FWD_BAD" ]] && fwd_take_bad
+        # CFG-1809 LOW-3/MED-1: a forwarded batch by the wake — server-row entries, lines this project already got dropped
+        if [[ -n "$FWD_BATCH" ]] && ! fwd_wake_entries; then MESSAGES=""; nap; continue; fi
+        [[ -n "$RECORDED" ]] || typed_record wake consumed   # MED-1: the wake delivered them to this project (LOW-1: the marker when the record fails)
         release_pidfile
         mode_note
         {

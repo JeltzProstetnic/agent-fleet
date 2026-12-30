@@ -65,6 +65,7 @@ CWD=$(_field cwd)
 [[ -n "$CWD" ]] || CWD="$PWD"
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-msg.sh" 2>/dev/null || true
+source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-typed.sh" 2>/dev/null || true  # afd_typed_record (CFG-1809 MED-1); without it nothing is recorded
 source "$(dirname "${BASH_SOURCE[0]}")/lib-hook-stdin.sh" 2>/dev/null || true  # hook_prompt_is_synthetic
 source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-console.sh" 2>/dev/null || true  # §1e (CFG-1363); without it nothing changes
 ME=$(afd_project_of "$CWD" 2>/dev/null || basename "$CWD")
@@ -183,6 +184,17 @@ if [[ -x "$AFD_CLI" ]]; then
     FOREIGN=$(afd_route_messages "$ME")
     # A waiting AskUserQuestion relay owns this project's queue (2026-10-20, #406/#408).
     afd_question_waiting "$ME" || MESSAGES=$(afd_take_messages "$ME")
+    # CFG-1809 MED-1 (Q-1809-REPLAY): what this hook shows the session is recorded (source prompt), so `afd forward` of the same
+    # message INTO this project is refused afterwards — never typed into a session that already got it
+    if [[ -n "$MESSAGES" ]] && declare -F afd_typed_record >/dev/null; then
+      _ids=(); while IFS= read -r _l; do [[ -n "$_l" ]] && _ids+=("$(afd_message_id "$_l")"); done <<< "$MESSAGES"
+      # re-review round 2 LOW-1 (round 3): a record that cannot be written leaves the local marker instead (afd_typed_done_mark), so a
+      # forward of the same message into this project is still refused
+      afd_typed_record prompt "$ME" "${_ids[@]}" || { declare -F afd_typed_done_mark >/dev/null && afd_typed_done_mark "$ME" "${_ids[@]}"; :; }
+    fi
+    # CFG-1809 (a): a line `afd forward` filed is type-only — it stays queued and the idle waiter types it as the user's prompt
+    # at the next Stop; here only the notice (lib-afd-pool.sh: the id and a sender that is a REGISTERED project's exact name)
+    declare -F afd_forwarded_notice >/dev/null && afd_forwarded_notice "$ME"
     for t in $FOREIGN; do
       case "$t" in
         afk:on)  _mode_seen afk; echo "AFK switched ON from Telegram; the CLI already confirmed it there, naming the host (CFG-1662), so send no confirmation." ;;

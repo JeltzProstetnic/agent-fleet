@@ -120,6 +120,21 @@ const Dock = (() => {
     if (ws.length) return { win: ws.at(-1) };
     return zs.length ? { sleeper: zs.at(-1) } : null;
   }
+  // CFG-1808 (the owner 2026-12-29: "take back it's old windows after a crash or new windows started from the already pseudo-embedded
+  // browser, just not hide them"; "Always inside it's source widget"): the windows the server took back (taken: a number that
+  // grows) that this page has not shown yet (seen: window → the mark it acted on), on this desktop in a place it has, oldest
+  // first — each is shown in its widget as his click there would be, so the last one taken is what a widget shows
+  function takenBack(wins, seen, desk, keys) {
+    const ks = Array.isArray(keys) ? keys : ["chat"], s = seen instanceof Map ? seen : new Map(), out = [];
+    for (const w of Array.isArray(wins) ? wins : []) {
+      if (!isWin(w) || !Number.isInteger(w.taken) || s.get(w.id) === w.taken) continue;
+      const h = w.home && typeof w.home.place === "string" ? w.home : null;
+      if (h && desk != null && h.desk !== desk) continue;
+      const place = h ? h.place : "chat";
+      if (ks.includes(place)) out.push({ win: w.id, place, taken: w.taken });
+    }
+    return out.sort((a, b) => a.taken - b.taken);
+  }
   // a slot that can take a docked window: big enough, the page visible, nothing of AFOS's over it
   const hasRoom = ({ slot, visible, covered: over }) => room(visible, over, slot);
   // the whole screen at once: every place with room shows its pick (a live window) — all of them side by side; a window this page
@@ -198,6 +213,6 @@ const Dock = (() => {
     return best;
   }
   return { TAB, isDock, isLegacy, covered, plan, site, buttons, windows, activeOf, maxed, area, fit, isDoc, docKey, planDoc, planDocs, stoppedTab,
-    places, pick, hasRoom, planAll, enqueue, frame, central };
+    places, pick, takenBack, hasRoom, planAll, enqueue, frame, central };
 })();
 if (typeof module !== "undefined") module.exports = Dock;

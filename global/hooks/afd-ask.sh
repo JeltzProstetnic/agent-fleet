@@ -31,12 +31,12 @@
 #   with the last) — any other line closes the question as "Chat about this" and reaches the session as his message
 #   (lib-afd-askslot.sh afd_askslot_console via lib-afd-console.sh). With the switch off, nothing of this. (CFG-1406's
 #   "print it first" send-back is gone since CFG-1503: the console can show nothing while held; the card is the display.)
-#   CFG-1500 / CFG-1572: every answer this hook delivers — Telegram, the AFOS card, a console line; mapped onto the round
-#   or handed over whole as the block reason — is appended to the consent record (lib-agent-gate.sh `record`, the line
-#   consent-record.sh writes from PostToolUse, which never fires for a hook-answered call) with its source and the AFD
-#   question id, so `MG-OK: <Q-ID>` can cite an AFK answer; a reply that did not split onto a round is marked unmapped and
-#   unlocks nothing until that question is asked again alone. Not recorded: declines, chat, a timeout. Only what the wait
-#   loop took from AFD or a slot this hook opened is recorded, never the tool input's text (_consent_record).
+#   CFG-1500 / CFG-1572: every answer this hook delivers — Telegram, the AFOS card, a console line; mapped onto the round or
+#   handed over whole as the block reason — is appended to the consent record (lib-agent-gate.sh `record`, the line consent-
+#   record.sh writes from PostToolUse, which never fires for a hook-answered call) with its source and the AFD question id, so
+#   `MG-OK: <Q-ID>` can cite an AFK answer; an unsplit reply is unmapped and unlocks nothing until asked again alone. Not
+#   recorded: chat, a timeout; a decline IS ("declined", unmapped — CFG-1784: it closes the question for a later bare number).
+#   Only what the wait loop took from AFD or a slot this hook opened is recorded, never the tool input's text (_consent_record). CFG-1784: a "Question ID: <header>" line per question in the text; the input is saved ONCE beside the record.
 # Protocol: exit 0 with empty stdout = allow (the built-in box); exit 0 with a JSON decision; exit 2 with stderr = block.
 
 # _python3 (lib-portable.sh, CFG-1087): on native Windows a bare python3 can be the Microsoft Store
@@ -146,10 +146,10 @@ MSG_DIR="${AFD_MSG_DIR:-$HOME/.afd-msgs}"
 # ── Telegram (AFK) ──────────────────────────────────────────────────────────
 if (( TG )); then
     echo "AFK mode: routing question to Telegram..." >&2
-    NL=$'\n'
     TAG="$ME"; declare -F afd_short_name >/dev/null && TAG=$(afd_short_name "$ME")
     if [[ -n "$TAG" ]]; then HOW="start with @$TAG if more than one session is waiting"; else HOW="reply untagged; no @tag routes to this project"; fi
-    MSG="[$ME] Question from Claude (AFK):${NL}${NL}${QUESTION}${NL}${NL}Reply with your answer as plain text ($HOW). Reply d to decline.${NL}I wait $SPAN, then go on with my own default; send re-ask to get the question back."
+    { declare -F afd_ask_telegram_text >/dev/null || source "$HD/lib-afd-late-bind.sh" 2>/dev/null; } && declare -F afd_ask_telegram_text >/dev/null || { echo "AFK mode active but lib-afd-late-bind.sh (the question text a late answer is bound against, CFG-1784) cannot load next to afd-ask.sh; the question was NOT sent. Ask in the console." >&2; exit 2; }
+    MSG=$(afd_ask_telegram_text "$ME" "$QUESTION" "$HOW" "$SPAN")   # CFG-1784: the server's copy of this text is what a late answer is bound against
     RESULT=$("$AFD_CLI" notify all "$MSG" --channel telegram --type permission --priority high 2>&1)
     NOTIF_ID=$(echo "$RESULT" | grep -oE '#[0-9]+' | sed 's/^#//')
     if [[ -z "$NOTIF_ID" ]]; then
@@ -223,7 +223,7 @@ while (( $(date +%s) < DEADLINE )); do
     if (( TG )); then
         R=$(timeout -k 2 15 "$AFD_CLI" poll "$NOTIF_ID" --timeout 1 2>/dev/null) || R=""
         if [[ "$R" == "denied" ]]; then
-            _asked_end declined
+            _asked_end declined; _consent_record telegram "" "declined"   # CFG-1784: a decline closes the question in the record (unmapped: it unlocks nothing)
             echo "The user declined to answer this question via Telegram (AFK). Do not ask again; continue without it." >&2
             exit 2
         elif [[ -n "$R" ]]; then
@@ -262,7 +262,7 @@ if [[ -n "$SLOT" ]]; then   # the AFOS card, the driver, or a console line (CFG-
     KIND=$(afd_askslot_kind "$SLOT"); VIA_SLOT=$(afd_askslot_via "$SLOT"); CTX=""
     [[ "$VIA_SLOT" == console ]] && declare -F afd_console_context >/dev/null && CTX=$(afd_console_context)
     case "$KIND" in   # CFG-1608: a chat line closed the question, it did not answer it — a later Telegram answer still counts
-        decline) _asked_end declined "" "$VIA_SLOT" "declined" ;;
+        decline) _asked_end declined "" "$VIA_SLOT" "declined"; _consent_record "$VIA_SLOT" "" "declined" ;;   # CFG-1784: the decline closes it in the record
         chat)    _asked_end chat "" "$VIA_SLOT" "$(afd_askslot_summary "$INPUT" "$SLOT")" ;;
         *)       _asked_end answered "" "$VIA_SLOT" "$(afd_askslot_summary "$INPUT" "$SLOT")" ;;
     esac

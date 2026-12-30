@@ -39,14 +39,16 @@
 #     Q-1430-C1: "i am talking to an llm, right? so why can i not just answer in plain text???"); `afx parked ask-now` is its command
 #   - a message that is only `re-ask` (optionally after an @tag) re-sends every timed-out AFK
 #     question still open and one summary of the defaults taken (lib-afd-asked.sh, CFG-1034)
-#     instead of being queued; a Telegram Reply to such a question or its re-send is labelled
-#     late_answer_to before it is queued, so no waiting relay takes it for a newer question —
-#     and so is a line whose text starts with such a question's number and an answer
-#     (`1910 2`, `@loc 1910 2`, `@1910 2`; CFG-1149, _afd_late_number). An @tag of digits only
-#     names a question, never a project.
-#   - a Reply to, or a line leading with the number of, a question already answered at the session's
-#     console or from AFOS (lib-afd-console.sh, CFG-1363; Q-1363-LATE) is DROPPED, with one line back:
-#     "[<project>] already answered at the console: <his answer>" (_afd_console_late)
+#     instead of being queued
+#   - a LATE ANSWER (CFG-1784 redesign, lib-afd-late-bind.sh, _afd_late_route): a Telegram Reply to a question or
+#     its re-send, a line naming a question's number (`1910 2`, `#1910: later`, `@1910 2`, `2 for #1910`) or its
+#     ID (`Q-CFG-REL6 2`), or a bare option number after his @tag (`@cfg 2`) with exactly one question of that
+#     project open when he sent it, is judged from the SERVER's rows (his message, the questions, re-fetched by id),
+#     recorded in the consent record there and filed with its project labelled late_answer_to, so no waiting relay
+#     takes it for a newer question; a refusal is filed with why (late_why) and ONE Telegram line names the resend
+#     forms; a message already on record as an answer, or an option pick for a question already answered (at the
+#     console, in AFOS, on Telegram — CFG-1363's notice lives here now), is dropped with one line back. An @tag of
+#     digits only names a question, never a project.
 #
 # Queue: $AFD_MSG_DIR/<project>.jsonl (default ~/.afd-msgs), one `afd messages`
 # JSON line per message. Project = lowercased name of the main git repo of a dir.
@@ -103,6 +105,24 @@ _afd_known_projects() {
             [[ -d "$d" && -e "${d}.git" ]] && basename "$d" | tr '[:upper:]' '[:lower:]'
         done
     done | sort -u
+}
+
+# _afd_registered_projects — lowercased names of the projects REGISTERED in the fleet's registry.md (AFD_REGISTRY, else the
+# config repo's — lib-detect-repo.sh): the Project column and the Path's basename of every P1–P5 row, read as care_registry_rows
+# does. CFG-1809 (review LOW-2): a delivery label may name a project only by a registered name — a `.git` under $HOME (what
+# _afd_known_projects counts, for routing) is something any agent can make. No registry: nobody is named.
+_afd_registered_projects() {
+    local reg="${AFD_REGISTRY:-}"
+    if [[ -z "$reg" ]]; then
+        declare -F _detect_config_repo >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-detect-repo.sh" 2>/dev/null || return 0
+        reg="$(_detect_config_repo 2>/dev/null)/registry.md"
+    fi
+    [[ -f "$reg" ]] || return 0
+    awk -F'|' '/^\|/ {
+        p = $3; gsub(/^[ \t]+|[ \t]+$/, "", p); if (p !~ /^P[1-5]$/) next
+        n = $2; d = $5; gsub(/^[ \t]+|[ \t]+$/, "", n); gsub(/^[ \t]+|[ \t]+$/, "", d); gsub(/`/, "", d)
+        sub(/[ \t].*$/, "", d); sub(/\/+$/, "", d); sub(/.*\//, "", d)
+        if (n != "") print tolower(n); if (d != "") print tolower(d) }' "$reg" 2>/dev/null | sort -u
 }
 
 # _afd_resolve_target <name> — the known project <name> means (exact, else a
@@ -407,35 +427,39 @@ _afd_run_later() {
     return 0
 }
 
-# _afd_late_number <line> <text> <project or ""> — CFG-1149: 0 when the text starts with the number of a
-# timed-out question (of <project>, when given) and an answer after it; sets _AFD_LN_TARGET (the
-# question's project) and _AFD_LN_LINE (the line labelled late_answer_to). Fast path: no python unless
-# the text starts with a number, after leading whitespace and an optional @tag.
-_afd_late_number() {
-    local re='^(@[A-Za-z0-9_.-]+[[:space:]:,]*)?[#@]?[0-9]+[:,.)]?[[:space:]]+[^[:space:]]' out t
-    t="${2#"${2%%[![:space:]]*}"}"
-    [[ "$t" =~ $re ]] && _afd_asked_lib || return 1
-    out=$(afd_asked_late_route "$1" "$3")
-    [[ "$out" == *' {'* ]] || return 1
-    _AFD_LN_TARGET="${out%% *}"; _AFD_LN_LINE="${out#* }"
-    return 0
+# _afd_late_lib — lib-afd-late-bind.sh (CFG-1784) on first need; 1 when it cannot load.
+_afd_late_lib() {
+    declare -F afd_late_bind >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-late-bind.sh" 2>/dev/null
+    declare -F afd_late_bind >/dev/null
 }
 
-# _afd_console_late <line> <text> — CFG-1363 (Q-1363-LATE): 0 when the line is a Telegram Reply to, or leads with
-# the number of, a question already answered at the session's console or from AFOS's card (CFG-1395); sets
-# _AFD_CL_NOTICE, the one line sent back ("[<project>] already answered at the console: <his answer>" / "… in AFOS: …").
-# Fast path: no python unless a record exists and the line is a Reply or its text starts with a number (after an
-# optional @tag). Only a question really answered (or declined) there counts: one a console chat line merely closed is
-# recorded as outcome chat, and a Telegram answer to it is delivered as a late answer (CFG-1608, lib-afd-asked.sh).
-_afd_console_late() {
-    local re='^(@[A-Za-z0-9_.-]+[[:space:]:,]*)?[#@]?[0-9]+[:,.)]?[[:space:]]+[^[:space:]]' t out p via ans where
-    t="${2#"${2%%[![:space:]]*}"}"
-    [[ "$1" == *'"reply_to"'* || "$t" =~ $re ]] || return 1
-    [[ -f "$(_afd_msg_dir)/.asked.jsonl" ]] && _afd_asked_lib && declare -F afd_asked_console_late >/dev/null || return 1
-    out=$(afd_asked_console_late "$1"); [[ -n "$out" ]] || return 1
-    IFS=$'\x1f' read -r p via ans <<< "$out"
-    where="at the console"; [[ "$via" == afos ]] && where="in AFOS"
-    _AFD_CL_NOTICE="[$p] already answered $where: $ans"
+# _afd_late_candidate <line> <text> — 0 when the line may be a late answer (lib-afd-late-bind.sh judges it): a Telegram
+# Reply (reply_to a number), a leading or bare number after an optional @tag, a "#N", or a question ID (Q-…). Pure bash;
+# anything else never reaches the server.
+_afd_late_candidate() {
+    local t="${2#"${2%%[![:space:]]*}"}" reply='"reply_to":[[:space:]]*[1-9]' num='^(@[A-Za-z0-9_.-]+[[:space:]:,]*)?[#@]?[0-9]+[:,.)]?([[:space:]]|$)' qid='[Qq]-[A-Za-z0-9]'
+    [[ "$1" =~ $reply ]] && return 0
+    [[ "$t" =~ $num ]] && return 0
+    [[ "$t" == *'#'[0-9]* ]] && return 0
+    [[ "$t" =~ $qid ]] && return 0
+    return 1
+}
+
+# _afd_late_route <line> <me> <live waiters> — CFG-1784: the verdict of lib-afd-late-bind.sh on a consumed line, judged
+# from the server's rows and recorded there (never here): 0 with _AFD_LB_VERB (BIND | SKIP | OPEN | DROP), _AFD_LB_TARGET
+# (the project the line is filed for), _AFD_LB_LINE (the line, labelled) and _AFD_LB_NOTICE (one Telegram line for the
+# user, or empty); 1 for NONE — today's routing. Fast path: _afd_late_candidate first, no python otherwise.
+_afd_late_route() {
+    local out first
+    _AFD_LB_VERB="" _AFD_LB_TARGET="" _AFD_LB_LINE="" _AFD_LB_NOTICE=""
+    _afd_late_lib || return 1
+    out=$(afd_late_bind "$1" "$2" "$3"); first="${out%%$'\n'*}"
+    case "$first" in BIND\ *|SKIP\ *|OPEN\ *|DROP\ *) ;; *) return 1 ;; esac
+    _AFD_LB_VERB="${first%% *}"; first="${first#* }"
+    _AFD_LB_TARGET="${first%% *}"; _AFD_LB_LINE="${first#* }"
+    [[ "$_AFD_LB_TARGET" == - ]] && _AFD_LB_TARGET=""
+    [[ "$out" == *$'\n'"NOTICE "* ]] && { _AFD_LB_NOTICE="${out#*$'\n'NOTICE }"; _AFD_LB_NOTICE="${_AFD_LB_NOTICE%%$'\n'*}"; }
+    return 0
 }
 
 # afd_route_messages <me> — consume pending messages, file each into its queue.
@@ -469,9 +493,6 @@ afd_route_messages() {
         tag=""; [[ "$text" =~ ^@([A-Za-z0-9_.-]+) ]] && tag="${BASH_REMATCH[1]}"
         if [[ "$cmd" =~ ^loop[[:space:]]+off$ ]] && _afd_loop_off "$tag"; then loopoff="$_AFD_LOOP_TOKEN"; continue; fi
         if [[ "$cmd" == re-ask ]] && _afd_asked_lib; then later="$later reask"; continue; fi
-        # CFG-1363 (Q-1363-LATE): a late Reply to a question already answered at the console or from AFOS gets one
-        # line back (sent after the loop, _afd_run_later) and is dropped — never delivered as a new message.
-        if _afd_console_late "$line" "$text"; then _AFD_RR_NOTICES+="$_AFD_CL_NOTICE"$'\n'; continue; fi
         # CFG-1257: any other message of the user's ends DND (once per batch; a `dnd` command in it wins)
         [[ -f "$HOME/.afd-dnd" && "$later" != *dnd:* ]] && later="$later dnd:end"
         # A bare "@project" (nothing, or only a "#number", after the tag) while a relay waits is a
@@ -483,30 +504,29 @@ afd_route_messages() {
         [[ "$tag" =~ ^[0-9]+$ ]] && tag=""
         if ! $bare && _afd_question_reroute "$line" "$text" "$waiters"; then
             target="$_AFD_RR_TARGET"; line="$_AFD_RR_LINE"
+        elif _afd_late_candidate "$line" "$text" && _afd_late_route "$line" "$me" "$waiters"; then
+            # CFG-1784: a late answer — a Reply to a question, "#N" / "N <answer>", a question ID, a bare option number
+            # after his @tag — is bound from the server's rows and recorded by lib-afd-late-bind.sh (BIND), filed with
+            # why it was not (SKIP), handed to the live relay a leading ID names (OPEN), or dropped as a message already
+            # on record or an option pick for an answered question (DROP) — one Telegram line per refusal or drop,
+            # sent after the loop (replaces the CFG-1363 console notice and the CFG-1149 late-number label)
+            [[ -n "$_AFD_LB_NOTICE" ]] && _AFD_RR_NOTICES+="$_AFD_LB_NOTICE"$'\n'
+            [[ "$_AFD_LB_VERB" == DROP ]] && continue
+            target="$_AFD_LB_TARGET"; line="$_AFD_LB_LINE"
+            [[ -n "$target" ]] || { [[ -n "$tag" ]] && target=$(_afd_resolve_target "$(printf '%s' "$tag" | tr '[:upper:]' '[:lower:]')"); }
         elif [[ -n "$tag" ]] && { ! $bare || [[ -z "$waiters" ]]; }; then
             target=$(_afd_resolve_target "$(printf '%s' "$tag" | tr '[:upper:]' '[:lower:]')")
             target="${target:-$me}"              # unknown @name: the consumer, text intact
         else
             numtag=false; [[ "$text" =~ ^@[0-9]+([[:space:]:,]|$) ]] && numtag=true
-            if $numtag && _afd_late_number "$line" "$text" ""; then
-                target="$_AFD_LN_TARGET"; line="$_AFD_LN_LINE"   # "@1910 2": #1910's late answer, wherever it was sent from
-            else
-                target=$(_afd_reply_origin "$line")  # a Reply: the session that sent what it answers (CFG-838)
-                # CFG-1149: a late answer goes to its question's project; a Reply's own question wins (review S1).
-                if [[ -z "$target" && "$line" != *'"reply_to"'* ]] && ! $numtag && _afd_late_number "$line" "$text" ""; then
-                    target="$_AFD_LN_TARGET"; line="$_AFD_LN_LINE"
-                elif [[ -z "$target" ]] && $numtag && ! $bare; then
-                    target="$me"                     # an @number naming no timed-out question: the consumer, never the pool (S2)
-                elif [[ -z "$target" && -n "$waiters" ]]; then
-                    afd_pool_add "$line"; continue   # a waiting relay claims it (CFG-779)
-                fi
+            target=$(_afd_reply_origin "$line")  # a Reply: the session that sent what it answers (CFG-838)
+            if [[ -z "$target" ]] && $numtag && ! $bare; then
+                target="$me"                     # an @number naming no question: the consumer, never the pool (S2)
+            elif [[ -z "$target" && -n "$waiters" ]]; then
+                afd_pool_add "$line"; continue   # a waiting relay claims it (CFG-779)
             fi
         fi
         target="${target:-$me}"
-        # CFG-1034: a Reply to a timed-out question or its re-ask is labelled (a bound line: by its own).
-        [[ "$line" == *'"reply_to"'* ]] && _afd_asked_lib && line=$(afd_asked_annotate "$line")
-        # CFG-1149: so is a line starting with the number of one of the target's timed-out questions.
-        [[ "$line" != *'"late_answer_to"'* ]] && _afd_late_number "$line" "$text" "$target" && line="$_AFD_LN_LINE"
         _afd_locked _afd_append_line "$dir/$target.jsonl" "$line"
         [[ "$target" != "$me" && " $foreign " != *" $target "* ]] && foreign="$foreign $target"
     done <<< "$raw"
@@ -549,11 +569,14 @@ afd_claude_pid() {
 # did before the pool), or the pooled lines every live waiter has already rejected — except a
 # pooled Reply to ANOTHER project's message, which is re-filed there (CFG-838, lib-afd-pool.sh).
 # Consumers other than the waiting relay check afd_question_waiting first; the relay itself
-# peeks and deletes by id (lib-afd-ask.sh) and never takes.
+# peeks and deletes by id (lib-afd-ask.sh) and never takes. CFG-1809 (a): a forwarded line (`afd forward` filed) stays queued —
+# it is type-only; with --only-forwarded (the idle waiter, which types it, once its ordinary take came back empty — review
+# MED-3: a batch is never mixed) ONLY the forwarded lines of this project's queue are taken, never the pool.
 afd_take_messages() {
     local me="$1" live
     [[ -n "$me" ]] || return 0
-    _afd_locked _afd_take_file "$(_afd_msg_dir)/$me.jsonl"
+    if [[ "${2:-}" == --only-forwarded ]]; then _afd_locked _afd_take_file_only_forwarded "$(_afd_msg_dir)/$me.jsonl"; return 0; fi
+    _afd_locked _afd_take_file_but_forwarded "$(_afd_msg_dir)/$me.jsonl"
     live=$(_afd_live_waiters)
     if [[ -z "$live" ]]; then
         _afd_locked _afd_take_file "$(_afd_pool_file)"

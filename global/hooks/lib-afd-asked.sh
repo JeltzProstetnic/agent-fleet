@@ -22,9 +22,14 @@
 # Telegram message labelled with the question (late_answer_to): the relay that asked has long
 # exited, so the late answer cannot become its tool result. It is never the answer to a newer
 # question. Events of questions older than 7 days are pruned at each re-ask.
+# CFG-1784 redesign (docs/design/cfg1784-redesign-2026-12-29.md): this record GRANTS NOTHING. It is writable by any
+# agent, so no late answer is bound or recorded from it — lib-afd-late-bind.sh judges from the server's rows and
+# records consent; the `late` event here (afd_asked_mark_late, written by that module after it recorded) only keeps
+# re-ask from re-sending an answered question, and afd_asked_annotate is a LABEL that claims a binding only when the
+# consent record holds it.
 #
 # Sourced by afd-relay.sh (AskUserQuestion path), afd-idle-wake.sh (the default line) and, lazily,
-# lib-afd-msg.sh (re-ask, late answers). Needs python3; every call is a no-op without it.
+# lib-afd-msg.sh (re-ask). Needs python3; every call is a no-op without it.
 #
 # LIMITATION: the record is per machine, while a Telegram `re-ask` lands on whichever machine polls
 # first. Every re-ask message therefore names its host (AFD_HOSTNAME overrides, for tests), and an
@@ -91,56 +96,32 @@ afd_asked_capture() {
     AFD_ASKED_PAYLOAD="$1" _afd_asked_py capture "$m" >/dev/null || true
 }
 
-# afd_asked_annotate <json line> — the line, labelled late_answer_to/late_question when it is a
-# Telegram Reply to a timed-out question or to a re-send of it (and that question is closed), or a
-# line bound to a timed-out question (for_question, CFG-1039 lib-afd-forward.sh: judged by that
-# question alone, whatever it replies to).
+# afd_asked_annotate <json line> [project] — the line LABELLED at delivery (lib-afd-late-bind.sh afd_late_deliver, CFG-1784):
+# a line routed in time to a relay's question that the relay never took (for_question, no verdict yet) is judged by the one
+# judge from the server's rows by id and recorded once when it binds; a line naming a question gets late_recorded + the
+# recorded question text when the consent record holds its binding ("#Q m<M>"), else late_unverified with why. A planted
+# queue line the server does not know records nothing (CFG-1805). Without the lib the line is returned as it is.
 afd_asked_annotate() {
-    local out=""
-    [[ ( "$1" == *'"reply_to"'* || "$1" == *'"for_question"'* ) && -f "$(_afd_asked_dir)/.asked.jsonl" ]] \
-        && out=$(AFD_ASKED_LINE="$1" _afd_asked_py annotate)
-    [[ "$out" == *late_answer_to* ]] && _afd_late_lib && afd_late_consent "$out"   # CFG-1688
-    printf '%s\n' "${out:-$1}"
+    if [[ ( "$1" == *'"late_answer_to"'* || "$1" == *'"for_question"'* ) ]] && _afd_late_lib; then afd_late_deliver "$1" "${2:-}"; else printf '%s\n' "$1"; fi
 }
 
-# afd_asked_late_route <json line> [project] — CFG-1149: "<project> <the line labelled late_answer_to>"
-# when its text, after an optional @project tag, starts with the number of a TIMED-OUT question — of
-# <project> when one is given — followed by an answer ("1910 2", "#1910: later", "@1910 later"; the
-# number ends as the router's LEAD does, so "1910.5" never leads). The question's project is the one
-# that asked it. Else nothing. A lone number is no late answer (an answer of its own, review 3 S-3), and
-# neither is a question answered in time. A correction after a first late answer is labelled too, so a
-# waiting relay never takes it; only the first records the late event.
-afd_asked_late_route() {
-    local out
-    [[ -f "$(_afd_asked_dir)/.asked.jsonl" ]] || return 0
-    out=$(AFD_ASKED_LINE="$1" _afd_asked_py lead "${2:-}")
-    [[ "$out" == *' {'* ]] && _afd_late_lib && afd_late_consent "${out#* }"   # CFG-1688: recorded like an answer in time
-    [[ -n "$out" ]] && printf '%s\n' "$out"
-    return 0
-}
-
-# _afd_late_lib — lib-afd-late-consent.sh (CFG-1688) on first need; 1 when it cannot load.
+# _afd_late_lib — lib-afd-late-bind.sh (CFG-1784) on first need; 1 when it cannot load.
 _afd_late_lib() {
-    declare -F afd_late_consent >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-late-consent.sh" 2>/dev/null
-    declare -F afd_late_consent >/dev/null
+    declare -F afd_late_deliver >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-late-bind.sh" 2>/dev/null
+    declare -F afd_late_deliver >/dev/null
 }
-# afd_asked_save_input <q> <hook payload> — see lib-afd-late-consent.sh (called by afd-ask.sh)
+# afd_asked_save_input <q> <hook payload> — see lib-afd-late-bind.sh (called by afd-ask.sh): written once, at the ask
 afd_asked_save_input() {
     _afd_late_lib || return 0
     afd_late_save_input "$@"
 }
 
+# afd_asked_mark_late <q> <message id> — the advisory `late` event, written by lib-afd-late-bind.sh once it RECORDED
+# the late answer: re-ask then does not re-send #q. Grants nothing (no verdict reads it).
+afd_asked_mark_late() { _afd_asked_py late "$1" "${2:-}" >/dev/null || true; }
+
 # afd_reask <afd cli> — the Telegram `re-ask`: prints "<re-sent> <defaults summarised>".
 afd_reask() { _afd_asked_py reask "$1" || echo "0 0"; }
-
-# afd_asked_console_late <json line> — CFG-1363 (Q-1363-LATE): "<project>\x1f<answer as typed>" when the line is a
-# Telegram Reply to (reply_to, or for_question), or leads with the number of (as LEAD reads it), a question that
-# was answered at the session's console or from AFOS; else nothing. The caller drops the line and sends one
-# "already answered at the console: <answer>" back (lib-afd-msg.sh).
-afd_asked_console_late() {
-    [[ -f "$(_afd_asked_dir)/.asked.jsonl" ]] || return 0
-    AFD_ASKED_LINE="$1" _afd_asked_py console_late
-}
 
 _AFD_ASKED_PY='
 import fcntl, json, os, re, socket, subprocess, sys, time
@@ -252,18 +233,10 @@ def cmd_end(q, outcome, told, via="", answer=""):
     if answer: e["answer"] = answer[:500]
     append(e)
 
-def cmd_console_late():
-    """Q-1363-LATE: the project, the way (console | afos, CFG-1395) and the answer of the question this line replies to
-    (or leads with), when that question was answered at the console or from the AFOS card; nothing otherwise."""
-    d = json.loads(os.environ["AFD_ASKED_LINE"])
-    q = str(d.get("for_question") or d.get("reply_to") or "")
-    if not q:
-        m = LEAD.match(str(d.get("message", "")).strip())
-        if not m: return
-        q = str(int(m.group(1)))
-    r = fold(load()).get(q)
-    if r and r.get("outcome") in ("answered", "declined") and r.get("via") in ("console", "afos"):
-        print("%s\x1f%s\x1f%s" % (r.get("project", ""), r.get("via"), r.get("answer") or r.get("outcome")))
+def cmd_late(q, via=""):
+    """CFG-1784: the advisory late event — lib-afd-late-bind.sh recorded a late answer to #q (Telegram #via)."""
+    if not str(q).isdigit(): return
+    if not fold(load()).get(str(int(q)), {}).get("late"): append({"ev": "late", "q": int(q), "via": int(via) if str(via).isdigit() else via})
 
 def texts_of(p):
     yield str(p.get("last_assistant_message") or "")
@@ -306,37 +279,6 @@ def cmd_capture(marker):
             open(tmp, "w").write("\n".join(keep) + "\n"); os.replace(tmp, marker)
         else:
             os.remove(marker)
-
-# Outcomes a later Telegram answer is a late answer to: no answer in time, or a console/AFOS chat line that closed the
-# question like the "Chat about this" of Claude Code without answering it (CFG-1608). Re-ask still re-sends timeouts only.
-LATE_OK = ("timeout", "chat")
-
-def cmd_annotate():
-    line = os.environ["AFD_ASKED_LINE"]
-    d = json.loads(line); fq = str(d.get("for_question") or ""); rt = "" if fq else str(d.get("reply_to") or "")
-    for q, r in fold(load()).items():
-        if r.get("outcome") in LATE_OK and not r["late"] and (fq == q or (rt and (rt == q or rt in r["reasked"]))):
-            d["late_answer_to"] = int(q)
-            d["late_question"] = str(r.get("question", "")).split("\n")[0][:120]
-            append({"ev": "late", "q": int(q), "via": d.get("id")})
-            print(json.dumps(d)); return
-    print(line)
-
-LEAD = re.compile(r"(?:@(?![0-9]+(?=[\s:,]|$))[A-Za-z0-9_.-]+[\s:,]*)?[#@]?([0-9]+)[:,.)]?\s+\S", re.ASCII)
-
-def cmd_lead(target=""):
-    d = json.loads(os.environ["AFD_ASKED_LINE"])
-    if d.get("for_question") not in (None, "") or d.get("late_answer_to"): return
-    m = LEAD.match(str(d.get("message", "")).strip())
-    if not m: return
-    q = str(int(m.group(1))); r = fold(load()).get(q)
-    if not r or r.get("outcome") not in LATE_OK: return
-    p = str(r.get("project", ""))
-    if not p or (target and p != target): return
-    d["late_answer_to"] = int(q)
-    d["late_question"] = str(r.get("question", "")).split("\n")[0][:120]
-    if not r["late"]: append({"ev": "late", "q": int(q), "via": d.get("id")})
-    print(p, json.dumps(d))
 
 def prune(evs):
     now, qs = time.time(), fold(evs)
@@ -390,6 +332,5 @@ def cmd_reask(cli):
     print(sent, len(listed))
 
 cmd, args = sys.argv[1], sys.argv[2:]
-{"ask": cmd_ask, "end": cmd_end, "capture": cmd_capture, "annotate": cmd_annotate, "reask": cmd_reask,
- "lead": cmd_lead, "console_late": cmd_console_late}[cmd](*args)
+{"ask": cmd_ask, "end": cmd_end, "capture": cmd_capture, "reask": cmd_reask, "late": cmd_late}[cmd](*args)
 '

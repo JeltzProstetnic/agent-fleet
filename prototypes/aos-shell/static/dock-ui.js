@@ -26,9 +26,9 @@
 // opening: the website being opened ({text} | {blank}, place, body: the request once sent) until its answer; last: per place, the
 // window he showed there last; shown: the windows this page shows now (window → {place, sig}); fresh: the windows just opened
 // that the mirror does not list yet; ask: the window of his click — shown again whatever is shown; restoring: the sleeping
-// websites being reopened
+// websites being reopened; taken: the windows the server took back that this page acted on (window → its mark, CFG-1808)
 const DOCK = { error: null, failAt: 0, timer: 0, opening: null, focus: "chat", last: {}, shown: new Map(), fresh: [], ask: null,
-  restoring: new Map() };
+  restoring: new Map(), taken: new Map() };
 const DOCK_Q = [];
 const DOCK_FRESH_MS = 5000;   // a window just opened counts this long before the mirror lists it
 const DOCK_RESTORE_MS = 15000;   // a reopen that did not come back is asked again after this
@@ -201,8 +201,21 @@ function dockOpenPending(places) {
   dockPost(op.opening.body);
 }
 
+// CFG-1808 (the owner 2026-12-29: "take back it's old windows after a crash or new windows started from the already pseudo-embedded
+// browser, just not hide them"; "Always inside it's source widget"): a window the server took back is shown in its widget as his
+// click there would be. Counted as shown by this page meanwhile, so the plan below either places it on its widget's slot or —
+// its widget not on the screen, or a newer one taken into the same widget — puts it aside like any other website there
+function dockTakeBack() {
+  for (const t of Dock.takenBack(dockWins(), DOCK.taken, dockDesk(), dockPlaces())) {
+    DOCK.taken.set(t.win, t.taken);
+    DOCK.last[t.place] = t.win;
+    if (!DOCK.shown.has(t.win)) DOCK.shown.set(t.win, { place: t.place, sig: "" });
+  }
+}
+
 function dockSync() {
   if (typeof S === "undefined" || !S) return;   // app.js (S, activeTab) has not run yet: a resize during the load
+  dockTakeBack();
   const chatSlot = dockSlot();
   // TODO CFG-1676: a covered LibreOffice document could leave a drawn frame too (officeSync knows its slot and cover) — out of scope
   if (typeof officeSync === "function") officeSync(chatSlot, dockCovered(chatSlot));   // a docked LibreOffice document (CFG-1348, office-ui.js)

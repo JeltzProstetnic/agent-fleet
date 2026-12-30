@@ -398,7 +398,8 @@ let dockQ = Promise.resolve(), pushT = null;
 // back (placed: AFOS's own moves end exactly there, so a window somewhere else was moved by someone else — CFG-1399), and its
 // watch (snapAt: when it was put back lately; snapOff: let be, something keeps moving it) }
 const docks = new Map();
-const dockEntry = (o = {}) => ({ seen: [], max: false, relinked: false, want: "hidden", target: null, area: null, placed: null, snapAt: [], snapOff: false, ...o });
+// CFG-1808: from — a new window opened from that docked window (a History restore, a link into a new window), not yet told to AFOS
+const dockEntry = (o = {}) => ({ seen: [], max: false, relinked: false, from: null, want: "hidden", target: null, area: null, placed: null, snapAt: [], snapOff: false, ...o });
 // the windows of the kept record not found yet after a restart (each until RELINK_MS — a test copy shortens it: relinkMs), the marker tab
 let dockPend = [], markTab = null, markPrev = null, markBy = null;   // markBy: the link whose marker it is
 // the worker's events to AFOS: only on a paired link (ws — CFG-1401 part 2: never a socket still in its handshake); to: that link,
@@ -486,17 +487,23 @@ async function relinkDock(rec, relinkMs) {
   if (Number.isFinite(relinkMs) && relinkMs >= 500 && relinkMs <= 600000) RELINK_MS = relinkMs;   // a test copy's shorter wait
   if (!rec) return;
   const wins = Array.isArray(rec.wins) ? rec.wins : Number.isInteger(rec.win) ? [{ win: rec.win, tabs: rec.tabs, cur: true }] : [];   // the 0.9 record
+  let dropped = false;
   for (const w of wins.filter((x) => x && Number.isInteger(x.win) && okPairs(x.tabs))) {
+    // CFG-1808: a window already awaited keeps its deadline (until) across a worker restart; past it, it is dropped — was: the
+    // setTimeout died with the worker and every start waited RELINK_MS afresh, so a window he restored hours later was taken
+    if (Number.isFinite(w.until) && Date.now() > w.until) { dropped = true; continue; }
     // the 0.12 record kept want / target / area / placed once, for the one AFOS showed (cur); 0.13 per window (CFG-1449)
     const own = "want" in w ? w : w.cur === true ? rec : {};
     const one = { win: w.win, tabs: w.tabs, ...(w.max === true ? { max: true } : {}), ...(w.cur === true ? { cur: true } : {}),
       ...(typeof w.owner === "string" ? { owner: w.owner } : {}),
       want: own.want === "shown" ? "shown" : "hidden", target: boxOf(own.target), area: boxOf(own.area), placed: boxOf(own.placed) };
     const r = await findDock(one);
-    if (r) takeDock(r.w, r.moved, one);
-    else dockPend.push({ w: one, until: Date.now() + RELINK_MS });
+    if (r) { takeDock(r.w, r.moved, one); continue; }
+    one.until = Number.isFinite(w.until) ? w.until : Date.now() + RELINK_MS;   // kept with it in the record (dockRecord)
+    dockPend.push({ w: one, until: one.until });
   }
-  if (dockPend.length) pendT = setTimeout(pendGone, RELINK_MS + 50);
+  if (dropped) { writeDock(); pushTabs(); }   // AFOS hears it is no longer awaited
+  if (dockPend.length) pendT = setTimeout(pendGone, Math.max(50, Math.min(...dockPend.map((p) => p.until)) - Date.now() + 50));
 }
 function pendGone() {   // CFG-1449: the windows given up on leave the record, and AFOS hears they are no longer awaited
   clearTimeout(pendT); pendT = null;
@@ -517,7 +524,56 @@ function relinkSoon() {   // a window or tab appeared while a kept link waits fo
     }
   }, RELINK_WAIT_MS);
 }
-chrome.windows.onCreated.addListener(() => { boot.then(relinkSoon); });
+// CFG-1808 (the owner 2026-12-29: "it would be nice for afos to take back it's old windows after a crash or new windows started from the
+// already pseudo-embedded browser, just not hide them"; "Always inside it's source widget"): a new normal window opened from a docked
+// browser — one of its tabs opened by a tab there (a link into a new window), or created while a docked window had the focus (a
+// History restore, Ctrl+N, a tab dragged out — a window he opens takes the focus) — is AFOS's too, told once with the window it came
+// from (from); AFOS shows it in that window's widget. Never AFOS's own new window (creating), a popup, a window opened in the
+// background (an extension's, focused: false), or a window one of the kept record is found in.
+let creating = 0, focusWin = null, focusPrev = null;
+chrome.windows.onFocusChanged.addListener((id) => {
+  if (id === focusWin) return;
+  focusPrev = focusWin; focusWin = id;
+  chrome.storage.session.set({ dockFocus: [focusPrev, focusWin] }).catch(() => {});   // a worker woken by the new window still knows it
+});
+async function focusKept() {
+  if (focusWin !== null) return;
+  const s = await chrome.storage.session.get("dockFocus").catch(() => ({}));
+  if (focusWin === null && Array.isArray(s.dockFocus)) [focusPrev, focusWin] = s.dockFocus;
+}
+async function srcOf(w, at) {   // the docked window a new window came from, or null
+  for (const t of w.tabs || []) {
+    if (!Number.isInteger(t.openerTabId)) continue;
+    const o = await chrome.tabs.get(t.openerTabId).catch(() => null);
+    if (o && docks.has(o.windowId)) return o.windowId;
+  }
+  // by the focus only a window he opened: it takes the focus (one an extension opens in the background never is his)
+  if (!at.focused && focusWin !== w.id) return null;
+  const f = at.focus === w.id ? at.prev : at.focus;   // the new window may have the focus already
+  return docks.has(f) ? f : null;
+}
+async function takeNew(id, at) {
+  if (docks.has(id)) return;   // AFOS's own, or found again for the kept record (relinkSoon ran first)
+  const w = await chrome.windows.get(id, { populate: true }).catch(() => null);
+  if (!w || w.type !== "normal" || docks.has(id)) return;
+  const urls = (w.tabs || []).map(urlOf).join("\n");
+  if (dockPend.some((p) => p.w.tabs.map((x) => x[1]).join("\n") === urls)) return;   // an awaited window of the record: relinkSoon's
+  const src = await srcOf(w, at);
+  if (src === null || docks.has(id)) return;
+  const owner = ownerOf(src);
+  docks.set(id, dockEntry({ seen: (w.tabs || []).map((t) => [t.id, urlOf(t)]), from: src, ...(owner !== undefined ? { owner } : {}) }));
+  for (const t of w.tabs || []) own(t.id, owner);
+  save(); writeDock(); pushTabs();
+}
+chrome.windows.onCreated.addListener((w) => {
+  const busy = creating > 0, at = { focus: focusWin, prev: focusPrev, focused: !!w && w.focused === true };
+  boot.then(async () => {
+    relinkSoon();
+    if (busy || !w || w.type !== "normal") return;
+    if (at.focus === null) { await focusKept(); at.focus = focusWin; at.prev = focusPrev; }
+    setTimeout(() => takeNew(w.id, at).catch(() => {}), RELINK_WAIT_MS + 100);
+  });
+});
 async function inDock(tabId, win, L = L1) {   // a tab of a docked window of L's (of that one, when named)
   try { const t = await chrome.tabs.get(tabId); return isMine(t.windowId, L) && (win === undefined || t.windowId === win); } catch { return false; }
 }
@@ -551,7 +607,9 @@ async function afosAway(L = L1) {
 }
 async function dockCreate(open, marker, at, more = [], L = L1) {   // a new docked window of L's, over the slot; on its marker page first where the server says so
   const url = marker ? chrome.runtime.getURL("dock.html#" + encodeURIComponent(marker)) : open || undefined;
-  const w = await chrome.windows.create({ type: "normal", ...(url ? { url } : {}), focused: true, ...at });
+  let w;
+  creating++;   // CFG-1808: AFOS's own new window — never taken for one opened from a docked browser
+  try { w = await chrome.windows.create({ type: "normal", ...(url ? { url } : {}), focused: true, ...at }); } finally { creating--; }
   docks.set(w.id, dockEntry({ owner: idOf(L) }));
   const tab = w.tabs && w.tabs[0] ? w.tabs[0].id : (await chrome.tabs.query({ windowId: w.id }))[0].id;
   docks.get(w.id).seen = [[tab, urlOf(w.tabs && w.tabs[0])]];
@@ -732,7 +790,8 @@ function pushTabs() {
       if (!docks.has(id)) continue;
       d.seen = all.map((t) => [t.id, urlOf(t)]);   // the kept link follows its tabs (CFG-1388)
       wins.push({ id, owner: d.owner, tabs: all.map((t) => ({ id: t.id, url: urlOf(t), title: String(t.title || "").slice(0, 200), active: !!t.active })),
-        ...(d.max ? { max: true } : {}), ...(d.relinked ? { relinked: true, ...(Number.isInteger(d.was) ? { was: d.was } : {}) } : {}) });
+        ...(d.max ? { max: true } : {}), ...(d.relinked ? { relinked: true, ...(Number.isInteger(d.was) ? { was: d.was } : {}) } : {}),
+        ...(Number.isInteger(d.from) ? { from: d.from } : {}) });   // CFG-1808: opened from that docked window — said once
     }
     await writeDock();
     for (const L of LINKS) {
@@ -743,7 +802,7 @@ function pushTabs() {
       const pending = dockPend.filter((p) => (p.w.owner === undefined ? L === L1 : owns(p.w.owner, L))).map((p) => p.w.win);
       const cur = L.dockWin !== null && docks.has(L.dockWin) ? L.dockWin : null;
       if (tell("dock.tabs", { windows: its.map(({ owner, ...x }) => x), current: cur, shown, pending }, L)) {
-        for (const x of its) if (x.relinked && docks.has(x.id)) { docks.get(x.id).relinked = false; delete docks.get(x.id).was; }
+        for (const x of its) if ((x.relinked || x.from !== undefined) && docks.has(x.id)) { const d = docks.get(x.id); d.relinked = false; d.from = null; delete d.was; }
       }
     }
   }, 50);

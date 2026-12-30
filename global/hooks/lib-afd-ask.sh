@@ -89,14 +89,20 @@ elif note: hso["additionalContext"] = "The Telegram answer to this question was 
 print(json.dumps({"hookSpecificOutput": hso}))' 2>/dev/null
 }
 
-# afd_ask_question_text <hook input json> — the question(s) with numbered options, as the Telegram message
-# shows them. Current CC schema is tool_input.questions[]; the old single 'question' field is the fallback.
+# afd_ask_question_text <hook input json> — the question(s) with numbered options, as the Telegram message shows them:
+# per question a "Question ID: <header>" line first (CFG-1784: the user names a question by that ID, and a late answer
+# is bound against this exact text on the server — lib-afd-late-bind.sh afd_ask_render is the one renderer). Current CC
+# schema is tool_input.questions[]; the old single 'question' field is the fallback.
 afd_ask_question_text() {
+    declare -F afd_ask_render >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-late-bind.sh" 2>/dev/null
+    if declare -F afd_ask_render >/dev/null; then afd_ask_render "$1"; return; fi
     printf '%s' "$1" | _python3 -I -c '
 import json, sys
 t = json.load(sys.stdin).get("tool_input", {})
 out = []
 for q in t.get("questions") or []:
+    h = str(q.get("header") or "").strip()
+    if h: out.append("Question ID: " + h)
     out.append(q.get("question", ""))
     for i, o in enumerate(q.get("options") or [], 1):
         out.append("  %d) %s" % (i, o.get("label", "")))

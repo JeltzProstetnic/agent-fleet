@@ -173,6 +173,22 @@ test("CFG-1449 planAll(): every place with room shows its pick at once; a window
   assert.deepEqual(D.planAll({ places: [P("chat", true, null)], shown: undefined }), { show: [], hide: [], restore: [] });
 });
 
+// CFG-1808 (the owner 2026-12-29: "take back it's old windows after a crash or new windows started from the already pseudo-embedded
+// browser, just not hide them"; "Always inside it's source widget"): the windows the server took back carry `taken` (a number that
+// grows); the page shows each in its widget at once, as his click there would — the newest last, so of several taken into one
+// widget the last one taken is what it shows
+test("CFG-1808 takenBack(): the windows taken back that this page has not shown yet, in the order taken, each with its widget", () => {
+  const W = (id, place, taken, desk = "d") => ({ id, tabs: [{ id: id * 10, url: "https://a.example/", title: "A", active: true }], ...(place ? { home: { desk, place } } : {}), ...(taken ? { taken } : {}) });
+  const wins = [W(1, "chat"), W(2, "pane-1", 5), W(3, "chat", 7), W(4, "chat", 6), W(5, "pane-1", 8, "other"), W(6, "pane-9", 9), W(7, null, 4)];
+  assert.deepEqual(D.takenBack(wins, new Map(), "d", ["chat", "pane-1"]),
+    [{ win: 7, place: "chat", taken: 4 }, { win: 2, place: "pane-1", taken: 5 }, { win: 4, place: "chat", taken: 6 }, { win: 3, place: "chat", taken: 7 }],
+    "another desktop's (5) and a widget not on the desk (6) are not this page's; no home (7): the chat");
+  assert.deepEqual(D.takenBack(wins, new Map([[2, 5], [3, 7], [7, 4]]), "d", ["chat", "pane-1"]), [{ win: 4, place: "chat", taken: 6 }],
+    "each only once: the ones already shown are not taken again");
+  assert.deepEqual(D.takenBack(wins, new Map([[4, 6]]), "d", ["chat"]).map((t) => t.win), [7, 3]);
+  assert.deepEqual(D.takenBack(undefined, undefined, "d", undefined), []);
+});
+
 test("CFG-1449 hasRoom(): a slot big enough for a browser, on a visible page, nothing of AFOS over it", () => {
   assert.equal(D.hasRoom({ slot: SLOT, visible: true, covered: false }), true);
   assert.equal(D.hasRoom({ slot: SLOT, visible: false, covered: false }), false);

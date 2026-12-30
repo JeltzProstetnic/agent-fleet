@@ -795,3 +795,72 @@ test("CFG-1388: a marker page for the Windows helper after a restart — in the 
   assert.equal((await w.handle({ id: 10, cmd: "dock.unmark", tab: a.tab })).ok, false, "only the marker tab");
   assert.equal(w.tabs.has(a.tab), true);
 });
+
+// CFG-1808 (the owner 2026-12-29: "it would be nice for afos to take back it's old windows after a crash or new windows started from the
+// already pseudo-embedded browser, just not hide them"; "Always inside it's source widget"). The wait for a window not restored
+// yet had its deadline only in a setTimeout, which dies with the MV3 worker: every worker start waited RELINK_MS afresh, so a
+// window he restored from History hours later was still taken for the old one (and hidden). Its deadline is kept in the record now.
+const restoredWin = (w, id, urls, extra = {}) => {
+  const x = { id, type: "normal", state: "normal", left: 10, top: 10, width: 1200, height: 800, ...extra };
+  w.wins.set(id, x);
+  urls.forEach((u, i) => w.tabs.set(id * 10 + i, { id: id * 10 + i, windowId: id, url: u, title: "", active: i === 0, ...(extra.opener ? { openerTabId: extra.opener } : {}) }));
+  return x;
+};
+test("CFG-1808: the wait for a window not restored yet keeps its deadline across a worker restart — past it, the wait is dropped, never begun again", async () => {
+  const w = worker();
+  await w.handle({ id: 1, cmd: "dock.show", open: "https://a.example/", ...GEO, keep: true });
+  const b = await w.handle({ id: 2, cmd: "dock.show", open: "https://b.example/", ...GEO2, keep: true });
+  await sleep(120);
+  const aBack = { wins: [{ id: 300, type: "normal", state: "normal", ...WANT }], tabs: [{ id: 900, windowId: 300, url: "https://a.example/", title: "A", active: true }] };
+  const v = worker({ local: { ...w.disk, relinkMs: 60000 }, more: aBack });   // the browser came back with a only
+  await sleep(150);
+  const kept = v.disk.dock.wins.find((x) => x.win === b.window), now = Date.now();
+  console.log("the awaited window as kept:", JSON.stringify(kept));
+  assert.ok(Number.isFinite(kept.until) && kept.until > now + 50000 && kept.until <= now + 60000, "its deadline is in the record");
+  const v2 = worker({ local: v.disk, more: aBack });   // the worker restarts: the same deadline, not a new one
+  await sleep(150);
+  assert.equal(v2.disk.dock.wins.find((x) => x.win === b.window).until, kept.until);
+  const past = JSON.parse(JSON.stringify(v2.disk));
+  past.dock.wins.find((x) => x.win === b.window).until = Date.now() - 1;
+  const v3 = worker({ local: past, more: aBack });
+  restoredWin(v3, 301, ["https://b.example/"]);   // a window with b's address, there when the worker starts
+  await sleep(150);
+  assert.ok(!v3.docked().includes(301), "past its deadline: never taken for the old window");
+  v3.link(); vm.runInContext("pushTabs()", v3.ctx);
+  await sleep(120);
+  assert.deepEqual(mirrors(v3).at(-1).pending, [], "no longer awaited: AFOS may reopen it where it was");
+  assert.ok(!v3.disk.dock.wins.some((x) => x.win === b.window), "and gone from the record");
+});
+
+test("CFG-1808: a new window opened from a docked browser (a History restore, a link into a new window) is AFOS's — told with the window it came from", async () => {
+  const w = worker();
+  const a = await w.handle({ id: 1, cmd: "dock.show", open: "https://a.example/", ...GEO, keep: true });
+  await sleep(50);
+  w.fire("focus", a.window);   // he works in the docked browser
+  const r = restoredWin(w, 300, ["https://x.example/", "https://y.example/"]);   // Chrome restores his old window from History
+  w.fire("winCreated", { ...r }); w.fire("focus", 300);
+  await sleep(700);
+  assert.ok(w.docked().includes(300), "taken back"); assert.equal(w.opened(3000), true); assert.equal(w.opened(3001), true);
+  const told = (id) => mirrors(w).find((m) => m.windows.some((x) => x.id === id)).windows.find((x) => x.id === id);   // the first telling
+  assert.equal(told(300).from, a.window, "AFOS hears which docked window it came from");
+  vm.runInContext("pushTabs()", w.ctx);
+  await sleep(120);
+  assert.equal(mirrors(w).at(-1).windows.find((x) => x.id === 300).from, undefined, "said once");
+  w.fire("focus", 1);   // a link opened into a new window: its opener tab is in the docked window, wherever the focus was
+  const l = restoredWin(w, 301, ["https://z.example/"], { opener: a.tab });
+  w.fire("winCreated", { ...l });
+  await sleep(700);
+  assert.ok(w.docked().includes(301));
+  assert.equal(told(301).from, a.window);
+  const b = await w.handle({ id: 2, cmd: "dock.show", open: "https://b.example/", ...GEO2, keep: true });   // AFOS's own new window
+  w.fire("winCreated", { ...w.wins.get(b.window) });
+  w.fire("focus", 1);   // from AFOS's own window: not a docked browser's
+  w.fire("winCreated", { ...restoredWin(w, 302, ["https://n.example/"]) });
+  w.fire("focus", a.window);   // a popup (a sign-in) is no website of its own
+  w.fire("winCreated", { ...restoredWin(w, 303, ["https://p.example/"], { type: "popup" }) });
+  // a window opened in the background (an extension's chrome://extensions, focused: false) while the docked browser has the focus
+  w.fire("winCreated", { ...restoredWin(w, 304, ["chrome://extensions/"]), focused: false });
+  await sleep(700);
+  assert.ok(![302, 303, 304].some((id) => w.docked().includes(id)), JSON.stringify(w.docked()));
+  assert.equal(told(b.window).from, undefined, "AFOS's own window came from nowhere");
+});

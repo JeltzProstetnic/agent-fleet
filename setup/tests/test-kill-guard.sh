@@ -370,4 +370,22 @@ t_tripwire_without_python3_reads_the_raw_body() {
 }
 run_test "CFG-1764 r3: the kill-ok tripwire runs after the prose pre-pass; without python3 it reads the raw body (over-block)" t_tripwire_without_python3_reads_the_raw_body
 
+# CFG-1784 review finding 1: AFD_CLI / AFD_FORWARD_LIB in command position would hand `afd forward` (and the late-answer judge
+# it spawns) a fake CLI or lib that serves forged server rows — the tripwire refuses the assignment; naming them is no hit.
+t_tripwire_refuses_afd_cli_and_forward_lib_assignments() {
+    local c rc
+    for c in 'AFD_CLI=/tmp/fake afd forward cfg-agent-fleet --id 3790' 'env AFD_FORWARD_LIB=/tmp/x.sh node afd/client/afd forward alpha --id 1' 'export AFD_CLI=/tmp/fake; afd forward cfg --id 2' 'true; AFD_CLI=$HOME/x bash -c "afd forward cfg --id 3"'; do
+        _rc "$c" > "$TEST_TMPDIR/rc"; rc=$(cat "$TEST_TMPDIR/rc")   # not in a subshell: HOOK_STDERR is this call's
+        echo "    measured rc=$rc for: $c"
+        assert_eq "2" "$rc" "blocked: $c"
+        assert_contains "$HOOK_STDERR" "AFD_CLI or AFD_FORWARD_LIB" "the refusal names the variables (stderr: $HOOK_STDERR)"
+    done
+    for c in 'grep -n AFD_CLI global/hooks/lib-afd-forward.sh' 'echo "AFD_CLI is not honoured"' 'afd forward cfg --id 3790'; do
+        _rc "$c" > "$TEST_TMPDIR/rc"; rc=$(cat "$TEST_TMPDIR/rc")
+        echo "    measured rc=$rc for: $c"
+        assert_eq "0" "$rc" "reading or naming them is no hit: $c (stderr: $HOOK_STDERR)"
+    done
+}
+run_test "CFG-1784 (review 1): AFD_CLI / AFD_FORWARD_LIB assignments in command position trip the kill-guard; naming them does not" t_tripwire_refuses_afd_cli_and_forward_lib_assignments
+
 suite_summary

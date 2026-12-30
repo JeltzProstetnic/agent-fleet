@@ -39,22 +39,27 @@
 #       (Telegram's own send time, CFG-1784 review R8) when it has one, else created_at (the
 #       server's ingestion time). The text's leading question number decides
 #       first (Q-1039-F-FWD): another project's question is refused, one that is only the number is
-#       refused, <project>'s timed-out (not late-answered) question makes it a late answer to that
-#       one, a question of <project> closed any other way binds it there so no relay takes it (review
-#       3 S-1); it is bound to the open question q only when it starts with q or with no question
-#       number at all (and is newer than q). It first prints <project>'s open question; `--show` only
-#       prints. Otherwise it
+#       refused, a question of <project> it no longer waits on binds the line there (for_question) so no
+#       relay takes it (review 3 S-1); it is bound to the open question q only when it starts with q or
+#       with no question number at all (and is newer than q). It first prints <project>'s open question;
+#       `--show` only prints. CFG-1784: a line no relay waits for is then judged by lib-afd-late-bind.sh
+#       from the SERVER's rows — his message re-fetched by id, the questions open when he sent it — never
+#       from the record here: bound and recorded as a late answer (the output says "late answer … recorded"),
+#       refused when it answers another project's question or is on record as an answer already, filed
+#       with why it was not bound otherwise; the target is never a pointer (review R1). Otherwise it
 #       arrives as an ordinary Telegram message, and the output says so. A message already in that
 #       queue is not filed twice. Exit 0 filed (or shown, or already there), 2 usage error or refused
 #       message, 1 when it could not be filed.
-# Also here: afd_answer_meta (how a relay takes a line: provenance + the leading question number
-# stripped, review S4) and _afd_fwd_delivery (the label and text of a line delivered outside a
-# relay, with continuation lines of a forwarded or rerouted message indented, review B1/S5).
+# Also here: afd_answer_meta (how a relay takes a line: provenance + the leading question number — or
+# its own question ID — stripped, review S4) and _afd_fwd_delivery (the label and text of a line
+# delivered outside a relay, with continuation lines of a forwarded or rerouted message indented, review
+# B1/S5; a late-answer label only when the consent record holds the binding — CFG-1784, CFG-1805).
 # And afd_server_message (CFG-1800): the server's copy of ONE Telegram message by id, fetched through
 # `afd message --id` and accepted with the same inbound-shape check as (b) — the text the idle waiter
 # types into an idle session as the user's prompt (lib-afd-typed.sh), never a queue line (CFG-1042) —
 # with the row's status, acknowledged_at and reply_to (the typed route's freshness and target checks,
-# review F3), and afd_server_origin_tag: the leading [project] tag of the row a Reply points at.
+# review F3) and tg_date (a forwarded line's 6-h cap, CFG-1809), and afd_server_origin_tag: the leading
+# [project] tag of the row a Reply points at.
 #
 # Sources lib-afd-msg.sh (beside it) for the queue dir, project names, markers and the lock; that
 # lib loads this one lazily (circular sourcing is cut by both load guards). Needs python3.
@@ -69,7 +74,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-msg.sh" || return 1
 _LIB_AFD_FORWARD_LOADED="true"
 
 # _afd_fwd_py <route|show|line|answer|deliver> — the program below, with the env the caller set.
-_afd_fwd_py() { AFD_FWD_ASKED="$(_afd_msg_dir)/.asked.jsonl" _python3 -I -c "$_AFD_FWD_PY" "$1" 2>/dev/null; }
+_afd_fwd_py() { AFD_FWD_ASKED="$(_afd_msg_dir)/.asked.jsonl" AFD_FWD_INPUTS="$(dirname "${FLEET_CONSENT_LOG:-$HOME/.local/state/fleet-consent/answers.jsonl}")/asked-input" _python3 -I -c "$_AFD_FWD_PY" "$1" 2>/dev/null; }
 
 # _afd_waiting_q <project> — the question id <project>'s LIVE relay waits on, or nothing.
 _afd_waiting_q() {
@@ -101,15 +106,34 @@ afd_question_route() {
 afd_answer_meta() { AFD_FWD_LINE="$1" AFD_FWD_Q="$2" _afd_fwd_py answer; }
 
 # _afd_fwd_delivery <json line> <me> — "<time>\x1f<persona>\x1f<label>", then the text, for a line
-# delivered outside a relay (afk-deactivate.sh, afd-idle-wake.sh). A line bound to a question that
-# has timed out since is labelled a late answer, and its late event recorded (lib-afd-asked.sh), so
-# re-ask does not send that question again (review S5).
+# delivered outside a relay (afk-deactivate.sh, afd-idle-wake.sh). A line naming a question (for_question,
+# late_answer_to) is LABELLED a late answer only when the consent record holds its binding (afd_asked_annotate →
+# lib-afd-late-bind.sh afd_late_label), else "not recorded" with why: delivery records nothing (CFG-1784, CFG-1805).
+# A forwarded line (CFG-1809 review LOW-2/LOW-3; only the idle waiter's stderr wake delivers one, when it could not be
+# typed) names its sender only as a REGISTERED project (_afd_registered_projects) and shows the SERVER row's time, persona
+# and text and how long ago he sent it when the caller fetched the row — AFD_FWD_ROW=1 with AFD_FWD_SENT (YYYY-MM-DD HH:MM),
+# AFD_FWD_AGE (seconds), AFD_FWD_PERSONA, AFD_FWD_TEXT — and never the queue line's own timestamp or persona.
 _afd_fwd_delivery() {
-    local line="$1"
-    # a line labelled late already (the idle waiter annotates once, for both its routes — CFG-1800) is not annotated again:
-    # the late event and its consent record (CFG-1688) are written once
-    [[ "$line" == *'"for_question"'* && "$line" != *'"late_answer_to"'* ]] && _afd_asked_lib && line=$(afd_asked_annotate "$line")
-    AFD_FWD_LINE="$line" AFD_FWD_ME="$2" _afd_fwd_py deliver
+    local line="$1" reg=""
+    [[ "$line" == *'"for_question"'* || "$line" == *'"late_answer_to"'* ]] && _afd_asked_lib && line=$(afd_asked_annotate "$line" "$2")
+    [[ "$line" == *'"forwarded_from"'* ]] && declare -F _afd_registered_projects >/dev/null && reg=$(_afd_registered_projects)
+    AFD_FWD_LINE="$line" AFD_FWD_ME="$2" AFD_FWD_REGISTERED="$reg" _afd_fwd_py deliver
+}
+
+# _afd_fwd_late_lib — lib-afd-late-bind.sh (CFG-1784) on first need; 1 when it cannot load.
+_afd_fwd_late_lib() {
+    declare -F afd_late_judge >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-late-bind.sh" 2>/dev/null
+    declare -F afd_late_judge >/dev/null
+}
+
+# _afd_fwd_field <json> <key> — the value as text ("" when absent or null)
+_afd_fwd_field() { printf '%s' "$1" | _python3 -I -c 'import json,sys; v=json.load(sys.stdin).get(sys.argv[1]); print("" if v is None else v if isinstance(v,str) else json.dumps(v))' "$2" 2>/dev/null; }
+
+# _afd_fwd_notice <text> — the one Telegram line a refusal earns (CFG-1784), through the afd CLI
+_afd_fwd_notice() {
+    local cli="$HOME/.local/bin/afd"   # the deployed CLI, never an env-selected one (CFG-1784 review finding 1)
+    [[ -n "${1:-}" && -x "$cli" ]] && timeout -k 2 45 "$cli" notify all "$1" --channel telegram --type info >/dev/null 2>&1
+    return 0
 }
 
 _afd_forward_usage() {
@@ -155,21 +179,50 @@ afd_forward_cli() {
         return 2
     fi
     q=$(_afd_waiting_q "$target")
+    _FWD_WHY=""
     if ! $_FWD_SHOW; then
         from=$(afd_project_of "$PWD")
         out=$(AFD_FWD_ID="$_FWD_ID" AFD_FWD_FROM="$from" AFD_FWD_TARGET="$target" AFD_FWD_Q="$q" _afd_fwd_py line)
         { read -r kind fq; IFS= read -r line; } <<< "$out"
         case "$kind" in
-            open|late|none|older|closed) ;;
+            open|none|older|named) ;;
             refused) _afd_forward_usage "${out#refused * }; nothing filed"; return 2 ;;
             *) echo "afd forward: could not build the queue line (python3?); nothing filed" >&2; return 1 ;;
         esac
+        # CFG-1784: a line no relay waits for is judged from the server's rows; the target is never a pointer (R1)
+        if [[ "$kind" == none || "$kind" == named ]]; then _afd_forward_late "$target" "$from" || return $?; fi
     fi
     AFD_FWD_TARGET="$target" AFD_FWD_Q="$q" _afd_fwd_py show
     $_FWD_SHOW && return 0
     dir=$(_afd_msg_dir); mkdir -p "$dir" 2>/dev/null
     _afd_locked _afd_forward_append "$dir/$target.jsonl" "$line" "$_FWD_ID" || rc=$?
     _afd_forward_said "$kind" "$rc" "$target" "$from" "$q" "$fq"
+}
+
+# _afd_forward_late <target> <from> — lib-afd-late-bind.sh's verdict on the line (kind, fq, line of the caller): BIND for
+# <target> → kind late, consent recorded (afd_late_commit, the one write); BIND for another project, DROP or OPEN → 2,
+# nothing filed, the user's one notice sent; SKIP → filed with why (_FWD_WHY); NONE → as it was.
+_afd_forward_late() {
+    local verdict first verb project payload notice="" l
+    _afd_fwd_late_lib || return 0
+    verdict=$(afd_late_judge "$line" "$2") || return 0
+    first="${verdict%%$'\n'*}"; verb="${first%% *}"; first="${first#* }"; project="${first%% *}"
+    while IFS= read -r l; do
+        case "$l" in "NOTICE "*) notice="${l#NOTICE }" ;; "RECORD "*) payload="${l#RECORD }" ;; esac
+    done <<< "$verdict"
+    case "$verb" in
+        BIND)
+            if [[ "$project" != "$1" ]]; then
+                _afd_forward_usage "Telegram #$_FWD_ID answers $project's question #$(_afd_fwd_field "${first#* }" late_answer_to): forward it to $project, not to $1; nothing filed, nothing recorded"
+                return 2
+            fi
+            afd_late_commit "$payload" "$(_afd_fwd_field "$payload" answer_ref)"
+            line="${first#* }"; kind=late; fq=$(_afd_fwd_field "$line" late_answer_to) ;;
+        SKIP) line="${first#* }"; _FWD_WHY=$(_afd_fwd_field "$line" late_why); _afd_fwd_notice "$notice" ;;
+        DROP) _afd_fwd_notice "$notice"; _afd_forward_usage "${notice#\[*\] }; nothing filed"; return 2 ;;
+        OPEN) _afd_forward_usage "Telegram #$_FWD_ID names the question $project's relay is waiting on: forward it to $project; nothing filed"; return 2 ;;
+    esac
+    return 0
 }
 
 # _afd_forward_said <kind> <append rc> <target> <from> <q> <bound q> — the outcome line; its exit code.
@@ -182,21 +235,21 @@ _afd_forward_said() {
     esac
     case "$1" in
         open)  echo "$how: the $3 relay waiting on #$5 takes it as its answer." ;;
-        late)  echo "$how, as a late answer to $3's timed-out question #$6: it arrives as an ordinary Telegram message labelled so." ;;
+        late)  echo "$how, as a late answer to $3's question #$6, recorded in the consent record from the server's rows: it arrives as a Telegram message labelled so." ;;
         older) echo "$how, but NOT as the answer to #$5: Telegram #$_FWD_ID is older than that question. It arrives at $3 as an ordinary Telegram message." ;;
-        closed) echo "$how, but not as an answer: it starts with #$6, a question $3 no longer waits on. It arrives at $3 as an ordinary Telegram message." ;;
-        *)     echo "$how. No $3 relay is waiting, so it is not taken as an answer: it arrives as an ordinary Telegram message at $3's next prompt (or idle wake), or at its next start when no $3 session is live." ;;
+        named) echo "$how, but not as an answer: it starts with #$6, a question $3 no longer waits on. It arrives at $3 as an ordinary Telegram message.${_FWD_WHY:+ Not bound: $_FWD_WHY.}" ;;
+        *)     echo "$how. No $3 relay is waiting, so it is not taken as an answer: it arrives as an ordinary Telegram message at $3's next prompt (or idle wake), or at its next start when no $3 session is live.${_FWD_WHY:+ Not bound: $_FWD_WHY.}" ;;
     esac
     return 0
 }
 
 # _afd_server_fetch <id> <who> — the server's row #<id> as the afd CLI prints it (`afd message --id <id>` = GET
-# /api/notifications/<id>, read-only; AFD_CLI, default ~/.local/bin/afd, bounded by AFD_SERVER_MSG_TIMEOUT s, default 12).
+# /api/notifications/<id>, read-only; the deployed ~/.local/bin/afd, never an env-selected one, bounded by AFD_SERVER_MSG_TIMEOUT s, default 12).
 # 1 with the reason on stderr (prefixed <who>): not a message id, no CLI, the fetch failed (the server away, no such id,
 # an old CLI without the verb answers nothing). Nothing here reads a queue file (CFG-1042 — ~/.afd-msgs is writable by
 # any agent).
 _afd_server_fetch() {
-    local id="${1:-}" who="${2:-afd_server_message}" cli="${AFD_CLI:-$HOME/.local/bin/afd}" raw="" rc=0
+    local id="${1:-}" who="${2:-afd_server_message}" cli="$HOME/.local/bin/afd" raw="" rc=0   # deployed CLI only (CFG-1784 review 1)
     [[ "$id" =~ ^[1-9][0-9]{0,14}$ ]] || { echo "$who: '$id' is not a Telegram message id (a positive number of at most 15 digits)" >&2; return 1; }
     [[ -x "$cli" ]] || { echo "$who: no afd CLI at $cli — the server copy of #$id cannot be fetched" >&2; return 1; }
     raw=$(timeout -k 2 "${AFD_SERVER_MSG_TIMEOUT:-12}" "$cli" message --id "$id" 2>/dev/null </dev/null) || rc=$?
@@ -313,6 +366,13 @@ def records():
     except OSError: pass
     return out
 
+def saved_headers(q):
+    """The headers (casefolded) of question q's round, from the hook-written saved input (lib-afd-late-bind.sh)."""
+    try:
+        s = json.load(open(os.path.join(E.get("AFD_FWD_INPUTS", ""), str(q) + ".json")))
+        return {str(x.get("header") or "").strip().casefold() for x in (s.get("tool_input") or {}).get("questions") or [] if isinstance(x, dict)} - {""}
+    except (OSError, ValueError, AttributeError): return set()
+
 def pointer(d, text):
     """The project the line points at: its @tag (exact, else a unique prefix), else a Reply's sender."""
     known = [k for k in E.get("KNOWN", "").split("\n") if k]
@@ -392,7 +452,9 @@ def server_copy(i):
     return n
 
 def line():
-    """Line 1 "<open|late|older|closed|none> <question>" (or "refused - <why>"), line 2 the queue line."""
+    """Line 1 "<open|older|named|none> <question>" (or "refused - <why>"), line 2 the queue line. "named": it starts
+    with a question of the target no relay waits on — bound to it so the waiting relay never takes it (review 3 S-1);
+    whether it is that question's late answer is lib-afd-late-bind.sh's verdict (afd_forward_cli), never the record's."""
     i, target, q = E["AFD_FWD_ID"], E["AFD_FWD_TARGET"], E.get("AFD_FWD_Q", "")
     n = server_copy(i)
     if n is None: return
@@ -405,14 +467,10 @@ def line():
     if r and r["project"] != target:               # Q-1039-F-FWD: another project's question
         return refused("it starts with #%s, %s's question: forward it to %s, not to %s" % (L, r["project"], r["project"], target))
     if r and not rest.strip(): return refused("it is only the question number #%s: no answer to forward" % L)
-    if r and L != q:                               # a question of the target it no longer waits on
-        if r.get("outcome") in ("timeout", "chat") and not r.get("late"): kind, fq = "late", L
-        else: kind, fq = "closed", L
+    if r and L != q: kind, fq = "named", L         # a question of the target it no longer waits on
     elif q and int(i) > int(q): kind, fq = "open", q
     elif q: kind = "older"
-    # A closed question binds the line too (review 3 S-1): bound to a question nobody waits on, it is
-    # never the answer to the open one, and reaches the session as an ordinary message.
-    if kind in ("open", "late", "closed"): d["for_question"] = int(fq)
+    if kind in ("open", "named"): d["for_question"] = int(fq)
     print(kind, fq or "-"); print(json.dumps(d))
 
 def answer():
@@ -422,9 +480,13 @@ def answer():
     L, rest = split_lead(str(d.get("message", "")))
     # The leading number is stripped when it is this question's own (S-D, S4: "1154 2" answers #1154
     # with "2"), or the other session's number a content-routed line starts with; never a fallback to
-    # the unstripped text (Q-1039-F6: a lone number is no answer).
+    # the unstripped text (Q-1039-F6: a lone number is no answer). CFG-1784: so is a leading question ID
+    # that is this question's own header ("Q-CFG-REL6 2" → "2"), read from the relay's record of its text.
     if L is not None and (L == q or (by_content and str(d.get("lead_question")) == L)): text = rest.strip()
-    else: text = TAG.sub("", str(d.get("message", ""))).strip()
+    else:
+        text = TAG.sub("", str(d.get("message", ""))).strip()
+        mi = re.match(r"([Qq]-[A-Za-z0-9-]*[A-Za-z0-9])(?![A-Za-z0-9_-])[\s:,.\-–—]*", text)
+        if mi and q and bound and mi.group(1).casefold() in saved_headers(q): text = text[mi.end():].strip()
     p = d.get("rerouted_from") or ""
     if d.get("forwarded_from"):
         how, frm, note = "forwarded", d["forwarded_from"], "forwarded by the %s session from Telegram #%s" % (d["forwarded_from"], i)
@@ -437,25 +499,45 @@ def answer():
         how, frm, note = ("redirected" if d.get("redirected") else "tagged"), "", ""
     print("\x1f".join([how, str(i), frm, note])); print(text)
 
+def age_words(s):
+    """CFG-1809 LOW-3: seconds → "5 min" / "6 h 2 min"."""
+    try: h, m = divmod(int(s) // 60, 60)
+    except ValueError: return ""
+    return ("%d h %d min" % (h, m)) if h else ("%d min" % m)
+
 def deliver():
     d = json.loads(E["AFD_FWD_LINE"]); me = E.get("AFD_FWD_ME", ""); labels = []
     bound, lead = d.get("for_question") not in (None, ""), d.get("lead_question") or d.get("for_question")
-    if d.get("forwarded_from"): labels.append("(forwarded here by the %s session from Telegram #%s)" % (d["forwarded_from"], d.get("id")))
+    ts, persona, text = str(d.get("timestamp", ""))[:16], d.get("persona"), str(d.get("message", ""))
+    if d.get("forwarded_from"):
+        # LOW-2: the sender only as a registered project's exact name; LOW-3: the server row's time, persona and text, its age
+        frm = str(d["forwarded_from"]); reg = {k for k in E.get("AFD_FWD_REGISTERED", "").split("\n") if k}
+        labels.append("(forwarded here%s from Telegram #%s)" % ((" by the %s session" % frm) if frm in reg else "", d.get("id")))
+        ts = ""   # the queue line's own time is never shown; without a row the text (and persona) are all there is, as before
+        if E.get("AFD_FWD_ROW"):
+            ts, persona, text = E.get("AFD_FWD_SENT", ""), E.get("AFD_FWD_PERSONA", ""), E.get("AFD_FWD_TEXT", "")
+            if ts: labels.append("(sent %s UTC, %s ago)" % (ts, age_words(E.get("AFD_FWD_AGE", "")) or "an unknown time"))
     elif d.get("redirected"): labels.append("(redirected here by the user)")
     elif d.get("ambiguous"):
         labels.append("(not taken as an answer: tagged for you while you waited on #%s, but it starts with #%s, a question of %s; the user was asked to resend it)" % (d["ambiguous"][0], lead, d.get("ambiguous_with", "another session")))
     elif bound and d.get("routed_by") == "content":
         labels.append("(its answer fits only your AFK question #%s, although it starts with #%s, another session's question)" % (d["for_question"], lead))
-    elif bound: labels.append("(routed here: it starts with your AFK question #%s)" % lead)
-    if d.get("late_answer_to"):
-        labels.append("(late answer to your AFK question #%s \"%s\", which timed out: revisit the default you took)" % (d["late_answer_to"], d.get("late_question", "")))
+    elif bound and not d.get("late_recorded") and (d.get("lead_question") or d.get("rerouted_from")): labels.append("(routed here: it starts with your AFK question #%s)" % lead)
+    # CFG-1784: a late-answer label only for a binding the consent record holds (afd_late_label set late_recorded from it —
+    # the question text shown is the record's, never the queue line's); a line naming a question without one says so
+    if d.get("late_recorded") and re.fullmatch(r"[0-9]+", str(d.get("late_answer_to"))):   # a numeric id only (review finding 6)
+        how = " as the only question open when you sent it" if d.get("late_source") == "telegram-late-unbound" else ""
+        labels.append("(late answer to your AFK question #%s \"%s\", which timed out — recorded in the consent record%s: revisit the default you took)" % (d["late_answer_to"], d.get("late_question", ""), how))
+    elif d.get("late_unverified") and (d.get("late_answer_to") or bound):   # late_foreign (round 3): another project's question — never "your"
+        labels.append("(names %sAFK question #%s — NOT recorded as its answer: %s)" % ("" if d.get("late_foreign") else "your ", d.get("late_answer_to") or d.get("for_question"), d["late_unverified"]))
+    elif d.get("late_why"):
+        labels.append("(not bound to a question: %s)" % d["late_why"])
     if d.get("route_note"): labels.append("(%s — resolve the tag yourself: the user's message, not yours)" % d["route_note"])   # CFG-1664 S5: the server could not resolve the @tag
     if not labels and d.get("reply_to") and d.get("reply_to_project") == me: labels.append("(reply to #%s)" % d["reply_to"])
-    text = str(d.get("message", ""))
     if d.get("forwarded_from") or bound or d.get("ambiguous"):   # no continuation line may pass for a message
         text = text.replace("\r", "").replace("\n", "\n    ")
     clean = lambda s: re.sub(r"[\x1f\r\n]", " ", str(s or ""))
-    print("\x1f".join([clean(str(d.get("timestamp", ""))[:16]), clean(d.get("persona")), clean(" ".join(labels))])); print(text)
+    print("\x1f".join([clean(ts), clean(persona), clean(" ".join(labels))])); print(text)
 
 def text():
     """CFG-1800: the server copy of Telegram message #AFD_FWD_ID for the typed delivery (lib-afd-typed.sh) — "ok <json>"
@@ -466,7 +548,8 @@ def text():
     if n is None: return
     print("ok " + json.dumps({"id": int(i), "message": n["message"], "persona": n.get("persona"),
                               "timestamp": str(n.get("tg_date") or n.get("created_at") or ""),
-                              "status": n.get("status"), "acknowledged_at": n.get("acknowledged_at"), "reply_to": n.get("reply_to")}))
+                              "status": n.get("status"), "acknowledged_at": n.get("acknowledged_at"), "reply_to": n.get("reply_to"),
+                              "tg_date": n.get("tg_date")}))   # CFG-1809: a forwarded line's age is judged by tg_date alone
 
 {"route": route, "show": show, "line": line, "answer": answer, "deliver": deliver, "text": text}[mode]()
 PY

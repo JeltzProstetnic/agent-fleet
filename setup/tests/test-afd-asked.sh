@@ -20,8 +20,10 @@ setup_env() {
     unset AFD_PROJECT_ROOTS AFD_AFK_TIMEOUT CARE_FILE
     mkdir -p "$HOME/.local/bin" "$HOME/.claude/logs" "$HOME/proj-a" "$HOME/proj-b"
     git -C "$HOME/proj-a" init -q; git -C "$HOME/proj-b" init -q
-    # Mock afd: notify numbers from #42 and logs its argv; poll answers $HOME/poll-answer or
-    # times out; messages hands out $HOME/pending.jsonl once.
+    # Mock afd: notify numbers from #42, logs its argv and keeps the row the server would hold for what it sent
+    # ($HOME/notifs/<n>.json — CFG-1784: a late answer is judged from the server's rows); poll answers $HOME/poll-answer
+    # or times out; messages hands out $HOME/pending.jsonl once; message/questions serve the rows (lib-afd-mock-questions.py).
+    mkdir -p "$HOME/notifs"
     cat > "$HOME/.local/bin/afd" << 'EOF'
 #!/usr/bin/env bash
 case "$1" in
@@ -29,15 +31,26 @@ case "$1" in
     [[ -n "${SLOW_NOTIFY:-}" ]] && sleep "$SLOW_NOTIFY"
     n=$(( $(cat "$HOME/next-id" 2>/dev/null || echo 41) + 1 )); echo "$n" > "$HOME/next-id"
     python3 -c 'import json,sys; print(json.dumps({"id":int(sys.argv[1]),"args":sys.argv[2:]}))' "$n" "${@:2}" >> "$HOME/notify.jsonl"
+    python3 -c 'import datetime,json,sys
+n, a = int(sys.argv[1]), sys.argv[3:]
+now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+opt = lambda f, d: a[a.index(f) + 1] if f in a and a.index(f) + 1 < len(a) else d
+json.dump({"id": n, "machine": a[0] if a else "all", "message": a[1] if len(a) > 1 else "", "priority": "normal", "channel": opt("--channel", "all"),
+           "type": opt("--type", "info"), "status": "delivered", "response": None, "source": "wsl", "reference_id": None, "persona": None,
+           "tg_message_id": 500 + n, "reply_to": None, "tg_date": None, "created_at": now, "updated_at": now, "delivered_at": now,
+           "acknowledged_at": None}, open("%s/%d.json" % (sys.argv[2], n), "w"))' "$n" "$HOME/notifs" "${@:2}"
     echo "Notification #$n sent to all" ;;
   poll) [[ -f "$HOME/poll-answer" ]] && { cat "$HOME/poll-answer"; exit 0; }; exit 1 ;;
   messages) [[ -f "$HOME/pending.jsonl" ]] && { cat "$HOME/pending.jsonl"; rm -f "$HOME/pending.jsonl"; } ;;
+  message|questions) exec python3 "$AFD_MOCK_PY" "$@" ;;
 esac
 exit 0
 EOF
     chmod +x "$HOME/.local/bin/afd"
     touch "$HOME/.afd-afk"
 }
+# shellcheck source=lib-afd-late-fixtures.sh
+source "$(dirname "$0")/lib-afd-late-fixtures.sh"   # CFG-1784: the server rows a late answer is judged from (AFD_MOCK_PY exported)
 
 REC() { echo "$AFD_MSG_DIR/.asked.jsonl"; }
 # events <ev> [field] — one line per recorded event of that kind (the field's value, or the JSON)
@@ -253,13 +266,20 @@ run_test "10: a second re-ask re-sends what is still open, without old defaults"
 test_late_answer_routes_labels_and_closes() {
     setup_env
     mkdir -p "$AFD_MSG_DIR"; seed_reask
+    # CFG-1784: the server's row of question #42 (what the relay sent; its saved input beside the consent record) — the
+    # late answer is judged from it and from the re-ask row the mock keeps for what it sends, never from the record
+    afd_fx_question 42 proj-a $(( $(date +%s) - 3000 )) '{"questions":[{"question":"Which schema?","options":[{"label":"Alpha"},{"label":"Beta"}]}]}' s1
     echo '{"id":900,"message":"re-ask","timestamp":"t"}' > "$HOME/pending.jsonl"; prompt s9 "hi"
-    echo '{"id":950,"message":"Beta after all","timestamp":"t","reply_to":100,"reply_to_project":"proj-a"}' > "$HOME/pending.jsonl"
+    local reask; reask=$(grep -l 'Re-ask of #42' "$HOME/notifs"/*.json | head -n 1 | xargs -n1 basename | sed 's/\.json$//')
+    assert_neq "" "$reask" "the re-ask of #42 went out as a server row (notifs: $(ls "$HOME/notifs"))"
+    afd_fx_inbound 950 'Beta after all' "$(date +%s)" "{\"reply_to\":$reask}"
+    afd_fx_line 950 > "$HOME/pending.jsonl"
     prompt s9 "hi"
-    assert_contains "$(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null)" '"late_answer_to": 42' "a Reply to the re-send goes to proj-a, labelled with the question"
+    assert_contains "$(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null)" '"late_answer_to": 42' "a Reply to the re-send goes to proj-a, labelled with the question (queue: $(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null))"
     prompt s1 "status?" "$HOME/proj-a"
     assert_contains "$OUT" "Beta after all" "proj-a gets the late answer as a Telegram message (out: $OUT)"
-    assert_contains "$OUT" "late answer to your AFK question #42" "labelled with the question it answers"
+    assert_contains "$OUT" "late answer to your AFK question #42" "labelled with the question it answers (out: $OUT)"
+    assert_contains "$OUT" "recorded" "and the label says the consent record holds it (out: $OUT)"
     echo '{"id":951,"message":"re-ask","timestamp":"t"}' > "$HOME/pending.jsonl"; prompt s9 "hi"
     assert_not_contains "$(sent 3)" "Re-ask of #42" "an answered question is not re-sent again (sent: $(sent 3))"
 }

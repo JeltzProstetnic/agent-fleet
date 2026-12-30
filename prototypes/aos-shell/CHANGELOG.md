@@ -309,3 +309,15 @@
   its reason logged once until it changes, and a reason that can never clear (no tmux pane) ends the attempts — the hook
   takes the line at the session's next step. Follow-up: an auto-deny click that names no dialog (a page older than AFOS)
   is refused "stale — reload", never pressed; the fleet's `lib-rs-screen.py` renderer moved to `lib-rs-render.py` beside it.
+
+### CFG-1808 — a window AFOS takes back shows inside the widget it came from, never hidden (2026-12-29; the owner: "it would be nice for afos to take back it's old windows after a crash or new windows started from the already pseudo-embedded browser, just not hide them" — "Always inside it's source widget")
+- A Chrome window he restored from inside a docked browser (History, after a power outage) showed for a moment and vanished:
+  the extension took it for a docked window of its record, and AFOS hid it after making itself its owner again.
+- An old docked window found again after a browser restart now appears in the widget it was docked in, and a new window opened
+  from a docked browser (a History restore, a link into a new window, Ctrl+N or a tab dragged out while that browser had the
+  focus) appears in that browser's widget. Several taken into one widget at once: the last one taken is shown, the others are
+  its website buttons there. A widget that is no longer on the desktop: the chat.
+- The wait for a docked window Chrome has not restored yet keeps its two-minute deadline across extension worker restarts;
+  before, every worker restart started the wait again, so a window restored hours later was still taken for the old one.
+- `/api/dock`'s mirror marks a window taken back with `taken` until the page has shown or hidden it in its widget; the extension
+  tells a new window's source as `from` (once).

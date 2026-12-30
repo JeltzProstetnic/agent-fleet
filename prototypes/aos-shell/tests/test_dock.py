@@ -491,9 +491,11 @@ def test_cfg1401_part2_a_closed_website_window_takes_only_its_own_button(tmp_pat
     assert [w["id"] for w in d.view()["windows"]] == [3] and d.view()["current"] is None
 
 
-def test_cfg1401_part2_windows_found_again_after_a_browser_restart_are_each_owned_again_and_those_not_shown_hidden(tmp_path):
+def test_cfg1401_part2_windows_found_again_after_a_browser_restart_are_each_owned_again_and_none_hidden_by_that_step(tmp_path):
     """CFG-1388 with several windows: Chrome restores them all on the screen with new, unowned handles. Each is owned again
-    through a marker page in that very window; the ones AFOS does not show are hidden by Windows at once."""
+    through a marker page in that very window. CFG-1808 (the owner 2026-12-29: "take back it's old windows after a crash ... just not
+    hide them"; "Always inside it's source widget"): the owner step no longer hides the ones AFOS does not show — was: hidden by
+    Windows at once (that hid the window he had just restored); the page shows each in its widget (tests/test_dock_takeback.py)."""
     popups = iter(["0xc1", "0xc2"])
 
     class Owner2(FakeOwner):
@@ -507,7 +509,7 @@ def test_cfg1401_part2_windows_found_again_after_a_browser_restart_are_each_owne
     print(h.sent, win.calls)
     assert [m["win"] for m in marks] == [30, 31] and [o[0] for o in owner.calls] == [m["marker"] for m in marks]
     assert d.hwnds == {30: "0xc1", 31: "0xc2"}
-    assert {"cmd": "dockhide", "hwnd": "0xc1"} in win.calls and {"cmd": "dockhide", "hwnd": "0xc2"} not in win.calls
+    assert [c for c in win.calls if c["cmd"] == "dockhide"] == [], win.calls
 
 
 def test_cfg1401_part2_after_an_afos_restart_with_several_windows_each_handle_is_found_by_its_marker_page(tmp_path):
