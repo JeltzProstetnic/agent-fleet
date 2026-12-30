@@ -137,12 +137,29 @@ rm -f "$ENDING" 2>/dev/null
 MESSAGES=""
 session_ending() { [[ -f "$ENDING" ]]; }
 stop_quietly() {
+    trap '' TERM   # CFG-1812: a second TERM never re-enters this and writes the lines twice
     [[ -n "$MESSAGES" ]] && printf '%s\n' "$MESSAGES" >> "$DIR/$ME.jsonl" 2>/dev/null
     [[ -n "${FWD_BAD:-}" ]] && printf '%s\n' "$FWD_BAD" >> "$DIR/$ME.jsonl" 2>/dev/null   # round 4 MED-A: the lines split off a forwarded batch are not lost either
     release_pidfile
     exit 0
 }
 trap stop_quietly TERM
+# CFG-1812: moving lines between MESSAGES / FWD_BAD and the queue file is one step a TERM cannot split — stop_quietly writes what
+# those variables still hold, so a TERM between "written" and "cleared" doubled a genuine forwarded order (the next Stop typed it
+# twice). term_defer … term_resume: a TERM in between is noted and acted on at term_resume, once the move is complete.
+TERM_SEEN=""
+term_defer() { TERM_SEEN=""; trap 'TERM_SEEN=1' TERM; }
+term_resume() { trap stop_quietly TERM; [[ -n "$TERM_SEEN" ]] && stop_quietly; return 0; }
+# queue_put <var> — the lines in variable <var> (MESSAGES or FWD_BAD) back into this project's queue exactly once: the variable
+# is cleared BEFORE the write, and a TERM during the write waits for it (never two copies, never none)
+queue_put() {
+    local _qp_lines="${!1}"
+    [[ -n "$_qp_lines" ]] || return 0
+    term_defer
+    printf -v "$1" '%s' ""
+    _afd_locked _afd_append_line "$DIR/$ME.jsonl" "$_qp_lines"
+    term_resume
+}
 # sleep in the background so SIGTERM is acted on at once, not after the poll interval.
 nap() { sleep "$POLL" & wait $! 2>/dev/null; }
 
@@ -240,7 +257,7 @@ typed_fwd_hold() {
         for id in "${IDS[@]}"; do declare -F afd_typed_fwd_held >/dev/null && afd_typed_fwd_held "$id" && due=1; done
         if [[ -n "$due" ]]; then
             for id in "${IDS[@]}"; do afd_typed_fwd_clear "$id"; done
-            _afd_fleet_log "$w project=$ME ids=$list fallback=wake why=held ${AFD_TYPED_FWD_MAX_AGE:-21600} s (AFD_TYPED_FWD_MAX_AGE) while the server did not answer: $why — carried without a late label"
+            _afd_fleet_log "$w project=$ME ids=$list fallback=wake why=held $(afd_typed_fwd_max_age) s (AFD_TYPED_FWD_MAX_AGE) while the server did not answer: $why — carried without a late label"
             return 1
         fi
     fi
@@ -255,7 +272,7 @@ typed_fwd_hold() {
             return 1
         fi
     fi
-    _afd_locked _afd_append_line "$DIR/$ME.jsonl" "$MESSAGES"; MESSAGES=""
+    queue_put MESSAGES   # CFG-1812: cleared before the write, a TERM during it deferred — never typed twice at the next Stop
     FWD_HOLD_UNTIL=$(( $(date +%s) + ${AFD_TYPED_FWD_GAP:-600} ))
     _afd_fleet_log "$w project=$ME ids=$list held=requeued, typed at the next Stop ($kind: $why)"
     return 0
@@ -342,23 +359,22 @@ fwd_wake_entries() {
 # fwd_split_bad — round 4 MED-A: a forwarded line whose id is not a message id (^[1-9][0-9]{0,14}$) can neither be typed (no server row)
 # nor held (nothing the server could answer for): it leaves the batch into FWD_BAD and goes by the wake, so it never holds — or drags —
 # a genuine line taken with it. Only bad lines → they are the batch (the old refusal: the wake at once).
-fwd_split_bad() {
-    local line good="" id
-    FWD_BAD=""
+fwd_split_bad() {   # CFG-1812: the split is built in locals and moved under term_defer — a TERM never sees a line in both variables
+    local line good="" bad="" id
     while IFS= read -r line; do
         [[ -n "$line" ]] || continue
         id=$(afd_message_id "$line")
-        if [[ "$id" =~ ^[1-9][0-9]{0,14}$ ]]; then good+="$line"$'\n'; else FWD_BAD+="$line"$'\n'; fi
+        if [[ "$id" =~ ^[1-9][0-9]{0,14}$ ]]; then good+="$line"$'\n'; else bad+="$line"$'\n'; fi
     done <<< "$MESSAGES"
-    MESSAGES="${good%$'\n'}"; FWD_BAD="${FWD_BAD%$'\n'}"
-    [[ -z "$MESSAGES" && -n "$FWD_BAD" ]] && { MESSAGES="$FWD_BAD"; FWD_BAD=""; }
-    return 0
+    good="${good%$'\n'}"; bad="${bad%$'\n'}"
+    [[ -z "$good" ]] && { good="$bad"; bad=""; }
+    term_defer; MESSAGES="$good"; FWD_BAD="$bad"; term_resume
 }
 # fwd_take_bad — the FWD_BAD lines join this waiter's wake: QLINES/IDS (id 0: no row, no used-check), MESSAGES (requeued on TERM)
 fwd_take_bad() {
     local line
     while IFS= read -r line; do [[ -n "$line" ]] && { QLINES+=("$line"); IDS+=(0); }; done <<< "$FWD_BAD"
-    MESSAGES="${MESSAGES:+$MESSAGES$'\n'}$FWD_BAD"; FWD_BAD=""
+    term_defer; MESSAGES="${MESSAGES:+$MESSAGES$'\n'}$FWD_BAD"; FWD_BAD=""; term_resume   # CFG-1812: one move, never in both
 }
 
 # ── CFG-1809 (b): relay lines (`afd relay-answer <project> --q <Q-ID>`, lib-afd-relay.sh) ─────────────────────────────────────────
@@ -401,8 +417,8 @@ relay_batch() {
         esac
     fi
     RELAY_WAKE+=("${RELAY_NOTICES[@]}")
-    if [[ -n "$MESSAGES" ]]; then   # the held lines go back for the next try
-        _afd_locked _afd_append_line "$DIR/$ME.jsonl" "$MESSAGES"; MESSAGES=""
+    if [[ -n "$MESSAGES" ]]; then   # the held lines go back for the next try (CFG-1812: once, even under a TERM)
+        queue_put MESSAGES
         FWD_HOLD_UNTIL=$(( $(date +%s) + ${AFD_TYPED_FWD_GAP:-600} ))
     fi
     (( ${#RELAY_WAKE[@]} )) && return 1
@@ -498,7 +514,7 @@ while (( $(date +%s) < DEADLINE )); do
         # CFG-1800: typed as the user's prompt when the session is idle (typed_deliver above); else the wake, as before
         TRC=0; typed_deliver || TRC=$?
         # typed: the id-less lines split off the batch (MED-A) wait in the queue for the next Stop's wake
-        (( TRC == 0 )) && { [[ -n "$FWD_BAD" ]] && _afd_locked _afd_append_line "$DIR/$ME.jsonl" "$FWD_BAD"; release_pidfile; exit 0; }
+        (( TRC == 0 )) && { queue_put FWD_BAD; release_pidfile; exit 0; }   # CFG-1812: once, even under a TERM
         # CFG-1809: a forwarded batch went back into the queue for the next Stop — with id-less lines beside it, those go by the wake now
         if (( TRC == 2 )); then [[ -n "$FWD_BAD" ]] || { nap; continue; }; MESSAGES=""; QLINES=() IDS=(); fi
         [[ -n "$FWD_BAD" ]] && fwd_take_bad

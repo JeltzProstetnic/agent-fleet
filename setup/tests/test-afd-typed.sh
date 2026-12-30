@@ -356,6 +356,8 @@ setup_fwd() {
     unset AFD_TYPED_FWD_MAX_AGE FLEET_CONSENT_LOG CONFIG_REPO
     mkdir -p "$HOME/cfg-agent-fleet/.git" "$HOME/infrastructure/.git"   # @cfg resolves to cfg-agent-fleet (a unique prefix)
     rm -f "$HOME/.local/state/fleet-consent/answers.jsonl"   # each setup starts with an empty consent record (this test's HOME)
+    # … as a fresh install: no record was ever here either (CFG-1812: a record that was there and is gone cannot be judged)
+    rm -rf "$HOME/.local/state/fleet-consent/answers.jsonl.seen" "$AFD_MSG_DIR/.consent-seen"
     registry_fixture cfg-agent-fleet infrastructure
 }
 # registry_fixture <project>… — a registry.md (AFD_REGISTRY) whose project rows name these projects; its machine table names none
@@ -715,6 +717,45 @@ test_unreadable_consent_record_cannot_be_judged() {
     assert_eq "0" "$rc" "readable again: infrastructure's own late answer, typed (rc $rc, why: $AFD_TYPED_REASON)"
 }
 run_test "round 4 LOW-B: an unreadable consent record is 'cannot be judged yet' (2 / rc 3), never 'used'" test_unreadable_consent_record_cannot_be_judged
+
+# CFG-1812 (2): a DELETED consent record read as "free" — nothing used, nothing delivered — so a replay of a forwarded order was typed
+# into the same project again. A record that existed leaves two stamps in two trees (<record>.seen in the locked consent dir; <msg
+# dir>/.consent-seen/<key of the record's path>), written by every reader and writer; the record gone with either stamp left →
+# "cannot be judged" (2 → afd_typed_fwd_ok 3: held, the same cap). No stamp and no record — a fresh install — is free as before.
+test_deleted_consent_record_cannot_be_judged() {
+    setup_fwd
+    fwd_row 4380 "bare" 600 300
+    local row rc; row=$(afd_typed_row 4380)
+    _afd_typed_used 4380 infrastructure; rc=$?
+    assert_eq "1" "$rc" "a fresh install, no record ever written: free (got $rc, why: $AFD_TYPED_USED_WHY)"
+    rc=0; afd_typed_fwd_ok infrastructure "$row" || rc=$?
+    assert_eq "0" "$rc" "and typed (rc $rc, why: $AFD_TYPED_REASON)"
+    assert_file_not_exists "$(consent_file).seen" "reading no record stamps nothing"
+    afd_typed_record forwarded-typed infrastructure 4380
+    assert_file_exists "$(consent_file).seen" "the writer stamps the record's own dir"
+    assert_eq "1" "$(ls "$AFD_MSG_DIR/.consent-seen" 2>/dev/null | grep -c .)" "and the queue dir's stamp tree"
+    rc=0; afd_typed_fwd_ok infrastructure "$row" || rc=$?
+    assert_eq "1" "$rc" "delivered: a replay is refused (rc $rc)"
+    rm -f "$(consent_file)"
+    _afd_typed_used 4380 infrastructure; rc=$?
+    assert_eq "2" "$rc" "the record deleted: cannot be judged, never free (got $rc, why: $AFD_TYPED_USED_WHY)"
+    assert_contains "$AFD_TYPED_USED_WHY" "gone" "the why says the record is gone (why: $AFD_TYPED_USED_WHY)"
+    rc=0; afd_typed_fwd_ok infrastructure "$row" || rc=$?
+    assert_eq "3" "$rc" "afd_typed_fwd_ok: rc 3 — the waiter holds the line (got $rc, why: $AFD_TYPED_REASON)"
+    rm -rf "$(dirname "$(consent_file)")"
+    _afd_typed_used 4380 infrastructure; rc=$?
+    assert_eq "2" "$rc" "the whole consent dir wiped: the queue dir's stamp still says a record was here (got $rc)"
+    # a record written by another writer (the consent recorder) and only READ here is stamped by the reader
+    setup_fwd
+    late_binding 3380 4381
+    _afd_typed_used 4381 infrastructure >/dev/null; rm -f "$(consent_file)" "$AFD_MSG_DIR/.consent-seen"/*
+    _afd_typed_used 4381 infrastructure; rc=$?
+    assert_eq "2" "$rc" "read once, then deleted: the stamp beside it holds (got $rc, why: $AFD_TYPED_USED_WHY)"
+    # another record path (FLEET_CONSENT_LOG) that never existed is a fresh install of its own
+    rc=0; FLEET_CONSENT_LOG="$TEST_TMPDIR/none.jsonl" _afd_typed_used 4381 infrastructure || rc=$?
+    assert_eq "1" "$rc" "a record path never written: free (got $rc)"
+}
+run_test "CFG-1812: a deleted consent record that existed is 'cannot be judged' (held), never 'free'; a fresh install still types" test_deleted_consent_record_cannot_be_judged
 
 test_typed_refusal_kinds() {
     setup_fwd

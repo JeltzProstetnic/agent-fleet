@@ -284,6 +284,12 @@ wait_rc() { # wait_rc <max-seconds>
     fi
     wait "$BG_PID" 2>/dev/null || true
 }
+# wait_file <file> <max-seconds> — CFG-1812: wait on an observable state instead of a fixed sleep; 1 when it never appeared
+wait_file() {
+    local t0=$SECONDS
+    while [[ ! -e "$1" ]] && (( SECONDS - t0 < $2 )); do sleep 0.05; done
+    [[ -e "$1" ]]
+}
 
 test_ending_marker_blocks_inbox_wake() {
     setup_inbox; budget s1 20 1000000
@@ -442,12 +448,21 @@ EOF
     cat > "$HOME/nudge.sh" << 'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$HOME/nudge.log"
+: > "$HOME/nudge.started"   # CFG-1812: the observable state a TERM-while-typing test waits on (never a fixed sleep)
+# CFG-1812: $HOME/nudge.lockhold → hold the queue lock for 2 s after this typer returns, so the waiter's next queue write blocks
+# in its flock — the window a TERM must not turn into a second copy of the line
+if [[ -f "$HOME/nudge.lockhold" ]]; then
+    rm -f "$HOME/nudge.lockhold"
+    ( exec </dev/null >/dev/null 2>&1; flock "$AFD_MSG_DIR/.lock" bash -c ': > "$HOME/lock.held"; sleep 2' ) &
+    while [[ ! -f "$HOME/lock.held" ]]; do sleep 0.05; done
+fi
 [[ -f "$HOME/nudge.sleep" ]] && sleep "$(cat "$HOME/nudge.sleep")"
 [[ -f "$HOME/nudge.err" ]] && cat "$HOME/nudge.err" >&2
 exit "$(cat "$HOME/nudge.rc" 2>/dev/null || echo 0)"
 EOF
     chmod +x "$HOME/nudge.sh"
     export AFD_NUDGE_SH="$HOME/nudge.sh" AFD_TYPED_BUSY_GAP=0
+    rm -f "$HOME/nudge.started" "$HOME/nudge.lockhold" "$HOME/lock.held"
     unset LOOP_STATE_DIR CARE_LOG AFD_TYPED_MAX_AGE FLEET_CONSENT_LOG CONFIG_REPO AFD_TYPED_FWD_GAP   # the parked state and the AFK log live under this test's HOME
     # CFG-1809 LOW-2: a label names a REGISTERED project only — proj-a and proj-b are; a repo under $HOME alone is not
     export AFD_REGISTRY="$HOME/registry.md"
@@ -784,11 +799,11 @@ run_test "CFG-1800: without the typer the Stop-hook delivery stays" test_no_type
 
 test_ending_while_typing_never_doubles() {
     setup_typed; export AFD_IDLE_MAX=30
-    echo 2 > "$HOME/nudge.sleep"   # the typer takes 2 s; the session ends meanwhile
+    echo 3 > "$HOME/nudge.sleep"   # the typer takes 3 s; the session ends meanwhile
     echo '{"id":3992,"message":"@proj-a taken then exit","timestamp":"t","persona":"Bot"}' > "$AFD_MSG_DIR/proj-a.jsonl"
     server_row 3992 "@proj-a taken then exit"
     start_waiter s1 "$HOME/proj-a"
-    sleep 0.8
+    wait_file "$HOME/nudge.started" 20   # CFG-1812: the typer is running (its own marker) — no fixed 0.8-s guess
     : > "$(ending_file s1)"; kill -TERM "$(cat "$AFD_MSG_DIR/.idle/s1.pid" 2>/dev/null)" 2>/dev/null
     wait_rc 10
     assert_eq "0" "$RC" "typed and taken, then the session ended: exit 0 (rc $RC)"
@@ -797,11 +812,11 @@ test_ending_while_typing_never_doubles() {
     assert_eq "" "$(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null)" "NOT requeued: the session took it as its prompt (a requeue would deliver it twice)"
     # the same with Enter not proven: the text may sit in a box that dies with the session → back to the queue
     setup_typed; export AFD_IDLE_MAX=30
-    echo 2 > "$HOME/nudge.sleep"; echo 4 > "$HOME/nudge.rc"
+    echo 3 > "$HOME/nudge.sleep"; echo 4 > "$HOME/nudge.rc"
     echo '{"id":3993,"message":"@proj-a unproven then exit","timestamp":"t","persona":"Bot"}' > "$AFD_MSG_DIR/proj-a.jsonl"
     server_row 3993 "@proj-a unproven then exit"
     start_waiter s1 "$HOME/proj-a"
-    sleep 0.8
+    wait_file "$HOME/nudge.started" 20   # CFG-1812: the typer is running (its own marker) — no fixed 0.8-s guess
     : > "$(ending_file s1)"; kill -TERM "$(cat "$AFD_MSG_DIR/.idle/s1.pid" 2>/dev/null)" 2>/dev/null
     wait_rc 10
     assert_eq "0" "$RC" "unproven, then the session ended: exit 0, no wake (rc $RC)"
@@ -828,11 +843,13 @@ run_test "CFG-1800: the typed route does not swallow an AFK/DND change note" tes
 # when he sent it; a busy session gets it at its next Stop; after 3 tries or 30 min the wake carries it, logged.
 ago_sql() { python3 -c 'import datetime,sys; print((datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(seconds=int(sys.argv[1]))).strftime("%Y-%m-%d %H:%M:%S"))' "$1"; }
 # fwd_setup <id> <from> <tg_date s ago> [his text] — proj-a's queue holds a line `afd forward` filed from <from>; the server row was
-# handed out to the first session 10 min ago, his text tagged for proj-b unless given
+# handed out to the first session 10 min ago, his text tagged for proj-b unless given. FWD_SENT is the tg_date written into the row
+# (CFG-1812): an assertion on "sent <time> UTC" takes it from here, never from a second clock reading (a minute boundary flaked it)
 fwd_setup() {
     setup_typed
     fwd_queue proj-a "$1" "$2"
-    server_row "$1" "${4:-@proj-b deploy the wiki}" message "{\"acknowledged_at\":\"$(ago_iso 600)\",\"tg_date\":\"$(ago_sql "$3")\"}"
+    FWD_SENT=$(ago_sql "$3")
+    server_row "$1" "${4:-@proj-b deploy the wiki}" message "{\"acknowledged_at\":\"$(ago_iso 600)\",\"tg_date\":\"$FWD_SENT\"}"
 }
 # fwd_queue <project> <id> <from> — the queue line `afd forward` files (its own text, time and persona planted: never typed)
 fwd_queue() { python3 -c 'import json,sys; print(json.dumps({"id":int(sys.argv[1]),"message":"QUEUE TEXT","timestamp":"1999-01-01 00:00","persona":"Mallory","redirected":True,"forwarded_from":sys.argv[2],"forwarded_at":1}))' "$2" "$3" >> "$AFD_MSG_DIR/$1.jsonl"; }
@@ -850,7 +867,7 @@ test_forwarded_order_is_typed_into_the_target() {
     run_waiter s1 "$HOME/proj-a"
     assert_eq "0" "$RC" "typed and taken: exit 0 (rc $RC, stderr: $ERR)"
     local line; line=$(typed_line)
-    assert_contains "$line" "(forwarded by proj-b from Telegram #4400, sent $(ago_sql 300 | cut -c1-16) UTC) @proj-b deploy the wiki" "his server text, labelled with who forwarded it and when he sent it (got: $line)"
+    assert_contains "$line" "(forwarded by proj-b from Telegram #4400, sent ${FWD_SENT:0:16} UTC) @proj-b deploy the wiki" "his server text, labelled with who forwarded it and when he sent it (got: $line)"
     assert_not_contains "$line" "QUEUE TEXT" "never the queue line's text"
     assert_not_contains "$line" "Mallory" "nor its persona"
     assert_eq "" "$(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null)" "taken once"
@@ -1350,17 +1367,71 @@ test_fallback_wake_carries_the_server_time_and_validated_sender() {
     assert_eq "2" "$RC" "the wake (rc $RC)"
     assert_contains "$ERR" "(forwarded here from Telegram #4440)" "the sender it cannot verify is dropped (stderr: $ERR)"
     assert_not_contains "$ERR" "/exit" "no planted text"
-    assert_contains "$ERR" "[$(ago_sql 300 | cut -c1-16)] (persona: Bot) (forwarded here from Telegram #4440) (sent $(ago_sql 300 | cut -c1-16) UTC, 5 min ago) @proj-b deploy the wiki" "the server's time, persona and text, and how long ago he sent it"
+    assert_contains "$ERR" "[${FWD_SENT:0:16}] (persona: Bot) (forwarded here from Telegram #4440) (sent ${FWD_SENT:0:16} UTC, 5 min ago) @proj-b deploy the wiki" "the server's time, persona and text, and how long ago he sent it"
     assert_not_contains "$ERR" "1999-01-01" "not the queue line's time"
     assert_not_contains "$ERR" "QUEUE TEXT" "nor its text"
     assert_not_contains "$ERR" "Mallory" "nor its persona"
     fwd_setup 4441 proj-b $(( 6 * 3600 + 120 ))   # over 6 h: the typed route refuses it, the wake carries it with the age
     run_waiter s1 "$HOME/proj-a"
     assert_eq "2" "$RC" "sent over 6 h ago: the wake (rc $RC)"
-    assert_contains "$ERR" "(forwarded here by the proj-b session from Telegram #4441) (sent $(ago_sql $(( 6 * 3600 + 120 )) | cut -c1-16) UTC, 6 h 2 min ago) @proj-b deploy the wiki" "with the age (stderr: $ERR)"
+    assert_contains "$ERR" "(forwarded here by the proj-b session from Telegram #4441) (sent ${FWD_SENT:0:16} UTC, 6 h 2 min ago) @proj-b deploy the wiki" "with the age (stderr: $ERR)"
     assert_eq "" "$(typed_args)" "nothing typed"
     teardown_typed
 }
 run_test "CFG-1809 LOW-3: the wake's forwarded entry carries the server's time, text and age and a validated sender only" test_fallback_wake_carries_the_server_time_and_validated_sender
+
+# --- CFG-1812 (1): a TERM while the waiter writes lines back into the queue must never leave TWO copies. The write runs under the
+# queue lock (_afd_locked: a subshell in flock); the typer stub holds that lock for 2 s after it returns, so the waiter's write
+# blocks there, observably (its flock child), and the SessionEnd TERM lands in exactly that window. Before the fix the write went
+# through and stop_quietly then wrote the same lines again (MESSAGES / FWD_BAD still held them): the next Stop typed his order twice.
+# term_in_queue_write — wait until the waiter sits in the queue lock's flock, then mark the session ending and TERM it
+term_in_queue_write() {
+    local w c t0=$SECONDS hit=""
+    wait_file "$HOME/lock.held" 15   # the typer has returned and holds the lock: the waiter's next locked step is the queue write
+    while [[ -z "$hit" ]] && (( SECONDS - t0 < 15 )); do
+        w=$(cat "$AFD_MSG_DIR/.idle/s1.pid" 2>/dev/null)
+        for c in $(pgrep -P "${w:-0}" 2>/dev/null); do pgrep -x -P "$c" flock >/dev/null 2>&1 && hit=1; done
+        [[ -n "$hit" ]] || sleep 0.05
+    done
+    assert_eq "1" "${hit:-0}" "the waiter was caught inside its locked queue write (the window under test)"
+    : > "$(ending_file s1)"; kill -TERM "$w" 2>/dev/null
+}
+test_term_during_requeue_never_doubles() {
+    command -v flock >/dev/null 2>&1 || { skip_test "no flock: _afd_locked runs unlocked, the window cannot be caught"; return 0; }
+    # the held forwarded batch (typed_fwd_hold): the typer refuses an idle session, the batch goes back for the next Stop
+    fwd_setup 4495 proj-b 300 "deploy the wiki, bare"; export AFD_IDLE_MAX=30
+    dialog_typer; : > "$HOME/nudge.lockhold"
+    start_waiter s1 "$HOME/proj-a"; term_in_queue_write; wait_rc 15
+    assert_eq "0" "$RC" "the session ended: exit 0, no wake (rc $RC)"
+    assert_eq "1" "$(grep -c '"id": 4495' "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null || true)" "his forwarded order is in the queue ONCE (queue: $(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null))"
+    # the id-less lines split off a batch that was typed (the TRC-0 branch writes FWD_BAD back)
+    fwd_setup 4496 proj-b 300 "deploy the wiki, bare"; export AFD_IDLE_MAX=30
+    fwd_queue_bad proj-a proj-b; : > "$HOME/nudge.lockhold"
+    start_waiter s1 "$HOME/proj-a"; term_in_queue_write; wait_rc 15
+    assert_eq "0" "$RC" "typed, then the session ended: exit 0 (rc $RC)"
+    assert_eq "1" "$(grep -c 'QUEUE TEXT (no id)' "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null || true)" "the planted id-less line is back ONCE (queue: $(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null))"
+    assert_not_contains "$(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null)" '"id": 4496' "the typed order is not requeued"
+    teardown_typed
+}
+run_test "CFG-1812: a TERM while the waiter writes a held batch (or the split-off id-less lines) back into the queue leaves them there once, never twice" test_term_during_requeue_never_doubles
+
+# --- CFG-1812 (2): a consent record that was there and is gone must not read as "nothing delivered yet" — that typed a replay of
+# his order into the same session again. Gone after a record existed → cannot be judged (held, as an unreadable record); a fresh
+# install that never had one types as before (test_forwarded_order_is_typed_into_the_target).
+test_deleted_consent_record_holds_a_replay() {
+    fwd_setup 4497 proj-b 300 "deploy the wiki, bare"; export AFD_TYPED_FWD_GAP=0
+    run_waiter s1 "$HOME/proj-a"
+    assert_eq "0" "$RC" "typed the first time (rc $RC, stderr: $ERR)"
+    assert_eq "1" "$(consent_count forwarded-typed 4497 proj-a)" "the delivery is on record"
+    rm -f "$HOME/.local/state/fleet-consent/answers.jsonl" "$HOME/nudge.log"
+    fwd_queue proj-a 4497 proj-b   # the same order forwarded here again
+    AFD_IDLE_MAX=3 run_waiter s1 "$HOME/proj-a"
+    assert_eq "" "$(typed_args)" "NOT typed again: the record is gone, not empty"
+    assert_eq "0" "$RC" "no wake either: held like an unreadable record (rc $RC, stderr: $ERR)"
+    assert_contains "$(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null)" '"id": 4497' "the line waits in the queue (queue: $(cat "$AFD_MSG_DIR/proj-a.jsonl" 2>/dev/null))"
+    assert_contains "$(audit_log)" "gone" "the AFK log says the record is gone (log: $(audit_log))"
+    teardown_typed
+}
+run_test "CFG-1812: a deleted consent record holds a replayed forwarded order — never types it a second time" test_deleted_consent_record_holds_a_replay
 
 suite_summary

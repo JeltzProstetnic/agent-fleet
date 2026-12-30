@@ -279,11 +279,39 @@ _afd_typed_consent_file() {
     echo "${FLEET_CONSENT_LOG:-$HOME/.local/state/fleet-consent/answers.jsonl}"
 }
 
+# afd_typed_fwd_max_age — AFD_TYPED_FWD_MAX_AGE as 1-9 digits, else the default 21600 (CFG-1812: every reader takes it from here, so
+# the raw env value never reaches a notice, a log line or arithmetic)
+afd_typed_fwd_max_age() { local m="${AFD_TYPED_FWD_MAX_AGE:-21600}"; [[ "$m" =~ ^[0-9]{1,9}$ ]] || m=21600; echo "$m"; }
+
+# CFG-1812: "a consent record was here" — a DELETED record read as "nothing used, nothing delivered", so a replayed forwarded order
+# was typed into the same project again. Every reader and writer of the record leaves two stamps in two trees: <record>.seen beside
+# it (the consent dir — locked against tool writes by cfg-boundary-guard.sh, and kill-guard's tripwire names it, as it names the
+# record) and <msg dir>/.consent-seen/<cksum of the record's path>. The record missing while either stamp stands = it existed and is
+# gone: cannot be judged (held, never "free"). Both stamps and the record missing = a fresh install, free as before. Erasing the
+# record AND both stamps (two trees, one of them locked) remains possible for a determined agent — a denial it could also get by
+# deleting the queue line; what it buys is no longer a silent second typing from a single `rm`.
+_afd_typed_seen_files() {
+    printf '%s\n' "$1.seen"
+    declare -F _afd_msg_dir >/dev/null && printf '%s/.consent-seen/%s\n' "$(_afd_msg_dir)" "$(printf '%s' "$1" | cksum | cut -d' ' -f1)"
+    return 0
+}
+_afd_typed_seen_stamp() {   # <record> — the record exists: make sure both stamps do
+    local s
+    while IFS= read -r s; do [[ -e "$s" ]] || { mkdir -p "$(dirname "$s")" && : > "$s"; } 2>/dev/null; done < <(_afd_typed_seen_files "$1")
+    return 0
+}
+_afd_typed_seen_any() {   # <record> — 0 when a stamp says the record existed
+    local s
+    while IFS= read -r s; do [[ -e "$s" ]] && return 0; done < <(_afd_typed_seen_files "$1")
+    return 1
+}
+
 # _afd_typed_used <id> <me> — 0 when message m<id> counts as used for <me>, with AFD_TYPED_USED_WHY: the local delivery marker
 # (afd_typed_done_mark, round 2 LOW-1); a consent-record answer record (no target: used as an answer anywhere, CFG-1688); a
 # delivery record (afd_typed_record) whose target is <me> — a line for another target does not count (Q-1809-REPLAY "Once per
 # target"), one without a readable target counts (fail closed). 2 when it cannot be judged yet — the server silent on a late binding's
-# question (round 3), or a consent record that cannot be read (round 4 LOW-B) — so the caller holds the line instead of dropping it. A late binding (source
+# question (round 3), or a consent record that cannot be read (round 4 LOW-B) or is gone after it existed (CFG-1812, its stamps —
+# _afd_typed_seen_any) — so the caller holds the line instead of dropping (or replaying) it. A late binding (source
 # telegram-late / telegram-late-unbound, ref "#Q m<id>", no target) is the exception — lib-afd-late-bind.sh records it at `afd
 # forward` time, BEFORE the line reaches its target, and that record is why the line is delivered labelled, never a use that
 # drops it (batch19 re-review HIGH-1, CFG-1784 × CFG-1809) — but ONLY in the project that asked Q (_afd_typed_late_mine, the
@@ -295,7 +323,11 @@ _afd_typed_used() {
     AFD_TYPED_USED_WHY=""
     [[ "${1:-}" =~ ^[1-9][0-9]{0,14}$ ]] || return 1
     if _afd_typed_done "$1" "$me"; then AFD_TYPED_USED_WHY="the local delivery marker stands in for a record that could not be written: $me got it"; return 0; fi
-    [[ -f "$f" ]] || return 1
+    if [[ ! -f "$f" ]]; then   # CFG-1812: gone after it existed → cannot be judged (held); never written (a fresh install) → free
+        _afd_typed_seen_any "$f" || return 1
+        AFD_TYPED_USED_WHY="the consent record is gone although one was written before (its stamp stands): cannot be judged yet"; return 2
+    fi
+    _afd_typed_seen_stamp "$f"
     out=$(_python3 -I -c '
 import json, re, sys
 pat, me, late = re.compile(r"(^|\s)m%s(\s|$)" % sys.argv[2]), sys.argv[3], []
@@ -373,17 +405,17 @@ ids = [i for i in sys.argv[4:] if re.fullmatch(r"[1-9][0-9]{0,14}", i, re.ASCII)
 if ids:
     now = datetime.datetime.now().isoformat(timespec="seconds")
     with open(f, "a") as out: out.write("".join(json.dumps({"time": now, "source": src, "ref": "m" + i, "target": target}) + "\n" for i in ids))' "$f" "$src" "$target" "$@" ) 2>/dev/null || rc=$?
+    (( rc == 0 )) && [[ -f "$f" ]] && _afd_typed_seen_stamp "$f"   # CFG-1812: a record now exists — its deletion is "gone", not "free"
     (( rc == 0 )) && return 0
     _afd_typed_log "typed-record FAILED source=$src target=$target ids=$ids why=$f could not be written (rc $rc): not counted as recorded"
     return 1
 }
 
 afd_typed_fwd_ok() {
-    local me="${1:-}" t p age r g text sent id max="${AFD_TYPED_FWD_MAX_AGE:-21600}"
+    local me="${1:-}" t p age r g text sent id max; max=$(afd_typed_fwd_max_age)
     AFD_TYPED_REASON=""
     IFS=$'\x1f' read -r t p age r g text sent id <<< "${2:-}"
     [[ "$id" =~ ^[1-9][0-9]{0,14}$ ]] || { AFD_TYPED_REASON="the server row has no message id"; return 1; }
-    [[ "$max" =~ ^[0-9]{1,9}$ ]] || max=21600
     # its own @tag or Reply already names this project: ordinary delivery — the ordinary checks decide (a forward never
     # re-types an old message into the session it was meant for)
     if [[ -n "$g$r" ]] && afd_typed_target_ok "$me" "$g" "$r"; then AFD_TYPED_REASON="its own pointer names $me"; return 2; fi
@@ -445,9 +477,8 @@ afd_typed_server_answers() {
 # measured locally, for the case where the message row itself cannot be read and its tg_date is out of reach. No try is counted;
 # afd_typed_fwd_clear removes the stamp with the tries.
 afd_typed_fwd_held() {   # <id> [<min epoch>] — CFG-1809 (b) review LOW-3: a stamp earlier than <min> (the answer's own time; a planted epoch 0) is no first hold
-    local f first now max="${AFD_TYPED_FWD_MAX_AGE:-21600}" min="${2:-0}"
+    local f first now max min="${2:-0}"; max=$(afd_typed_fwd_max_age)
     f=$(_afd_typed_fwd_file "$1") || return 1; f="$f.held"; now=$(date +%s)
-    [[ "$max" =~ ^[0-9]{1,9}$ ]] || max=21600
     [[ "$min" =~ ^[0-9]{1,12}$ ]] || min=0
     { [[ -f "$f" ]] && read -r first < "$f" 2>/dev/null && [[ "$first" =~ ^[0-9]{1,12}$ ]] && (( first >= min )); } || { first=$now; mkdir -p "$(dirname "$f")" 2>/dev/null && echo "$first" > "$f"; }
     (( now - first >= max ))

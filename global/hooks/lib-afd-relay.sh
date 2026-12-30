@@ -163,7 +163,7 @@ afd_relay_record() {   # <source> <target> <qid> <answer time>
     local f; f=$(_afd_typed_consent_file)
     [[ "${1:-}" =~ ^relay-(typed|wake)$ && "${2:-}" =~ $AFD_RELAY_PROJECT_RE && "${3:-}" =~ $AFD_RELAY_QID_RE && -n "${4:-}" ]] \
         || { _afd_relay_log "relay-record FAILED source=${1//[[:cntrl:]]/ } target=${2//[[:cntrl:]]/ } q=${3//[[:cntrl:]]/ } why=invalid source, target, Q-ID or answer time: nothing recorded"; return 1; }
-    ( umask 077; mkdir -p "$(dirname "$f")" && _afd_relay_py record_write "$f" "$1" "$2" "$3" "$4" ) 2>/dev/null && return 0
+    ( umask 077; mkdir -p "$(dirname "$f")" && _afd_relay_py record_write "$f" "$1" "$2" "$3" "$4" ) 2>/dev/null && { _afd_typed_seen_stamp "$f"; return 0; }   # CFG-1812
     _afd_relay_log "relay-record FAILED source=$1 target=$2 q=$3 why=$f could not be written: the local marker stands in"
     return 1
 }
@@ -181,6 +181,15 @@ _afd_relay_refuse() {
     local why="${4//[[:cntrl:]]/ }"
     RELAY_NOTICES+=("RELAY_REFUSED $2${3:+ (requested by $3)}: $why — nothing of it was delivered; if an action needs the user's consent, ask him directly.")
     _afd_relay_log "relay-wait project=$1 ids=$2${3:+ from=$3} refused=$why"
+}
+
+# _afd_relay_hold_floor — the earliest first-hold stamp afd_typed_fwd_held may honour (review LOW-3): the answer's own time when
+# its age is known (RELAY_AGE); unknown (the record cannot be read) → now − cap − 1 h (CFG-1812; it was 0, so a planted epoch-0
+# .held stamp made the hold an immediate refusal). Not now − cap itself: a genuine stamp would then be honoured only in the very
+# second it fell due and re-stamped ever after; the hour lets a hold checked at least hourly (every AFD_TYPED_FWD_GAP) reach the cap.
+_afd_relay_hold_floor() {
+    local now; now=$(date +%s)
+    if [[ "$RELAY_AGE" =~ ^[0-9]{1,12}$ ]]; then echo $(( now - 10#$RELAY_AGE )); else echo $(( now - $(afd_typed_fwd_max_age) - 3600 )); fi
 }
 
 afd_relay_judge() {
@@ -204,8 +213,8 @@ afd_relay_judge() {
         case "$rc" in
             0) if (( ${#RELAY_Q} + ${#RELAY_A} > max )); then afd_typed_fwd_clear "$qid"; _afd_relay_refuse "$me" "$qid" "$from" "the question and answer exceed $max characters (AFD_TYPED_MAX_CHARS): never truncated"; continue; fi
                RELAY_OK_LINES+=("$line"); RELAY_OK_IDS+=("$qid"); RELAY_OK_ENTRIES+=("$RELAY_ENTRY"); RELAY_OK_ANSWERS+=("$RELAY_A"); RELAY_OK_TIMES+=("$RELAY_REC_TIME") ;;
-            2) min=0; [[ "$RELAY_AGE" =~ ^[0-9]+$ ]] && min=$(( $(date +%s) - RELAY_AGE ))   # LOW-3: a hold stamp from before the answer is planted, not a first hold
-               if afd_typed_fwd_held "$qid" "$min"; then afd_typed_fwd_clear "$qid"; _afd_relay_refuse "$me" "$qid" "$from" "held ${AFD_TYPED_FWD_MAX_AGE:-21600} s (AFD_TYPED_FWD_MAX_AGE) while $RELAY_WHY"
+            2) min=$(_afd_relay_hold_floor)   # LOW-3: a hold stamp from before the answer is planted, not a first hold
+               if afd_typed_fwd_held "$qid" "$min"; then afd_typed_fwd_clear "$qid"; _afd_relay_refuse "$me" "$qid" "$from" "held $(afd_typed_fwd_max_age) s (AFD_TYPED_FWD_MAX_AGE) while $RELAY_WHY"
                else RELAY_HELD_LINES+=("$line"); RELAY_HELD_IDS+=("$qid"); _afd_relay_log "relay-wait project=$me ids=$qid held=requeued, judged again at the next Stop ($RELAY_HOLD: $RELAY_WHY)"; fi ;;
             *) afd_typed_fwd_clear "$qid"; _afd_relay_refuse "$me" "$qid" "$from" "$RELAY_WHY" ;;
         esac

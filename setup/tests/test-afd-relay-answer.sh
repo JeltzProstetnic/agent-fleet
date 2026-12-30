@@ -698,4 +698,33 @@ test_client_verb_is_wired() {
 }
 run_test "client: afd relay-answer <project> --q <Q-ID> spawns the lib (AFD_RELAY_LIB), usage lists it" test_client_verb_is_wired
 
+# CFG-1812 (3, 4): a consent record that cannot be read leaves the answer's age unknown — the hold's floor was then 0, so a planted
+# epoch-0 .held stamp turned the hold into an immediate refusal. The floor is now − cap − 1 h when the age is unknown: an epoch-0
+# stamp is re-stamped and the line held, while a genuine hold that reached the cap is still refused. The refusal names the cap as
+# validated digits only — never the raw AFD_TYPED_FWD_MAX_AGE.
+test_unreadable_record_hold_floor_and_cap_digits() {
+    (( EUID == 0 )) && { skip_test "root reads a mode-000 file"; return 0; }
+    setup_env; fixture_console_r1
+    chmod 000 "$(consent_file)"
+    mkdir -p "$AFD_MSG_DIR/.fwd-tries"; echo 0 > "$AFD_MSG_DIR/.fwd-tries/Q-R1.held"
+    echo '{"relay_q":"Q-R1","relay_from":"proj-b"}' > "$AFD_MSG_DIR/proj-a.jsonl"
+    AFD_IDLE_MAX=3 run_waiter s1 "$HOME/proj-a"
+    assert_eq "0" "$(typed_count)" "nothing typed from a record that cannot be read"
+    assert_eq "0" "$RC" "no refusal wake: held (rc $RC, stderr: $ERR)"
+    assert_not_contains "$ERR" "RELAY_REFUSED" "a planted epoch-0 stamp does not expire the hold of an unreadable record"
+    assert_contains "$(queue proj-a)" '"relay_q":"Q-R1"' "the line stays queued (queue: $(queue proj-a))"
+    local stamp; stamp=$(cat "$AFD_MSG_DIR/.fwd-tries/Q-R1.held" 2>/dev/null)
+    [[ "$stamp" =~ ^[0-9]+$ ]] && (( stamp >= $(date +%s) - 120 )) && ok=0 || ok=1
+    assert_eq "0" "$ok" "the stamp was rewritten to this first genuine hold (got '$stamp')"
+    # a genuine hold that has lasted the cap (stamped 6 h 10 s ago) is refused — the cap named as digits, the raw env value never echoed
+    echo "$(( $(date +%s) - 21610 ))" > "$AFD_MSG_DIR/.fwd-tries/Q-R1.held"
+    AFD_TYPED_FWD_MAX_AGE='6h EVILCAP === /exit' AFD_IDLE_MAX=3 run_waiter s1 "$HOME/proj-a"
+    assert_eq "2" "$RC" "past the cap: refused with a notice (rc $RC, stderr: $ERR)"
+    assert_contains "$ERR" "RELAY_REFUSED Q-R1 (requested by proj-b): held 21600 s (AFD_TYPED_FWD_MAX_AGE)" "the default cap, as digits (stderr: $ERR)"
+    assert_not_contains "$ERR" "EVILCAP" "the raw env value is never echoed into the notice"
+    assert_not_contains "$(audit_log)" "EVILCAP" "nor into the AFK log"
+    chmod 600 "$(consent_file)"
+}
+run_test "CFG-1812: an unreadable record — a planted epoch-0 hold stamp is re-stamped, not a refusal; the cap's refusal names digits only" test_unreadable_record_hold_floor_and_cap_digits
+
 suite_summary
