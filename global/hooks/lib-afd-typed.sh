@@ -102,11 +102,12 @@
 #   afd_typed_line <me> <reply id> <entry>…   the one prompt line: the CFG-777 header (naming CFG-1800 and the typed route),
 #                                         the entries joined by " | ", and the reply hint (afd notify … --reply-to <reply id>).
 #                                         One line, starting with the frame.
-#   afd_typed_audit <me> <pid> <ids> <rc> [why] [fwd ids]   one line "typed-prompt project=… pid=… ids=… rc=… [fwd=…] [why=…]"
-#                                         in the AFK/afd log the hooks write (~/.claude/logs/afk.log, lib-afd-msg.sh
-#                                         _afd_fleet_log) — per batch, whichever route it took (review F4); fwd= names the
-#                                         forwarded ids of the batch (CFG-1809 review LOW-4).
-#   afd_typed_type <pid> <line> <ordered> [<me> <ids> [<fwd ids>]]   types <line> into the Claude Code session <pid> through AFOS's typer,
+#   afd_typed_audit <me> <pid> <ids> <rc> [why] [fwd ids] [relay q-ids]   one line "typed-prompt project=… pid=… ids=… rc=…
+#                                         [fwd=…] [relay=…] [why=…]" in the AFK/afd log the hooks write (~/.claude/logs/afk.log,
+#                                         lib-afd-msg.sh _afd_fleet_log) — per batch, whichever route it took (review F4); fwd=
+#                                         names the forwarded ids of the batch (CFG-1809 review LOW-4), relay= the Q-IDs of a
+#                                         relayed-answer batch (CFG-1809 (b), lib-afd-relay.sh).
+#   afd_typed_type <pid> <line> <ordered> [<me> <ids> [<fwd ids> [<relay q-ids>]]]   types <line> into the Claude Code session <pid> through AFOS's typer,
 #                                         remote-session-nudge.sh --line (AFD_NUDGE_SH, else the config repo's setup/scripts/,
 #                                         lib-detect-repo.sh): the same checks as an AFOS line — the record idle (shell, the
 #                                         workflow wait and a transcript-confirmed agent wait count as idle), no dialog, no
@@ -407,8 +408,9 @@ afd_typed_refusal_kind() {
     esac
 }
 
-# Tries of a forwarded line the typer refused: <msg dir>/.fwd-tries/<id> = "<tries> <first try epoch>"
-_afd_typed_fwd_file() { [[ "${1:-}" =~ ^[1-9][0-9]{0,14}$ ]] && echo "$(_afd_msg_dir)/.fwd-tries/$1"; }
+# Tries of a forwarded line the typer refused: <msg dir>/.fwd-tries/<id> = "<tries> <first try epoch>"; a relayed answer's
+# (CFG-1809 (b)) are keyed by its Q-ID (^Q-[A-Za-z0-9-]{1,40}$, file-name safe) the same way
+_afd_typed_fwd_file() { [[ "${1:-}" =~ ^([1-9][0-9]{0,14}|Q-[A-Za-z0-9-]{1,40})$ ]] && echo "$(_afd_msg_dir)/.fwd-tries/$1"; }
 afd_typed_fwd_try() {
     local f n=0 first
     f=$(_afd_typed_fwd_file "$1") || return 1
@@ -442,11 +444,12 @@ afd_typed_server_answers() {
 # (<msg dir>/.fwd-tries/<id>.held, an epoch) and is 0 once the hold has lasted AFD_TYPED_FWD_MAX_AGE (default 21600 s) — the 6-h cap
 # measured locally, for the case where the message row itself cannot be read and its tg_date is out of reach. No try is counted;
 # afd_typed_fwd_clear removes the stamp with the tries.
-afd_typed_fwd_held() {
-    local f first now max="${AFD_TYPED_FWD_MAX_AGE:-21600}"
+afd_typed_fwd_held() {   # <id> [<min epoch>] — CFG-1809 (b) review LOW-3: a stamp earlier than <min> (the answer's own time; a planted epoch 0) is no first hold
+    local f first now max="${AFD_TYPED_FWD_MAX_AGE:-21600}" min="${2:-0}"
     f=$(_afd_typed_fwd_file "$1") || return 1; f="$f.held"; now=$(date +%s)
     [[ "$max" =~ ^[0-9]{1,9}$ ]] || max=21600
-    { [[ -f "$f" ]] && read -r first < "$f" 2>/dev/null && [[ "$first" =~ ^[0-9]+$ ]]; } || { first=$now; mkdir -p "$(dirname "$f")" 2>/dev/null && echo "$first" > "$f"; }
+    [[ "$min" =~ ^[0-9]{1,12}$ ]] || min=0
+    { [[ -f "$f" ]] && read -r first < "$f" 2>/dev/null && [[ "$first" =~ ^[0-9]{1,12}$ ]] && (( first >= min )); } || { first=$now; mkdir -p "$(dirname "$f")" 2>/dev/null && echo "$first" > "$f"; }
     (( now - first >= max ))
 }
 
@@ -469,9 +472,9 @@ afd_typed_line() {
 }
 
 afd_typed_audit() {
-    local why="${5:-}" fwd="${6:-}" msg
-    why="${why//[[:cntrl:]]/ }"; fwd="${fwd//[^0-9,]/}"
-    msg="typed-prompt project=${1:-?} pid=${2:-?} ids=${3:-none} rc=${4:-?}${fwd:+ fwd=$fwd}${why:+ why=$why}"
+    local why="${5:-}" fwd="${6:-}" relay="${7:-}" msg
+    why="${why//[[:cntrl:]]/ }"; fwd="${fwd//[^0-9,]/}"; relay="${relay//[^A-Za-z0-9,-]/}"
+    msg="typed-prompt project=${1:-?} pid=${2:-?} ids=${3:-none} rc=${4:-?}${fwd:+ fwd=$fwd}${relay:+ relay=$relay}${why:+ why=$why}"
     _afd_typed_log "$msg"
 }
 
@@ -485,7 +488,7 @@ afd_typed_nudge_sh() {
 }
 
 afd_typed_type() {
-    local pid="$1" line="$2" ordered="$3" me="${4:-}" ids="${5:-}" fwd="${6:-}" sh="" tries="${AFD_TYPED_BUSY_TRIES:-3}" gap="${AFD_TYPED_BUSY_GAP:-2}" i rc=3 err verdict=3 lead
+    local pid="$1" line="$2" ordered="$3" me="${4:-}" ids="${5:-}" fwd="${6:-}" relay="${7:-}" sh="" tries="${AFD_TYPED_BUSY_TRIES:-3}" gap="${AFD_TYPED_BUSY_GAP:-2}" i rc=3 err verdict=3 lead
     AFD_TYPED_REASON="" AFD_TYPED_KIND=""
     lead="${line#"${line%%[![:space:]]*}"}"   # the line without its leading whitespace
     if [[ "$lead" == [/!]* ]]; then
@@ -509,6 +512,6 @@ afd_typed_type() {
         done
     fi
     (( verdict == 3 )) && AFD_TYPED_KIND=$(afd_typed_refusal_kind "$rc" "$AFD_TYPED_REASON")
-    [[ -n "$me" ]] && afd_typed_audit "$me" "$pid" "$ids" "$verdict" "$AFD_TYPED_REASON" "$fwd"
+    [[ -n "$me" ]] && afd_typed_audit "$me" "$pid" "$ids" "$verdict" "$AFD_TYPED_REASON" "$fwd" "$relay"
     return "$verdict"
 }

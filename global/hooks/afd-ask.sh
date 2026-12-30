@@ -133,9 +133,9 @@ if not isinstance(a, dict) or not a:   # unsplit: verbatim under every header, m
     a, mapped = ({q["question"]: text for q in qs} if text else None), False
 if not a:
     sys.exit(1)
-print(json.dumps({"tool_name": "AskUserQuestion", "session_id": d.get("session_id", ""), "tool_input": t,
+print(json.dumps({"tool_name": "AskUserQuestion", "session_id": d.get("session_id", ""), "cwd": d.get("cwd", ""), "tool_input": t,
                   "tool_response": {"questions": qs, "answers": a}, "answer_mapped": mapped,
-                  "answer_source": os.environ["SRC"], "answer_ref": os.environ["REF"]}))' 2>/dev/null | agent_gate_py record 2>/dev/null
+                  "answer_source": os.environ["SRC"], "answer_ref": os.environ["REF"]}))' 2>/dev/null | agent_gate_py record 2>/dev/null   # cwd: CFG-1809 (b) MED-1
     return 0
 }
 # _asked_end <outcome> [told] [via] [answer] — the record (only a Telegram question has one); via + answer for an answered question

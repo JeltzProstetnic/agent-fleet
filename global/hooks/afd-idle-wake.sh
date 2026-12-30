@@ -57,6 +57,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib-fleet-care.sh" 2>/dev/null || true
 # CFG-1800: an IDLE session gets a Telegram message TYPED as the user's prompt (lib-afd-typed.sh → remote-session-nudge.sh
 # --line, AFOS's typer) instead of this hook's exit-2 wake; without the lib every message goes by the wake, as before.
 source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-typed.sh" 2>/dev/null || true
+# CFG-1809 (b): a relay line (`afd relay-answer <project> --q <Q-ID>`, lib-afd-relay.sh) is judged from trusted sources and typed as
+# the user's answer; without the lib relay lines stay queued (the prompt hook names them; nothing of them is ever delivered as text).
+source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-relay.sh" 2>/dev/null || true
 WAITER_START=$(date +%s)
 mode_note() {
     declare -F afd_mode_check >/dev/null || return 0
@@ -223,20 +226,21 @@ typed_check() {
 }
 # typed_fwd_hold <kind> — the typer refused a forwarded batch (IDS; MED-2): structural → 1, the wake at once; busy → the batch goes
 # back into the queue and is held here, no try counted, 0; idle → one try per waiter (FWD_TRIED), due (3 tries / 30 min) → 1, else
-# requeued and held, 0. Each outcome leaves a "forwarded-wait" line in the AFK log.
+# requeued and held, 0. Each outcome leaves a "forwarded-wait" line in the AFK log ("relay-wait" for a relayed-answer batch, whose
+# IDS are Q-IDs — CFG-1809 (b), relay_batch sets WAIT_WORD).
 typed_fwd_hold() {
-    local kind="${1:-idle}" id due="" list why="${AFD_TYPED_REASON:-no reason given}"
+    local kind="${1:-idle}" id due="" list why="${AFD_TYPED_REASON:-no reason given}" w="${WAIT_WORD:-forwarded-wait}"
     list=$(IFS=,; echo "${IDS[*]}"); why="${why//[[:cntrl:]]/ }"
     if [[ "$kind" == structural ]]; then
         for id in "${IDS[@]}"; do afd_typed_fwd_clear "$id"; done
-        _afd_fleet_log "forwarded-wait project=$ME ids=$list fallback=wake why=nothing to type into: $why"
+        _afd_fleet_log "$w project=$ME ids=$list fallback=wake why=nothing to type into: $why"
         return 1
     fi
     if [[ "$kind" == unavailable ]]; then   # round 3: the server silent — held, no try; the cap measured from the first hold bounds it
         for id in "${IDS[@]}"; do declare -F afd_typed_fwd_held >/dev/null && afd_typed_fwd_held "$id" && due=1; done
         if [[ -n "$due" ]]; then
             for id in "${IDS[@]}"; do afd_typed_fwd_clear "$id"; done
-            _afd_fleet_log "forwarded-wait project=$ME ids=$list fallback=wake why=held ${AFD_TYPED_FWD_MAX_AGE:-21600} s (AFD_TYPED_FWD_MAX_AGE) while the server did not answer: $why — carried without a late label"
+            _afd_fleet_log "$w project=$ME ids=$list fallback=wake why=held ${AFD_TYPED_FWD_MAX_AGE:-21600} s (AFD_TYPED_FWD_MAX_AGE) while the server did not answer: $why — carried without a late label"
             return 1
         fi
     fi
@@ -247,13 +251,13 @@ typed_fwd_hold() {
         done
         if [[ -n "$due" ]]; then
             for id in "${IDS[@]}"; do afd_typed_fwd_clear "$id"; done
-            _afd_fleet_log "forwarded-wait project=$ME ids=$list fallback=wake why=idle but refused ${AFD_TYPED_FWD_TRIES:-3} times or for ${AFD_TYPED_FWD_WINDOW:-1800} s: $why"
+            _afd_fleet_log "$w project=$ME ids=$list fallback=wake why=idle but refused ${AFD_TYPED_FWD_TRIES:-3} times or for ${AFD_TYPED_FWD_WINDOW:-1800} s: $why"
             return 1
         fi
     fi
     _afd_locked _afd_append_line "$DIR/$ME.jsonl" "$MESSAGES"; MESSAGES=""
     FWD_HOLD_UNTIL=$(( $(date +%s) + ${AFD_TYPED_FWD_GAP:-600} ))
-    _afd_fleet_log "forwarded-wait project=$ME ids=$list held=requeued, typed at the next Stop ($kind: $why)"
+    _afd_fleet_log "$w project=$ME ids=$list held=requeued, typed at the next Stop ($kind: $why)"
     return 0
 }
 # typed_record <source> [consumed] — MED-1: this project got the batch (IDS): one consent-record line each (RECORDED=1). When the
@@ -357,6 +361,55 @@ fwd_take_bad() {
     MESSAGES="${MESSAGES:+$MESSAGES$'\n'}$FWD_BAD"; FWD_BAD=""
 }
 
+# ── CFG-1809 (b): relay lines (`afd relay-answer <project> --q <Q-ID>`, lib-afd-relay.sh) ─────────────────────────────────────────
+# relay_record <source> — one delivery line per verified Q-ID (IDS) this project got (once per target); the local marker when the
+# consent record cannot take it (as typed_record / afd_typed_done_mark for a forwarded batch)
+relay_record() {   # the key is (Q-ID, this project, the answer record's time — RELAY_OK_TIMES beside IDS): once per answer, Q-1809B-ONCE
+    local i
+    for i in "${!IDS[@]}"; do afd_relay_record "$1" "$ME" "${IDS[i]}" "${RELAY_OK_TIMES[i]:-}" || afd_relay_done_mark "$ME" "${IDS[i]}" "${RELAY_OK_TIMES[i]:-}"; done
+    return 0
+}
+relay_lines() { local l; for l in "$@"; do [[ -n "$l" ]] && printf '%s\n' "$l"; done; return 0; }
+# relay_batch — the relay lines taken (MESSAGES): judged from trusted sources (afd_relay_judge — the consent record, the server's
+# rows or the answering session's transcript; a planted or unverifiable line is refused, a silent source held), the verified ones
+# typed together as ONE prompt through the typer gate. 0 typed and taken (the caller exits 0); 2 held / requeued (a busy turn,
+# a silent source — the caller naps and tries again after AFD_TYPED_FWD_GAP); 1 the wake carries RELAY_WAKE: the verified labels
+# as system text when nothing could be typed into (structural) or the idle tries ran out, the RELAY_REFUSED notices (no words
+# of his), TYPED_NOTE on rc 4. MESSAGES holds the not-yet-consumed lines throughout (requeued on TERM): the held ones, and the
+# verified ones until they are typed or woken for.
+relay_batch() {
+    local rc=0 ids line ordered q
+    RELAY_WAKE=() TYPED_NOTE=""
+    afd_relay_judge "$ME" <<< "$MESSAGES"
+    MESSAGES=$(relay_lines "${RELAY_HELD_LINES[@]}" "${RELAY_OK_LINES[@]}")
+    if (( ${#RELAY_OK_IDS[@]} )); then
+        IDS=("${RELAY_OK_IDS[@]}"); ids=$(IFS=,; echo "${IDS[*]}")
+        line=$(afd_relay_line "$ME" "${RELAY_OK_ENTRIES[@]}")
+        ordered=$(printf '%s | ' "${RELAY_OK_ANSWERS[@]}"); ordered="${ordered% | }"
+        trap '' TERM
+        afd_typed_type "$PARENT" "$line" "$ordered" "$ME" "" "" "$ids"; rc=$?
+        trap stop_quietly TERM
+        case "$rc" in 0|4) relay_record relay-typed ;; esac   # recorded before anything else can happen to the batch
+        if (( rc == 0 )); then MESSAGES=$(relay_lines "${RELAY_HELD_LINES[@]}"); for q in "${IDS[@]}"; do afd_typed_fwd_clear "$q"; done; fi
+        session_ending && stop_quietly
+        case "$rc" in
+            3) if [[ "$AFD_TYPED_KIND" != structural ]] && WAIT_WORD=relay-wait typed_fwd_hold "$AFD_TYPED_KIND"; then return 2; fi
+               MESSAGES=$(relay_lines "${RELAY_HELD_LINES[@]}"); relay_record relay-wake
+               RELAY_WAKE=("${RELAY_OK_ENTRIES[@]}" "(carried by this wake, NOT typed as the user's prompt: ${AFD_TYPED_REASON:-the typer refused} — system text; an action that needs his consent still needs his own words)") ;;
+            4) MESSAGES=$(relay_lines "${RELAY_HELD_LINES[@]}"); RELAY_WAKE=("${RELAY_OK_ENTRIES[@]}")
+               TYPED_NOTE="(CFG-1809: the relayed answer(s) above were also typed into this session's input box as a prompt and Enter was not proven taken — ${AFD_TYPED_REASON:-no reason given}. If the same words sit in the box, they are THIS delivery, not a new one.)" ;;
+        esac
+    fi
+    RELAY_WAKE+=("${RELAY_NOTICES[@]}")
+    if [[ -n "$MESSAGES" ]]; then   # the held lines go back for the next try
+        _afd_locked _afd_append_line "$DIR/$ME.jsonl" "$MESSAGES"; MESSAGES=""
+        FWD_HOLD_UNTIL=$(( $(date +%s) + ${AFD_TYPED_FWD_GAP:-600} ))
+    fi
+    (( ${#RELAY_WAKE[@]} )) && return 1
+    (( rc == 0 && ${#RELAY_OK_IDS[@]} )) && return 0
+    return 2
+}
+
 while (( $(date +%s) < DEADLINE )); do
     kill -0 "$PARENT" 2>/dev/null || exit 0
     session_ending && stop_quietly
@@ -403,9 +456,26 @@ while (( $(date +%s) < DEADLINE )); do
     session_ending && stop_quietly
     # CFG-1809 (MED-3): ordinary lines first; forwarded lines (type-only) alone, and only when there were none — never while this
     # waiter holds them after a refused try
-    FWD_BATCH="" FWD_BAD=""; MESSAGES=$(afd_take_messages "$ME")
+    FWD_BATCH="" FWD_BAD="" RELAY_BATCH=""; MESSAGES=$(afd_take_messages "$ME")
     if [[ -z "$MESSAGES" ]] && (( $(date +%s) >= FWD_HOLD_UNTIL )); then
         MESSAGES=$(afd_take_messages "$ME" --only-forwarded); [[ -n "$MESSAGES" ]] && { FWD_BATCH=1; fwd_split_bad; }   # MED-A: id-less lines aside
+        # CFG-1809 (b): relay lines (afd relay-answer) alone, only when there was nothing else; without lib-afd-relay.sh they stay queued
+        if [[ -z "$MESSAGES" ]] && declare -F afd_relay_judge >/dev/null; then MESSAGES=$(afd_take_messages "$ME" --only-relay); [[ -n "$MESSAGES" ]] && RELAY_BATCH=1; fi
+    fi
+    if [[ -n "$RELAY_BATCH" ]]; then
+        session_ending && stop_quietly   # marked between the check and the take: requeue, no wake
+        RRC=0; relay_batch || RRC=$?
+        (( RRC == 0 )) && { release_pidfile; exit 0; }
+        (( RRC == 2 )) && { nap; continue; }
+        release_pidfile
+        mode_note
+        {
+            echo "=== The user's answer(s) given in another session, relayed to this project (woke this idle session, CFG-1809) ==="
+            printf '%s\n' "${RELAY_WAKE[@]}"
+            [[ -n "$TYPED_NOTE" ]] && echo "$TYPED_NOTE"
+            echo "==="
+        } >&2
+        exit 2
     fi
     if [[ -n "$MESSAGES" ]]; then
         session_ending && stop_quietly   # marked between the check and the take: requeue, no wake

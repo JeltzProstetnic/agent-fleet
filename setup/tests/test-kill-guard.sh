@@ -388,4 +388,22 @@ t_tripwire_refuses_afd_cli_and_forward_lib_assignments() {
 }
 run_test "CFG-1784 (review 1): AFD_CLI / AFD_FORWARD_LIB assignments in command position trip the kill-guard; naming them does not" t_tripwire_refuses_afd_cli_and_forward_lib_assignments
 
+# CFG-1809 (b) review LOW-5: AFD_RELAY_LIB in command position would hand `afd relay-answer` a fake lib that files what it likes —
+# the same speed bump as AFD_FORWARD_LIB; naming or reading it is no hit.
+t_tripwire_refuses_afd_relay_lib_assignments() {
+    local c rc
+    for c in 'AFD_RELAY_LIB=/tmp/x.sh afd relay-answer cfg --q Q-1' 'env AFD_RELAY_LIB=/tmp/x.sh node afd/client/afd relay-answer alpha --q Q-X' 'export AFD_RELAY_LIB=/tmp/x.sh; afd relay-answer cfg --q Q-2'; do
+        _rc "$c" > "$TEST_TMPDIR/rc"; rc=$(cat "$TEST_TMPDIR/rc")   # not in a subshell: HOOK_STDERR is this call's
+        echo "    measured rc=$rc for: $c"
+        assert_eq "2" "$rc" "blocked: $c"
+        assert_contains "$HOOK_STDERR" "AFD_RELAY_LIB" "the refusal names the variable (stderr: $HOOK_STDERR)"
+    done
+    for c in 'grep -n AFD_RELAY_LIB global/hooks/lib-afd-relay-cli.sh' 'echo "AFD_RELAY_LIB is not honoured"' 'afd relay-answer cfg --q Q-1'; do
+        _rc "$c" > "$TEST_TMPDIR/rc"; rc=$(cat "$TEST_TMPDIR/rc")
+        echo "    measured rc=$rc for: $c"
+        assert_eq "0" "$rc" "reading or naming it is no hit: $c (stderr: $HOOK_STDERR)"
+    done
+}
+run_test "CFG-1809 (b) LOW-5: AFD_RELAY_LIB assignments in command position trip the kill-guard; naming it does not" t_tripwire_refuses_afd_relay_lib_assignments
+
 suite_summary

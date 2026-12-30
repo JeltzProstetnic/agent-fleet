@@ -571,11 +571,13 @@ afd_claude_pid() {
 # Consumers other than the waiting relay check afd_question_waiting first; the relay itself
 # peeks and deletes by id (lib-afd-ask.sh) and never takes. CFG-1809 (a): a forwarded line (`afd forward` filed) stays queued —
 # it is type-only; with --only-forwarded (the idle waiter, which types it, once its ordinary take came back empty — review
-# MED-3: a batch is never mixed) ONLY the forwarded lines of this project's queue are taken, never the pool.
+# MED-3: a batch is never mixed) ONLY the forwarded lines of this project's queue are taken, never the pool. CFG-1809 (b): so
+# does a relay line (`afd relay-answer` filed, a relay_q key; lib-afd-relay.sh) — --only-relay takes those alone.
 afd_take_messages() {
     local me="$1" live
     [[ -n "$me" ]] || return 0
     if [[ "${2:-}" == --only-forwarded ]]; then _afd_locked _afd_take_file_only_forwarded "$(_afd_msg_dir)/$me.jsonl"; return 0; fi
+    if [[ "${2:-}" == --only-relay ]]; then _afd_locked _afd_take_file_only_relay "$(_afd_msg_dir)/$me.jsonl"; return 0; fi
     _afd_locked _afd_take_file_but_forwarded "$(_afd_msg_dir)/$me.jsonl"
     live=$(_afd_live_waiters)
     if [[ -z "$live" ]]; then
@@ -622,8 +624,9 @@ afd_wake_hint() {
         ids=$(_python3 -I -c "
 import sys, json
 for l in open(sys.argv[1]):
-    try: print(int(json.loads(l).get('id', 0)))
-    except Exception: pass" "$q" 2>/dev/null)
+    try: i = int(json.loads(l).get('id', 0) or 0)
+    except Exception: continue
+    if i > 0: print(i)   # a relay line (CFG-1809 (b): relay_q, no id) is no Telegram message of his" "$q" 2>/dev/null)
         new=""
         for id in $ids; do
             grep -qx "$p:$id" "$told" 2>/dev/null && continue

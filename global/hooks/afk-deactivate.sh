@@ -66,6 +66,7 @@ CWD=$(_field cwd)
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-msg.sh" 2>/dev/null || true
 source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-typed.sh" 2>/dev/null || true  # afd_typed_record (CFG-1809 MED-1); without it nothing is recorded
+source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-relay.sh" 2>/dev/null || true  # afd_relay_notice (CFG-1809 (b)); without it relay lines stay queued unnamed
 source "$(dirname "${BASH_SOURCE[0]}")/lib-hook-stdin.sh" 2>/dev/null || true  # hook_prompt_is_synthetic
 source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-console.sh" 2>/dev/null || true  # §1e (CFG-1363); without it nothing changes
 ME=$(afd_project_of "$CWD" 2>/dev/null || basename "$CWD")
@@ -195,6 +196,8 @@ if [[ -x "$AFD_CLI" ]]; then
     # CFG-1809 (a): a line `afd forward` filed is type-only — it stays queued and the idle waiter types it as the user's prompt
     # at the next Stop; here only the notice (lib-afd-pool.sh: the id and a sender that is a REGISTERED project's exact name)
     declare -F afd_forwarded_notice >/dev/null && afd_forwarded_notice "$ME"
+    # CFG-1809 (b): so is a relay line (`afd relay-answer`, lib-afd-relay.sh) — the notice names the Q-ID and the relaying project only
+    declare -F afd_relay_notice >/dev/null && afd_relay_notice "$ME"
     for t in $FOREIGN; do
       case "$t" in
         afk:on)  _mode_seen afk; echo "AFK switched ON from Telegram; the CLI already confirmed it there, naming the host (CFG-1662), so send no confirmation." ;;

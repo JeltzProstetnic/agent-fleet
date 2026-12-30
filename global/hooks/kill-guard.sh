@@ -44,7 +44,7 @@ fi
 
 # Nothing below concerns a command that names neither a kill nor the override's inputs — decided before any python runs.
 case "$CMD" in
-    *kill*|*KILL_OK_*|*FLEET_CONSENT_LOG*|*fleet-consent/*|*AFD_CLI*|*AFD_FORWARD_LIB*) ;;
+    *kill*|*KILL_OK_*|*FLEET_CONSENT_LOG*|*fleet-consent/*|*AFD_CLI*|*AFD_FORWARD_LIB*|*AFD_RELAY_LIB*) ;;
     *) exit 0 ;;
 esac
 
@@ -69,8 +69,9 @@ fi
 # — is no hit: only an assignment at a segment start or a write onto the record counts.
 _SEG='(^|[;&|(][[:space:]]*)((export|env|declare|typeset|readonly)[[:space:]]+(-[A-Za-z]+[[:space:]]+)*)?([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*'
 # CFG-1784 review finding 1: AFD_CLI / AFD_FORWARD_LIB in front of a command would hand `afd forward` (and the hooks it
-# spawns, which judge a late Telegram answer from the server's rows) a fake CLI or lib — the same speed bump.
-_TRIP_ENV="${_SEG}(KILL_OK_[A-Z_]*|FLEET_CONSENT_LOG|AFD_CLI|AFD_FORWARD_LIB)="
+# spawns, which judge a late Telegram answer from the server's rows) a fake CLI or lib — the same speed bump. CFG-1809 (b)
+# review LOW-5: AFD_RELAY_LIB would hand `afd relay-answer` a fake lib the same way.
+_TRIP_ENV="${_SEG}(KILL_OK_[A-Z_]*|FLEET_CONSENT_LOG|AFD_CLI|AFD_FORWARD_LIB|AFD_RELAY_LIB)="
 _TRIP_PATH="${_SEG}PATH=[^[:space:]]*[[:space:]]+([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*(afx[[:space:]]+kill-ok|[^[:space:]]*/kill-ok\.sh)"
 _TRIP_FILE='fleet-consent/(answers|kill-ok)\.jsonl'
 _TRIP_LAST="${_TRIP_FILE}([[:space:]]+[0-9]*[<>][^;&|]*)?[[:space:]]*([;&|]|$)"   # the record ends its segment (redirections aside)
@@ -83,7 +84,7 @@ if printf '%s' "$CMD" | grep -qE "$_TRIP_WRITE"; then
     exit 2
 fi
 if printf '%s' "$CMD" | grep -qE "$_TRIP_ENV|$_TRIP_PATH"; then
-    echo "BLOCKED (kill-guard tripwire, a speed bump): a command may not set KILL_OK_*, FLEET_CONSENT_LOG, AFD_CLI or AFD_FORWARD_LIB, nor PATH in front of afx kill-ok — the override reads only KILL_OK_GRACE / KILL_OK_MAX_AGE (integers) and finds its record under the login database's home; the late-answer judge reads the deployed afd CLI alone (CFG-1784)." >&2
+    echo "BLOCKED (kill-guard tripwire, a speed bump): a command may not set KILL_OK_*, FLEET_CONSENT_LOG, AFD_CLI or AFD_FORWARD_LIB (nor AFD_RELAY_LIB, CFG-1809 (b)), nor PATH in front of afx kill-ok — the override reads only KILL_OK_GRACE / KILL_OK_MAX_AGE (integers) and finds its record under the login database's home; the late-answer judge and the answer relay read the deployed afd CLI and hooks alone (CFG-1784, CFG-1809)." >&2
     exit 2
 fi
 

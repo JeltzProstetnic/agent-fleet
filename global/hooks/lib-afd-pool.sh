@@ -54,16 +54,18 @@ _afd_take_file() {
     rm -f "$tmp"
 }
 
-# _afd_take_file_split <file> <ordinary|forwarded> — print and remove the lines of ONE kind of <file>: forwarded = `afd forward`
-# filed (forwarded_from set), ordinary = every other line; the other kind stays, in order. CFG-1809 (a): a forwarded line is
-# type-only — the idle waiter takes forwarded lines alone (afd_take_messages --only-forwarded), the prompt hook never gets one.
+# _afd_take_file_split <file> <ordinary|forwarded|relay> — print and remove the lines of ONE kind of <file>: relay = `afd
+# relay-answer` filed (a relay_q key, CFG-1809 (b) — whatever its value: a line carrying the key is never his message), forwarded
+# = `afd forward` filed (forwarded_from set), ordinary = every other line; the other kinds stay, in order. CFG-1809: forwarded and
+# relay lines are type-only — the idle waiter takes each kind alone (afd_take_messages --only-forwarded / --only-relay), the
+# prompt hook never gets one.
 # Fail closed (review LOW-1): the file is rewritten by ONE atomic replace and the taken lines are printed only after it, so a
 # crash anywhere leaves every line in <file> and prints nothing — a forwarded line can never fall to the prompt hook as context,
 # and no line is doubled; a line appended to the old inode meanwhile is re-appended (as _afd_queue_rewrite does). Under _afd_locked.
 _afd_take_file_split() {
     local q="$1" want="$2"
     [[ -s "$q" ]] || return 0
-    if ! grep -q '"forwarded_from"' "$q" 2>/dev/null; then   # fast path: no forwarded line in the file
+    if ! grep -qE '"forwarded_from"|"relay_q"' "$q" 2>/dev/null; then   # fast path: no forwarded or relay line in the file
         [[ "$want" == ordinary ]] && _afd_take_file "$q"
         return 0
     fi
@@ -76,8 +78,8 @@ for l in fh.read().decode(errors="surrogateescape").splitlines():
     if not l: continue
     try: d = json.loads(l)
     except ValueError: d = None
-    fwd = isinstance(d, dict) and bool(d.get("forwarded_from"))
-    (take if fwd == (want == "forwarded") else keep).append(l)
+    kind = "relay" if isinstance(d, dict) and "relay_q" in d else ("forwarded" if isinstance(d, dict) and d.get("forwarded_from") else "ordinary")
+    (take if kind == want else keep).append(l)
 if not take: sys.exit(0)
 tmp = f + ".tmp"
 with open(tmp, "wb") as out: out.write("".join(x + "\n" for x in keep).encode(errors="surrogateescape"))
@@ -89,8 +91,9 @@ sys.stdout.buffer.write("".join(x + "\n" for x in take).encode(errors="surrogate
         || rm -f "$q.tmp" 2>/dev/null
     return 0
 }
-_afd_take_file_but_forwarded() { _afd_take_file_split "$1" ordinary; }
+_afd_take_file_but_forwarded() { _afd_take_file_split "$1" ordinary; }   # ordinary = neither forwarded nor relay
 _afd_take_file_only_forwarded() { _afd_take_file_split "$1" forwarded; }
+_afd_take_file_only_relay() { _afd_take_file_split "$1" relay; }
 
 # afd_forwarded_waiting <me> — "<id>\x1f<forwarded_from>" for each forwarded line left in <me>'s queue (ids digits only;
 # the sender as the line has it — the caller validates it before showing it)
