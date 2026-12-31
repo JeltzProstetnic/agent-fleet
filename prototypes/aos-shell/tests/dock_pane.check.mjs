@@ -131,7 +131,8 @@ await step("from_home: + Website from the Coordinator's tab while the pane is th
 });
 await step("pane_add: the pane's own + — a second website in the pane, a button for each in its header at once", async () => {
   const before = await docked();
-  await page.click(`${PANE} .pane-add`);
+  await page.click(`${PANE} .pane-add`);   // CFG-1715: the chat widgets' "+" menu — Website as in the chat
+  await page.click("#tabmenu button.dm[data-kind='website']");
   W3 = await newWindow(before);
   out.pane_add = { window: W3, paneButtons: await until(async () => { const b = await paneBtns(); return b && b.length === 2 && b.some((x) => x[0] === W3 && x[1]) ? b : null; }, 3000) || await paneBtns(),
     at: await shownAt(W3, paneSlot), w2: await shownAt(W2, chatSlot), w1: await stateOf(W1, "minimized"), chatButtons: await chatBtns(),

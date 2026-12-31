@@ -31,9 +31,11 @@ const Opens = (() => {
   // widget"; supersedes Q-1474-TAB for web content): where an open lands on this page — a web page, PDF, image or HTML file in the
   // desktop's central browser widget (on: {chatws, panes, central: Dock.central's pick}); an office document, and web content on a
   // desk with no browser widget, as before (placeOn)
+  // CFG-1715 S2 (CFG-1741): `central` is the presentation widget (static/roles.js) — a browser widget, a chat widget or the chat
   function target(o, on) {
     const { chatws = [], panes = [], central = null } = on || {};
-    if (o && o.kind === "web" && typeof central === "string" && panes.includes(central)) return central;
+    const here = typeof central === "string" && (panes.includes(central) || chatws.includes(central) || central === CHAT);
+    if (o && o.kind === "web" && here) return central;
     return placeOn(o && o.place, [CHAT, ...chatws]);
   }
   // CFG-1689 B: the address for the browser that shows it — "pc" (his docked Chrome): this page's origin, as href; "z8" (Chromium

@@ -53,6 +53,15 @@ test("target (CFG-1689): web content goes to the desktop's browser widget the pa
   assert.equal(O.target(null, on), "chat");
 });
 
+test("target (CFG-1715 S2, CFG-1741): web content goes to the presentation widget — a chat widget or the chat too", () => {
+  // the owner 2026-12-24: "documents and programs should open in the centrt widget"; the flag set in the widget's ▾ (Q-1715-ROLE)
+  const on = (central) => ({ chatws: ["chatw-1", "chatw-2"], panes: ["pane-4"], central });
+  assert.equal(O.target({ kind: "web", place: "chatw-1" }, on("chatw-2")), "chatw-2");
+  assert.equal(O.target({ kind: "web", place: "chatw-1" }, on("chat")), "chat");
+  assert.equal(O.target({ kind: "web", place: "chatw-1" }, on("chatw-7")), "chatw-1", "a widget off the desk: today's place");
+  assert.equal(O.target({ kind: "office", place: "chatw-2", key: "lo-1" }, on("chatw-1")), "chatw-2", "a document: where the server docked it");
+});
+
 test("hrefFor (CFG-1689 B): the PC's Chrome gets this page's origin, the Z8 browser AFOS's own loopback address", () => {
   const o = { href: "/open/ab12/UX-RATIONALE.pdf", zhref: "http://127.0.0.1:8431/open/ab12/UX-RATIONALE.pdf" };
   assert.equal(O.hrefFor(o, "http://127.0.0.1:8433", "pc"), "http://127.0.0.1:8433/open/ab12/UX-RATIONALE.pdf");

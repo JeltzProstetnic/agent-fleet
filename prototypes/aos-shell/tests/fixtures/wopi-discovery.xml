@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- An excerpt in the shape of Collabora Online's GET /hosting/discovery (CFG-1507): apps named by MIME type carry one action with an
+     empty ext; the apps named writer / calc / impress / draw carry one action per extension. The hash in urlsrc is the build's. -->
+<wopi-discovery>
+  <net-zone name="external-http">
+    <app name="application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+      <action default="true" ext="" name="edit" urlsrc="http://127.0.0.1:9980/browser/abc1234/cool.html?"/>
+    </app>
+    <app name="application/vnd.oasis.opendocument.text">
+      <action default="true" ext="" name="edit" urlsrc="http://127.0.0.1:9980/browser/abc1234/cool.html?"/>
+    </app>
+    <app name="writer">
+      <action default="true" ext="docx" name="edit" urlsrc="http://127.0.0.1:9980/browser/abc1234/cool.html?"/>
+      <action default="true" ext="odt" name="edit" urlsrc="http://127.0.0.1:9980/browser/abc1234/cool.html?"/>
+      <action default="true" ext="rtf" name="edit" urlsrc="http://127.0.0.1:9980/browser/abc1234/cool.html?"/>
+    </app>
+    <app name="calc">
+      <action default="true" ext="xlsx" name="edit" urlsrc="http://127.0.0.1:9980/browser/abc1234/cool.html?"/>
+      <action default="true" ext="ods" name="edit" urlsrc="http://127.0.0.1:9980/browser/abc1234/cool.html?"/>
+      <action default="true" ext="csv" name="edit" urlsrc="http://127.0.0.1:9980/browser/abc1234/cool.html?"/>
+    </app>
+    <app name="impress">
+      <action default="true" ext="pptx" name="edit" urlsrc="http://127.0.0.1:9980/browser/abc1234/cool.html?"/>
+      <action default="true" ext="odp" name="edit" urlsrc="http://127.0.0.1:9980/browser/abc1234/cool.html?"/>
+    </app>
+    <app name="draw">
+      <action default="true" ext="odg" name="edit" urlsrc="http://127.0.0.1:9980/browser/abc1234/cool.html?"/>
+    </app>
+    <app name="application/pdf">
+      <action default="true" ext="" name="view" urlsrc="http://127.0.0.1:9980/browser/abc1234/cool.html?"/>
+    </app>
+  </net-zone>
+  <proof-key exponent="AQAB" modulus="AMockModulusForTheFixtureOnly" oldexponent="AQAB" oldmodulus="AMockModulusForTheFixtureOnly" oldvalue="BgIAAACkAABSU0ExAAgAAAEAAQ" value="BgIAAACkAABSU0ExAAgAAAEAAQ"/>
+</wopi-discovery>

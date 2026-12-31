@@ -331,3 +331,67 @@
   for the session" with the note "Sent — the session takes it at its next check." (grey, not the warning colour) and stays,
   sent, until the session takes it. The same for a permission card. Only an answer that could not be written, or a session that
   ended without taking it, is still "Not sent".
+### CFG-1715 — one widget kind for chats and websites; widget roles (2026-12-31; the owner: "the plus in the browser widget must offer the same items as the plus in the chat widgets"; CFG-1741: "documents and programs should open in the centrt widget … new agent windows open in the less crowded chat tab of any agents tabs")
+- Every "+" — the chat's, a chat widget's, a browser widget's — offers the same items in the same order. In a browser widget a
+  website opens there as before (two clicks: + → Website, Q-1715-CLICKS); a project session, an office document or a
+  scratchpad first makes the browser widget a chat widget in its very place, its websites with it (POST /api/panes `tochat`).
+- Each widget's header tools carry a ▾ with its role (Q-1715-ROLE): Presentation or Agents. One presentation widget per
+  desktop: picking Presentation on a widget moves it there; Agents is greyed on the presentation widget itself. Until a widget
+  is picked, the presentation widget is the largest browser widget (the server: the first), as before.
+- Q-1715-MARK "Small mark in its header": the presentation widget — picked or guessed — shows a small screen mark 🖥 in its
+  header, always visible (titled "Presentation widget — documents and programs open here"); it moves with the flag.
+- What a session opens (a web page, PDF, office document, text file), a document from the Documents widget, and Chrome or a
+  LibreOffice app from the taskbar open in the presentation widget. A browser widget that is the presentation widget becomes
+  a chat widget in its place for a document, and stays the presentation widget. No presentation widget: the places as before.
+- Q-1715-DOCOPEN "Becomes a tab beside it": the websites of a browser widget that becomes a chat widget for a document stay its
+  tabs — the same windows, nothing closed or reopened (the open names the widget it was, `was`, and the page renames their
+  place); the document is a new tab beside them, shown when he asked for it (a session's own open stays a background tab,
+  CFG-1753). A document that will not open — a text file too large or not UTF-8, one already open, an office document already
+  docked or with no LibreOffice helper — converts nothing.
+- A new agent chat (a session or persona chat open in no widget yet) opens in the agents widget with the fewest tabs — the
+  chat counts Home — a tie going to the leftmost; the chat (on his Mixed desktop the right widget) no longer gets it by default.
+### CFG-1507 — the embedded office, server half (2026-12-31; the owner 2026-12-13: "lets use collabora instead (Collabora Online (CODE) is the flagship open-source web version of LibreOffice …)"; Q-1507-GO "Build it now", Q-1507-RETIRE "Yes to both")
+- Collabora Online (CODE) runs on the Z8 as a rootless podman container, reached only through AFOS: `tools/office-code.sh pin`
+  records the image by digest, `install` puts `setup/config/systemd/afos-office.service` in place (host networking with CODE bound
+  to the loopback only, `/office` as its service root, copy-mode jail without SYS_ADMIN, capabilities dropped, admin console and
+  update check off, AFOS as the one WOPI host) and writes `AOS_OFFICE_URL` into `afos.env`; `check` verifies the loopback bind,
+  the discovery and the capabilities and prints the nft egress rule for its subordinate uids (host networking does not enforce
+  "no internet" by itself; the rule is infrastructure's step).
+- `/office/*` relays the editor same-origin (`aos/officeproxy.py`): HTTP request by request, the editor's WebSocket spliced; the
+  page's Host unchanged, its Cookie and Authorization never upstream, CODE's Set-Cookie never back; the admin doors are 404
+  before CODE is asked; a foreign Origin 403; unconfigured 503, CODE silent 502.
+- `/wopi/files/<id>[/contents]` serves CODE a document AFOS opened (`aos/wopi.py`): by an opaque id and a per-open token (8 h, one
+  file, query or Bearer; a wrong one 401 whether the id exists or not); a PutFile whose stamp is stale is 409 COOLStatusCode 1010
+  (CODE asks him); the bytes before every overwrite are kept under `state/office/versions/<id>/` (20); PutFile within 50 MiB and
+  with a length only. PostMessageOrigin is the opening page's origin.
+- `POST /api/office-doc` opens a document for the page (`aos/officedocs.py`): a Z8 path only under the registry's project checkouts,
+  the AFOS inbox and `state/office/` (realpath — no climb, no symlink out); a PC document by its `C:\` path or its recent/pinned id
+  over the hop (`aos/officepc.py`, afos-remote.sh's new `win.file` verb — a drive path with an office extension, never UNC or a
+  program): fetched once, written straight back on every save with the read's stamp, a change on the PC meanwhile is CODE's
+  conflict dialog, the PC off keeps the save on the Z8 as pending and `flush` writes it back later; `new` makes an empty document
+  by name and folder (default the project's `docs/`, never overwriting; `aos/blankdocs.py`: docx, xlsx, pptx, odt, ods, odp, odg)
+  and answers `need: ["name"]` with the default folder while the name is missing (Q-1507-NAME: the page asks him first). The
+  answer carries the form post's token and ttl, the WOPISrc and the editor's page-relative address — never a path. `GET
+  /api/office-doc` lists the open documents and what waits for the PC. All of it exists on :8431 only (`server.OFFICE_DOORS`).
+- Not in this build: the page's office tab in the presentation widget (C3, after the widget-role work), so nothing opens the
+  embedded office from the page yet and `open-file.sh`'s documents still go to the desktop LibreOffice dock; the taskbar's
+  Writer/Calc → new embedded document and the retirement of the desktop dock come with C3. The S2 container smoke on the Z8 is the
+  owner's go (`office-code.sh pin`, `install`, `check`).
+- Fix round after the Fable review (2026-12-31; merge GO-with-fixes, container start NO-GO until HIGH-1 is closed): **HIGH-1** — on
+  host networking the container could call every unauthenticated :8431 route (the loopback trust), so a malicious document could
+  have read and overwritten PC files through `/api/office-doc` and reached every /api and hop verb: Collabora's WOPI calls now go to
+  AFOS's OWN WOPI listener (`server.make_wopi`, 127.0.0.1:8434, `AOS_WOPI_PORT`; `/wopi/files/*` and nothing else — no page, no
+  /api, no relay, no static file), :8431 has no /wopi/ door any more, the unit's `aliasgroup1` names the WOPI listener, and — after
+  infrastructure's measurement INF-275 (a cgroupv2 rule fails open on the Z8; a whole-subuid-range `skuid` rule would cut off
+  z8-llm) — the container runs in a DEDICATED uid/gid slice (`--uidmap 0:60001:2000 --uidmap 53111:62001:1 --uidmap 65534:62002:1`
+  + gidmaps = host 160000-162001) that infrastructure's table `inet afos_office_egress` (`/etc/afos-office-egress.nft`, loaded at
+  boot) matches — only 127.0.0.1:8434 and the replies on CODE's :9980, everything else rejected (internet, LAN, 127.0.0.53 DNS);
+  the unit FAILS CLOSED twice (`ExecStartPre=/usr/bin/test -e /run/afos-office-egress.loaded`, the marker that service writes,
+  then `office-code.sh prove-egress`: a throwaway container under the same idmap and network must find DNS and the outside
+  refused and the WOPI port open — Fable's fix check: a runtime `nft flush ruleset` keeps the marker but drops the table);
+  `office-code.sh check` verifies the marker, every container process in the slice, the table (read-only, says so when it may
+  not), the WOPI listener, and probes from inside the running container (the WOPI port reachable; :8431, DNS 127.0.0.53:53 and an
+  external host refused), then prints the slice and the rule for the record. **MED-7** — afos-remote.sh's 4 MiB stdout cap cut a `win.file read` of a document over ~3 MiB: the cap is put's
+  (50 MiB base64) for that verb, proven with a 5 MiB document through the real helper. **LOW** — the relay refuses any `admin`
+  segment under `/office/browser/`. **LOW-8** — `PostMessageOrigin` is the configured page origin (`AOS_OFFICE_PAGE_ORIGIN`, default
+  :8431's own), never an opener's Origin header.

@@ -741,6 +741,16 @@ class Dock:
         self._save_homes()
         return len(live)
 
+    def rehome_place(self, desk, place, to):
+        """CFG-1715: a browser widget became a chat widget in its place (aos/layout.py browser_to_chat): its websites — the
+        docked ones and the sleeping ones — live in the chat widget now, the same windows on the screen, each place's front kept."""
+        with self.lock:
+            live = [r for r in self.homes.values() if r["desk"] == desk and r["place"] == place]
+            for r in [*live, *(g["home"] for g in self.gone if g["home"]["desk"] == desk and g["home"]["place"] == place)]:
+                r["place"] = to
+        self._save_homes()
+        return len(live)
+
     # ---- the docked windows hidden and shown by Windows (CFG-1389) -----------------------------------------------------
     def _title(self):
         return self.last[1] if self.last else OWNER_DEFAULT

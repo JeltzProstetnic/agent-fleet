@@ -333,6 +333,7 @@ html.tb-shown #taskbar { transform: none; box-shadow: 0 -20px 60px #0009; }
 .area > h2:has(> .seg) > .tools { flex: 1 1 0; min-width: 0; overflow: hidden; justify-content: flex-end; }
 .area > h2 > .seg { order: 10; max-width: 100%; margin-top: 6px; }
 .area > h2 .tools { margin-left: auto; display: flex; gap: 4px; opacity: 0; transition: opacity .2s; flex: none; }
+.area > h2 .wmark { flex: none; font-size: 12px; margin: 0 4px; opacity: .85; cursor: default; }   /* Q-1715-MARK: the presentation widget, always shown */
 .area:hover > h2 .tools { opacity: 1; }
 .area .body { overflow: auto; min-height: 0; flex: 1; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 /* a tile area grows no taller than its tiles: the rest of the column goes to its neighbours (the DEV 2026-12-03 ~14:3x,

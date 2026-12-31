@@ -284,6 +284,13 @@ class Pads:
                 return None
 
     # ---- the pads ----
+    def opens_new(self, path):
+        """CFG-1715: whether open(path) would make a NEW tab — the file reads as a scratchpad and no open pad shows it already."""
+        if _read(path)[1]:
+            return False
+        with self.lock:
+            return not any(r["path"] == path and r["open"] for r in self.items.values())
+
     def open(self, path, project, words, place, keep=False):
         """A session's text file as a scratchpad in `place` → {ok, id, place, name, keep}; the same file again is the same pad in ITS
         place, the latest opener on record (slice 2's LLM is that session's) — a closed lasting pad comes back as itself, with its

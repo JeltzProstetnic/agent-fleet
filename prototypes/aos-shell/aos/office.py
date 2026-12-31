@@ -169,6 +169,11 @@ class Office:
         self.spawn(lambda: self._find(key))
         return key
 
+    def docked(self, path):
+        """The key of the docked document of that path, or None (CFG-1715: a docked one stays where its button is)."""
+        with self.lock:
+            return next((k for k, d in self.docs.items() if d["path"] == path), None)
+
     def open(self, path, place=CHAT):
         """His document in his LibreOffice; its window is looked for (by its title) and adopted in the background. place (CFG-1469):
         where its button and slot are — the chat, or a chat widget."""

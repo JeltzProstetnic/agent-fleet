@@ -365,13 +365,16 @@ def _routes():
 # everything else, a passkey check within 15 min on :8441 (Q-M3C, the review's finding 1). A new route fails this test
 # until it is classified here.
 OPEN_POSTS = ("/api/afos-alive", "/api/signal", "/api/site", "/api/layout", "/api/mosaic", "/api/edges", "/api/panes", "/api/chatw",
-              "/api/empty", "/api/widget", "/api/web", "/api/firstrun", "/api/onboarded", "/api/desktops/add")
+              "/api/empty", "/api/widget", "/api/web", "/api/firstrun", "/api/onboarded", "/api/desktops/add", "/api/role")
 POST_TABLE = {
     "/api/hands/call": "hidden", "/api/hands/resume": "hidden",
     **{p: "hidden" for p in server.HOST_ACTIONS},
     # the review's finding 5 (the owner, Q-M3-HOST 2026-12-21: "no there is no use case for this"): the PC's docked browser and office
     # windows, the session opens shown on the PC and the voice assistant's tray devices do not exist on :8441
     **{p: "hidden" for p in ("/api/dock", "/api/office", "/api/opens", "/api/assistant/devices")},
+    # the embedded office (CFG-1507, server.OFFICE_DOORS): the editor relay and its documents are :8431's — none of it on :8441 yet
+    # (design §5: phone editing waits for the https/wss scheme question); CODE's WOPI calls have their own listener (review HIGH-1)
+    **{p: "hidden" for p in ("/api/office-doc", "/office/x")},
     **{p: "open" for p in OPEN_POSTS},
     **{f"/api/session/p/{v}": "reauth" for v in ("send", "start", "answer", "release", "loop", "autocls", "end", "jobs")},
     **{p: "reauth" for p in ("/api/chat", "/api/night", "/api/autocls/settings", "/api/here", "/api/answer", "/api/attach", "/api/basket", "/api/brain-url", "/api/chat-colours",
@@ -382,7 +385,8 @@ POST_TABLE = {
                              "/api/scratchpad/x",   # a scratchpad's text to his file (CFG-1214): a passkey check within 15 min on :8441
                              "/api/scratchpads")},   # a new, empty scratchpad file from "+" (CFG-1713): the same
 }
-GET_HIDDEN = {"/api/hands", "/api/hands/ext", "/api/hands/status", "/api/dock", "/api/opens", "/api/assistant/devices"}
+GET_HIDDEN = {"/api/hands", "/api/hands/ext", "/api/hands/status", "/api/dock", "/api/opens", "/api/assistant/devices", "/api/office-doc"}
+GET_HIDDEN_PREFIXES = ("/office/",)   # CFG-1507: a whole door, judged by prefix (server.OFFICE_DOORS)
 
 
 def _concrete(routes, method):
@@ -415,12 +419,12 @@ def test_the_public_listener_hides_exactly_the_hands_the_caller_api_and_the_host
         assert public.door("POST", path) == cls, (path, public.door("POST", path), cls)
     eq, pre, _, _ = _concrete(_routes(), "GET")
     for path in eq | {p + "x" for p in pre}:
-        assert public.door("GET", path) == ("hidden" if path in GET_HIDDEN or path.startswith("/api/hands/") else "open"), path
+        assert public.door("GET", path) == ("hidden" if path in GET_HIDDEN or path.startswith(("/api/hands/",) + GET_HIDDEN_PREFIXES) else "open"), path
     assert {p for p in eq if public.door("GET", p) == "hidden"} == GET_HIDDEN
     # over the wire, with a fresh session: each hidden door is 404 on :8441 …
     c = Client(pub["port"], pub["crt"])
     assert _enrol(c, pub, Authenticator("ES256"))[0] == 200
-    for path in GET_HIDDEN:
+    for path in GET_HIDDEN | {p + "files/x" for p in GET_HIDDEN_PREFIXES}:
         assert c.get(path)[0] == 404, path
     for path, cls in POST_TABLE.items():
         if cls == "hidden":

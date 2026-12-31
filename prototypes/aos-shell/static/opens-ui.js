@@ -19,7 +19,8 @@ function opensApply(list) {   // from every fleet-state poll: the pending opens,
 async function opensTake(o) {
   let r;
   try { r = await api("/api/opens", { op: "take", id: o.id }); } catch { r = null; }
-  if (r && r.ok && r.open) opensShow(r.open);   // not ok: another page took it
+  // not ok: another page took it. CFG-1715 S2: a browser widget the server made a chat widget for a document is drawn first
+  if (r && r.ok && r.open) { await placeReady(r.open.place, r.open.was); opensShow(r.open); }
 }
 function opensShow(o) {
   // CFG-1753 (the user 2026-12-24: "always do it in the background except if told explicitly sth like open xy for me"; Q-1753-BG
@@ -33,7 +34,8 @@ function opensShow(o) {
   // new website in the desktop's central browser widget — whatever plays there keeps its own tab; the chat's tab he is in is never
   // switched (Q-1689-TAB "New tab, shown": the ordered ones). No browser widget: today's place
   const panes = typeof dockPaneKeys === "function" ? dockPaneKeys() : [];
-  const place = Opens.target(o, { chatws: typeof chatwIds === "function" ? chatwIds() : [], panes, central: panes.length ? dockCentral() : null });
+  // CFG-1715 S2 (CFG-1741): the presentation widget — his flag in a widget's ▾, else that central browser widget (roles-ui.js)
+  const place = Opens.target(o, { chatws: typeof chatwIds === "function" ? chatwIds() : [], panes, central: presentationOf() });
   if (o.kind === "web") {
     // CFG-1689 B: the Z8 browser cannot reach this page's origin (on the PC the forward to the Z8's AFOS): AFOS's loopback there.
     // A background tab is the PC's docked browser's (a sleeping website: its click reopens it there), so it gets the PC's address

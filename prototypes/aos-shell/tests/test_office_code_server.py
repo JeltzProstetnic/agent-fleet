@@ -1,0 +1,292 @@
+"""The embedded office through the AFOS server (CFG-1507 C1 + C4/C5 server half; design docs/design/cfg1507-collabora-in-afos.md §2;
+review 2026-12-31 HIGH-1): POST /api/office-doc on :8431 opens a document (a Z8 path under the project checkouts, a PC path over the
+hop, a new one by name and folder) and answers the page's record; Collabora Online's three WOPI calls go to AFOS's OWN WOPI listener
+(server.make_wopi: /wopi/files/<id>[/contents] by the record's token and NOTHING else — the one door the container may reach); :8431
+has no /wopi/ door; /office/* on :8431 relays the editor same-origin, HTTP and WebSocket, with the admin doors shut. The upstream is
+test_officeproxy's FAKE coolwsd, the PC a fake hop; nothing of Collabora runs and no file of the user's is touched."""
+import http.client
+import json
+import os
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+import pytest
+
+import server
+from aos import machines, officepc, winremote, wopi, wsock
+from test_officeproxy import FakeCode
+
+REGISTRY = "## Projects\n\n| Project | Priority | Parent | Path |\n|---|---|---|---|\n| cfg-agent-fleet | P0 | | ~/cfg-agent-fleet |\n"
+
+
+@pytest.fixture
+def code():
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), FakeCode)
+    httpd.box = {"seen": [], "admin": 0}
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield httpd
+    httpd.shutdown()
+
+
+def _afos(tmp_path, office_url, **extra):
+    home = tmp_path / "home"
+    fleet = home / "cfg-agent-fleet"
+    (fleet / "cross-project").mkdir(parents=True)
+    (fleet / "setup" / "config").mkdir(parents=True)
+    (fleet / "docs").mkdir()
+    (fleet / "docs" / "Angebot Müller.docx").write_bytes(b"PK\x03\x04 angebot")
+    (fleet / "registry.md").write_text(REGISTRY)
+    (fleet / "cross-project" / "contacts.md").write_text("## Personal\n")
+    (home / "elsewhere").mkdir()
+    (home / "elsewhere" / "private.docx").write_bytes(b"PK\x03\x04 private")
+    cfg = server.Config(fleet_root=str(fleet), home=str(home), state_dir=str(tmp_path / "state"), port=0, wopi_port=0,
+                        model_url="http://127.0.0.1:9", brain="openai", fleet_session=str(tmp_path / "nope.sh"), office_url=office_url, **extra)
+    httpd = server.make_server(cfg)
+    wsrv = server.make_wopi(cfg, httpd)
+    for s in (httpd, wsrv):
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    return httpd, wsrv, httpd.RequestHandlerClass.app, home
+
+
+@pytest.fixture
+def afos(tmp_path, code):
+    httpd, wsrv, app, home = _afos(tmp_path, f"http://127.0.0.1:{code.server_address[1]}")
+    yield {"port": httpd.server_address[1], "wopi": wsrv.server_address[1], "app": app, "home": home, "code": code}
+    httpd.shutdown()
+    wsrv.shutdown()
+
+
+def _req(port, method, path, body=None, headers=None, raw=None):
+    data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
+    hdr = {"Content-Type": "application/json"} if body is not None else {}
+    hdr.update(headers or {})
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, headers=hdr, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, dict(r.headers), r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read()
+
+
+def _json(port, method, path, body=None, headers=None):
+    st, h, data = _req(port, method, path, body, headers)
+    return st, json.loads(data)
+
+
+ORIGIN = lambda port: f"http://127.0.0.1:{port}"  # noqa: E731
+
+
+# ---- opening and the WOPI round trip ---------------------------------------------------------------------------------------------
+def test_a_project_document_opens_and_collabora_s_three_calls_work_by_its_token_on_the_wopi_listener(afos):
+    port, wp, home = afos["port"], afos["wopi"], afos["home"]
+    path = str(home / "cfg-agent-fleet" / "docs" / "Angebot Müller.docx")
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "open", "path": path, "project": "cfg-agent-fleet"}, {"Origin": ORIGIN(port)})
+    assert st == 200 and body["ok"] is True, body
+    doc = body["doc"]
+    assert doc["name"] == "Angebot Müller.docx" and doc["project"] == "cfg-agent-fleet" and doc["place"] == "chat" and doc["write"] is True
+    assert doc["wopisrc"] == f"http://127.0.0.1:{wp}/wopi/files/{doc['id']}" and doc["token"] and doc["ttl"] > 0, "the WOPISrc names the WOPI listener (HIGH-1)"
+    assert doc["editor"].startswith("/office/browser/abc1234/cool.html?WOPISrc=http%3A%2F%2F127.0.0.1%3A"), doc["editor"]
+    assert "path" not in doc and path not in json.dumps(body)
+    tok = doc["token"]
+    st, info = _json(wp, "GET", f"/wopi/files/{doc['id']}?access_token={tok}")
+    assert st == 200 and info["BaseFileName"] == "Angebot Müller.docx" and info["Size"] == 12 and info["PostMessageOrigin"] == ORIGIN(port)
+    assert info["UserCanWrite"] is True and info["SupportsLocks"] is False and info["DisableAISettings"] is True
+    st, h, data = _req(wp, "GET", f"/wopi/files/{doc['id']}/contents", headers={"Authorization": f"Bearer {tok}"})
+    assert (st, data) == (200, b"PK\x03\x04 angebot") and h["Content-Type"] == "application/octet-stream"
+    st, h, data = _req(wp, "POST", f"/wopi/files/{doc['id']}/contents?access_token={tok}", raw=b"PK\x03\x04 saved",
+                       headers={"X-COOL-WOPI-Timestamp": info["LastModifiedTime"], "Content-Type": "application/octet-stream"})
+    assert st == 200 and json.loads(data)["LastModifiedTime"] and open(path, "rb").read() == b"PK\x03\x04 saved"
+    versions = os.listdir(os.path.join(afos["app"].cfg.state_dir, "office", "versions", doc["id"]))
+    assert len(versions) == 1
+    # the view lists it without its token; GET /api/office-doc
+    st, view = _json(port, "GET", "/api/office-doc")
+    assert view["configured"] is True and view["alive"] is True and [d["name"] for d in view["docs"]] == ["Angebot Müller.docx"]
+    assert "token" not in view["docs"][0] and view["pending"] == []
+    assert _json(port, "POST", "/api/office-doc", {"op": "close", "id": doc["id"]})[0] == 200
+    assert _json(wp, "GET", f"/wopi/files/{doc['id']}?access_token={tok}")[0] == 401
+
+
+def test_the_wopi_listener_serves_nothing_but_the_three_calls_and_8431_has_no_wopi_door(afos):
+    """Review HIGH-1: the container on host networking can open any loopback port; the nft rules leave it the WOPI port alone, and that
+    port must be worth nothing beyond WOPI — no page, no /api, no relay, no static file."""
+    port, wp, home = afos["port"], afos["wopi"], afos["home"]
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "open", "path": str(home / "cfg-agent-fleet" / "docs" / "Angebot Müller.docx")})
+    doc = body["doc"]
+    for path in ("/", "/api/state", "/api/fleet-state", "/api/office-doc", "/api/opens", "/api/dock", "/office/browser/abc1234/cool.html",
+                 "/office/hosting/discovery", "/app.js", "/index.html", "/api/hands", "/browser/api/health", "/wopi/", "/wopi/files"):
+        st, h, data = _req(wp, "GET", path)
+        assert st == 404, (path, st)
+        assert b"<!doctype" not in data.lower() and b"<html" not in data.lower(), path
+    for path, body in (("/api/office-doc", {"op": "open", "win": "C:\\Users\\M\\x.docx"}), ("/api/launch", {"id": "x"}), ("/api/chat", {"text": "hi"}),
+                       ("/api/opens", {"op": "request", "path": "/x"}), ("/api/office", {"op": "new", "kind": "writer"}), ("/office/cool/abc/insertfile", {})):
+        st, _, _ = _req(wp, "POST", path, body)
+        assert st == 404, (path, st)
+    ws = {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version": "13"}
+    st, h, _ = _req(wp, "GET", "/office/cool/abc/ws", headers=ws)
+    assert st == 404 and h.get("Upgrade") is None
+    assert _json(wp, "GET", f"/wopi/files/{doc['id']}?access_token={doc['token']}")[0] == 200, "… while WOPI works there"
+    # :8431 (the page's listener, which the container must never need) has no /wopi/ door at all
+    assert _json(port, "GET", f"/wopi/files/{doc['id']}?access_token={doc['token']}")[0] == 404
+    assert _json(port, "GET", f"/wopi/files/{doc['id']}/contents?access_token={doc['token']}")[0] == 404
+    assert _json(port, "POST", f"/wopi/files/{doc['id']}/contents?access_token={doc['token']}", {"x": 1})[0] == 404
+    assert open(str(home / "cfg-agent-fleet" / "docs" / "Angebot Müller.docx"), "rb").read() == b"PK\x03\x04 angebot"
+    # the DNS-rebinding guard holds on the WOPI listener too: a Host that is not its own is refused
+    st, _, _ = _req(wp, "GET", f"/wopi/files/{doc['id']}?access_token={doc['token']}", headers={"Host": f"127.0.0.1:{port}"})
+    assert st == 403
+
+
+def test_wopi_refuses_a_bad_token_an_oversized_or_chunked_put_before_reading(afos):
+    port, wp, home = afos["port"], afos["wopi"], afos["home"]
+    path = str(home / "cfg-agent-fleet" / "docs" / "Angebot Müller.docx")
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "open", "path": path})
+    doc = body["doc"]
+    assert _json(wp, "GET", f"/wopi/files/{doc['id']}?access_token=wrong")[0] == 401
+    assert _json(wp, "GET", f"/wopi/files/{doc['id']}")[0] == 401
+    assert _json(wp, "GET", f"/wopi/files/nothere?access_token={doc['token']}")[0] == 401
+    assert _json(wp, "GET", "/wopi/other")[0] == 404 and _json(wp, "GET", "/wopi/files/")[0] == 404
+    st, _, _ = _req(wp, "POST", f"/wopi/files/{doc['id']}/contents?access_token={doc['token']}", raw=b"x",
+                    headers={"Content-Type": "application/octet-stream", "Content-Length": str(wopi.MAX_BYTES + 1)})
+    assert st == 413
+    conn = http.client.HTTPConnection("127.0.0.1", wp, timeout=10)
+    conn.putrequest("POST", f"/wopi/files/{doc['id']}/contents?access_token={doc['token']}")
+    conn.putheader("Transfer-Encoding", "chunked")
+    conn.endheaders()
+    conn.send(b"0\r\n\r\n")
+    assert conn.getresponse().status == 411
+    conn.close()
+    assert open(path, "rb").read() == b"PK\x03\x04 angebot"
+
+
+def test_only_documents_under_the_roots_open_and_the_rest_is_refused(afos):
+    port, home = afos["port"], afos["home"]
+    for path, st_expected in ((str(home / "elsewhere" / "private.docx"), 403), (str(home / "cfg-agent-fleet" / "docs" / "nope.docx"), 404),
+                              (str(home / "cfg-agent-fleet" / "registry.md"), 400), ("docs/x.docx", 404)):
+        st, body = _json(port, "POST", "/api/office-doc", {"op": "open", "path": path})
+        assert st == st_expected and body["ok"] is False, (path, st, body)
+    assert _json(port, "GET", "/api/office-doc")[1]["docs"] == []
+    assert _json(port, "POST", "/api/office-doc", {"op": "explode"})[0] == 400
+    assert _json(port, "POST", "/api/office-doc", {"op": "open"})[0] == 400
+    assert _json(port, "POST", "/api/office-doc", {"op": "open", "id": "doc:000000000000"})[0] == 404, "not in the recent or pinned list"
+    assert _json(port, "POST", "/api/office-doc", {"op": "close", "id": "nope"})[0] == 404
+
+
+def test_a_new_document_asks_for_its_name_then_lands_in_the_project_s_docs(afos):
+    port, home = afos["port"], afos["home"]
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "new", "kind": "calc", "project": "cfg-agent-fleet"})
+    assert st == 400 and body["need"] == ["name"] and body["folder"] == str(home / "cfg-agent-fleet" / "docs")
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "new", "kind": "calc", "project": "cfg-agent-fleet", "name": "Zahlen 2026"})
+    assert st == 200 and body["doc"]["name"] == "Zahlen 2026.xlsx" and body["doc"]["editor"] and (home / "cfg-agent-fleet" / "docs" / "Zahlen 2026.xlsx").is_file()
+    assert _json(port, "POST", "/api/office-doc", {"op": "new", "kind": "calc", "project": "cfg-agent-fleet", "name": "Zahlen 2026"})[0] == 409
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "new", "kind": "writer", "name": "x", "folder": str(home / "elsewhere")})
+    assert st == 403 and not (home / "elsewhere" / "x.docx").exists()
+
+
+def test_post_message_origin_is_the_configured_page_origin_never_an_opener_s_header(afos, tmp_path):
+    """Review LOW-8: an opener's Origin header names nothing; the editor may post to the configured page origin, else :8431's own."""
+    port, wp, home = afos["port"], afos["wopi"], afos["home"]
+    path = str(home / "cfg-agent-fleet" / "docs" / "Angebot Müller.docx")
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "open", "path": path}, {"Origin": "https://evil.example"})
+    doc = body["doc"]
+    assert _json(wp, "GET", f"/wopi/files/{doc['id']}?access_token={doc['token']}")[1]["PostMessageOrigin"] == ORIGIN(port)
+    httpd, wsrv, app, home2 = _afos(tmp_path / "two", "http://127.0.0.1:9", office_page_origin="http://127.0.0.1:8433/")
+    try:
+        assert app.wopi.post_origin == "http://127.0.0.1:8433", "configured for the PC's forward on another port"
+        h2, w2 = _afos(tmp_path / "three", "http://127.0.0.1:9", office_page_origin="javascript:x")[:2]
+        try:
+            assert h2.RequestHandlerClass.app.wopi.post_origin == f"http://127.0.0.1:{h2.server_address[1]}", "not an origin: the listener's own"
+        finally:
+            h2.shutdown()
+            w2.shutdown()
+    finally:
+        httpd.shutdown()
+        wsrv.shutdown()
+
+
+# ---- the editor through the relay --------------------------------------------------------------------------------------------------
+def test_the_editor_is_relayed_same_origin_with_the_page_s_host_and_no_cookie_and_the_admin_doors_are_shut(afos):
+    port, code = afos["port"], afos["code"]
+    st, h, data = _req(port, "GET", "/office/browser/abc1234/cool.html?WOPISrc=x", headers={"Cookie": "afos=secret", "Accept": "text/html"})
+    assert st == 200 and h["X-Upstream"] == "cool" and h["Content-Type"] == "text/html"
+    seen = json.loads(data)
+    assert seen["headers"]["host"] == f"127.0.0.1:{port}" and "cookie" not in seen["headers"] and seen["headers"]["x-forwarded-for"] == "127.0.0.1"
+    assert "Set-Cookie" not in h, "CODE's cookie never reaches the page"
+    for bad in ("/office/cool/adminws", "/office/browser/dist/admin/admin.html", "/office/cool/getMetrics", "/office/%2e%2e/cool/adminws",
+                "/office/browser/../cool/adminws", "/office/browser/abc1234/admin/admin.html", "/office/browser/abc1234/%61dmin/x"):
+        st, _, _ = _req(port, "GET", bad)
+        assert st == 404, bad
+    assert code.box["admin"] == 0, "no admin request reached CODE"
+    st, _, _ = _req(port, "GET", "/office/browser/abc1234/cool.html", headers={"Origin": "https://evil.example"})
+    assert st == 403, "a foreign origin"
+    st, _, _ = _req(port, "GET", "/office/browser/abc1234/cool.html", headers={"Sec-Fetch-Site": "cross-site"})
+    assert st == 403
+    st, _, data = _req(port, "POST", "/office/cool/abc/insertfile", raw=b"img" * 100, headers={"Content-Type": "multipart/form-data; boundary=x", "Origin": ORIGIN(port)})
+    assert st == 200 and json.loads(data)["got"] == 300
+    st, _, _ = _req(port, "POST", "/office/cool/abc/insertfile", raw=b"img", headers={"Content-Type": "multipart/form-data", "Origin": ORIGIN(port), "Content-Length": "99999999999"})
+    assert st == 413
+
+
+def test_the_editor_s_websocket_is_spliced_through_afos(afos):
+    port = afos["port"]
+    ws = wsock.connect("127.0.0.1", port, "/office/cool/http%3A%2F%2F127.0.0.1%3A8434%2Fwopi%2Ffiles%2Fabc/ws?WOPISrc=x", origin=ORIGIN(port))
+    assert ws.recv_text() == f"hello from cool 127.0.0.1:{port}", "CODE saw the page's Host"
+    ws.send_text("ping")
+    assert ws.recv_text() == "echo:ping"
+    ws.send_text("bye")
+    assert ws.recv_text() == "echo:bye"
+    seen = afos["code"].box["seen"][-1]
+    assert seen["path"].startswith("/office/cool/http%3A%2F%2F127.0.0.1%3A8434%2Fwopi%2Ffiles%2Fabc/ws"), "relayed with the encoded WOPISrc segment as sent"
+    with pytest.raises(wsock.HandshakeFailed):
+        wsock.connect("127.0.0.1", port, "/office/cool/abc/ws", origin="https://evil.example")
+
+
+def test_without_an_office_configured_the_relay_says_503_and_nothing_opens(tmp_path):
+    httpd, wsrv, app, home = _afos(tmp_path, "")
+    port, wp = httpd.server_address[1], wsrv.server_address[1]
+    try:
+        st, body = _json(port, "GET", "/office/browser/x/cool.html")
+        assert st == 503 and "AOS_OFFICE_URL" in body["error"]
+        st, body = _json(port, "POST", "/api/office-doc", {"op": "open", "path": str(home / "cfg-agent-fleet" / "docs" / "Angebot Müller.docx")})
+        assert st == 503 and body["ok"] is False
+        assert _json(port, "GET", "/api/office-doc")[1] == {"configured": False, "alive": False, "docs": [], "pending": []}
+        assert _json(wp, "GET", "/wopi/files/x?access_token=y")[0] == 401, "the WOPI listener answers as always: no token, no file"
+    finally:
+        httpd.shutdown()
+        wsrv.shutdown()
+
+
+def test_a_dead_office_is_502_on_the_relay_and_503_for_an_open(tmp_path):
+    httpd, wsrv, app, home = _afos(tmp_path, "http://127.0.0.1:9")
+    port = httpd.server_address[1]
+    try:
+        assert _json(port, "GET", "/office/browser/x/cool.html")[0] == 502
+        assert _json(port, "POST", "/api/office-doc", {"op": "open", "path": str(home / "cfg-agent-fleet" / "docs" / "Angebot Müller.docx")})[0] == 503
+    finally:
+        httpd.shutdown()
+        wsrv.shutdown()
+
+
+# ---- a PC document over the hop ------------------------------------------------------------------------------------------------------
+@pytest.mark.owner
+def test_a_pc_document_by_win_path_or_recent_id_is_fetched_and_written_straight_back(afos, monkeypatch):
+    from test_officepc import WIN, PcDisk
+    from test_winremote import CONFIG, Fake
+    port, wp, app = afos["port"], afos["wopi"], afos["app"]
+    disk = PcDisk()
+    fake = Fake({"win.file": disk})
+    link = winremote.PcLink(machines.Machines(CONFIG, runner=fake), "wsl")
+    app.officedocs.pc = officepc.PcFiles(link, os.path.join(app.cfg.state_dir, "office"))
+    monkeypatch.setattr(app.recent, "list", lambda: [{"id": "doc:0123456789ab", "target": WIN, "name": "Angebot.docx", "kind": "document", "app": "Word", "when": ""}])
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "open", "id": "doc:0123456789ab"})
+    assert st == 200 and body["doc"]["remote"] is True and body["doc"]["name"] == "Angebot.docx", body
+    doc = body["doc"]
+    st, info = _json(wp, "GET", f"/wopi/files/{doc['id']}?access_token={doc['token']}")
+    assert info["Size"] == 13
+    st, _, data = _req(wp, "POST", f"/wopi/files/{doc['id']}/contents?access_token={doc['token']}", raw=b"PK\x03\x04 from the editor",
+                       headers={"X-COOL-WOPI-Timestamp": info["LastModifiedTime"], "Content-Type": "application/octet-stream"})
+    assert st == 200 and disk.data == b"PK\x03\x04 from the editor", "the PC has the bytes"
+    assert WIN not in json.dumps(_json(port, "GET", "/api/office-doc")[1]), "the view names no PC path"
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "open", "win": "C:\\Users\\M\\tool.exe"})
+    assert st == 400
+    assert _json(port, "POST", "/api/office-doc", {"op": "flush"})[1] == {"ok": True, "written": [], "conflicts": [], "waiting": []}

@@ -52,10 +52,10 @@ function chatwCloseTab(k, t) {   // Home there: it shows Home (CFG-1720); Home i
   chatwSet(k, ChatW.close(chatwRec(k), t, S.coordinator));
   if (home) refreshTab();
 }
-async function chatwOpen(k, t) {   // "+" › Project session…, a live session's button: the question first when it is open elsewhere
-  const r = chatwRec(k);
+async function chatwOpen(k, t, asked = false) {   // "+" › Project session…, a live session's button: the question first when it is open elsewhere
+  const r = chatwRec(k);   // asked: the caller asked it already (a browser widget's "+", CFG-1715)
   if (r.tabs.includes(t)) return chatwShow(k, t, true);
-  if (!(await askSecond(t, k))) return;
+  if (!asked && !(await askSecond(t, k))) return;
   if (t === S.coordinator) return chatwTake(k, t, chatwOf(t) || "chat");   // CFG-1720: Home is open once — after the question it moves here
   touch(isPersonaTab(t) ? PChat.personaOf(t) : "project:" + Machines.project(t));
   chatwSet(k, ChatW.open(chatwRec(k), t));
@@ -131,8 +131,8 @@ function chatwArea(key) {
   const head = el("h2", { class: "chatw-hd favhead", onmousedown: (e) => startDrag(e, key),   // the handle under Ctrl, as every widget's (UN-073)
     title: "a chat widget of its own: its tabs, its websites — drag its header under Ctrl to move it, or onto the chat to hand it your tabs" },
     // its name, and his bookmarks bar in its place on hover, as the chat's (CFG-1454): a bookmark opens a website in this widget
-    el("span", { class: "ctitle", text: chatwName(key) }), favBar((url) => openSite(url, key)),
-    el("span", { class: "tools" }, edgeTool(key),
+    el("span", { class: "ctitle", text: chatwName(key) }), roleMark(key), favBar((url) => openSite(url, key)),   // Q-1715-MARK (roles-ui.js)
+    el("span", { class: "tools" }, edgeTool(key), roleButton(key),   // its role, Presentation or Agents (CFG-1715 S2, roles-ui.js)
       // CFG-1494 (Q-1494-X "Ask + end, like a tab"): asks once to end the live sessions in its tabs, then closes it with its websites
       el("button", { class: "mini chatw-x", text: "✕", title: "close this chat widget — asks to end the live sessions in its tabs, then closes it with its websites; an empty widget keeps the place",
         onclick: (e) => { e.stopPropagation(); chatwClose(key); } })),

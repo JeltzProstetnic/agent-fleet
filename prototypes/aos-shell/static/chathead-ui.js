@@ -83,11 +83,26 @@ function bmClose() {
 document.addEventListener("click", (e) => { const m = $("#bmmenu"); if (m && !m.hidden && !m.contains(e.target)) bmClose(); });
 
 // the "+" right of the last tab (UN-090) — of the chat, or of a chat widget (where: its key, CFG-1455): a website there, a project's
-// session there; one he opened himself elsewhere asks first (chatw-ui.js askSecond)
+// session there; one he opened himself elsewhere asks first (chatw-ui.js askSecond). CFG-1715 (UN-140): a browser widget's "+" too
+// (where: its pane key) — every "+" offers the same items in the same order (plusmenu.js); in a browser widget a website opens there
+// as before, anything else first makes it the chat widget it then is, in its place with its websites (panes-ui.js browserToChat)
+// CFG-1469 (the user 2026-12-12: "plus must have a menu item 'office document' with calc and writer etc as submenu entries"): a new
+// blank document of that kind in his LibreOffice, docked HERE — in this chat widget, or the chat (office-ui.js officeNew); at: the
+// place it opens in (newTabMenu, CFG-1715). → [the item, its kinds below it]
+function plusOffice(close, at) {
+  const sub = el("div", { class: "dm-sub", "data-kind": "office-kinds", hidden: true }, [["writer", "Writer"], ["calc", "Calc"], ["impress", "Impress"], ["draw", "Draw"]].map(([k, label]) =>
+    el("button", { class: "dm sub", "data-kind": "office-" + k, title: `a new blank ${label} document in LibreOffice, docked here`,
+      onclick: (e) => { e.stopPropagation(); close(); at("office").then((w) => w && officeNew(k, w)); } }, label)));
+  const office = el("button", { class: "dm", "data-kind": "office", title: "a new blank document in LibreOffice, docked here — Writer, Calc, Impress or Draw",
+    onclick: (e) => { e.stopPropagation(); sub.hidden = !sub.hidden; office.classList.toggle("open", !sub.hidden); } }, "Office document", el("span", { class: "dm-more", text: "▸" }));
+  return [office, sub];
+}
 function newTabMenu(anchor, where = "chat") {
   const m = $("#tabmenu"), close = () => { m.hidden = true; };
   if (!m.hidden && m._anchor === anchor) return close();
   m._anchor = anchor;
+  const kind = PlusMenu.kindOf(where, S.panes) || "chat";
+  const at = (item) => (PlusMenu.route(item, kind) === "convert" ? browserToChat(where) : Promise.resolve(where));   // the place it opens in
   const projects = (S.items.projects || []).map((p) => p.name);
   const field = (kind, label, placeholder, go, extra) => {
     const inp = el("input", { class: "nt-in", "data-kind": kind, placeholder, autocomplete: "off", spellcheck: "false",
@@ -104,7 +119,9 @@ function newTabMenu(anchor, where = "chat") {
     const p = projects.find((n) => n.toLowerCase() === v.toLowerCase());
     if (!p) { toast(`No project called "${v}"`); return false; }
     close();
-    if (where !== "chat") chatwOpen(where, p);
+    // a browser widget: the question first (open elsewhere already?), then the chat widget it becomes, the tab in it — asked once
+    if (kind === "browser") askSecond(p, where).then(async (yes) => { const w = yes ? await at("session") : null; if (w) chatwOpen(w, p, true); });
+    else if (where !== "chat") chatwOpen(where, p);
     else if (p === S.coordinator || tabs.includes(p)) openTab(p, true);   // the chat's own already: shown
     else askSecond(p, "chat").then((yes) => { if (yes) openTab(p, true); });   // open in a chat widget or a pane: asked first (CFG-1455)
     return true;
@@ -112,20 +129,14 @@ function newTabMenu(anchor, where = "chat") {
   // the DEV: "the plus website should just open a blank chrome page" — his new-tab page in the docked browser, at once
   const website = el("button", { class: "dm", "data-kind": "website", title: "a blank Chrome tab in the docked browser",
     onclick: (e) => { e.stopPropagation(); close(); openBlank(where === "chat" ? undefined : where); } }, "Website");
-  // CFG-1469 (the user 2026-12-12: "plus must have a menu item 'office document' with calc and writer etc as submenu entries"): a new
-  // blank document of that kind in his LibreOffice, docked HERE — in this chat widget, or the chat (office-ui.js officeNew)
-  const sub = el("div", { class: "dm-sub", "data-kind": "office-kinds", hidden: true }, [["writer", "Writer"], ["calc", "Calc"], ["impress", "Impress"], ["draw", "Draw"]].map(([k, label]) =>
-    el("button", { class: "dm sub", "data-kind": "office-" + k, title: `a new blank ${label} document in LibreOffice, docked here`,
-      onclick: (e) => { e.stopPropagation(); close(); officeNew(k, where); } }, label)));
-  const office = el("button", { class: "dm", "data-kind": "office", title: "a new blank document in LibreOffice, docked here — Writer, Calc, Impress or Draw",
-    onclick: (e) => { e.stopPropagation(); sub.hidden = !sub.hidden; office.classList.toggle("open", !sub.hidden); } }, "Office document", el("span", { class: "dm-more", text: "▸" }));
-  m.replaceChildren(el("div", { class: "dm-hd", text: "New tab" }), website, office, sub,
-    field("session", "Project session…", "a project's name", session,
+  const rows = { website, office: plusOffice(close, at),
+    session: field("session", "Project session…", "a project's name", session,
       el("datalist", { id: "nt-projects" }, projects.map((n) => el("option", { value: n })))),
-    ...Nyi.GROUPS.newTab.map((k) => nyi(k, { class: "dm", then: close })),
+    nyi: Nyi.GROUPS.newTab.map((k) => nyi(k, { class: "dm", then: close })),
     // CFG-1713 (Q-1713-FILE): a new, empty scratchpad here — in the shown session's project, else ~/scratchpads (pad-ui.js padNew)
-    el("button", { class: "dm", "data-kind": "scratchpad", title: "a new, empty text file as a scratchpad tab here — in this session's project, else in ~/scratchpads",
-      onclick: (e) => { e.stopPropagation(); close(); padNew(where); } }, "Scratchpad"));
+    scratchpad: el("button", { class: "dm", "data-kind": "scratchpad", title: "a new, empty text file as a scratchpad tab here — in this session's project, else in ~/scratchpads",
+      onclick: (e) => { e.stopPropagation(); close(); at("scratchpad").then((w) => w && padNew(w)); } }, "Scratchpad") };
+  m.replaceChildren(el("div", { class: "dm-hd", text: "New tab" }), ...PlusMenu.items(kind).flatMap((k) => rows[k]));
   m.hidden = false;
   const r = anchor.getBoundingClientRect();
   m.style.left = `${Math.max(8, Math.min(r.left, innerWidth - m.offsetWidth - 8))}px`;

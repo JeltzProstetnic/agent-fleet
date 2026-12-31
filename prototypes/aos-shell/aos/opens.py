@@ -207,13 +207,15 @@ class Opens:
         except OSError:
             pass   # a full disk costs the restart's reload, never the open itself
 
-    def add(self, kind, name, place, project, path=None, url=None, key=None, words="", win=None):
+    def add(self, kind, name, place, project, path=None, url=None, key=None, words="", win=None, was=None):
         """win (CFG-1563): the browser pane's docked window the server already navigated to the address — the page brings it
         forward in that pane and docks nothing. A served file's href is relative (the page puts its own origin before it, which
         the PC's Chrome reaches); CFG-1689 B: zhref is the same file at AFOS's own loopback address, for the Z8 browser — Chromium
         running ON the Z8, where the PC's forward origin (127.0.0.1:8433) does not exist."""
         rec = {"id": self.token(), "kind": kind, "name": name, "place": place, "project": project or None, "ts": int(self.clock()),
-               "words": words or "", "key": key, "taken": False, **({"win": win} if isinstance(win, int) else {})}
+               "words": words or "", "key": key, "taken": False, **({"win": win} if isinstance(win, int) else {}),
+               # CFG-1715: the browser widget the place was until this open made it a chat widget (the page renames its windows' place)
+               **({"was": was} if isinstance(was, str) else {})}
         rec["href"] = url if url else (f"/open/{rec['id']}/{urllib.parse.quote(name, safe='')}" if path else None)
         local = self.local() if path and not url and callable(self.local) else None
         if isinstance(local, str) and local:

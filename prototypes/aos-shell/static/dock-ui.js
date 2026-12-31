@@ -57,6 +57,8 @@ const dockOnBrowser = (place) => (place === "chat" ? Dock.isDock(activeTab) : is
 // CFG-1689: the desktop's central browser widget — the largest on the screen, else the first (Dock.central); null: none on the desk
 function dockCentral() {
   const keys = dockPaneKeys(), areas = {};
+  const flag = S && S.roles ? S.roles.presentation : null;   // CFG-1715 S2: the browser widget he made the presentation widget (its ▾)
+  if (keys.includes(flag)) return (DOCK.central = flag);
   for (const k of keys) {
     const n = document.querySelector(`#desk .area.pane[data-w='${k}']`);
     const r = n && !n.closest(".epanel:not(.open)") ? slotRect(n) : null;
@@ -556,10 +558,12 @@ function dockButtons(place = "chat") {
   return [...live, ...asleep];
 }
 const dockInputSel = (place) => (place === "chat" ? "#chat-in" : isChatW(place) ? chatwInput(place) : `#desk .area.pane[data-w='${place}'] .pane-in`);   // the input box below a place's website
-// a browser widget's header (CFG-1373; CFG-1440; CFG-1449: each its own): its websites' buttons, and its own "+" — a new website there;
+// a browser widget's header (CFG-1373; CFG-1440; CFG-1449: each its own): its websites' buttons, and its own "+" — since CFG-1715
+// (UN-140) the chat widgets' "+" menu: a website there as before; a session, a document or a scratchpad makes it a chat widget;
 // CFG-1678 (Q-1678-WHERE "Into the browser widget"): the central one also carries the Z8 browser's tabs, "Z8 +" and the switch
 const dockPaneButtons = (key) => [...dockButtons(key), ...(typeof viewerTabButtons === "function" ? viewerTabButtons(key) : []),
-  el("button", { class: "tab tab-add pane-add", text: "+", title: "a new website in this widget — your new-tab page", onclick: (e) => { e.stopPropagation(); openBlank(key); } }),
+  el("button", { class: "tab tab-add pane-add", text: "+", title: "a new tab in this widget — a website, a project's session, a document, a scratchpad",
+    onclick: (e) => { e.stopPropagation(); newTabMenu(e.currentTarget, key); } }),
   ...(typeof viewerControls === "function" ? viewerControls(key) : [])];
 const dockGroupOf = (btn) => dockGroups().find((g) => String(g.key) === btn?.dataset.dtab) || null;   // a website button's AFOS tab
 function dockMenu(head, list, anchor) {   // the buttons that did not fit (id: the website's window): a click shows that website

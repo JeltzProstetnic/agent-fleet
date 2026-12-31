@@ -396,7 +396,7 @@ def test_the_place_is_the_chat_widget_showing_the_opening_session(afos, tmp_path
 def test_web_content_lands_in_the_desktops_browser_widget_office_stays_with_the_chat_cfg_1689(afos, tmp_path):
     """CFG-1689 (supersedes Q-1474-TAB for web content): a PDF, an HTML file, an image or an address a session opens goes to the
     active desktop's browser widget — the presentation surface of the Mixed desktop — whichever chat widget shows the session;
-    an office document still docks with the session's chat widget; no browser widget on the desk: today's place."""
+    an office document since CFG-1741 too (the presentation widget, aos/roles.py); no browser widget on the desk: today's place."""
     from aos import dock
     port, app = afos
     app.hands.connected = lambda: True
@@ -414,17 +414,19 @@ def test_web_content_lands_in_the_desktops_browser_widget_office_stays_with_the_
     assert o["href"].startswith("/open/") and o["zhref"] == f"http://127.0.0.1:{port}{o['href']}", o
     st, _, raw = _get(port, o["href"])
     assert (st, raw) == (200, PDF), "the loopback address serves the file as before"
-    # an office document: the session's chat widget, as Q-1474-TAB said
+    # an office document: since CFG-1741 (the owner 2026-12-24: "documents and programs should open in the centrt widget",
+    # superseding Q-1474-TAB's session's chat widget for documents) the presentation widget — that browser widget, a chat widget
+    # in its place now (tests/test_present_opens.py)
     drv = FakeDriver()
     drv.windows = {"0x3c4d": "Angebot.docx - LibreOffice Writer"}
     app.office = office.Office(drv, launcher=lambda p: True, owner_title=TITLE, spawn=lambda f: f(), sleep=lambda s: None)
     docx = tmp_path / "Angebot.docx"
     docx.write_bytes(b"PK")
     st, r = _post(port, "/api/opens", {"op": "request", "path": str(docx), "win": "C:\\t\\Angebot.docx", "project": "alpha"})
-    assert (st, r["ok"], r["place"]) == (200, True, "chatw-1"), r
-    # no browser widget on the desk: today's place (the chat widget showing the session)
+    assert (st, r["ok"], r["place"]) == (200, True, "chatw-2"), r
+    # no browser widget on the desk and no presentation widget flagged: today's place (the chat widget showing the session)
     with app.lock:
-        save_json(app._dp("learned.json"), dict(app.learned(), __panes__={}))
+        save_json(app._dp("learned.json"), {k: v for k, v in dict(app.learned(), __panes__={}).items() if k != "__presentation__"})
     st, r = _post(port, "/api/opens", {"op": "request", "project": "alpha", "path": str(pdf)})
     assert (st, r["ok"], r["place"]) == (200, True, "chatw-1"), r
 

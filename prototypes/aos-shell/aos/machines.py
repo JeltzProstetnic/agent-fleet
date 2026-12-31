@@ -109,7 +109,7 @@ def hop_timeout(verb, payload):
     """How long one hop may take: a round through the driver has its own waits, a put grows with the file, the rest is short."""
     if verb == "answer":
         return ROUND_TIMEOUT
-    if verb == "put":
+    if verb == "put" or (verb == "win.file" and "data" in payload):   # win.file write (CFG-1507 C4): a document back to the PC
         return max(CALL_TIMEOUT, len(str(payload.get("data", ""))) // 200_000 + 10)
     if verb == "win.apps":   # apps.ps1 reads every shortcut and icon: up to 90 s (aos/apps.py)
         return 100

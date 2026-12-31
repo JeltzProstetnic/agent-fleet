@@ -313,7 +313,8 @@ def test_the_documents_widget_opens_office_files_in_libreoffice_only_where_there
                                spawn=lambda f: f(), sleep=lambda s: None)
     app.office.driver.windows["0x1a"] = "Angebot Müller.docx - LibreOffice Writer"
     assert _post(port, "/api/office", {"op": "open", "id": "doc:2"}) == (200, {"ok": False, "fallback": True})   # not an office file
-    assert _post(port, "/api/office", {"op": "open", "id": "doc:1"}) == (200, {"ok": True, "key": "lo-1"})
+    # CFG-1715 S2: the answer names where it docked (no presentation widget on this desk: the chat, as before)
+    assert _post(port, "/api/office", {"op": "open", "id": "doc:1"}) == (200, {"ok": True, "key": "lo-1", "place": "chat"})
     assert launched == [DOCX]
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/dock", timeout=10) as r:
         assert json.loads(r.read())["docs"] == [{"key": "lo-1", "name": "Angebot Müller.docx", "ready": True, "module": "writer", "place": "chat"}]

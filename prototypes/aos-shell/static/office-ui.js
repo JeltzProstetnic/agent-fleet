@@ -48,6 +48,7 @@ function officeShow(key, place = "chat") {   // its tab in its place — the cha
 }
 async function officeOpen(d, place = "chat") {   // the Documents widget: an office document in LibreOffice, docked → true; false: open it as before
   const r = await api("/api/office", { op: "open", id: d.id, ...(isChatW(place) ? { place } : {}) });   // the chat needs no place
+  if (r.ok && typeof r.place === "string") place = await placeReady(r.place, r.was);   // CFG-1715 S2: no place named → the presentation widget
   if (r.ok) {
     officeAdd(r.key, d.name, officeDoc(r.key)?.place || place);
     officeShow(r.key, officeDoc(r.key)?.place || place);
@@ -72,10 +73,12 @@ function dockedFront(d) {
   if (d.kind === "web") dockActivate(d.window, d.place || "chat");
   else if (d.kind === "office") officeShow(d.key, d.place || "chat");
 }
-function dockFromTaskbar(d) {
-  if (d.office) { officeAdd(d.office, d.name, "chat"); officeShow(d.office, "chat"); setTimeout(dockTabsLoad, 500); return; }
-  if (Array.isArray(d.urls) && d.urls.length) return dockOpen({ text: d.urls[0], tabs: d.urls.slice(1) }, "chat");
-  openBlank("chat");
+// CFG-1715 S2 (CFG-1741): in the place the server names — the presentation widget (aos/roles.py), else the chat as before
+async function dockFromTaskbar(d) {
+  const place = await placeReady(d.place || "chat", d.was);
+  if (d.office) { officeAdd(d.office, d.name, place); officeShow(d.office, place); setTimeout(dockTabsLoad, 500); return; }
+  if (Array.isArray(d.urls) && d.urls.length) return dockOpen({ text: d.urls[0], tabs: d.urls.slice(1) }, place);
+  openBlank(place);
 }
 function officeButtons(place = "chat") {   // one per docked document of that place; they always show (the browser's buttons give way first)
   const on = (key) => (place === "chat" ? activeTab === "office:" + key : chatwRec(place).active === "office:" + key);

@@ -40,13 +40,13 @@ function paneArea(key) {
   const head = el("h2", { class: "pane-hd", title: "drag: to another column, between widgets, onto an edge, or back onto the chat's tabs",
     onmousedown: (e) => paneGrab(e, key) },
     dock ? null : el("span", { class: "dot " + (persona ? (views[tab]?.pending ? "busy" : "idle") : paneDot(tab)) }), face,
-    el("span", { class: "pname", text: aliased(paneTitle(key)) }),
+    el("span", { class: "pname", text: aliased(paneTitle(key)) }), dock ? roleMark(key) : null,   // Q-1715-MARK (roles-ui.js)
     // CFG-1531: "worktree: <name>" while its session runs in a worktree of its project (night-ui.js wtBadge, decorateTabs)
     dock || persona ? null : el("span", { class: "pwt", "data-tab": tab }, [wtBadge(FS?.sessions?.[tab])].filter(Boolean)),
     // a browser widget: its own websites' buttons and its "+" (CFG-1440: the chat's stay in the chat's tab row; CFG-1449: each
     // widget its own; dock-ui.js redraws these whenever the docked windows change)
     dock ? el("span", { class: "psites" }, dockPaneButtons(key)) : null,
-    el("span", { class: "tools" }, edgeTool(key),
+    el("span", { class: "tools" }, edgeTool(key), dock ? roleButton(key) : null,   // a browser widget's role (CFG-1715 S2, roles-ui.js)
       // CFG-1449 (Q-1449-REMOVE "Close them"): a browser widget's ✕ closes its websites — nothing goes back to the chat
       el("button", { class: "mini pback", text: "✕", title: dock ? "close this browser widget and its websites" : "back into the chat's tabs",
         onclick: (e) => { e.stopPropagation(); paneBack(key); } })));
@@ -219,6 +219,31 @@ async function paneOut(tab, target, want, from = "chat") {
   toast(site ? "That website is a browser widget of its own now — drag its button to move it, ✕ closes the widget and its websites"
     : isChatW(r.id) ? `${chatwName(r.id)} holds ${aliased(tab === S.coordinator ? "Home" : tab)} now — a chat widget like the chat: + for more tabs or a website, drop a tab onto it, ✕ puts its tabs back`
     : `${aliased(paneTitle(r.id))} is a pane now — ✕ or drag its header onto the chat's tabs to put it back`, 4000);
+}
+// CFG-1715 (UN-140): a browser widget whose "+" opened more than a website is a chat widget from now on — in its very place, its
+// websites with it, the one it showed still shown (the server renames their place: POST /api/panes tochat). → its chat widget id,
+// or null (no such browser widget, or the chat widgets' cap: said in a toast, nothing changed)
+// the same windows on the screen, another name for their place: a browser widget that became the chat widget cid (also when the
+// server made it one for a document, Q-1715-DOCOPEN — roles-ui.js placeReady)
+function dockRename(key, cid) {
+  for (const s of DOCK.shown.values()) if (s.place === key) s.place = cid;
+  if (key in DOCK.last) { DOCK.last[cid] = DOCK.last[key]; delete DOCK.last[key]; }
+  if (DOCK.focus === key) DOCK.focus = cid;
+  if (DOCK.opening && DOCK.opening.place === key) DOCK.opening.place = cid;
+}
+async function browserToChat(key) {
+  let r;
+  try { r = await post("/api/panes", { op: "tochat", id: key }); } catch { r = { ok: false, error: "AFOS did not answer" }; }
+  if (!r || !r.ok) { toast((r && r.error) || "That browser widget could not take more than websites", 4500); return null; }
+  const cid = r.id;
+  dockRename(key, cid);
+  S.chatw = { ...(S.chatw || {}), [cid]: PlusMenu.asChat() };   // drawn at once as the chat widget it is now; load() brings the server's
+  await load();
+  await dockTabsLoad(true);
+  // the desk's morph drawn first (app.js morph): the caller's next redraw — the new tab — is then drawn at once, so the caret it puts
+  // into the widget's input box lands in that tab's box, not in the browser's one the morph would replace
+  for (let i = 0; i < 40 && morphPending(); i++) await new Promise((res) => requestAnimationFrame(res));
+  return cid;
 }
 // the pane leaves the desk; its tab is back in the chat's tab row, in front. CFG-1449 (Q-1449-REMOVE "Close them"): a browser widget
 // closes its websites — unless he dragged it onto the chat (keep: "chat"), which hands them to the chat

@@ -31,7 +31,7 @@ user 2026-12-11: "i need a mirror of the chat widget, so i can have two consoles
 aos/chatwidgets.py, __chatw__): a widget like any other here."""
 import re
 
-from aos import baskets, chatwidgets, edges, labwall, panes, websites
+from aos import baskets, chatwidgets, edges, labwall, panes, roles, websites
 from aos.weights import STEP
 
 COLS = ("left", "center", "right")
@@ -548,6 +548,26 @@ def adopt_panes(learned, coordinator=None):
             continue
         out = dict(_subst({k: v for k, v in nxt.items() if k != chatwidgets.KEY}, pid, cid), **{chatwidgets.KEY: nxt[chatwidgets.KEY]})
     return out
+
+
+def browser_to_chat(learned, pid):
+    """CFG-1715 (UN-140, the owner 2026-12-23: "the plus in the browser widget must offer the same items as the plus in the chat
+    widgets, meaning probably a full merge/unification of the chat and web widgets"): a browser widget (a pane of the docked
+    browser's tab) whose "+" opens anything but a website becomes a chat widget in its very place — column, slot, height, order,
+    mosaic cell, shape, hover panel, edge panel — showing its websites (`active` the browser's tab), with no hand tab yet; its
+    websites' homes are the dock's to rename (aos/dock.py rehome_place). (learned, chat widget id); (learned, None) for no browser
+    widget of that id or at the chat widgets' cap. Only this step changes a stored browser widget: a desktop's others stay panes."""
+    rec = panes.panes_of(learned).get(pid) if panes.is_pane_id(pid) else None
+    if not rec or rec["tab"] not in panes.MULTI:
+        return learned, None
+    rest, _tab = panes.without(learned, pid)
+    nxt, cid = chatwidgets.add(rest)
+    if cid is None:
+        return learned, None
+    nxt = chatwidgets.set_tabs(nxt, cid, [], chatwidgets.BROWSER)
+    out = dict(_subst({k: v for k, v in nxt.items() if k != chatwidgets.KEY}, pid, cid), **{chatwidgets.KEY: nxt[chatwidgets.KEY]})
+    # CFG-1715 S2: the presentation widget stays it — his flag follows the id (above); the guessed one (the first browser widget) is flagged
+    return (dict(out, **{roles.KEY: cid}) if roles.presentation(learned) == pid else out), cid
 
 
 def pane_add(learned, body, areas, coordinator=None, did=DEFAULT_DESKTOP):

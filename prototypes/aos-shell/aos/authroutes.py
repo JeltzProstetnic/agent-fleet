@@ -56,7 +56,10 @@ class Public:
 
     # ---- the gate ----
     def hidden_path(self, path):
-        return path in self.hidden or path == "/api/hands" or path.startswith("/api/hands/")
+        """A door that answers only on :8431: the exact paths in `hidden`, the hands doors, and every path under a `hidden` entry
+        that ends in "/" (a prefix — CFG-1507: /wopi/ and /office/, the embedded office's loopback-only doors)."""
+        return path in self.hidden or path == "/api/hands" or path.startswith("/api/hands/") or \
+            any(p.endswith("/") and path.startswith(p) for p in self.hidden)
 
     def door(self, method, path):
         """What the public listener does with a route (INF-259 M3(c), M3(d)): "hidden" — it answers only on :8431 (the hands

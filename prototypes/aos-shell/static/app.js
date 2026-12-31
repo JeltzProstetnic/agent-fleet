@@ -1129,7 +1129,8 @@ function area(key) {
   const opacity = nyi("widget-opacity", { class: "mini", vars: { name: titleOf(key) } });   // every widget's opacity (UN-081): not built yet
   const tools = key === "chat" ? [   // the chat moves its whole column (UN-069)
     el("button", { class: "mini", title: "swap with the left column", text: "◀", onclick: () => swapCenter(-1) }),
-    el("button", { class: "mini", title: "swap with the right column", text: "▶", onclick: () => swapCenter(1) }), opacity] : [
+    el("button", { class: "mini", title: "swap with the right column", text: "▶", onclick: () => swapCenter(1) }), opacity,
+    roleButton(key)] : [   // its role, Presentation or Agents (CFG-1715 S2, roles-ui.js)
     el("button", { class: "mini", title: "up", text: "▲", onclick: () => moveArea(key, -1) }),
     el("button", { class: "mini", title: "down", text: "▼", onclick: () => moveArea(key, 1) }),
     el("button", { class: "mini", title: "to the other column", text: "⇄", onclick: () => signal("area:" + key, sideOf(key) === "left" ? "right" : "left") }),
@@ -1154,6 +1155,7 @@ function area(key) {
     web ? [webHead(key), favBar((url) => webGo(key, url))] : drop ? dropHead(key) : lab ? labHead(key) : key === "chat" ? chatHead() : AREA_TITLES[key],
     key === "topics" ? topicSeg() : key === "projects" ? projectsSeg() : key === "people" ? peopleSeg() : null,
     nLive ? el("span", { class: "livecount", text: `● ${nLive} live` }) : null,
+    key === "chat" ? roleMark(key) : null,   // Q-1715-MARK: the presentation widget's mark (roles-ui.js)
     el("span", { class: "why", text: "sized by how much you use it" }), el("span", { class: "tools" }, tools), x);
   const sec = el("section", { class: "area " + key + (web ? " web" : drop ? " drop" : lab ? " lab" : ""), "data-w": key, style: { flexGrow: String(Math.max(0.25, a.weight * 4)), viewTransitionName: vt("area:" + key) } }, head, body);
   if (COLLAPSIBLE.includes(key)) {   // for automation more than for people: folded by default (the DEV 2026-12-03)
@@ -1829,6 +1831,10 @@ function openTab(p, here = false) {   // the docked browser (CFG-1328) and docke
   // CFG-1697: a plain switch between tabs already in the chat's own row redraws the chat alone; anything else — a tab new to the
   // row, a docked window, a message tab, the viewer, a scratchpad, from or to one of those — the whole desk, as before
   const inRow = [...document.querySelectorAll(".area.chat .tabs .tab[data-tab]")].some((b) => b.dataset.tab === p && !b.closest(".area.chatw"));   // hand or automatic (CFG-1333)
+  // CFG-1715 S3 (CFG-1741: "new agent windows open in the less crowded chat tab of any agents tabs"): an agent chat open in no
+  // widget yet goes to the agents widget with the fewest tabs (a tie: the leftmost) — the chat no longer gets it by default
+  const aw = !here && !docked && !inRow && p !== S.coordinator && !tabs.includes(p) ? agentsPlace() : null;
+  if (aw && aw !== "chat") return chatwOpen(aw, p, true);
   const plain = !docked && !here && inRow && activeTab !== p
     && !(Dock.isDock(activeTab) || Dock.isDoc(activeTab) || Msgs.isTab(activeTab) || Viewer.isViewer(activeTab) || Pad.isTab(activeTab));
   if (p !== S.coordinator && !docked && !tabs.includes(p)) tabs.push(p);   // an automatic tab clicked becomes a hand tab (CFG-1333)
