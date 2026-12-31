@@ -465,7 +465,7 @@ def test_through_the_slot_a_skip_an_invalid_round_and_a_changed_id_read_as_befor
     r = _post(shell["base"] + "/api/session/waity/answer", {"id": "toolu_older", "answers": [{"picks": [1]}, {"picks": [1]}, {"picks": [1]}, {"picks": [1]}]})
     assert r["ok"] is False and r["why"] == "changed", r
     r = _post(shell["base"] + "/api/session/waity/answer", {"id": "toolu_round4", "answers": [{"picks": [], "text": ""}, {"picks": [1]}, {"picks": [], "text": ""}, {"picks": [2]}]})
-    assert r["ok"] is False and r["why"] == "slot", "no hook takes it here: written, not taken"
+    assert r["ok"] is False and r["why"] == "waiting", "no hook takes it here: written, waiting for the live hook (CFG-1814)"
     w = written(shell, "waity")
     assert w["kind"] == "answers" and w["via"] == "afos" and w["answers"][0] == {"picks": [], "text": ""} and w["answers"][3] == {"picks": [2], "text": ""}, w
     assert not any(c[0] == "14" for c in _calls(shell["tmp"]))
@@ -487,7 +487,7 @@ def test_a_typed_answer_is_delivered_as_the_typed_answer_never_as_chat_about(she
     write_round(shell["trs"][14], ask=ONE)
     hold(shell, "waity", ONE)
     r = _post(shell["base"] + "/api/session/waity/answer", {"id": "toolu_care", "answers": [{"picks": [], "text": LONG}], **extra})
-    assert r["ok"] is False and r["why"] == "slot", r   # written for the hook; no hook takes it in this test
+    assert r["ok"] is False and r["why"] == "waiting", r   # written for the hook; no hook takes it in this test (CFG-1814: a wait)
     w = written(shell, "waity")
     assert w["kind"] == "answers" and w["answers"] == [{"picks": [], "text": LONG}], w
     assert not any(x[0] in ("14", "send") for x in _calls(shell["tmp"])), _calls(shell["tmp"])
@@ -509,7 +509,7 @@ def test_a_long_question_shows_whole_on_the_card_and_is_never_typed_into(shell, 
     for body, kind in (({"id": "toolu_long", "answers": [{"picks": [1]}]}, "answers"), ({"id": "toolu_long", "decline": True}, "decline"),
                        ({"id": "toolu_long", "chat": "and the side channels?"}, "chat")):
         r = _post(shell["base"] + "/api/session/waity/answer", body)
-        assert r["ok"] is False and r["why"] == "slot", (body, r)
+        assert r["ok"] is False and r["why"] == "waiting", (body, r)
         assert written(shell, "waity")["kind"] == kind
         (shell["ask"] / "waity.answer").unlink()
     assert not any(x[0] in ("14", "send") for x in _calls(shell["tmp"])), _calls(shell["tmp"])
@@ -522,10 +522,10 @@ def test_a_confidential_session_takes_answers_through_the_slot_too(shell, monkey
     hold(shell, "secret", ROUND)
     assert _get(shell["base"] + "/api/session/secret")["dialog"]["held"] is True
     r = _post(shell["base"] + "/api/session/secret/answer", {"id": "toolu_round4", "answers": [{"picks": [1]}, {"picks": [1]}, {"picks": [1]}, {"picks": [1]}]})
-    assert r["ok"] is False and r["why"] == "slot" and written(shell, "secret")["kind"] == "answers", r
+    assert r["ok"] is False and r["why"] == "waiting" and written(shell, "secret")["kind"] == "answers", r
     (shell["ask"] / "secret.answer").unlink()
     r = _post(shell["base"] + "/api/session/secret/answer", {"id": "toolu_round4", "decline": True})
-    assert r["ok"] is False and r["why"] == "slot" and written(shell, "secret")["kind"] == "decline", r
+    assert r["ok"] is False and r["why"] == "waiting" and written(shell, "secret")["kind"] == "decline", r
     assert not any(c[0] == "16" for c in _calls(shell["tmp"]))
 
 

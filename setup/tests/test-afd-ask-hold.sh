@@ -49,7 +49,7 @@ case "$1" in
     n=$(( $(cat "$HOME/next-id" 2>/dev/null || echo 41) + 1 )); echo "$n" > "$HOME/next-id"
     python3 -c 'import json,sys; print(json.dumps({"id":int(sys.argv[1]),"args":sys.argv[2:]}))' "$n" "${@:2}" >> "$HOME/notify.jsonl"
     echo "Notification #$n sent to all" ;;
-  poll) [[ -f "$HOME/poll.reply" ]] && { cat "$HOME/poll.reply"; exit 0; }; exit 1 ;;
+  poll) date +%s%N >> "$HOME/poll.log"; [[ -f "$HOME/poll.reply" ]] && { cat "$HOME/poll.reply"; exit 0; }; exit 1 ;;
   messages) [[ -f "$HOME/pending.jsonl" ]] && { cat "$HOME/pending.jsonl"; rm -f "$HOME/pending.jsonl"; } ;;
   message|questions) exec python3 "$AFD_MOCK_PY" "$@" ;;
 esac
@@ -1003,5 +1003,44 @@ test_a_line_afos_delivers_while_held_waits_and_never_closes_the_question() {
     assert_file_exists "$AFD_MSG_DIR/.lines/s36/00000001.pg-1941.delivered" "acknowledged by the rename"
 }
 run_test "36: a line AFOS delivers while the question is held — the wake word typed, the outbox line — never answers or closes it; the card answers, the line goes in after (CFG-1746)" test_a_line_afos_delivers_while_held_waits_and_never_closes_the_question
+
+# ── CFG-1814: under AFK the AFOS slot is checked every AFD_ASK_POLL s, the Telegram poll keeps its interval ──
+# The owner 2026-12-31: every AFOS answer under AFK showed "Not sent: … not taken it within 5 s" first — the hook looked at the
+# slot only once per Telegram poll interval (5 s + the poll), longer than AFOS's 5-s wait.
+test_afk_hold_takes_an_afos_answer_within_a_second_of_the_sleep() {
+    setup_env; afos_on; touch "$HOME/.afd-afk"
+    export AFD_AFK_POLL_INTERVAL=5 AFD_ASK_POLL=1
+    rm -f "$HOME/poll.log" "$HOME/written" "$HOME/taken"
+    # the AFOS server's write 1.5 s after the first Telegram poll (inside the 5-s wait), and a watcher for the take
+    ( for _ in $(seq 200); do [[ -s "$HOME/poll.log" ]] && break; sleep 0.05; done; sleep 1.5
+      printf '%s\n' '{"kind":"answers","answers":[{"picks":[2],"text":""}],"via":"afos"}' > "$(ANS s37).tmp"
+      mv -f "$(ANS s37).tmp" "$(ANS s37)"; date +%s%N > "$HOME/written"
+      for _ in $(seq 400); do [[ -f "$(ANS s37)" ]] || { date +%s%N > "$HOME/taken"; break; }; sleep 0.02; done ) &
+    local w=$!
+    ask single s37
+    wait "$w"; afos_off
+    local ms=-1; [[ -s "$HOME/written" && -s "$HOME/taken" ]] && ms=$(( ($(cat "$HOME/taken") - $(cat "$HOME/written")) / 1000000 ))
+    assert_eq "0" "$RC" "allowed (rc=$RC, err: $ERR)"
+    assert_eq "No, keep the key presses" "$(answer_of "Q-ASK-CHANNEL: hand questions to AFOS?")" "the card's pick came back"
+    (( ms >= 0 && ms <= 1500 )) && ok=0 || ok=1
+    assert_eq "0" "$ok" "the slot was taken ${ms} ms after AFOS wrote it (bound 1500 ms; AFD_AFK_POLL_INTERVAL=5, AFD_ASK_POLL=1)"
+    assert_eq "1" "$(grep -c . "$HOME/poll.log" 2>/dev/null || echo 0)" "Telegram was polled $(grep -c . "$HOME/poll.log" 2>/dev/null || echo 0) time(s) in that wait — once per interval, not every second"
+}
+run_test "37: AFK on + AFOS: an AFOS answer written inside the Telegram poll interval is taken within ~1 s; Telegram is still polled once per interval (CFG-1814)" test_afk_hold_takes_an_afos_answer_within_a_second_of_the_sleep
+
+test_afk_poll_interval_is_kept_while_nothing_answers() {
+    setup_env; afos_on; touch "$HOME/.afd-afk"
+    export AFD_AFK_POLL_INTERVAL=2 AFD_ASK_POLL=0.3
+    rm -f "$HOME/poll.log"
+    ( sleep 4.8; echo denied > "$HOME/poll.reply" ) &
+    ask single s38
+    afos_off; wait   # the beater first (afos_off ends it), then the decline writer
+    local n; n=$(grep -c . "$HOME/poll.log" 2>/dev/null || echo 0)
+    assert_eq "2" "$RC" "the Telegram decline still ends the wait (rc=$RC, err: $ERR)"
+    assert_contains "$ERR" "declined to answer this question via Telegram" "with today's text"
+    (( n >= 2 && n <= 4 )) && ok=0 || ok=1
+    assert_eq "0" "$ok" "Telegram was polled $n times in ~5 s at a 2-s interval (2..4) — never every AFD_ASK_POLL"
+}
+run_test "38: AFK on + AFOS, no answer: the Telegram poll keeps its interval while the slot is checked between polls; a Telegram decline still ends it (CFG-1814)" test_afk_poll_interval_is_kept_while_nothing_answers
 
 suite_summary

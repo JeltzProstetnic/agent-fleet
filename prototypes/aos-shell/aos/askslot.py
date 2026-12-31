@@ -33,6 +33,9 @@ import time
 BEAT_EVERY = 1.0     # s between two touches of the heartbeat
 TAKE_WAIT = 5.0      # s the server waits for the hook to take the answer (it polls every second)
 TAKE_POLL = 0.1
+# CFG-1814 (the owner 2026-12-31: "if the waiting period is normal, it should not be shown as error"): a hook that is alive and
+# still holds the slot but has not taken the answer within TAKE_WAIT is a WAIT — the answer stays in the slot for its next check.
+WAITING = "sent — the session takes it at its next check"
 
 
 def sid_of(path):
@@ -165,7 +168,8 @@ class AskSlots:
     def answer(self, sid, slot, body):
         """Write the card's answer into the slot and wait for the hook to take it: (ok, why, error). `changed` when the
         slot went meanwhile (answered at the console, on Telegram, or released); `pending` when an earlier answer is still
-        on its way; `invalid` with the reason when the body does not fit; `slot` when the hook has not taken it in time."""
+        on its way; `invalid` with the reason when the body does not fit; `slot` when it could not be written; `waiting`
+        (CFG-1814, not an error) when the live hook has not taken it within TAKE_WAIT — it stays for the hook's next check."""
         try:
             rec = self.check(slot, body)
         except ValueError as e:
@@ -194,4 +198,4 @@ class AskSlots:
                     pass
                 return False, "changed", "the question changed or was answered in its console — nothing sent"
             self.sleep(TAKE_POLL)
-        return False, "slot", "the answer was written, but the session has not taken it within 5 s — look at its console"
+        return False, "waiting", WAITING

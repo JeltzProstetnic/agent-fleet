@@ -149,6 +149,30 @@ afd_ask_step() {
     if [[ -z "$ASK_M" ]]; then _afd_ask_claim; else _afd_ask_direct_reply || _afd_ask_verdict; fi
 }
 
+# afd_ask_nap <take fn> — CFG-1814: the wait between two Telegram polls (AFD_AFK_POLL_INTERVAL s, default 5), slept in steps
+# of AFD_ASK_POLL s (default 1) with <take fn> run after each, so the AFOS card's answer or a console line is taken within a
+# step, not a whole interval (AFOS waits 5 s for the take). The Telegram poll itself keeps its interval. 0 when <take fn>
+# took one; 1 when the interval is up, or at once when AFK went off or DND came on (the wait loop's own checks then run).
+afd_ask_nap() {
+    local iv st n i
+    iv=$(_afd_ask_ms "${AFD_AFK_POLL_INTERVAL:-5}") || iv=5000
+    st=$(_afd_ask_ms "${AFD_ASK_POLL:-1}") || st=1000
+    (( st > 0 )) || st=1000
+    n=$(( (iv + st - 1) / st )); (( n > 0 )) || n=1
+    for (( i = 0; i < n; i++ )); do
+        sleep "$(( st / 1000 )).$(printf '%03d' $(( st % 1000 )))"
+        "$1" && return 0
+        [[ -f "${AFK_MARKER:-$HOME/.afd-afk}" && ! -f "${DND_MARKER:-$HOME/.afd-dnd}" ]] || return 1
+    done
+    return 1
+}
+# _afd_ask_ms <seconds> — "5", "0.3", "1.25" in milliseconds; 1 for anything else.
+_afd_ask_ms() {
+    [[ "${1:-}" =~ ^([0-9]*)(\.([0-9]*))?$ ]] || return 1
+    local f="${BASH_REMATCH[3]}000"
+    echo $(( 10#${BASH_REMATCH[1]:-0} * 1000 + 10#${f:0:3} ))
+}
+
 _afd_ask_direct_reply() {
     local pick tier id npend
     pick=$(ONLY0=1 _afd_ask_scan candidate); [[ -n "$pick" ]] || return 1

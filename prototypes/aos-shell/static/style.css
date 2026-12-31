@@ -845,6 +845,7 @@ textarea.pad-theirs { opacity: .75; }
 .qcard .qfoot .qalt button:hover { color: var(--ink); }
 .qcard .qsend[disabled] { opacity: .4; cursor: not-allowed; }
 .qcard .qerr { color: var(--warn); font-size: 12.5px; }
+.qcard .qerr.qwait { color: var(--ink2); }   /* CFG-1814: sent, waiting for the session's next check — a note, not an error */
 .qcard .qchat { display: flex; flex-direction: column; gap: 6px; padding: 9px 11px; border-radius: 10px; background: #00000030; }
 .qcard .qchat .w { color: var(--ink3); font-size: 12px; }
 .qcard .qchat .qchat-row { display: flex; gap: 8px; align-items: center; justify-content: flex-end; }

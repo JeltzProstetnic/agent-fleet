@@ -321,3 +321,13 @@
   before, every worker restart started the wait again, so a window restored hours later was still taken for the old one.
 - `/api/dock`'s mirror marks a window taken back with `taken` until the page has shown or hidden it in its widget; the extension
   tells a new window's source as `from` (once).
+
+### CFG-1814 — an answer the session has not taken yet shows as sent, not as an error (2026-12-31; the owner: "if the waiting period is normal, it should not be shown as error. if it is an error, it seems systematic and must be fixed")
+- With AFK on, nearly every answer from a question card first showed "Not sent: the answer was written, but the session has not
+  taken it within 5 s — look at its console", and then reached the session a few seconds later anyway: the session's hook looked
+  for the card's answer only once per Telegram check (every 6–8 s). It now looks every second, AFK or not; Telegram is still
+  checked at its own interval.
+- When the session has not taken the answer within AFOS's 5-s wait but is still waiting for it, the card says "Sent — waiting
+  for the session" with the note "Sent — the session takes it at its next check." (grey, not the warning colour) and stays,
+  sent, until the session takes it. The same for a permission card. Only an answer that could not be written, or a session that
+  ended without taking it, is still "Not sent".

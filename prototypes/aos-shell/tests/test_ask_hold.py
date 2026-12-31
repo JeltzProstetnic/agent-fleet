@@ -317,10 +317,58 @@ def test_the_written_answer_is_the_hooks_shape_and_a_long_text_is_not_cut(shell,
     hold(shell)
     text = "2 things first. " + "A long answer with several sentences, a comma, a digit 7 and a dash - in it. " * 30   # ~2,400 chars
     r = _post(shell["base"] + "/api/session/waity/answer", {"id": "toolu_round3", "answers": [{"picks": [2], "text": text}, {"picks": [2]}, {"picks": []}]})
-    assert r["ok"] is False and r["why"] == "slot" and "not taken" in r["error"], r
+    assert r["ok"] is False and r["why"] == "waiting" and r["error"] == askslot.WAITING, r   # CFG-1814: a live hook not taking yet is a wait
     w = written(shell)
     assert w["kind"] == "answers" and w["via"] == "afos" and w["answers"][0] == {"picks": [], "text": text.strip()}, "text wins, uncut (%d chars)" % len(w["answers"][0]["text"])
     assert w["answers"][1] == {"picks": [2], "text": ""} and w["answers"][2] == {"picks": [], "text": ""}
+
+
+# ---- CFG-1814: a live hook that has not taken the answer yet is a wait, never an error ----
+# The owner 2026-12-31: "if the waiting period is normal, it should not be shown as error" — under AFK the hook looked at the
+# slot only every ~6-8 s, so nearly every answer showed "Not sent: … not taken it within 5 s" and then arrived anyway.
+def _slots(tmp_path, alive):
+    d = tmp_path / "ask"
+    d.mkdir(exist_ok=True)
+    (d / "s1.json").write_text(json.dumps({"pid": 4242, "sid": "s1", "tool_use_id": ROUND["id"], "tool_input": {"questions": ROUND["questions"]}}) + "\n")
+    return d, askslot.AskSlots(str(d), pid_alive=lambda pid: alive["now"])
+
+
+ANS3 = {"answers": [{"picks": [1]}, {"picks": [1]}, {"picks": [1]}]}
+
+
+def test_a_live_hook_not_taking_within_take_wait_is_pending_not_slot(tmp_path, monkeypatch):
+    monkeypatch.setattr(askslot, "TAKE_WAIT", 0.2)
+    alive = {"now": True}
+    d, slots = _slots(tmp_path, alive)
+    ok, why, err = slots.answer("s1", slots.held("s1"), ANS3)
+    assert (ok, why) == (False, "waiting"), (ok, why, err)
+    assert err == askslot.WAITING and "takes it at its next check" in err and "Not sent" not in err, err
+    assert json.loads((d / "s1.answer").read_text())["kind"] == "answers", "the answer stays in the slot for the hook's next check"
+
+
+def test_a_hook_that_dies_still_yields_the_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(askslot, "TAKE_WAIT", 0.5)
+    alive = {"now": True}
+    d, slots = _slots(tmp_path, alive)
+    slot = slots.held("s1")
+    threading.Timer(0.15, lambda: alive.update(now=False)).start()   # the hook dies mid-wait without taking it
+    ok, why, err = slots.answer("s1", slot, ANS3)
+    assert (ok, why) == (False, "changed") and not (d / "s1.answer").exists(), (ok, why, err)
+    alive["now"] = True
+    (d / "s1.json").write_text(json.dumps({"pid": 4242, "sid": "s1", "tool_use_id": ROUND["id"], "tool_input": {"questions": ROUND["questions"]}}) + "\n")
+    slot = slots.held("s1")
+    alive["now"] = False   # dead before the write: nothing is written, the error stands
+    ok, why, err = slots.answer("s1", slot, ANS3)
+    assert (ok, why) == (False, "changed") and not (d / "s1.answer").exists(), (ok, why, err)
+
+
+def test_a_write_failure_is_still_the_slot_error(tmp_path, monkeypatch):
+    alive = {"now": True}
+    d, slots = _slots(tmp_path, alive)
+    slot = slots.held("s1")
+    monkeypatch.setattr(askslot.os, "replace", lambda a, b: (_ for _ in ()).throw(OSError("disk full")))
+    ok, why, err = slots.answer("s1", slot, ANS3)
+    assert (ok, why) == (False, "slot") and "could not be written" in err, (ok, why, err)
 
 
 def test_decline_and_chat_go_to_the_slot_with_the_line(shell, monkeypatch):

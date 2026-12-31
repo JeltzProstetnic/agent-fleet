@@ -46,6 +46,16 @@ test("fromCard: the summary of what the user just sent from the card, before the
   assert.equal(S.fromCard(qs, null, "chat", "tell me more").line, "tell me more");
 });
 
+// CFG-1814 (the owner 2026-12-31: "if the waiting period is normal, it should not be shown as error"): a live hook that has not
+// taken the answer within AFOS's wait is a sent answer waiting for the session's next check, never "Not sent".
+test("a 'waiting' reply is a sent answer the session takes at its next check; every other reply is not", () => {
+  const w = S.waiting({ ok: false, why: "waiting", error: "sent — the session takes it at its next check" });
+  assert.deepEqual(w, { label: "Sent — waiting for the session", note: "Sent — the session takes it at its next check." });
+  assert.ok(!/not sent/i.test(w.label + w.note), "no error wording");
+  for (const r of [{ ok: true }, { ok: false, why: "slot", error: "could not be written" }, { ok: false, why: "changed" }, { ok: false, why: "pending" }, null, undefined])
+    assert.equal(S.waiting(r), null, JSON.stringify(r));
+});
+
 test("the Send label: greyed with nothing answered, 'what's answered' with some, plain with all (Q-1322-SKIP)", () => {
   assert.deepEqual(S.sendLabel(4, 0), { text: "Send answers", disabled: true });
   assert.deepEqual(S.sendLabel(4, 2), { text: "Send what's answered (2 of 4)", disabled: false });

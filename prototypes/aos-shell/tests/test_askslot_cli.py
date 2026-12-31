@@ -134,7 +134,7 @@ def test_refusals_write_nothing_and_say_why_in_the_cards_words(tmp_path):
     assert j["ok"] is False and j["why"] == "invalid"
     # the hook does not take it in time: written, reported, left for the hook (as the local card does)
     rc, j, _ = run(ask, "--answer", "--wait", "0.3", stdin=json.dumps(body))
-    assert j["ok"] is False and j["why"] == "slot" and "not taken" in j["error"] and (ask / "s-502.answer").exists()
+    assert j["ok"] is False and j["why"] == "waiting" and "next check" in j["error"] and (ask / "s-502.answer").exists()   # CFG-1814: a wait
     rc, j, _ = run(ask, "--answer", stdin=json.dumps({"sid": "s-502", "id": ROUND["id"], "decline": True}))
     assert j["ok"] is False and j["why"] == "pending", "an answer already on its way: the first wins"
     assert json.loads((ask / "s-502.answer").read_text())["kind"] == "answers", "… and the first is still the one in the file"
@@ -228,7 +228,7 @@ def test_permission_refusals_changed_invalid_pending_slot_and_malformed(tmp_path
     assert j["ok"] is False and j["why"] == "invalid" and "offered no" in j["error"], "always only from the binary's own suggestions"
     perm_slot(ask)
     rc, j, _ = run(ask, "--permission", "--wait", "0.3", stdin=json.dumps(body))
-    assert j["ok"] is False and j["why"] == "slot" and (ask / "s-502.perm.answer").exists()
+    assert j["ok"] is False and j["why"] == "waiting" and (ask / "s-502.perm.answer").exists()
     rc, j, _ = run(ask, "--permission", stdin=json.dumps(dict(body, permission={"deny": True})))
     assert j["ok"] is False and j["why"] == "pending", "the first answer wins"
     before = sorted(os.listdir(ask))

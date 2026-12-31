@@ -195,6 +195,13 @@ _ask_again() {
     echo "$1 — ask it again now, unchanged. This is not an answer and not a decline." >&2
     exit 2
 }
+# _ask_take — a console line (CFG-1363, afk-deactivate.sh §1e) or the AFOS card's answer (CFG-1395; one that does not fit is dropped with a note, the hold goes on): 0 with ANSWER or SLOT set
+_ask_take() {
+    declare -F afd_console_take >/dev/null && afd_console_take "$ASK_SID" && return 0
+    (( AFOS )) && afd_askslot_take "$ASK_SID" || return 1
+    [[ "$(afd_askslot_kind "$ASK_SLOT_ANSWER")" != answers ]] || afd_askslot_output "$INPUT" "$ASK_SLOT_ANSWER" >/dev/null || return 1
+    SLOT="$ASK_SLOT_ANSWER"
+}
 
 # ── the wait: the first answer wins ─────────────────────────────────────────
 while (( $(date +%s) < DEADLINE )); do
@@ -230,14 +237,7 @@ while (( $(date +%s) < DEADLINE )); do
             ANSWER="$R"; break
         fi
     fi
-    # CFG-1363: a line typed at this session's console (afk-deactivate.sh §1e) is the answer.
-    if declare -F afd_console_take >/dev/null && afd_console_take "$ASK_SID"; then break; fi
-    # CFG-1395: the AFOS card's answer. One that does not fit the question is dropped with a note; the hold goes on.
-    if (( AFOS )) && afd_askslot_take "$ASK_SID"; then
-        if [[ "$(afd_askslot_kind "$ASK_SLOT_ANSWER")" != answers ]] || afd_askslot_output "$INPUT" "$ASK_SLOT_ANSWER" >/dev/null; then
-            SLOT="$ASK_SLOT_ANSWER"; break
-        fi
-    fi
+    _ask_take && break
     if (( TG )) && declare -F afd_ask_step >/dev/null; then
         # The queue is peeked in place and the answer deleted by id (CFG-781): a kill between two steps leaves every line
         # inside some file, and older lines stay queued for the next prompt hook instead of being requeued every cycle.
@@ -253,7 +253,7 @@ while (( $(date +%s) < DEADLINE )); do
             (( $(date +%s) - GONE_AT >= GRACE )) && _ask_again "AFOS went away before the user saw this question (no AFOS page for $GRACE s after its heartbeat stopped): the user has not seen or answered it"
         fi
     fi
-    if (( TG )); then sleep "${AFD_AFK_POLL_INTERVAL:-5}"; else sleep "${AFD_ASK_POLL:-1}"; fi
+    if (( TG )); then afd_ask_nap _ask_take && break; else sleep "${AFD_ASK_POLL:-1}"; fi   # CFG-1814: the slot every AFD_ASK_POLL s under AFK too
 done
 
 # ── the outcome ─────────────────────────────────────────────────────────────

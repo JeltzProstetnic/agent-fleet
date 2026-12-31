@@ -2425,9 +2425,11 @@ function permissionCard(p, d) {
   const go = async (permission, outcome) => {
     st.busy = true; err.hidden = true; update(); allow.textContent = "Sending…";
     const r = await api(`/api/session/${encodeURIComponent(p)}/answer`, { id: d.id, permission });
-    if (r.ok) {
-      st.done = outcome; allow.textContent = outcome === "allowed" ? "Allowed" : "Denied"; update();
-      toast(outcome === "allowed" ? "Allowed" : "Denied");
+    const wait = QSum.waiting(r);   // CFG-1814: sent, the live hook takes it at its next check — not an error
+    if (r.ok || wait) {
+      st.done = outcome; allow.textContent = wait ? wait.label : outcome === "allowed" ? "Allowed" : "Denied"; update();
+      if (wait) { err.textContent = wait.note; err.classList.add("qwait"); err.hidden = false; }
+      toast(wait ? wait.note : outcome === "allowed" ? "Allowed" : "Denied");
       pinAnswered(p, d.id); setTimeout(refreshTab, 2000); return;
     }
     st.busy = false; allow.textContent = "Allow once"; update();
@@ -2530,9 +2532,11 @@ function askCard(p, d) {
   const go = async (body, outcome, line) => {
     st.busy = true; err.hidden = true; update(); send.textContent = "Sending…";
     const r = await api(`/api/session/${encodeURIComponent(p)}/answer`, body);
-    if (r.ok) {
-      st.done = outcome; send.textContent = outcome === "answered" ? "Sent" : outcome === "declined" ? "Declined" : "Sent to chat"; send.disabled = true; chat.hidden = true;
-      toast(outcome === "answered" ? "Answers sent" : outcome === "declined" ? "Declined" : "Round dismissed — your line went to the session");
+    const wait = QSum.waiting(r);   // CFG-1814: sent, the live hook takes it at its next check — not an error; the card stays sent until the slot goes
+    if (r.ok || wait) {
+      st.done = outcome; send.textContent = wait ? wait.label : outcome === "answered" ? "Sent" : outcome === "declined" ? "Declined" : "Sent to chat"; send.disabled = true; chat.hidden = true;
+      if (wait) { err.textContent = wait.note; err.classList.add("qwait"); err.hidden = false; }
+      toast(wait ? wait.note : outcome === "answered" ? "Answers sent" : outcome === "declined" ? "Declined" : "Round dismissed — your line went to the session");
       const sum = QSum.fromCard(d.questions, st.answers.map((a) => ({ picks: [...a.picks], text: a.text })), outcome, line);
       if (activeTab !== p) { (sentAnswers[activeTab] ||= []).push({ ...sum, project: p, id: d.id }); const log = $("#chat-log"); if (log) fillLog(log); }
       pinAnswered(p, d.id); setTimeout(refreshTab, 2000); return;   // the pinned card moves on (CFG-1329)

@@ -49,6 +49,10 @@ const QSum = (() => {
     return { text: `Send what's answered (${answered} of ${n})`, disabled: false };
   }
   const hint = (n) => (n > 1 ? "answer what you can — a blank one goes as no answer" : "");
-  return { title, lines, fromCard, sendLabel, hint, qname };
+  // CFG-1814: the server's `waiting` — the live hook has not taken the answer within AFOS's wait; it is sent and stays in the
+  // slot for the session's next check (the card stays, sent, until the slot goes). Null for every other reply.
+  const waiting = (r) => (r && r.why === "waiting"
+    ? { label: "Sent — waiting for the session", note: "Sent — the session takes it at its next check." } : null);
+  return { title, lines, fromCard, sendLabel, hint, qname, waiting };
 })();
 if (typeof module !== "undefined") module.exports = QSum;

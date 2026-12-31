@@ -73,7 +73,7 @@ def shape(d):
 
 def answer(asks, d):
     """The card's answer into the slot: the slot must be live (else `console`), the id the round's (else `changed`), the body the
-    slot's rules (AskSlots.answer: `invalid`, `pending`, `slot`)."""
+    slot's rules (AskSlots.answer: `invalid`, `pending`, `slot`, `waiting` — CFG-1814, sent, not yet taken by the live hook)."""
     slot = asks.held(d["sid"])
     if slot is None:
         return {"ok": False, "why": "console", "error": CONSOLE_ONLY}
