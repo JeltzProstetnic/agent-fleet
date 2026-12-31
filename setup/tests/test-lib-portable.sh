@@ -331,7 +331,8 @@ for _f in global/hooks/config-check.sh global/hooks/checks/04-auto-fix.sh sync-l
           global/hooks/critical-edit-notify.sh global/hooks/email-file-guard.sh global/hooks/fork-guard.sh \
           global/hooks/kill-guard.sh \
           global/hooks/lib-afd-ask.sh global/hooks/lib-afd-asked.sh global/hooks/lib-afd-forward.sh \
-          global/hooks/lib-afd-msg.sh global/hooks/lib-afd-pool.sh global/hooks/lib-afd-scan.sh \
+          global/hooks/lib-afd-msg.sh global/hooks/lib-afd-msg-modes.sh global/hooks/lib-afd-msg-reroute.sh \
+          global/hooks/lib-afd-msg-wake.sh global/hooks/lib-afd-pool.sh global/hooks/lib-afd-scan.sh \
           global/hooks/lib-commit-message-strip.sh global/hooks/lib-commit-scan.sh global/hooks/lib-hook-stdin.sh \
           global/hooks/lib-prose-strip.sh global/hooks/lib-recipient-comms.sh global/hooks/lib-rule-removal.sh \
           global/hooks/lib-secret-detect.sh global/hooks/pkill-guard.sh global/hooks/playwright-value-guard.sh \

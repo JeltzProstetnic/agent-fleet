@@ -52,7 +52,8 @@
 #
 # Queue: $AFD_MSG_DIR/<project>.jsonl (default ~/.afd-msgs), one `afd messages`
 # JSON line per message. Project = lowercased name of the main git repo of a dir.
-# Every function is a silent no-op when the afd CLI is absent.
+# Every function is a silent no-op when the afd CLI is absent. Split into parts beside it (CFG-1788, see the loader below):
+# lib-afd-msg-modes.sh, lib-afd-msg-reroute.sh, lib-afd-msg-wake.sh — callers source this file alone.
 #
 # CFG-1664 S2/S5 (docs/design/cfg1664-1667-fleet-modes.md): the SERVER routes. `afd messages --me <me> --waiting …
 # --projects …` names this consumer's project, its waiting relays and this machine's registry list; the server hands
@@ -78,6 +79,26 @@ _afd_msg_dir() { echo "${AFD_MSG_DIR:-$HOME/.afd-msgs}"; }
 # writes a queue goes through its lock. The load guard is set only once this succeeded,
 # so a failed load does not poison the next attempt in the same shell.
 source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-pool.sh" || return 1
+
+# CFG-1788: this file was split at 600 lines (CFG-171) into parts beside it, moved unchanged and sourced here before any
+# function of this file is defined: lib-afd-msg-modes.sh (the Telegram mode commands, the fleet events, the slow commands
+# after a batch), lib-afd-msg-reroute.sh (question reroute, late-answer route, delivery label) and lib-afd-msg-wake.sh (the
+# wake hint). Callers source this file alone. Fail closed: when a part cannot be sourced, every function the parts defined
+# on the way is removed again and this file returns 1 with none of its own defined and the guard unset — what a caller
+# sees without the lib (as when the pool lib above fails), never a half-loaded library that silently skips a route.
+_afd_msg_parts_load() {
+    local d fn before
+    d=$(dirname "${BASH_SOURCE[0]}")
+    before=$'\n'"$(compgen -A function || true)"$'\n'
+    # each part named literally, so template-push's call graph sees the files it must ship (CFG-1788)
+    source "$d/lib-afd-msg-modes.sh" && source "$d/lib-afd-msg-reroute.sh" && source "$d/lib-afd-msg-wake.sh" && return 0
+    while IFS= read -r fn; do
+        [[ -n "$fn" && "$before" != *$'\n'"$fn"$'\n'* ]] && unset -f "$fn"
+    done < <(compgen -A function)
+    return 1
+}
+_afd_msg_parts_load || { unset -f _afd_msg_parts_load; return 1; }
+unset -f _afd_msg_parts_load
 _LIB_AFD_MSG_LOADED="true"
 
 # afd_project_of <dir> — lowercased name of the MAIN git repo containing <dir>
@@ -178,289 +199,9 @@ _afd_live_waiters() {
     return 0
 }
 
-# _afd_afk_switch <on|off> [afd cli] — set or clear the AFK flag from Telegram, logged, confirmed by the CLI (CFG-1662). A switch-off leaves
-# its time in ~/.afd-afk.off, which the other sessions' AFK_CHANGED line shows (CFG-1036).
-_afd_afk_switch() {
-    if [[ "$1" == on ]]; then
-        date -Iseconds > "$HOME/.afd-afk" 2>/dev/null
-    else
-        rm -f "$HOME/.afd-afk"
-        date '+%Y-%m-%dT%H:%M:%S%z' > "$HOME/.afd-afk.off" 2>/dev/null
-        _afd_parked_lib && parked_user_back afk-off   # CFG-1430: the user's return asks the parked decisions
-    fi
-    # CFG-1662: confirm on Telegram, naming the host (the CLI posts past the DND hold); _AFD_AFK_TOKEN = afk:<on|off>, :noack
-    # when that failed — the consuming session is then told to confirm itself
-    _AFD_AFK_TOKEN="afk:$1"
-    [[ -x "${2:-}" ]] && { timeout -k 2 45 "$2" afk "$1" --ack >/dev/null 2>&1 || _AFD_AFK_TOKEN="afk:$1:noack"; }
-    mkdir -p "$HOME/.claude/logs" 2>/dev/null
-    echo "$(date +%Y-%m-%dT%H:%M:%S%z) afk-$1 by=telegram${_AFD_AFK_TOKEN#afk:$1}" >> "$HOME/.claude/logs/afk.log" 2>/dev/null
-}
-
-# _afd_dnd_switch <cli> <on|off> — a Telegram-only `dnd` / `dnd off` (CFG-1035): the CLI sets or
-# clears ~/.afd-dnd and, at off, sends the digest (bounded: one network call per persona; a kill
-# loses nothing, the CLI recovers the claim next time). --ack: the flag is per machine and the
-# command landed on whichever one polled first, so the CLI tells the user which host it took
-# effect on. Logged. _AFD_DND_TOKEN = dnd:on | dnd:off; :noack when the switch took effect but the
-# acknowledgement could not be sent (CLI exit 3), :failed when the CLI did not succeed.
-_afd_dnd_switch() {
-    local rc=0
-    _AFD_DND_TOKEN="dnd:$2"
-    timeout -k 2 45 "$1" dnd "$2" --ack >/dev/null 2>&1 || rc=$?
-    case "$rc" in 0) ;; 3) _AFD_DND_TOKEN="dnd:$2:noack" ;; *) _AFD_DND_TOKEN="dnd:$2:failed" ;; esac
-    mkdir -p "$HOME/.claude/logs" 2>/dev/null
-    echo "$(date +%Y-%m-%dT%H:%M:%S%z) dnd-$2 by=telegram${_AFD_DND_TOKEN##dnd:$2}" >> "$HOME/.claude/logs/afk.log" 2>/dev/null
-    return 0
-}
-
-# _afd_care_off [by] — a Telegram-only `care off` (by=telegram, the default), or the fleet's (by=fleet, CFG-1667): end
-# caretaking through lib-care.sh (logged by=<by>). _AFD_CARE_TOKEN = care:off (another session was the caretaker),
-# care:off:owner (this one was), care:off:none (it was not on) or care:off:failed (the care lock was busy).
-# 1 when the lib cannot be loaded (or bash < 4.2): the caller queues the text.
-_afd_care_off() {
-    _afd_fleet_care_lib || return 1
-    care_disarm "${1:-telegram}" >/dev/null 2>&1 || true
-    case "${CARE_OFF_RESULT:-}" in
-        owner|none|failed) _AFD_CARE_TOKEN="care:off:$CARE_OFF_RESULT" ;;
-        *) _AFD_CARE_TOKEN="care:off" ;;
-    esac
-    return 0
-}
-
-# _afd_fleet_care_lib — lib-care.sh on first need (bash 4.2+); 1 when it cannot load
-_afd_fleet_care_lib() {
-    (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2) )) || return 1
-    declare -F care_disarm >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-care.sh" 2>/dev/null || return 1
-    declare -F care_disarm >/dev/null
-}
-
-_afd_fleet_log() { mkdir -p "$HOME/.claude/logs" 2>/dev/null; echo "$(date +%Y-%m-%dT%H:%M:%S%z) $*" >> "$HOME/.claude/logs/afk.log" 2>/dev/null; return 0; }
-
-# _afd_csv — stdin lines → one comma-separated line (no trailing newline; empty lines dropped)
-_afd_csv() { local out="" l; while IFS= read -r l; do [[ -n "$l" ]] && out="${out:+$out,}$l"; done; printf '%s' "$out"; }
-
-# _afd_fleet_dnd_end <me> — DND ended elsewhere in the fleet (CFG-1667): lib-dnd.sh's end for this machine — the flag
-# is gone already and AFK follows the server; this stamps the end (DND_END wakes the sessions holding parked decisions)
-# and, with AFK staying on, the one Telegram line of lib-parked.sh. This machine's own digest is the CLI's `dnd flush`,
-# spawned by the poll that mirrored the change (Q-1667-DIGEST: one per machine for now).
-_afd_fleet_dnd_end() {
-    declare -F dnd_end_extras >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-dnd.sh" 2>/dev/null || return 0
-    declare -F dnd_end_extras >/dev/null && { dnd_paths; dnd_end_extras fleet "${1:-}"; }
-    return 0
-}
-
-# _afd_fleet_care_on <threshold|-> — care switched on fleet-wide (CFG-1667; Q-1667-CAREUP, the owner: "Start it
-# automatically"): this machine gets its shift — fleet-care running here: care-self-arm.sh for its pid (a live caretaker
-# of any session: untouched); fleet-care stopped: fleet-care.sh up, detached (it self-arms at its start). _AFD_FC_RESULT =
-# armed | takeover | held | starting | none (no fleet-care script on this machine) | failed. The scripts: AFD_FLEET_CARE_SH /
-# AFD_CARE_SELF_ARM_SH (tests), else the config repo's setup/scripts (lib-detect-repo.sh).
-_afd_fleet_care_on() {
-    local t="${1:-}" repo="" fc sa st pid="" out rc=0
-    _AFD_FC_RESULT=none
-    source "$(dirname "${BASH_SOURCE[0]}")/lib-detect-repo.sh" 2>/dev/null && repo=$(_detect_config_repo 2>/dev/null)
-    fc="${AFD_FLEET_CARE_SH:-${repo:+$repo/setup/scripts/fleet-care.sh}}"
-    sa="${AFD_CARE_SELF_ARM_SH:-${repo:+$repo/setup/scripts/care-self-arm.sh}}"
-    [[ -n "$fc" && -f "$fc" ]] || return 0
-    st=$(timeout -k 1 10 bash "$fc" status 2>/dev/null </dev/null) || true
-    [[ "$st" =~ running\ pid=([0-9]+) ]] && pid="${BASH_REMATCH[1]}"
-    if [[ -n "$pid" && -f "$sa" ]]; then
-        [[ "$t" =~ ^(5[0-9]|6[0-9]|7[0-9]|8[0-9]|90)$ ]] && export CARE_FLEET_THRESHOLD="$t"
-        out=$(timeout -k 2 20 bash "$sa" "$pid" 2>/dev/null </dev/null) || rc=$?
-        unset CARE_FLEET_THRESHOLD
-        case "$rc $out" in
-            "0 CARE_TAKEOVER"*) _AFD_FC_RESULT=takeover ;;
-            "0 CARE_ARMED"*)    _AFD_FC_RESULT=armed ;;
-            "0 ")               _AFD_FC_RESULT=held ;;      # a live caretaker holds this machine's shift already
-            *)                  _AFD_FC_RESULT=failed ;;
-        esac
-    else
-        (setsid bash "$fc" up </dev/null >/dev/null 2>&1 &)
-        _AFD_FC_RESULT=starting
-    fi
-    return 0
-}
-
-# _afd_fleet_care_threshold <n> — the fleet's restart threshold changed while care is on: this machine's shift takes it
-_afd_fleet_care_threshold() {
-    [[ "${1:-}" =~ ^(5[0-9]|6[0-9]|7[0-9]|8[0-9]|90)$ ]] && _afd_fleet_care_lib || return 0
-    care_paths
-    [[ -f "$CARE_F" ]] || return 0
-    care_locked _care_set_threshold "$1" >/dev/null 2>&1 || true
-    return 0
-}
-
-# _afd_fleet_events <me> — CFG-1667: the fleet transitions the CLI mirrored into this machine's flags on this poll
-# ($AFD_MSG_DIR/.fleet/events, one line each; taken by rename, so a second hook polling at once sees nothing): the bash
-# side effects a local switch runs, and one token per line in _AFD_FLEET_TOKENS (space-separated) for the caller:
-#   afk off            the user's return (lib-parked.sh parked_user_back)      fleet:afk:off
-#   afk on                                                                    fleet:afk:on
-#   dnd on             (the CLI wrote the flag and ~/.afd-dnd.afk-before)      fleet:dnd:on
-#   dnd off            lib-dnd.sh's end (_afd_fleet_dnd_end)                  fleet:dnd:off
-#   care on <t>        this machine's shift (_afd_fleet_care_on)              fleet:care:on:<armed|takeover|held|starting|none|failed>
-#   care off           care_disarm fleet                                      fleet:care:off[:owner|:none|:failed|:nolib]
-#   care threshold <n> this machine's shift takes it                          fleet:care:threshold:<n>
-#   dropped <m> <on|off>  an offline switch the server did not take           fleet:dropped:<m>:<on|off>
-_afd_fleet_events() {
-    local f="$(_afd_msg_dir)/.fleet/events" mine line kind a b old pid now
-    _AFD_FLEET_TOKENS=""
-    # Review L1: a hook killed mid-way (SIGKILL and Claude Code's hook timeout skip traps) strands its taken copy
-    # events.<pid> with the transitions in it — a dead owner's lines (or a copy older than 2 min, whatever its pid
-    # says) are queued again here; a live hook's copy is its own.
-    now=$(date +%s)
-    for old in "$f".[0-9]*; do
-        [[ -f "$old" ]] || continue
-        pid="${old##*.}"
-        [[ "$pid" =~ ^[0-9]+$ && "$pid" != "$$" ]] || continue
-        if kill -0 "$pid" 2>/dev/null && (( now - $(stat -c %Y "$old" 2>/dev/null || echo "$now") < 120 )); then continue; fi
-        cat "$old" >> "$f" 2>/dev/null && rm -f "$old"
-    done
-    [[ -s "$f" ]] || return 0
-    mine="$f.$$"
-    mv -f "$f" "$mine" 2>/dev/null || return 0
-    while IFS= read -r line; do
-        read -r kind a b <<< "$line"
-        case "$kind $a" in
-            "afk off")        _afd_parked_lib && parked_user_back afk-off; _afd_fleet_log "afk-off by=fleet"; _AFD_FLEET_TOKENS+=" fleet:afk:off" ;;
-            "afk on")         _afd_fleet_log "afk-on by=fleet"; _AFD_FLEET_TOKENS+=" fleet:afk:on" ;;
-            "dnd on")         _afd_fleet_log "dnd-on by=fleet"; _AFD_FLEET_TOKENS+=" fleet:dnd:on" ;;
-            "dnd off")        _afd_fleet_dnd_end "$1"; _AFD_FLEET_TOKENS+=" fleet:dnd:off" ;;
-            "care on")        _afd_fleet_care_on "$b"; _AFD_FLEET_TOKENS+=" fleet:care:on:$_AFD_FC_RESULT" ;;
-            "care off")       if _afd_care_off fleet; then _AFD_FLEET_TOKENS+=" fleet:${_AFD_CARE_TOKEN}"; else _AFD_FLEET_TOKENS+=" fleet:care:off:nolib"; fi ;;
-            "care threshold") _afd_fleet_care_threshold "$b"; _AFD_FLEET_TOKENS+=" fleet:care:threshold:$b" ;;
-            "dropped "*)      [[ -n "$a" && -n "$b" ]] && _AFD_FLEET_TOKENS+=" fleet:dropped:$a:$b" ;;
-        esac
-    done < "$mine"
-    rm -f "$mine"
-    _AFD_FLEET_TOKENS="${_AFD_FLEET_TOKENS# }"
-    return 0
-}
-
-# _afd_loop_off <tag> — a Telegram-only `loop off` (CFG-1257): end the loops of the project <tag> names (a
-# unique prefix works), every loop on this machine without one. _AFD_LOOP_TOKEN = loop:off:<n ended>. 1 when
-# lib-loop.sh cannot load (or bash < 4.2): the caller queues the text.
-_afd_loop_off() {
-    local scope=all
-    (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 2) )) || return 1
-    declare -F loop_disarm >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-loop.sh" 2>/dev/null || return 1
-    declare -F loop_disarm >/dev/null || return 1
-    [[ -z "${1-}" ]] || scope=$(_afd_resolve_target "${1,,}"); scope="${scope:-$1}"
-    loop_disarm telegram "$scope" >/dev/null 2>&1 || true
-    _AFD_LOOP_TOKEN="loop:off:${LOOP_OFF_N:-0}"
-}
-
-# _afd_parked_lib — load lib-parked.sh (CFG-1430: the user's return stamps) on first need; 1 when it cannot load
-_afd_parked_lib() {
-    declare -F parked_user_back >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-parked.sh" 2>/dev/null || return 1
-    declare -F parked_user_back >/dev/null
-}
-
-# _afd_dnd_end — DND ended by the user's Telegram message (CFG-1257): lib-dnd.sh's end after the CLI's `dnd off`
-_afd_dnd_end() {
-    declare -F dnd_end_extras >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-dnd.sh" 2>/dev/null || return 0
-    declare -F dnd_end_extras >/dev/null && { dnd_paths; dnd_end_extras telegram "${_AFD_DND_ME:-}"; }   # the consumer: the notice's tag
-    return 0
-}
-
-# _afd_asked_lib — load lib-afd-asked.sh (CFG-1034) on first need; 1 when it cannot load.
-_afd_asked_lib() {
-    declare -F afd_reask >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-asked.sh" 2>/dev/null
-    declare -F afd_reask >/dev/null
-}
-
-# _afd_reask <cli> — a Telegram-only `re-ask`: _AFD_REASK_TOKEN = reask:<re-sent>:<defaults
-# summarised>. 1 when the lib cannot be loaded: the caller queues the text.
-_afd_reask() {
-    local n="" m=""
-    _afd_asked_lib || return 1
-    read -r n m <<< "$(afd_reask "$1")"
-    _AFD_REASK_TOKEN="reask:${n:-0}:${m:-0}"
-}
-
-# _afd_fwd_lib — load lib-afd-forward.sh (CFG-1039) on first need; 1 when it cannot load.
-_afd_fwd_lib() {
-    declare -F afd_question_route >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-forward.sh" 2>/dev/null
-    declare -F afd_question_route >/dev/null
-}
-
-# afd_delivery_label <json line> <me> — "<time>\x1f<persona>\x1f<label>", then the text, for a line
-# the prompt hook or the idle waiter delivers (lib-afd-forward.sh); without that lib, no label.
-afd_delivery_label() {
-    _afd_fwd_lib && { _afd_fwd_delivery "$@"; return; }
-    printf '%s' "$1" | _python3 -I -c 'import json,sys; d=json.load(sys.stdin); print("%s\x1f%s\x1f" % (str(d.get("timestamp",""))[:16], d.get("persona") or "")); print(d.get("message",""))' 2>/dev/null
-}
-
-# _afd_question_reroute <json line> <text> <live waiters> — CFG-1039: 0 with _AFD_RR_TARGET (the
-# project) and _AFD_RR_LINE (the line, bound to its question or marked ambiguous) when the text starts
-# with a question number of a waiting relay (lib-afd-forward.sh); 1 otherwise. An ambiguous line's
-# notice for the user is added to afd_route_messages' _AFD_RR_NOTICES, which _afd_run_later sends.
-# Fast path: no relay waiting or no digit in the text, no python.
-_afd_question_reroute() {
-    local out first
-    [[ -n "$3" && "$2" =~ [0-9] ]] || return 1
-    _afd_fwd_lib || return 1
-    out=$(afd_question_route "$1" "$3"); first="${out%%$'\n'*}"
-    [[ "$first" == *' {'* ]] || return 1
-    _AFD_RR_TARGET="${first%% *}"; _AFD_RR_LINE="${first#* }"
-    [[ "$out" == *$'\n'"NOTICE "* ]] && _AFD_RR_NOTICES+="${out#*$'\n'NOTICE }"$'\n'
-    return 0
-}
-
-# _afd_run_later <cli> <command>… — the slow Telegram commands (a dnd switch with its digest, re-ask
-# with one call per question), in order, only once every consumed line is filed: `afd messages`
-# has already acknowledged the batch on the server, so a kill while they ran lost the lines after
-# them (review #6). Sets _AFD_LATER_DND and _AFD_LATER_REASK to their status tokens. Then it sends the
-# notices of messages that answered neither of two waiting questions (CFG-1039, Q-1039-4), one line
-# each from afd_route_messages' _AFD_RR_NOTICES, each already tagged with the project the message
-# pointed at (review 3 N-1), so a Telegram Reply to it goes there.
-_afd_run_later() {
-    local cli="$1" c n; shift
-    _AFD_LATER_DND="" _AFD_LATER_REASK=""
-    for c in "$@"; do
-        case "$c" in
-            dnd:end) _afd_dnd_switch "$cli" off; _afd_dnd_end; _AFD_LATER_DND="dnd:end${_AFD_DND_TOKEN#dnd:off}" ;;
-            dnd:*) _afd_dnd_switch "$cli" "${c#dnd:}"; _AFD_LATER_DND="$_AFD_DND_TOKEN" ;;
-            reask) _afd_reask "$cli" && _AFD_LATER_REASK="$_AFD_REASK_TOKEN" ;;
-        esac
-    done
-    while IFS= read -r n; do
-        [[ -n "$n" ]] && timeout -k 2 45 "$cli" notify all "$n" --channel telegram --type info >/dev/null 2>&1
-    done <<< "${_AFD_RR_NOTICES:-}"
-    return 0
-}
-
-# _afd_late_lib — lib-afd-late-bind.sh (CFG-1784) on first need; 1 when it cannot load.
-_afd_late_lib() {
-    declare -F afd_late_bind >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-late-bind.sh" 2>/dev/null
-    declare -F afd_late_bind >/dev/null
-}
-
-# _afd_late_candidate <line> <text> — 0 when the line may be a late answer (lib-afd-late-bind.sh judges it): a Telegram
-# Reply (reply_to a number), a leading or bare number after an optional @tag, a "#N", or a question ID (Q-…). Pure bash;
-# anything else never reaches the server.
-_afd_late_candidate() {
-    local t="${2#"${2%%[![:space:]]*}"}" reply='"reply_to":[[:space:]]*[1-9]' num='^(@[A-Za-z0-9_.-]+[[:space:]:,]*)?[#@]?[0-9]+[:,.)]?([[:space:]]|$)' qid='[Qq]-[A-Za-z0-9]'
-    [[ "$1" =~ $reply ]] && return 0
-    [[ "$t" =~ $num ]] && return 0
-    [[ "$t" == *'#'[0-9]* ]] && return 0
-    [[ "$t" =~ $qid ]] && return 0
-    return 1
-}
-
-# _afd_late_route <line> <me> <live waiters> — CFG-1784: the verdict of lib-afd-late-bind.sh on a consumed line, judged
-# from the server's rows and recorded there (never here): 0 with _AFD_LB_VERB (BIND | SKIP | OPEN | DROP), _AFD_LB_TARGET
-# (the project the line is filed for), _AFD_LB_LINE (the line, labelled) and _AFD_LB_NOTICE (one Telegram line for the
-# user, or empty); 1 for NONE — today's routing. Fast path: _afd_late_candidate first, no python otherwise.
-_afd_late_route() {
-    local out first
-    _AFD_LB_VERB="" _AFD_LB_TARGET="" _AFD_LB_LINE="" _AFD_LB_NOTICE=""
-    _afd_late_lib || return 1
-    out=$(afd_late_bind "$1" "$2" "$3"); first="${out%%$'\n'*}"
-    case "$first" in BIND\ *|SKIP\ *|OPEN\ *|DROP\ *) ;; *) return 1 ;; esac
-    _AFD_LB_VERB="${first%% *}"; first="${first#* }"
-    _AFD_LB_TARGET="${first%% *}"; _AFD_LB_LINE="${first#* }"
-    [[ "$_AFD_LB_TARGET" == - ]] && _AFD_LB_TARGET=""
-    [[ "$out" == *$'\n'"NOTICE "* ]] && { _AFD_LB_NOTICE="${out#*$'\n'NOTICE }"; _AFD_LB_NOTICE="${_AFD_LB_NOTICE%%$'\n'*}"; }
-    return 0
-}
+# The Telegram mode commands (afk / dnd / care off / loop off / re-ask), the fleet events and the slow commands after a
+# batch live in lib-afd-msg-modes.sh; the question reroute, the late-answer route and the delivery label in
+# lib-afd-msg-reroute.sh (both sourced above, CFG-1788).
 
 # afd_route_messages <me> — consume pending messages, file each into its queue.
 # Prints "afk:on"/"afk:off" for a Telegram AFK switch, "dnd:on|dnd:off[:failed]" for a Telegram
@@ -604,60 +345,4 @@ try: print(int(json.load(sys.stdin).get('id', 0)))
 except Exception: print(0)" 2>/dev/null
 }
 
-# afd_wake_hint <me> <session_id> — CFG-776. A session drains its queue only on its
-# own next prompt, so a message filed for an IDLE session waits forever unless some
-# other session wakes it (2026-10-19: the user's @aiware messages sat 10+ min). Hooks
-# cannot call SendMessage, so every hook that sees the model prints this hint: one
-# line naming each OTHER project whose queue has been undelivered for longer than
-# AFD_WAKE_AFTER seconds (default 30), at most once per session per message id.
-# Fast path: no queue files → no output, no python.
-afd_wake_hint() {
-    local me="$1" sid="${2:-nosession}" dir q p after now told ids new out=""
-    dir=$(_afd_msg_dir)
-    compgen -G "$dir/*.jsonl" >/dev/null || return 0
-    after="${AFD_WAKE_AFTER:-30}"; now=$(date +%s)
-    told="$dir/.told/${sid//[^A-Za-z0-9_-]/_}"
-    for q in "$dir"/*.jsonl; do
-        p=$(basename "$q" .jsonl)
-        [[ "$p" == "$me" || ! -s "$q" ]] && continue
-        (( now - $(stat -c %Y "$q" 2>/dev/null || echo "$now") >= after )) || continue
-        ids=$(_python3 -I -c "
-import sys, json
-for l in open(sys.argv[1]):
-    try: i = int(json.loads(l).get('id', 0) or 0)
-    except Exception: continue
-    if i > 0: print(i)   # a relay line (CFG-1809 (b): relay_q, no id) is no Telegram message of his" "$q" 2>/dev/null)
-        new=""
-        for id in $ids; do
-            grep -qx "$p:$id" "$told" 2>/dev/null && continue
-            new="$new #$id"
-            mkdir -p "$dir/.told" && echo "$p:$id" >> "$told"
-        done
-        [[ -n "$new" ]] && out="$out @$p:$new ($(_afd_live_session "$p"));"
-    done
-    [[ -n "$out" ]] || return 0
-    echo "TELEGRAM_UNDELIVERED (CFG-776):${out%;} — Telegram message(s) from the user are queued for another project whose session has not picked them up (it is probably idle; a session drains its queue only on its next prompt). Do not act on them. For each one named live: SendMessage to the quoted name (its current ListAgents name, resolved by pid — never search by project name): \"Telegram message(s) are queued for you; your prompt hook delivers them.\" For each with no live session, tell the user: afd notify all \"[$me] @<project> has no live session; your message waits for its next start\" --channel telegram"
-}
-
-# _afd_live_session <project> — CFG-1636: "live as pid <pid>, ListAgents name \"<name>\"" for each live pid whose Claude
-# Code session record has that project as its cwd (basename, or the project above a .claude/worktrees/ path), else "no
-# live session". ListAgents shows the record's auto title, never the project name, and records live in every config dir
-# (the mirror, claude-swap stores), so all are read; only a record with a messagingSocketPath is a session (a claude-swap
-# lease record has the af shell's pid and no socket). AFD_SESSION_DIRS (colon-separated) replaces the defaults (tests).
-_afd_live_session() {
-    local dirs="${AFD_SESSION_DIRS:-${CLAUDE_CONFIG_DIR:+$CLAUDE_CONFIG_DIR/sessions:}$HOME/.cc-mirror/mclaude/config/sessions:$HOME/.local/share/claude-swap/sessions/*/sessions}"
-    _python3 -I -c '
-import glob, json, os, re, sys
-p, seen, out = sys.argv[1], set(), []
-for d in sys.argv[2].split(":"):
-    for f in glob.glob(os.path.join(d, "*.json")):
-        try: r = json.load(open(f))
-        except Exception: continue
-        pid, cwd = r.get("pid"), r.get("cwd") or ""
-        m = re.match(r"(.*)/\.claude/worktrees/", cwd)
-        if not r.get("messagingSocketPath") or not isinstance(pid, int) or pid in seen or os.path.basename(m.group(1) if m else cwd.rstrip("/")) != p: continue
-        try: os.kill(pid, 0)
-        except Exception: continue
-        seen.add(pid); out.append("live as pid %d, ListAgents name \"%s\"" % (pid, r.get("name") or "?"))
-print("; ".join(out) or "no live session")' "$1" "$dirs" 2>/dev/null || echo "liveness unknown"
-}
+# afd_wake_hint and _afd_live_session (the TELEGRAM_UNDELIVERED hint, CFG-776/1636) live in lib-afd-msg-wake.sh (CFG-1788).

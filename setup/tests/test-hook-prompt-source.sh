@@ -240,7 +240,7 @@ run_test "afk: a typed 'afk off' still ends AFK in a session with crons" test_af
 _older_lib_dir() {
     local d="$TEST_TMPDIR/hooks-older-lib" h="$REPO_ROOT/global/hooks"
     mkdir -p "$d"
-    cp "$HOOK_PATH" "$AFK_HOOK" "$h/lib-portable.sh" "$h/lib-afd-msg.sh" "$h/lib-afd-pool.sh" "$d/"
+    cp "$HOOK_PATH" "$AFK_HOOK" "$h/lib-portable.sh" "$h/lib-afd-msg.sh" "$h/"lib-afd-msg-*.sh "$h/lib-afd-pool.sh" "$d/"
     { cat "$h/lib-hook-stdin.sh"; echo 'unset -f hook_prompt_user_text hook_prompt_is_synthetic'; } > "$d/lib-hook-stdin.sh"
     echo "$d"
 }

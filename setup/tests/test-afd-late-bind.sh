@@ -882,7 +882,7 @@ t_consent_paths_read_no_local_state() {
     assert_not_contains "$code" "datetime.now" "no local clock enters a verdict (datetime.now)"
     assert_not_contains "$code" ".asked.jsonl" "the agent-writable record is not read"
     assert_eq "1" "$(grep -c 'agent_gate_py record' "$src")" "consent is recorded in ONE place of the module (got $(grep -c 'agent_gate_py record' "$src"))"
-    assert_eq "0" "$(grep -c 'agent_gate_py record' "$REPO_ROOT/global/hooks/lib-afd-asked.sh" "$REPO_ROOT/global/hooks/lib-afd-forward.sh" "$REPO_ROOT/global/hooks/lib-afd-msg.sh" "$REPO_ROOT/global/hooks/afk-deactivate.sh" "$REPO_ROOT/global/hooks/afd-idle-wake.sh" | awk -F: '{s+=$2} END {print s+0}')" "no delivery or routing file records consent"
+    assert_eq "0" "$(grep -c 'agent_gate_py record' "$REPO_ROOT/global/hooks/lib-afd-asked.sh" "$REPO_ROOT/global/hooks/lib-afd-forward.sh" "$REPO_ROOT/global/hooks/lib-afd-msg.sh" "$REPO_ROOT/global/hooks/"lib-afd-msg-*.sh "$REPO_ROOT/global/hooks/afk-deactivate.sh" "$REPO_ROOT/global/hooks/afd-idle-wake.sh" | awk -F: '{s+=$2} END {print s+0}')" "no delivery or routing file records consent"
     assert_file_not_exists "$REPO_ROOT/global/hooks/lib-afd-late-consent.sh" "the old recorder is gone"
 }
 run_t "the module reads no mtime, clock or .asked.jsonl for a verdict; only it records consent" t_consent_paths_read_no_local_state

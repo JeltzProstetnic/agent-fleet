@@ -648,7 +648,7 @@ _python_shim() {   # PATH prefix whose python3 logs each call to $PYLOG, then ru
 _hooks_copy() {    # <dir> [with-care] — the hook and its libs, with or without lib-care.sh
     local d="$1" f
     mkdir -p "$d"
-    for f in afk-deactivate.sh lib-afd-msg.sh lib-afd-pool.sh lib-hook-stdin.sh lib-detect-repo.sh lib-portable.sh; do
+    for f in afk-deactivate.sh lib-afd-msg.sh lib-afd-msg-modes.sh lib-afd-msg-reroute.sh lib-afd-msg-wake.sh lib-afd-pool.sh lib-hook-stdin.sh lib-detect-repo.sh lib-portable.sh; do
         cp "$REPO_ROOT/global/hooks/$f" "$d/"
     done
     [[ "${2:-}" == with-care ]] && cp "$LIB" "$d/"

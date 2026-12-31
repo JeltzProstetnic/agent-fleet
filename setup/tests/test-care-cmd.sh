@@ -367,7 +367,7 @@ test_deployed_lib_by_default() {
     assert_eq "" "$(ls -A "$TEST_TMPDIR/state")" "and changes nothing: no fallback to another copy (state dir: $(ls -A "$TEST_TMPDIR/state"))"
     local f
     mkdir -p "$HOME/.claude/hooks"
-    for f in lib-care.sh lib-care-match.sh lib-detect-repo.sh lib-portable.sh lib-afd-msg.sh lib-afd-pool.sh; do
+    for f in lib-care.sh lib-care-match.sh lib-detect-repo.sh lib-portable.sh lib-afd-msg.sh lib-afd-msg-modes.sh lib-afd-msg-reroute.sh lib-afd-msg-wake.sh lib-afd-pool.sh; do
         cp "$REPO_ROOT/global/hooks/$f" "$HOME/.claude/hooks/"
     done
     run_cmd alpha

@@ -460,7 +460,7 @@ run_test "A3: a marker temp file in .waiting is not another relay" test_marker_t
 test_relay_fails_fast_without_the_answer_lib() {
     setup_env
     local d="$TEST_TMPDIR/hooks"; mkdir -p "$d"
-    cp "$HOOK" "$REPO_ROOT/global/hooks/afd-ask.sh" "$REPO_ROOT/global/hooks/lib-afd-msg.sh" "$REPO_ROOT/global/hooks/lib-afd-pool.sh" "$REPO_ROOT/global/hooks/lib-afd-ask.sh" "$d/"
+    cp "$HOOK" "$REPO_ROOT/global/hooks/afd-ask.sh" "$REPO_ROOT/global/hooks/lib-afd-msg.sh" "$REPO_ROOT/global/hooks/"lib-afd-msg-*.sh "$REPO_ROOT/global/hooks/lib-afd-pool.sh" "$REPO_ROOT/global/hooks/lib-afd-ask.sh" "$d/"
     local t0=$SECONDS rc=0
     HOME="$MOCK_HOME" AFD_AFK_TIMEOUT=30 AFD_AFK_POLL_INTERVAL=1 bash "$d/afd-relay.sh" < <(ask_json alpha) > "$TEST_TMPDIR/out" 2> "$TEST_TMPDIR/err" || rc=$?
     local took=$(( SECONDS - t0 ))

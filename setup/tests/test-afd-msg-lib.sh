@@ -352,7 +352,7 @@ run_test "marker: written atomically; an empty marker is never deleted" test_emp
 # first load poisoned every later one in the same shell.
 test_lib_guard_set_only_after_pool_lib_loads() {
     setup_env
-    local d="$TEST_TMPDIR/libs"; mkdir -p "$d"; cp "$LIB" "$d/"
+    local d="$TEST_TMPDIR/libs"; mkdir -p "$d"; cp "$LIB" "$REPO_ROOT/global/hooks/"lib-afd-msg-*.sh "$d/"   # its parts (CFG-1788)
     local out
     out=$(bash -c 'source "$1/lib-afd-msg.sh" 2>/dev/null; echo "rc=$? loaded=${_LIB_AFD_MSG_LOADED:-no}"; cp "$2" "$1/"; source "$1/lib-afd-msg.sh" && declare -F afd_claim >/dev/null && echo retry-ok' _ "$d" "$REPO_ROOT/global/hooks/lib-afd-pool.sh")
     assert_contains "$out" "rc=1 loaded=no" "a failed pool-lib source leaves the msg lib unloaded (out: $out)"
@@ -465,7 +465,7 @@ fi
 test_telegram_care_off_inert_without_lib() {
     setup_env
     local d="$TEST_TMPDIR/hooks-no-care" out
-    mkdir -p "$d"; cp "$LIB" "$REPO_ROOT/global/hooks/lib-afd-pool.sh" "$d/"
+    mkdir -p "$d"; cp "$LIB" "$REPO_ROOT/global/hooks/"lib-afd-msg-*.sh "$REPO_ROOT/global/hooks/lib-afd-pool.sh" "$d/"
     printf 'active 1700000000 4242 alpha sess-x 75\n' > "$HOME/.afd-care"
     pending '{"id":28,"message":"care off","timestamp":"t","persona":"Bot"}'
     out=$(bash -c 'source "$1"; afd_route_messages config-repo; afd_take_messages config-repo' _ "$d/lib-afd-msg.sh")
@@ -665,7 +665,17 @@ test_real_home_counts_only_repos() {
     assert_neq "0" "$n" "the real home must yield at least one project"
     assert_eq "" "$bad" "folders without .git counted as projects:$bad"
 }
-run_test "real home: only git repos count as projects" test_real_home_counts_only_repos
+# CFG-1788: the "at least one" assertion measures the runner's home, not the lib — a test box's home (this sandbox's
+# /home/tester, the Z8 gate's container) holds no git repo, so the lib rightly knows none and the test failed there. Where
+# no non-hidden dir directly under the real home has a .git (found by find, not by the lib) there is nothing real to count:
+# skipped with the measured reason; wherever one exists both assertions run unchanged.
+_RH="${REAL_HOME:-$HOME}"   # setup_test sets REAL_HOME; between tests HOME is the real one again
+_REAL_REPO=$(find "$_RH" -mindepth 2 -maxdepth 2 -name .git -not -path "$_RH/.*" -print -quit 2>/dev/null || true)
+if [[ -n "$_REAL_REPO" ]]; then
+    run_test "real home: only git repos count as projects" test_real_home_counts_only_repos
+else
+    skip_test "real home: only git repos count as projects" "measured: no git repo directly under $_RH (a test box's home), nothing real to count"
+fi
 
 # ── CFG-838: a Telegram Reply belongs to the session that SENT the replied-to message ──
 # 2026-10-25: the user replied "Test" to config-repo's info message #529. The server stored

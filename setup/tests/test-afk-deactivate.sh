@@ -110,7 +110,7 @@ run_test "typed 'afk off' quoting a marker mid-text still ends AFK" test_afk_off
 test_missing_stdin_lib_falls_back() {
     setup_env
     local d="$TEST_TMPDIR/hooks-no-stdin-lib"; mkdir -p "$d"
-    cp "$HOOK" "$REPO_ROOT/global/hooks/lib-afd-msg.sh" "$REPO_ROOT/global/hooks/lib-afd-pool.sh" "$d/"
+    cp "$HOOK" "$REPO_ROOT/global/hooks/lib-afd-msg.sh" "$REPO_ROOT/global/hooks/"lib-afd-msg-*.sh "$REPO_ROOT/global/hooks/lib-afd-pool.sh" "$d/"
     local real_hook="$HOOK" rc=0
     HOOK="$d/afk-deactivate.sh"
     touch "$HOME/.afd-afk"
