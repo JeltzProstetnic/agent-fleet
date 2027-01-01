@@ -14,6 +14,7 @@ import os
 import stat
 import threading
 import time
+import urllib.error
 import urllib.request
 
 import pytest
@@ -186,10 +187,24 @@ def test_page_polls_touch_the_heartbeat_at_most_once_a_second(shell):
     assert not beat.exists(), "a non-page poll (another tool's call) is no heartbeat"
 
 
-def _beacon(base, raw=b'{"gone":true}', ctype="text/plain;charset=UTF-8"):
-    req = urllib.request.Request(base + "/api/afos-alive", data=raw, headers={"Content-Type": ctype}, method="POST")
+def _beacon(base, raw=b'{"gone":true}', ctype="text/plain;charset=UTF-8", origin=None):
+    req = urllib.request.Request(base + "/api/afos-alive", data=raw, headers={"Content-Type": ctype, **({"Origin": origin} if origin else {})}, method="POST")
     with urllib.request.urlopen(req, timeout=10) as r:
         return json.loads(r.read())
+
+
+def test_afos_alive_refuses_a_foreign_origins_gone_beacon_and_takes_the_pages_own(shell):
+    """C3 review finding 3: text/plain needs no preflight, so another origin — the office listener's (:8435), any site — could
+    beacon {"gone": true} and release his held questions; only the page's own origin (or none, a tool) is taken."""
+    beat = shell["ask"] / ".afos"
+    _get(shell["base"] + "/api/afos-alive")
+    assert beat.exists()
+    for foreign in ("http://127.0.0.1:8435", "https://evil.example"):
+        with pytest.raises(urllib.error.HTTPError) as e:
+            _beacon(shell["base"], origin=foreign)
+        assert e.value.code == 403, foreign
+        assert beat.exists(), f"a beacon from {foreign} removes nothing"
+    assert _beacon(shell["base"], origin=shell["base"]) == {"ok": True, "gone": True} and not beat.exists(), "the page's own origin still works"
 
 
 def test_a_hidden_page_heartbeats_and_a_closing_page_beacons_gone(shell):

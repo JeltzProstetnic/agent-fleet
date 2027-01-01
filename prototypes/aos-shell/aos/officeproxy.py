@@ -3,8 +3,9 @@
 Z8's loopback only).
 
 The editor the page shows in an iframe comes from CODE (`/office/browser/<hash>/cool.html`), its WebSocket (`/office/cool/<doc>/ws`)
-and its few HTTP calls too — all through this relay, so the page's CSP `frame-src 'self'` and CODE's own frame-ancestors (the WOPI
-host's origin) both pass with no second origin and no Windows window tricks. HTTP is relayed request by request (the body read
+and its few HTTP calls too — all through this relay. Since C3 (review 2026-12-31) the relay lives on AFOS's OFFICE LISTENER
+(server.make_office, 127.0.0.1:8435, /office/ and nothing else), so the editor runs in an origin of its own and never the page's;
+CODE's frame-ancestors (the host it is reached by, `127.0.0.1:*`) lets the page frame it. HTTP is relayed request by request (the body read
 whole, at most MAX_BODY), the WebSocket upgrade is handed upstream with the page's own Sec-WebSocket-Key and the 101 given back as
 it came, then bytes both ways until either side closes (aos/browserproxy.splice; CODE's idle sessions may sit for hours).
 

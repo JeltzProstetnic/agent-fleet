@@ -254,3 +254,24 @@ def test_mark_adds_flags_to_the_view_and_the_view_still_names_no_path(host, docx
     v = host.view()[0]
     assert v["remote"] is True and v["pending"] is True and "path" not in v and "sink" not in v and docx not in json.dumps(v)
     assert host.mark(rec["id"], pending=False) and host.view()[0]["pending"] is False
+
+
+# ---- CFG-1507 C3: the page's tab after a reload, its place, a document already open -----------------------------------------------
+def test_renew_gives_an_open_record_one_more_token_for_a_page_that_reloaded(host, docx):
+    rec, _ = host.open(docx, place="chatw-1", project="alpha")
+    again = host.renew(rec["id"])
+    assert again["id"] == rec["id"] and again["token"] and again["token"] != rec["token"] and again["ttl"] > 0
+    assert again["wopisrc"] == rec["wopisrc"] and again["place"] == "chatw-1" and again["project"] == "alpha" and "path" not in again
+    for tok in (rec["token"], again["token"]):   # both tokens open the file
+        assert host.route("GET", f"/wopi/files/{rec['id']}", q(tok), {})[0] == 200
+    assert host.renew("nope") is None and host.renew(None) is None
+    host.close(rec["id"])
+    assert host.renew(rec["id"]) is None, "a closed record is gone"
+
+
+def test_set_place_moves_the_record_s_tab_and_id_of_finds_an_open_path(host, docx):
+    rec, _ = host.open(docx)
+    assert host.id_of(docx) == rec["id"] and host.id_of("/nowhere/x.docx") is None and host.id_of(None) is None
+    assert host.set_place(rec["id"], "chatw-2") is True and host.view()[0]["place"] == "chatw-2"
+    assert host.set_place(rec["id"], "") is False and host.set_place("nope", "chat") is False and host.set_place(rec["id"], 3) is False
+    assert host.view()[0]["place"] == "chatw-2"

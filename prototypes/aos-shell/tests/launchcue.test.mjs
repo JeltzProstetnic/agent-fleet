@@ -75,6 +75,13 @@ test("a LibreOffice app docked in the chat waits for its document's window", () 
   assert.deepEqual(C.settle(p, apps(false), [{ key: "lo-2", ready: true }, { key: "lo-3", ready: true }], 300).done, [k]);
 });
 
+test("CFG-1507 C3: a LibreOffice app of the taskbar opens the embedded office's new-document dialog — nothing to wait for", () => {
+  const p = {};
+  const k = C.begin(p, writer, 0);
+  C.answer(p, k, writer, { ok: true, office: { kind: "writer" } });
+  assert.ok(!C.on(p, k), "the dialog is the feedback; no Windows app is started, so the running flag would never come");
+});
+
 test("settle copes with a missing list (PC off, nothing loaded yet)", () => {
   const p = {};
   const k = C.begin(p, writer, 0);

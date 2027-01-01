@@ -703,6 +703,25 @@ h2.favhead:hover .bmbar, h2.favhead.bm-open .bmbar { display: flex; }
 .tab.site-tab .resume { background: #e5484d; color: #fff; border: 0; border-radius: 5px; padding: 1px 7px; font-size: 11px; font-weight: 600; line-height: 1.4; cursor: pointer; }
 .tab.site-tab .resume:hover { background: #f0656a; }
 .tab.doc-tab .docicon { display: inline-grid; place-items: center; color: var(--acc2); }   /* a docked LibreOffice document (CFG-1348) */
+/* the embedded office (CFG-1507 C3, officedocs-ui.js): its document's button carries a dot while the editor holds unsaved changes */
+.tab.odoc-tab.mod .tname::after { content: " •"; color: var(--acc); }
+/* its editor frames live in a layer of their own and are laid over their tab's slot (odocSync): a redraw never reloads them; under
+   the menus (.dmenu 75), the overlay (30) and an open edge panel (3), over the desk */
+#odocs { position: fixed; inset: 0; z-index: 2; pointer-events: none; }
+#odocs .odoc-frame { position: fixed; border: 0; border-radius: 10px; background: #fff; pointer-events: auto; }
+#odocs .odoc-frame[hidden] { display: none; }
+.odoc-slot .odoc-note[hidden] { display: none; }
+/* Q-1507-RETIRE: the one-line notice at the top of the presentation widget while the office is not running */
+.onote { flex: none; margin: 0 0 6px; padding: 6px 10px; border-radius: 8px; background: #e5484d22; border: 1px solid #e5484d66; color: var(--ink); font-size: 12.5px;
+  line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Q-1507-NAME: the new document's name and folder, in the small dialog over the desk (the askdup box) */
+.odocask .odoc-box { min-width: 420px; }
+.odocask .odoc-row { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; font-size: 13px; color: var(--ink2); }
+.odocask .odoc-row > span { flex: none; width: 52px; }
+.odocask .odoc-in { flex: 1; min-width: 0; padding: 6px 9px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg1); color: var(--ink); font: inherit; font-size: 13px; }
+.odocask .odoc-in:focus { outline: none; border-color: var(--acc); }
+.odocask .odoc-err { margin: 0 0 10px; font-size: 12.5px; color: var(--warn); }
+.odocask .odoc-err[hidden] { display: none; }
 .tab.site-more { flex: none; padding: 4px 9px; font-size: 12px; line-height: 1; color: var(--ink2); }
 .webmenu .dm img { width: 14px; height: 14px; border-radius: 3px; flex: none; }
 .webmenu .dm span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

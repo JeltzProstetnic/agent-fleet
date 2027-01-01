@@ -102,6 +102,8 @@ def test_a_new_document_needs_a_name_and_lands_in_the_project_s_docs_by_default(
     d, proj = world["docs"], world["proj"]
     st, body = d.new({"kind": "writer", "project": "cfg-agent-fleet"}, "chat")
     assert st == 400 and body["ok"] is False and body["need"] == ["name"] and body["folder"] == str(proj / "docs"), "the page asks him first (Q-1507-NAME)"
+    st, body = d.new({"kind": "writer"}, "chat")
+    assert st == 400 and body["need"] == ["name", "folder"] and body["folder"] is None, "no project in context: the folder is asked for too (C3's dialog)"
     st, body = d.new({"kind": "writer", "name": "Brief an Müller", "project": "cfg-agent-fleet"}, "chat")
     assert st == 200 and body["ok"] is True
     path = proj / "docs" / "Brief an Müller.docx"
@@ -133,6 +135,69 @@ def test_a_new_document_outside_the_roots_or_without_a_folder_or_of_an_unknown_k
         assert st in (400, 403, 404) and out["ok"] is False and out["error"], why
     assert not (home / "other" / "x.docx").exists() and sorted(os.listdir(proj / "docs")) == ["Angebot.docx"]
     assert world["host"].view() == []
+
+
+# ---- CFG-1507 C3: the page's tab — a lazy place, a reload, a move, the chat line's context -----------------------------------------
+def test_the_place_is_asked_for_only_when_a_document_will_open_so_a_refused_open_converts_no_widget(world):
+    """server.present_place turns a browser presentation widget into a chat widget for a document — never for an open that is
+    refused (the office down, a path outside, a name taken, a name missing)."""
+    d, proj, home = world["docs"], world["proj"], world["home"]
+    asked = []
+
+    def place():
+        asked.append(1)
+        return "chatw-7"
+    assert d.open_path(str(home / "other" / "secret.docx"), place, None)[0] == 403 and asked == []
+    assert d.new({"kind": "writer", "project": "cfg-agent-fleet"}, place)[0] == 400 and asked == [], "the name is asked for first"
+    st, body = d.open_path(str(proj / "docs" / "Angebot.docx"), place, "cfg-agent-fleet")
+    assert st == 200 and body["doc"]["place"] == "chatw-7" and asked == [1]
+    st, body = d.open_path(str(proj / "docs" / "Angebot.docx"), place, "cfg-agent-fleet")
+    assert st == 200 and body["doc"]["place"] == "chatw-7" and asked == [1], "open already: the same record, its place kept, nothing asked"
+    st, body = d.new({"kind": "calc", "name": "Zahlen", "project": "cfg-agent-fleet"}, place)
+    assert st == 200 and body["doc"]["place"] == "chatw-7" and asked == [1, 1]
+    assert d.new({"kind": "calc", "name": "Zahlen", "project": "cfg-agent-fleet"}, place)[0] == 409 and asked == [1, 1]
+    world["code"].up = False
+    assert d.open_path(str(proj / "docs" / "Angebot.docx"), place, None)[0] == 503 and asked == [1, 1]
+
+
+def test_would_open_says_whether_a_path_makes_a_new_tab(world):
+    d, proj, home = world["docs"], world["proj"], world["home"]
+    assert d.would_open(str(proj / "docs" / "Angebot.docx")) is True
+    assert d.would_open(str(home / "other" / "secret.docx")) is False and d.would_open(str(proj / "docs" / "nope.docx")) is False
+    (proj / "docs" / "notes.md").write_text("x")
+    assert d.would_open(str(proj / "docs" / "notes.md")) is False
+    d.open_path(str(proj / "docs" / "Angebot.docx"), "chat", None)
+    assert d.would_open(str(proj / "docs" / "Angebot.docx")) is False, "open already: its tab exists"
+    world["code"].up = False
+    assert d.would_open(str(proj / "docs" / "Zahlen.ods")) is False
+
+
+def test_renew_and_place_for_the_page_and_the_state_without_a_probe(world):
+    d, proj = world["docs"], world["proj"]
+    st, body = d.open_path(str(proj / "docs" / "Angebot.docx"), "chat", "cfg-agent-fleet")
+    fid = body["doc"]["id"]
+    st, again = d.renew(fid)
+    assert st == 200 and again["ok"] is True and again["doc"]["id"] == fid and again["doc"]["token"] != body["doc"]["token"]
+    assert again["doc"]["editor"] == body["doc"]["editor"] and "path" not in again["doc"]
+    assert d.renew("nope") == (404, {"ok": False, "error": "no such document"})
+    assert d.set_place(fid, "chatw-3") == (200, {"ok": True, "place": "chatw-3"}) and d.view()["docs"][0]["place"] == "chatw-3"
+    assert d.set_place("nope", "chat")[0] == 404
+    probes = []
+    world["code"].alive = lambda: probes.append(1) or True
+    st_ = d.state()
+    assert st_ == {"configured": True, "docs": world["host"].view(), "pending": []} and probes == [], "the state poll never asks CODE"
+    del world["code"].alive
+    world["code"].up = False
+    st, body = d.renew(fid)
+    assert st == 503, "no editor to renew for while the office is down"
+
+
+def test_page_line_names_the_document_a_chat_line_is_typed_under(world):
+    d, proj = world["docs"], world["proj"]
+    st, body = d.open_path(str(proj / "docs" / "Angebot.docx"), "chat", "cfg-agent-fleet")
+    fid = body["doc"]["id"]
+    assert d.page_line({"doc": fid}) == f"[AFOS: he is looking at the document Angebot.docx in the embedded office ({proj / 'docs' / 'Angebot.docx'})]"
+    assert d.page_line({"doc": "nope"}) is None and d.page_line({"tab": 3}) is None and d.page_line(None) is None
 
 
 # ---- a PC document ----------------------------------------------------------------------------------------------------------------

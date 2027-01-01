@@ -4,9 +4,11 @@ AFOS tabs whenever possible, not as separate browser windows on top"; Q-1474-TAB
 chat widget that shows the session that opened it; when that session's chat is open nowhere, the primary (first) chat widget.
 open-file.sh posts the file or address to POST /api/opens; the page takes each open on its fleet-state poll and shows it where
 the server said — a web page, PDF, image or HTML file as a docked website (the file served by AFOS itself under /open/<id>/…),
-an office document in the document dock (aos/office.py). Nothing here opens anything on the user's PC: LibreOffice is a fake
-launcher, the browser is never asked."""
+an office document as a tab of the embedded office (CFG-1507 C3, aos/officedocs.py; the desktop dock aos/office.py is retired for
+documents, Q-1507-RETIRE). Nothing here opens anything on the user's PC: the office is a fake discovery, LibreOffice a spy that must
+never be called, the browser is never asked."""
 import json
+import os
 import threading
 import time
 import urllib.error
@@ -15,12 +17,24 @@ import urllib.request
 import pytest
 
 import server
-from aos import office, opens
+from aos import office, officeproxy, opens
 from aos.seeds import save_json
 from aos.version import TITLE
 from test_office import FakeDriver
+from test_officedocs import FakeCode
 
 PDF = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
+
+
+def _embedded(app, tmp_path):
+    """The embedded office as the page sees it: a fake discovery (no CODE), the AFOS inbox as the root a session's copies land in
+    (afos-remote.sh put) → that folder. The retired dock is a spy: a LibreOffice start is the failure."""
+    app.code = app.officedocs.code = FakeCode()
+    app.office = office.Office(FakeDriver(), launcher=lambda p: (_ for _ in ()).throw(AssertionError("desktop LibreOffice started: " + p)),
+                               owner_title=TITLE, spawn=lambda f: None, sleep=lambda s: None)
+    inbox = tmp_path / ".local" / "state" / "afos" / "inbox"
+    inbox.mkdir(parents=True, exist_ok=True)
+    return inbox
 
 
 # ---- the pure half -----------------------------------------------------------------------------------------------------------
@@ -110,7 +124,8 @@ def test_the_opens_store_keeps_a_bounded_number_of_records_and_takes_each_once()
     assert o.take("id0") == a and o.pending() == [] and o.take("id0") is None and o.take("nope") is None
     assert o.file("id0") == ("/tmp/a.pdf", "application/pdf")   # served on after it was taken (a reload, the PDF viewer)
     o.add("web", "b b.html", "chat", None, path="/tmp/b b.html")
-    o.add("office", "c.docx", "chat", None, key="lo-1")
+    c = o.add("office", "c.docx", "chat", None, key="lo-1", notice="Embedded office not running — c.docx was not opened")   # CFG-1507 C3: the page shows the line
+    assert c["notice"] == "Embedded office not running — c.docx was not opened" and "notice" not in a
     o.add("web", "https://example.org/x", "chatw-1", None, url="https://example.org/x")
     assert o.file("id0") is None   # the oldest went: three are kept
     assert o.file("id1") == ("/tmp/b b.html", "text/html; charset=utf-8") and o.file("id2") is None and o.file("id3") is None
@@ -316,64 +331,65 @@ def test_what_afos_cannot_show_is_refused_so_open_file_sh_falls_back(afos, tmp_p
     assert app.hands.connected() is False
     st, r = _post(port, "/api/opens", {"op": "request", "path": str(pdf)})   # no paired browser: no docked website possible
     assert (st, r["ok"]) == (200, False) and "browser" in r["error"], r
+    # an office document with no embedded office configured (CFG-1507 C3, Q-1507-RETIRE): NOT refused — open-file.sh would start the
+    # PC's LibreOffice — but accepted with the notice the page shows in the presentation widget; the retired dock is never asked
     docx = tmp_path / "Angebot.docx"
     docx.write_bytes(b"PK")
-    assert app.office.driver is None
+    assert app.office.driver is None and not app.code.configured()
     st, r = _post(port, "/api/opens", {"op": "request", "path": str(docx), "win": "C:\\temp\\cc-open\\Angebot.docx"})
-    assert (st, r["ok"]) == (200, False) and "LibreOffice" in r["error"], r
+    assert (st, r["ok"], r["kind"], r["key"], r["place"]) == (200, True, "office", None, "chat") and officeproxy.UNCONFIGURED in r["notice"], r
+    o = _page_polls(port)["opens"][-1]
+    assert (o["kind"], o["key"], o["name"], o["notice"]) == ("office", None, "Angebot.docx", r["notice"])
 
 
-def test_an_office_document_opens_in_the_document_dock_of_the_main_chat(afos, tmp_path):
+def test_an_office_document_opens_in_the_embedded_office_as_a_tab_of_the_main_chat(afos, tmp_path):
     port, app = afos
     _page_polls(port)
-    launched, drv = [], FakeDriver()
-    drv.windows = {"0x3c4d": "Angebot.docx - LibreOffice Writer"}   # the window LibreOffice shows a moment later
-    app.office = office.Office(drv, launcher=lambda p: launched.append(p) or True, owner_title=TITLE, spawn=lambda f: f(), sleep=lambda s: None)
-    docx = tmp_path / "Angebot.docx"
+    inbox = _embedded(app, tmp_path)
+    docx = inbox / "Angebot.docx"
     docx.write_bytes(b"PK")
-    win = "C:\\temp\\cc-open\\Angebot.docx"
-    st, r = _post(port, "/api/opens", {"op": "request", "path": str(docx), "project": "beta"})
-    assert (st, r["ok"]) == (200, False) and "Windows path" in r["error"]   # LibreOffice is a Windows program: it needs the Windows path
-    st, r = _post(port, "/api/opens", {"op": "request", "path": str(docx), "win": win, "project": "beta"})
-    assert (st, r["ok"], r["kind"], r["key"], r["place"]) == (200, True, "office", "lo-1", "chat"), r
-    assert launched == [win]
+    st, r = _post(port, "/api/opens", {"op": "request", "path": str(docx), "project": "beta"})   # no Windows path needed any more
+    assert (st, r["ok"], r["kind"], r["place"]) == (200, True, "office", "chat") and "notice" not in r, r
+    assert r["key"] == app.wopi.view()[0]["id"], "the embedded office's record"
     o = _page_polls(port)["opens"][0]
-    assert (o["kind"], o["key"], o["name"], o["place"]) == ("office", "lo-1", "Angebot.docx", "chat")
-    assert [d["key"] for d in app.office.view()] == ["lo-1"]
+    assert (o["kind"], o["key"], o["name"], o["place"]) == ("office", r["key"], "Angebot.docx", "chat")
+    assert [(d["name"], d["place"], d["project"]) for d in app.wopi.view()] == [("Angebot.docx", "chat", "beta")]
+    assert app.office.view() == [], "the retired dock has nothing"
+    # a document outside the roots (not a project checkout, not the inbox): a notice for the page, still nothing on the PC
+    other = tmp_path / "Plan.odt"
+    other.write_bytes(b"PK")
+    st, r = _post(port, "/api/opens", {"op": "request", "path": str(other), "win": "C:\\t\\Plan.odt", "project": "beta"})
+    assert (st, r["ok"], r["key"]) == (200, True, None) and "outside" in r["notice"], r
 
 
-def test_an_office_document_docks_in_the_chat_widget_showing_the_opening_session(afos, tmp_path):
-    """Q-1474-TAB for documents too: "The opening session's tab" — the chat widget that shows the session that opened it, its own
-    document dock (CFG-1469: a document has a place, the chat or a chat widget); the primary chat widget only when that session's
-    chat is open nowhere. The same document again stays where its button is."""
+def test_an_office_document_lands_in_the_chat_widget_showing_the_opening_session(afos, tmp_path):
+    """Q-1474-TAB for documents too (no presentation widget on the desk — CFG-1741's rule, tests/test_present_opens.py): "The opening
+    session's tab" — the chat widget that shows the session that opened it; the primary chat widget only when that session's chat
+    is open nowhere. The same document again is the same record, where it is."""
     port, app = afos
     _page_polls(port)
-    launched, drv = [], FakeDriver()
-    drv.windows = {"0x3c4d": "Angebot.docx - LibreOffice Writer", "0x5e6f": "Kalkulation.xlsx - LibreOffice Calc",
-                   "0x7a8b": "Plan.odt - LibreOffice Writer"}
-    app.office = office.Office(drv, launcher=lambda p: launched.append(p) or True, owner_title=TITLE, spawn=lambda f: f(), sleep=lambda s: None)
+    inbox = _embedded(app, tmp_path)
     app.desks.set_tabs(app.desks.active(), ["beta"], "beta")
     with app.lock:
         save_json(app._dp("learned.json"), dict(app.learned(), __chatw__={"chatw-1": {"tabs": ["alpha"], "active": "alpha"}}))
     files = {}
     for n in ("Angebot.docx", "Kalkulation.xlsx", "Plan.odt"):
-        files[n] = tmp_path / n
+        files[n] = inbox / n
         files[n].write_bytes(b"PK")
-    win = lambda n: "C:\\temp\\cc-open\\" + n   # noqa: E731
-    st, r = _post(port, "/api/opens", {"op": "request", "path": str(files["Angebot.docx"]), "win": win("Angebot.docx"), "project": "alpha"})
-    assert (st, r["ok"], r["kind"], r["key"], r["place"]) == (200, True, "office", "lo-1", "chatw-1"), r
-    assert launched == [win("Angebot.docx")], "the staged copy, as open-file.sh sent it"
-    assert [(d["key"], d["place"]) for d in app.office.view()] == [("lo-1", "chatw-1")], "its button and window in alpha's chat widget"
-    assert [(o["key"], o["place"]) for o in _page_polls(port)["opens"]] == [("lo-1", "chatw-1")]
-    # the main chat shows beta: the main chat's dock; a session open nowhere: the primary chat widget
+    st, r = _post(port, "/api/opens", {"op": "request", "path": str(files["Angebot.docx"]), "project": "alpha"})
+    assert (st, r["ok"], r["kind"], r["place"]) == (200, True, "office", "chatw-1"), r
+    key = r["key"]
+    assert [(d["name"], d["place"]) for d in app.wopi.view()] == [("Angebot.docx", "chatw-1")], "its tab in alpha's chat widget"
+    assert [(o["key"], o["place"]) for o in _page_polls(port)["opens"]] == [(key, "chatw-1")]
+    # the main chat shows beta: the main chat; a session open nowhere: the primary chat widget
     for n, project in (("Kalkulation.xlsx", "beta"), ("Plan.odt", "gamma")):
-        st, r = _post(port, "/api/opens", {"op": "request", "path": str(files[n]), "win": win(n), "project": project})
+        st, r = _post(port, "/api/opens", {"op": "request", "path": str(files[n]), "project": project})
         assert (st, r["ok"], r["place"]) == (200, True, "chat"), (project, r)
-    assert [(d["key"], d["place"]) for d in app.office.view()] == [("lo-1", "chatw-1"), ("lo-2", "chat"), ("lo-3", "chat")]
-    # the same document again, from beta: LibreOffice only brings it forward — it stays in alpha's widget, and the answer says so
-    st, r = _post(port, "/api/opens", {"op": "request", "path": str(files["Angebot.docx"]), "win": win("Angebot.docx"), "project": "beta"})
-    assert (st, r["ok"], r["key"], r["place"]) == (200, True, "lo-1", "chatw-1"), r
-    assert len(launched) == 3
+    assert [(d["name"], d["place"]) for d in app.wopi.view()] == [("Angebot.docx", "chatw-1"), ("Kalkulation.xlsx", "chat"), ("Plan.odt", "chat")]
+    # the same document again, from beta: the same record — it stays in alpha's widget, and the answer says so
+    st, r = _post(port, "/api/opens", {"op": "request", "path": str(files["Angebot.docx"]), "project": "beta"})
+    assert (st, r["ok"], r["key"], r["place"]) == (200, True, key, "chatw-1"), r
+    assert len(app.wopi.view()) == 3
 
 
 def test_the_place_is_the_chat_widget_showing_the_opening_session(afos, tmp_path):
@@ -416,13 +432,10 @@ def test_web_content_lands_in_the_desktops_browser_widget_office_stays_with_the_
     assert (st, raw) == (200, PDF), "the loopback address serves the file as before"
     # an office document: since CFG-1741 (the owner 2026-12-24: "documents and programs should open in the centrt widget",
     # superseding Q-1474-TAB's session's chat widget for documents) the presentation widget — that browser widget, a chat widget
-    # in its place now (tests/test_present_opens.py)
-    drv = FakeDriver()
-    drv.windows = {"0x3c4d": "Angebot.docx - LibreOffice Writer"}
-    app.office = office.Office(drv, launcher=lambda p: True, owner_title=TITLE, spawn=lambda f: f(), sleep=lambda s: None)
-    docx = tmp_path / "Angebot.docx"
+    # in its place now (tests/test_present_opens.py); in the embedded office (CFG-1507 C3)
+    docx = _embedded(app, tmp_path) / "Angebot.docx"
     docx.write_bytes(b"PK")
-    st, r = _post(port, "/api/opens", {"op": "request", "path": str(docx), "win": "C:\\t\\Angebot.docx", "project": "alpha"})
+    st, r = _post(port, "/api/opens", {"op": "request", "path": str(docx), "project": "alpha"})
     assert (st, r["ok"], r["place"]) == (200, True, "chatw-2"), r
     # no browser widget on the desk and no presentation widget flagged: today's place (the chat widget showing the session)
     with app.lock:

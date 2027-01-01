@@ -66,6 +66,10 @@ DEFAULT_PORT = 8431
 # document → every /api and hop verb); with the WOPI calls on their own port, the nft rules on the unit's cgroup (tools/office-code.sh
 # check) leave the container exactly this one door. 8432 is the tour's test copy, 8433 the PC's forward, 8440-8460 other services.
 DEFAULT_WOPI_PORT = 8434
+# CFG-1507 C3 (review 2026-12-31, C3 design note): the embedded editor's own listener — Collabora Online's editor is relayed under
+# /office/ on THIS port and nowhere else, so the page's iframe runs in an origin of its own (http://127.0.0.1:8435) with no door to
+# :8431's /api (a compromised editor cannot call AFOS as the page: CORS lets it read nothing there, every origin check refuses it)
+DEFAULT_OFFICE_PORT = 8435
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 # What starts, opens or plays something on the user's PC. A test copy refuses them: the tour's close-click on :8432 really
 # started the pinned "Citrix (Clean)" and Audacity (2026-12-03, Q-CITRIX-FIX). /api/open-url opens an address in Chrome
@@ -76,11 +80,16 @@ HOST_ACTIONS = ("/api/launch", "/api/open", "/api/fs-open", "/api/media", "/api/
 # devices: they do not exist on the public listener (:8441), GET and POST (the M3(a) review's finding 5, the owner, Q-M3-HOST 2026-12-21:
 # "no there is no use case for this"); on :8431 they answer as before, test copies included
 PC_ONLY = ("/api/dock", "/api/office", "/api/opens", "/api/assistant/devices")
-# the embedded office (CFG-1507): the editor is relayed under /office/ for the page on :8431 and /api/office-doc opens documents —
-# neither exists on the public listener yet (design §5: the plain-http tunnel and an https public origin cannot both get the right
-# ws/wss; phone editing waits). Collabora's WOPI calls never come to this Handler's main or public listener: they have their own
-# (make_wopi, review HIGH-1). A trailing "/" marks a prefix (authroutes.Public.hidden_path)
-OFFICE_DOORS = ("/office/", "/api/office-doc")
+# CFG-1507 C3 (the owner's Q-1507-RETIRE "Yes to both", 2026-12-31): the desktop LibreOffice dock (CFG-1348/1469/1474, aos/office.py)
+# is retired for documents — they open in the embedded office (aos/officedocs.py). Its code paths stay behind this switch: off, the
+# Documents widget, the taskbar's Writer/Calc and a session's open route to /api/office-doc and /api/office's open and new say so
+DESKTOP_DOCK = False
+# the embedded office (CFG-1507): /api/office-doc on :8431 opens documents — not on the public listener yet (design §5: the plain-http
+# tunnel and an https public origin cannot both get the right ws/wss; phone editing waits). The editor itself is relayed under
+# /office/ on the office listener alone (make_office, C3: the iframe's own origin) — neither the page's :8431 nor the public listener
+# has a /office/ door (404 there, no hiding needed). Collabora's WOPI calls never come to this Handler's main or public listener:
+# they have their own (make_wopi, review HIGH-1). A trailing "/" marks a prefix (authroutes.Public.hidden_path)
+OFFICE_DOORS = ("/api/office-doc",)
 # A waiting session's question is read (remote-session.sh <pid> dialog: a screen read) at most once per DIALOG_TTL
 # seconds; whether it waits is read fresh on every /api/session answer (CFG-1218). The page polls a tab every 4 s.
 DIALOG_TTL = 3
@@ -362,6 +371,10 @@ class Config:
     #                                 configured, never an opener's header); "" = this listener's own http://127.0.0.1:<port>; AOS_OFFICE_PAGE_ORIGIN
     wopi_port: int = DEFAULT_WOPI_PORT   # AFOS's WOPI listener (make_wopi, review HIGH-1): loopback, /wopi/files/* and nothing else — the one
     #                                 port the CODE container may reach; CODE's aliasgroup1 names it; AOS_WOPI_PORT / --wopi-port (0 in tests)
+    office_port: int = DEFAULT_OFFICE_PORT   # the editor's listener (make_office, CFG-1507 C3): loopback, /office/* and nothing else — the page's
+    #                                 iframe's own origin, apart from the page's; AOS_OFFICE_PORT / --office-port (0 in tests)
+    office_origin: str = ""         # that listener's origin as the PAGE reaches it (the PC: through its forward of the same port) — the iframe's
+    #                                 address and the one origin its messages are taken from; "" = http://127.0.0.1:<office_port>; AOS_OFFICE_ORIGIN
     # The public listener (CFG-1302 S4, aos/publicsrv.py, aos/authroutes.py): TLS ending here, a PROXY v1 line first, the
     # passkey gate. OFF unless tls_cert, tls_key and public_origin are ALL set — any one alone refuses to start. The RP ID is
     # the public host unless given (a registrable suffix of it). AOS_TLS_CERT / AOS_TLS_KEY / AOS_PUBLIC_ORIGIN / AOS_PUBLIC_PORT / AOS_RP_ID
@@ -1322,6 +1335,7 @@ class App:
             "roles": roles.view(learned),   # the widget he made the presentation widget in its ▾, else None (CFG-1715 S2)
             "web": self.web_state(learned),   # this desktop's website widgets, the start page, the search, the presets (CFG-1230)
             "dock": self.dock_view(),   # the docked browser's tabs (CFG-1328) and the docked LibreOffice documents (CFG-1348)
+            "office": dict(self.officedocs.state(), origin=self.office_origin()),   # the embedded office's open documents — their tabs after a reload —, whether one is configured, the editor's origin (CFG-1507 C3)
             "pads": self.pads.view(live=False),   # the open scratchpads — their tabs after a reload (CFG-1214); the fleet-state poll carries their versions
             # this desktop's baskets and the Drop area showing each (CFG-1273): Documents › baskets, the 📎's ▾, the Drop areas
             "baskets": baskets.view(self.basket_data(), drops), "drops": drops,
@@ -2029,7 +2043,7 @@ class App:
         """CFG-1751 (Q-1751-ROUTE: "Caretaker when care is on"): a line typed below a docked browser, a document or the viewer
         goes to the caretaker's session while care is on — with the page it is about, as chat() gives the Coordinator's line;
         no page (every other session line), or one that is none of them: the line as it is."""
-        ctx = (self.dock.page_line(page) or self.office.page_line(page) or self.viewer.page_line(page)) if page else None
+        ctx = (self.dock.page_line(page) or self.office.page_line(page) or self.officedocs.page_line(page) or self.viewer.page_line(page)) if page else None
         return f"{line} {ctx}" if ctx and line else line
 
     def session_verb(self, project, verb, body):
@@ -3367,6 +3381,8 @@ class App:
         before — new (CFG-1469): a blank document of `kind` (writer, calc, impress, draw) docked in `place` — place (CFG-1474): a
         docked document's button moves to `place` — or show / hide / close a docked document's window (aos/office.py)."""
         op = body.get("op") if isinstance(body, dict) else None
+        if op in ("open", "new") and not DESKTOP_DOCK:   # CFG-1507 C3 (Q-1507-RETIRE): documents open in the embedded office (/api/office-doc)
+            return 200, {"ok": False, "retired": True, "error": office.RETIRED}
         if op == "new":
             if body.get("kind") not in office.MODULES:
                 return 400, {"ok": False, "error": "a kind, please: writer, calc, impress or draw"}
@@ -3399,6 +3415,15 @@ class App:
     def project_paths(self):
         return {p["name"]: p["path"] for p in self.fleet()["projects"] if p.get("path")}
 
+    def office_origin(self):
+        """The editor's origin as the PAGE reaches it (CFG-1507 C3): the iframe's address and the one origin its messages are taken
+        from — configured (AOS_OFFICE_ORIGIN: the PC reaches the Z8's office listener through its forward of the same port), else the
+        office listener's own loopback origin. The office port must be the SAME on both sides of the forward (tools/afos-forward.sh:
+        AFOS_FORWARD_OFFICE_PORT locally = AOS_OFFICE_PORT on the Z8): the office listener's own checks (_guard's Host,
+        _office_origin_ok) take only the origins of its own port (origins_for), so AOS_OFFICE_ORIGIN feeds the iframe's address and the
+        message filter, never what that listener accepts (C3 review finding 4)."""
+        return (origins.parse_extra((self.cfg.office_origin or "").strip().rstrip("/")) or (f"http://127.0.0.1:{self.cfg.office_port}",))[0]
+
     def office_doc_op(self, body):
         """POST /api/office-doc: open {path | win | id, project?, place?} — a Z8 document by its path, a PC document by its Windows path or
         by its id in the recent list or the pinned documents (as /api/office resolves it) — new {kind, name, folder?, project?, place?}
@@ -3406,27 +3431,55 @@ class App:
         write-backs waiting for the PC). The answer's `doc` carries the form post's token and ttl, the WOPISrc (the WOPI listener's)
         and the editor's page-relative address; never a path. Nothing of the request's headers reaches the record (review LOW-8)."""
         op = body.get("op") if isinstance(body, dict) else None
-        place = self.office_place(body)
-        if op == "open":
-            project = body.get("project") if isinstance(body.get("project"), str) else None
-            if isinstance(body.get("path"), str):
-                return self.officedocs.open_path(body["path"], place, project)
-            win = body.get("win") if isinstance(body.get("win"), str) else None
-            if not win and isinstance(body.get("id"), str):
-                hit = next((i for i in [*self.recent.list(), *self.pinned_docs()] if i.get("id") == body["id"]), None)
-                win = hit.get("target") if hit else None
-                if not win:
-                    return 404, {"ok": False, "error": "not in the recent or pinned documents"}
-            if win:
-                return self.officedocs.open_pc(win, place, project)
-            return 400, {"ok": False, "error": "a path, a win path or a document id, please"}
-        if op == "new":
-            return self.officedocs.new(body, place)
         if op == "close":
             return self.officedocs.close(body.get("id"))
         if op == "flush":
             return self.officedocs.flush()
-        return 400, {"ok": False, "error": "unknown action"}
+        if op == "renew":   # C3: the page's tab after a reload, a token about to expire — one more token for an open record
+            return self.officedocs.renew(body.get("id"))
+        if op == "place":   # C3 (CFG-1474): the widget chosen for it closed before the page took it — the record follows the page
+            return self.officedocs.set_place(body.get("id"), self.office_place(body))
+        if op not in ("open", "new"):
+            return 400, {"ok": False, "error": "unknown action"}
+        box = {}
+        place = self._office_doc_place(body, box)
+        if op == "new":
+            st, out = self.officedocs.new(body, place)
+        else:
+            st, out = self._office_doc_open(body, place, body.get("project") if isinstance(body.get("project"), str) else None)
+        return st, (dict(out, was=box["was"]) if st == 200 and box.get("was") else out)
+
+    def _office_doc_place(self, body, box):
+        """Where a document the page opens lands (CFG-1741, CFG-1715 S2): the chat widget the page named; else — asked only when it
+        really opens (aos/officedocs.Docs._place: never for a refused open or a name still missing) — the presentation widget, a
+        browser widget made a chat widget first (present_place; box["was"] names it for the page to rename its websites' place),
+        else the chat."""
+        if isinstance(body.get("place"), str):
+            return self.office_place(body)
+
+        def ask():
+            here, was = self.present_place("office")
+            box["was"] = was
+            return here or office.CHAT
+        return ask
+
+    def _office_doc_open(self, body, place, project):
+        """open {path | win | id}: a Z8 document by its path; a recent or pinned document by its id — one that lives on this machine
+        (a `/` path) by its path, a PC document (`C:\\…`) over the hop; a PC document by its Windows path."""
+        if isinstance(body.get("path"), str):
+            return self.officedocs.open_path(body["path"], place, project)
+        win = body.get("win") if isinstance(body.get("win"), str) else None
+        if not win and isinstance(body.get("id"), str):
+            hit = next((i for i in [*self.recent.list(), *self.pinned_docs()] if i.get("id") == body["id"]), None)
+            target = hit.get("target") if hit else None
+            if not isinstance(target, str) or not target:
+                return 404, {"ok": False, "error": "not in the recent or pinned documents"}
+            if target.startswith("/"):
+                return self.officedocs.open_path(target, place, project)
+            win = target
+        if win:
+            return self.officedocs.open_pc(win, place, project)
+        return 400, {"ok": False, "error": "a path, a win path or a document id, please"}
 
     def launch(self, ident, win=None):
         """POST /api/launch (UN-062; CFG-1469, the user: "starting chrome or libreoffice apps through our duplicated taskbar should also
@@ -3445,6 +3498,9 @@ class App:
             return {"ok": True, "dock": dict(self.apps.startup(), **({"place": here} if here else {}))}
         # CFG-1729: the page reloads the taskbar right after a launch (its icon's loading cue ends when the app is reported running) —
         # the 15-s copy of the list goes, so that reload asks the PC
+        if k and k[0] == "office" and not DESKTOP_DOCK:   # CFG-1507 C3 (Q-1507-RETIRE): a new document in the embedded office — the page asks its name first
+            self.log_event(ident)
+            return {"ok": True, "office": {"kind": k[1]}}
         if k and k[0] == "office" and self.office.driver:
             same = self.office.find_module(k[1])
             if same:
@@ -3501,12 +3557,13 @@ class App:
         # CFG-1753's Q-1753-BG replaced it for the rest: a background tab there, nothing shown or focused). CFG-1741 (CFG-1715 S2):
         # documents too, and into the widget he made the presentation widget (its ▾), else that first browser widget
         here, was = self.present_place(kind) if self.opens_new(req) else (None, None)   # refused or shown already: no widget changes
-        place = here or place
+        place, notice = here or place, None
         if kind == "office":
-            r = self.opens_office(req["win"], place)
+            # CFG-1507 C3 (Q-1507-RETIRE): the embedded office, never the desktop dock; what it cannot take is a notice for the page
+            r = self.opens_office(req["win"], place) if DESKTOP_DOCK else self.opens_officedoc(req, place)
             if not r["ok"]:
                 return 200, r
-            key, place = r["key"], r["place"]
+            key, place, notice = r["key"], r["place"], r.get("notice")
         if kind == "text":   # CFG-1214 (UN-087): a scratchpad — its record here, its tab on the page; the same file again is the same pad, in its place
             r = self.pads.open(req["path"], req["project"], req["words"], place, keep=req.get("keep", False))
             if not r["ok"]:
@@ -3514,8 +3571,9 @@ class App:
             key, place = r["id"], r["place"]
         # a scratchpad's file is never served under /open/: the tab reads and writes it by its pad id (/api/scratchpad/<id>)
         rec = self.opens.add(kind, req["name"], place, req["project"], path=None if kind == "text" else req["path"], url=req["url"], key=key,
-                             words=req["words"], was=was if place == here else None)
-        return 200, {"ok": True, "id": rec["id"], "kind": kind, "place": place, "name": rec["name"], "href": rec["href"], "key": key}
+                             words=req["words"], was=was if place == here else None, notice=notice)
+        return 200, {"ok": True, "id": rec["id"], "kind": kind, "place": place, "name": rec["name"], "href": rec["href"], "key": key,
+                     **({"notice": notice} if notice else {})}
 
     def pad_place(self, place):
         """A scratchpad's place (CFG-1214): a chat widget of the active desktop, else the chat — as office_place."""
@@ -3610,10 +3668,23 @@ class App:
         LibreOffice helper and its Windows path, not docked already; a text file that reads as a scratchpad, not open already),
         so a refused or already-shown document never converts the presentation widget."""
         if req["kind"] == "office":
+            if not DESKTOP_DOCK:   # CFG-1507 C3: the embedded office takes it (up, under the roots, an editor for it, not open already)
+                return self.officedocs.would_open(req["path"])
             return bool(self.office.driver and req["win"]) and not self.office.docked(req["win"])
         if req["kind"] == "text":
             return self.pads.opens_new(req["path"])
         return True
+
+    def opens_officedoc(self, req, place):
+        """CFG-1507 C3 (Q-1507-RETIRE "Yes to both"): a session's office document opens in the embedded office — the file by its path on
+        this machine (a copy afos-remote.sh put into the inbox included), never in the desktop LibreOffice. One the office cannot take
+        now (not running; a path outside the roots) is NOT refused to open-file.sh, which would launch the PC's LibreOffice itself: the
+        open is accepted with a `notice` the page shows in the place, and nothing opens."""
+        st, r = self.officedocs.open_path(req["path"], place, req["project"])
+        if st != 200:
+            return {"ok": True, "key": None, "place": place if isinstance(place, str) else opens.CHAT,
+                    "notice": str(r.get("error") or "the embedded office did not open it")[:200]}
+        return {"ok": True, "key": r["doc"]["id"], "place": r["doc"]["place"]}
 
     def opens_office(self, win, place):
         """A session's office document (CFG-1474): LibreOffice starts now, docked in `place` — the opening session's chat widget,
@@ -3715,7 +3786,7 @@ class App:
             if hit:
                 return {**hit, "pending": False, "reply": ""}
         text = attachments.session_line(text, files)   # the Coordinator session gets the paths in its line
-        ctx = self.dock.page_line(page) or self.office.page_line(page) or self.viewer.page_line(page)   # the page or the document he is looking at (the Z8 browser's tab: CFG-1302 S3)
+        ctx = self.dock.page_line(page) or self.office.page_line(page) or self.officedocs.page_line(page) or self.viewer.page_line(page)   # the page or the document he is looking at (the Z8 browser's tab: CFG-1302 S3; the embedded office's: CFG-1507 C3)
         text = f"{text} {ctx}" if ctx else text
         text = uictx.attach(text, ui, self.desk_name())   # what he is looking at (CFG-1441)
         if self.cfg.brain == "fleet":
@@ -4184,7 +4255,7 @@ class App:
         """A Home line when the Coordinator runs on another machine: the send of its "<project>@<machine>" tab (remote_verb —
         files put into that machine's inbox, the gate there), answered in chat()'s shape; the reply arrives in its view."""
         c = self.coord_key
-        ctx = self.dock.page_line(page) or self.office.page_line(page) or self.viewer.page_line(page)
+        ctx = self.dock.page_line(page) or self.office.page_line(page) or self.officedocs.page_line(page) or self.viewer.page_line(page)
         code, r = self.remote_verb(c, "send", {"text": f"{text} {ctx}" if ctx else text, "ui": ui}, resolved=files)
         if code == 200 and r.get("ok"):
             return {"pending": True, "reply": "", "sent": r.get("sent", "")}
@@ -4412,15 +4483,22 @@ class Handler(BaseHTTPRequestHandler):
         st, out, ctype = self.app.wopi.route(method, self.route, query, dict(self.headers.items()), body)
         return self._send(st, out, ctype)
 
+    def _office_listener(self, method):
+        """The editor's listener (make_office, CFG-1507 C3): /office/<rest> relayed and NOTHING else — no page, no /api, no /wopi, no
+        static file. 404 for the rest."""
+        if self.route.startswith("/office/"):
+            return self._office(method)
+        return self._send(404, {"error": "not found"})
+
     def _office(self, method):
-        """GET/POST /office/<rest> (CFG-1507, aos/officeproxy.py): Collabora Online's editor through AFOS, same origin — the page's own
-        Origin only (as /browser/), the admin doors 404 before CODE is asked, the editor's WebSocket upgrade spliced to CODE, HTTP
-        relayed with the RAW path (CODE's WebSocket path carries the percent-encoded WOPISrc as one segment) and a body within
-        officeproxy.MAX_BODY. Unconfigured: 503; CODE silent: 502."""
+        """GET/POST /office/<rest> (CFG-1507, aos/officeproxy.py): Collabora Online's editor through AFOS on the office listener (C3: the
+        iframe's own origin) — the AFOS page's origin and this listener's own only, the admin doors 404 before CODE is asked, the
+        editor's WebSocket upgrade spliced to CODE, HTTP relayed with the RAW path (CODE's WebSocket path carries the percent-encoded
+        WOPISrc as one segment) and a body within officeproxy.MAX_BODY. Unconfigured: 503; CODE silent: 502."""
         raw_path = urlparse(self.path).path
         if not officeproxy.path_ok(raw_path) or not officeproxy.decoded_ok(self.route):
             return self._send(404, {"error": "not found"})
-        if self._browser_origin_ok(required=method == "POST") is not True:
+        if self._office_origin_ok(method) is not True:
             return
         code = self.app.code
         if not code.configured():
@@ -4446,6 +4524,19 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def _office_origin_ok(self, method):
+        """Who may reach the relay (CFG-1507 C3): the AFOS page — its origins (the form post that loads the editor into the iframe:
+        Sec-Fetch-Site same-site, another port of the same host) — and the editor's frame itself, this listener's own origin (its
+        scripts, its WebSocket, insertfile: same-origin). A foreign page's Origin is refused, as is a POST without one and a
+        cross-site GET (another site's <img> or <script>). → True, or the refusal already sent."""
+        origin, need = self.headers.get("Origin"), method == "POST"
+        page, own = self.app.origins_for(self.app.cfg.port), self.app.origins_for(self.server.server_address[1])
+        if not (page.origin_ok(origin, required=need) or own.origin_ok(origin, required=need)):
+            return self._send(403, {"error": "the AFOS page's own origin only"})
+        if (self.headers.get("Sec-Fetch-Site") or "same-origin") not in ("same-origin", "same-site", "none"):
+            return self._send(403, {"error": "the AFOS page's own origin only"})
+        return True
 
     def _office_ws(self, code, raw_path, query, headers, client):
         """The editor's WebSocket (/office/cool/<doc>/ws): the upgrade handed to CODE with the page's own key, CODE's 101 given back as
@@ -4489,6 +4580,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if getattr(self.server, "wopi", False):   # the WOPI listener (CFG-1507, review HIGH-1): Collabora's three calls, nothing else
             return self._wopi_listener("GET")
+        if getattr(self.server, "office", False):   # the editor's listener (CFG-1507 C3): /office/ relayed, nothing else
+            return self._office_listener("GET")
         path = self.route
         # CFG-1395: a page is polling — the heartbeat the sessions' hooks read as "AFOS is running" (every poll of the page:
         # /api/persona every 3 s, the tab every 4 s, /api/fleet-state every 5 s, the state). The live shell only: a test copy
@@ -4504,8 +4597,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, self.app.here_view())
         if path == "/auth/me":   # CFG-1302 S4: on the plain listener there is no passkey session — the page's pubauth.js stays idle
             return self._send(200, {"public": False})
-        if path.startswith("/office/"):   # the embedded office's editor, same origin (CFG-1507, aos/officeproxy.py)
-            return self._office("GET")
+        if path.startswith("/office/"):   # the editor lives on the office listener (CFG-1507 C3): no /office/ door on the page's port
+            return self._send(404, {"error": "not found"})
         if path == "/api/office-doc":   # the embedded office's open documents and what waits for the PC (CFG-1507)
             return self._send(200, self.app.officedocs.view())
         if path == "/api/hands":   # the hands extension's door (CFG-1328)
@@ -4652,11 +4745,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         if getattr(self.server, "wopi", False):   # the WOPI listener (CFG-1507, review HIGH-1): PutFile with its own cap, nothing else
             return self._wopi_listener("POST")
+        if getattr(self.server, "office", False):   # the editor's listener (CFG-1507 C3): the editor's own POSTs to CODE, nothing else
+            return self._office_listener("POST")
         path = self.route   # decoded once in _guard, the same string the gate judged
         if path.startswith("/browser/api/"):   # the Z8 browser's API through AFOS (CFG-1302 S3): its own body rules, before the JSON gate
             return self._browser_api("POST")
-        if path.startswith("/office/"):   # the editor's own POSTs to CODE (CFG-1507): relayed as they are, before the JSON gate
-            return self._office("POST")
+        if path.startswith("/office/"):   # the editor lives on the office listener (CFG-1507 C3): no /office/ door on the page's port
+            return self._send(404, {"error": "not found"})
         if path.startswith("/api/photo/"):
             return self._post_photo(path[len("/api/photo/"):])
         if path == "/api/voice":   # the query (trigger=1) is read inside
@@ -4669,7 +4764,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._post_pad(path[len("/api/scratchpad/"):])
         if path == "/api/afos-alive":   # CFG-1392 / CFG-1395: the page's pagehide beacon {"gone": true} — sendBeacon sends it as
             # text/plain, so it is read before the JSON gate; the heartbeat goes at once (live shell only), and a hook holding a
-            # question for the card releases it to the built-in box within one poll
+            # question for the card releases it to the built-in box within one poll. text/plain needs no preflight: a foreign
+            # Origin (another site, the office listener's) never ends his card's hold (C3 review finding 3)
+            if not self.app.origins_for(self.server.server_address[1]).origin_ok(self.headers.get("Origin")):
+                return self._send(403, {"error": "foreign origin"})
             raw = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4096))
             try:
                 gone = bool((json.loads(raw or b"{}") or {}).get("gone"))
@@ -5120,6 +5218,18 @@ def make_wopi(cfg, httpd):
     return srv
 
 
+def make_office(cfg, httpd):
+    """The editor's listener (CFG-1507 C3; review 2026-12-31, C3 design note): the same Handler and App on its own loopback port, relaying
+    Collabora Online's editor under /office/ and NOTHING else — the page's iframe loads it from here, so the editor runs in an origin
+    of its own (never the page's): a compromised editor reaches no /api on :8431 (CORS lets it read nothing there; every origin check
+    refuses its origin) and :8431 has no /office/ door. Always made beside the plain listener; cfg.office_port 0 (tests) takes a
+    free port and is updated."""
+    srv = ThreadingHTTPServer(("127.0.0.1", cfg.office_port), httpd.RequestHandlerClass)
+    srv.office = True
+    cfg.office_port = srv.server_address[1]
+    return srv
+
+
 def make_public(cfg, httpd):
     """The public listener beside the plain one (CFG-1302 S4, aos/publicsrv.py): TLS, PROXY v1, the passkey gate — the same
     Handler and App. None unless the certificate, its key and the public origin are configured: off by default."""
@@ -5159,6 +5269,9 @@ def config_from_args(argv=None):
     ap.add_argument("--office-url", default=os.environ.get("AOS_OFFICE_URL", ""))
     ap.add_argument("--office-page-origin", default=os.environ.get("AOS_OFFICE_PAGE_ORIGIN", ""))
     ap.add_argument("--wopi-port", type=int, default=int(os.environ.get("AOS_WOPI_PORT", DEFAULT_WOPI_PORT)))
+    # CFG-1507 C3: the editor's own listener (the iframe's origin) and that origin as the page reaches it (the PC's forward)
+    ap.add_argument("--office-port", type=int, default=int(os.environ.get("AOS_OFFICE_PORT", DEFAULT_OFFICE_PORT)))
+    ap.add_argument("--office-origin", default=os.environ.get("AOS_OFFICE_ORIGIN", ""))
     # CFG-1302 S4: the public listener — OFF unless all three of cert, key and origin are given (aos/publicsrv.py)
     ap.add_argument("--tls-cert", default=os.environ.get("AOS_TLS_CERT", ""))
     ap.add_argument("--tls-key", default=os.environ.get("AOS_TLS_KEY", ""))
@@ -5179,6 +5292,7 @@ def config_from_args(argv=None):
                   z8_key_file=a.z8_key_file, pplx_key_file=a.pplx_key_file, assistant_state=a.assistant_state, machines_file=a.machines,
                   ask_dir=ask_dir, lines_dir=lines_dir, user_name=user_name, origins=a.origins, pc=pc, voice_host=a.voice_host, here_file=a.here_file, owner=not a.public,
                   neko_url=a.neko_url, neko_creds=a.neko_creds, office_url=a.office_url, office_page_origin=a.office_page_origin, wopi_port=a.wopi_port,
+                  office_port=a.office_port, office_origin=a.office_origin,
                   tls_cert=a.tls_cert, tls_key=a.tls_key, public_origin=a.public_origin, public_port=a.public_port, rp_id=a.rp_id)
 
 
@@ -5213,6 +5327,9 @@ def main():
     wopi_srv = make_wopi(cfg, httpd)   # CFG-1507 (review HIGH-1): Collabora Online's one door — /wopi/files/ on its own loopback port
     threading.Thread(target=wopi_srv.serve_forever, daemon=True, name="wopi-listener").start()
     print(f"WOPI listener on 127.0.0.1:{cfg.wopi_port}  (/wopi/files/ only — the embedded office's one door; office {cfg.office_url or 'unconfigured'})", flush=True)
+    office_srv = make_office(cfg, httpd)   # CFG-1507 C3: the editor's own origin — /office/ on its own loopback port, nothing else
+    threading.Thread(target=office_srv.serve_forever, daemon=True, name="office-listener").start()
+    print(f"office listener on 127.0.0.1:{cfg.office_port}  (/office/ only — the editor's own origin; the page reaches it as {httpd.RequestHandlerClass.app.office_origin()})", flush=True)
     public = make_public(cfg, httpd)   # CFG-1302 S4: None unless configured
     if public is not None:
         threading.Thread(target=public.serve_forever, daemon=True, name="public-listener").start()

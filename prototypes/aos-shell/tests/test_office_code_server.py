@@ -15,7 +15,12 @@ from http.server import ThreadingHTTPServer
 import pytest
 
 import server
-from aos import machines, officepc, winremote, wopi, wsock
+from aos import apps as A
+from aos import dock, machines, office, officedocs, officepc, officeproxy, panes, roles, winremote, wopi, wsock
+from aos.seeds import save_json
+from aos.version import TITLE
+from test_apps import RAW
+from test_office import FakeDriver
 from test_officeproxy import FakeCode
 
 REGISTRY = "## Projects\n\n| Project | Priority | Parent | Path |\n|---|---|---|---|\n| cfg-agent-fleet | P0 | | ~/cfg-agent-fleet |\n"
@@ -41,21 +46,24 @@ def _afos(tmp_path, office_url, **extra):
     (fleet / "cross-project" / "contacts.md").write_text("## Personal\n")
     (home / "elsewhere").mkdir()
     (home / "elsewhere" / "private.docx").write_bytes(b"PK\x03\x04 private")
-    cfg = server.Config(fleet_root=str(fleet), home=str(home), state_dir=str(tmp_path / "state"), port=0, wopi_port=0,
+    cfg = server.Config(fleet_root=str(fleet), home=str(home), state_dir=str(tmp_path / "state"), port=0, wopi_port=0, office_port=0,
                         model_url="http://127.0.0.1:9", brain="openai", fleet_session=str(tmp_path / "nope.sh"), office_url=office_url, **extra)
     httpd = server.make_server(cfg)
     wsrv = server.make_wopi(cfg, httpd)
-    for s in (httpd, wsrv):
+    osrv = server.make_office(cfg, httpd)   # C3: the editor's own origin
+    for s in (httpd, wsrv, osrv):
         threading.Thread(target=s.serve_forever, daemon=True).start()
+    httpd.office_srv = osrv
     return httpd, wsrv, httpd.RequestHandlerClass.app, home
 
 
 @pytest.fixture
 def afos(tmp_path, code):
     httpd, wsrv, app, home = _afos(tmp_path, f"http://127.0.0.1:{code.server_address[1]}")
-    yield {"port": httpd.server_address[1], "wopi": wsrv.server_address[1], "app": app, "home": home, "code": code}
+    yield {"port": httpd.server_address[1], "wopi": wsrv.server_address[1], "office": httpd.office_srv.server_address[1], "app": app, "home": home, "code": code}
     httpd.shutdown()
     wsrv.shutdown()
+    httpd.office_srv.shutdown()
 
 
 def _req(port, method, path, body=None, headers=None, raw=None):
@@ -205,8 +213,8 @@ def test_post_message_origin_is_the_configured_page_origin_never_an_opener_s_hea
 
 
 # ---- the editor through the relay --------------------------------------------------------------------------------------------------
-def test_the_editor_is_relayed_same_origin_with_the_page_s_host_and_no_cookie_and_the_admin_doors_are_shut(afos):
-    port, code = afos["port"], afos["code"]
+def test_the_editor_is_relayed_on_the_office_listener_with_its_host_and_no_cookie_and_the_admin_doors_are_shut(afos):
+    port, code = afos["office"], afos["code"]
     st, h, data = _req(port, "GET", "/office/browser/abc1234/cool.html?WOPISrc=x", headers={"Cookie": "afos=secret", "Accept": "text/html"})
     assert st == 200 and h["X-Upstream"] == "cool" and h["Content-Type"] == "text/html"
     seen = json.loads(data)
@@ -228,9 +236,9 @@ def test_the_editor_is_relayed_same_origin_with_the_page_s_host_and_no_cookie_an
 
 
 def test_the_editor_s_websocket_is_spliced_through_afos(afos):
-    port = afos["port"]
+    port = afos["office"]
     ws = wsock.connect("127.0.0.1", port, "/office/cool/http%3A%2F%2F127.0.0.1%3A8434%2Fwopi%2Ffiles%2Fabc/ws?WOPISrc=x", origin=ORIGIN(port))
-    assert ws.recv_text() == f"hello from cool 127.0.0.1:{port}", "CODE saw the page's Host"
+    assert ws.recv_text() == f"hello from cool 127.0.0.1:{port}", "CODE saw the office listener's Host"
     ws.send_text("ping")
     assert ws.recv_text() == "echo:ping"
     ws.send_text("bye")
@@ -243,9 +251,9 @@ def test_the_editor_s_websocket_is_spliced_through_afos(afos):
 
 def test_without_an_office_configured_the_relay_says_503_and_nothing_opens(tmp_path):
     httpd, wsrv, app, home = _afos(tmp_path, "")
-    port, wp = httpd.server_address[1], wsrv.server_address[1]
+    port, wp, op = httpd.server_address[1], wsrv.server_address[1], httpd.office_srv.server_address[1]
     try:
-        st, body = _json(port, "GET", "/office/browser/x/cool.html")
+        st, body = _json(op, "GET", "/office/browser/x/cool.html")
         assert st == 503 and "AOS_OFFICE_URL" in body["error"]
         st, body = _json(port, "POST", "/api/office-doc", {"op": "open", "path": str(home / "cfg-agent-fleet" / "docs" / "Angebot Müller.docx")})
         assert st == 503 and body["ok"] is False
@@ -254,17 +262,239 @@ def test_without_an_office_configured_the_relay_says_503_and_nothing_opens(tmp_p
     finally:
         httpd.shutdown()
         wsrv.shutdown()
+        httpd.office_srv.shutdown()
 
 
 def test_a_dead_office_is_502_on_the_relay_and_503_for_an_open(tmp_path):
     httpd, wsrv, app, home = _afos(tmp_path, "http://127.0.0.1:9")
-    port = httpd.server_address[1]
+    port, op = httpd.server_address[1], httpd.office_srv.server_address[1]
     try:
-        assert _json(port, "GET", "/office/browser/x/cool.html")[0] == 502
+        assert _json(op, "GET", "/office/browser/x/cool.html")[0] == 502
         assert _json(port, "POST", "/api/office-doc", {"op": "open", "path": str(home / "cfg-agent-fleet" / "docs" / "Angebot Müller.docx")})[0] == 503
     finally:
         httpd.shutdown()
         wsrv.shutdown()
+        httpd.office_srv.shutdown()
+
+
+# ---- CFG-1507 C3: the page's tab in the presentation widget; the desktop dock retired (Q-1507-RETIRE "Yes to both") ------------------
+def _desk(app, **learned):
+    with app.lock:
+        save_json(app._dp("learned.json"), dict(app.learned(), **learned))
+
+
+def _spy_office(app):
+    """The retired desktop dock as a spy: any start of LibreOffice is the failure."""
+    launched = []
+    app.office = office.Office(FakeDriver(), launcher=lambda p: launched.append(("open", p)) or True, owner_title=TITLE,
+                               launcher_new=lambda m: launched.append(("new", m)) or True, spawn=lambda f: None, sleep=lambda s: None)
+    return launched
+
+
+def _polls(port):   # a page is open: its fleet-state poll (the pending opens come with it)
+    st, body = _json(port, "GET", "/api/fleet-state")
+    assert st == 200
+    return body
+
+
+def test_a_document_lands_in_the_presentation_widget_a_browser_widget_becoming_a_chat_widget_in_its_place(afos):
+    """CFG-1741 / CFG-1715 S2 (Q-1715-DOCOPEN "Becomes a tab beside it"): the page names no place — the document opens in the
+    presentation widget; a browser widget that is it becomes a chat widget first (its websites stay its tabs: `was` tells the page
+    to rename their place); a chat widget the page names wins; a refused open converts nothing; the same document again is its record."""
+    port, home, app = afos["port"], afos["home"], afos["app"]
+    docs = home / "cfg-agent-fleet" / "docs"
+    (docs / "Zahlen.xlsx").write_bytes(b"PK\x03\x04 zahlen")
+    (docs / "Plan.odt").write_bytes(b"PK\x03\x04 plan")
+    moved = []
+    app.dock.rehome_place = lambda desk, pid, to: moved.append((pid, to)) or 0
+    _desk(app, __chatw__={"chatw-1": {"tabs": ["alpha"], "active": "alpha"}}, __panes__={"pane-4": {"tab": dock.TAB}}, __side__={"pane-4": "center"})
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "open", "path": str(home / "elsewhere" / "private.docx")})
+    assert st == 403 and panes.panes_with(app.learned(), dock.TAB) == ["pane-4"], "refused: the browser widget stays one"
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "open", "path": str(docs / "Angebot Müller.docx"), "project": "cfg-agent-fleet"})
+    assert st == 200 and body["doc"]["place"] == "chatw-2" and body["was"] == "pane-4" and moved == [("pane-4", "chatw-2")], body
+    learned = app.learned()
+    assert panes.panes_with(learned, dock.TAB) == [] and learned["__side__"]["chatw-2"] == "center" and roles.presentation(learned) == "chatw-2"
+    st, again = _json(port, "POST", "/api/office-doc", {"op": "open", "path": str(docs / "Angebot Müller.docx")})
+    assert again["doc"]["id"] == body["doc"]["id"] and again["doc"]["place"] == "chatw-2" and "was" not in again, "open already: the same record"
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "open", "path": str(docs / "Zahlen.xlsx"), "place": "chatw-1"})
+    assert st == 200 and body["doc"]["place"] == "chatw-1" and "was" not in body, "the page named a chat widget"
+    _desk(app, **{roles.KEY: "chat"})
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "open", "path": str(docs / "Plan.odt")})
+    assert st == 200 and body["doc"]["place"] == "chat" and "was" not in body, "the main chat flagged: there"
+
+
+def test_a_new_document_asks_for_its_name_before_any_widget_changes_then_lands_in_the_presentation_widget(afos):
+    port, home, app = afos["port"], afos["home"], afos["app"]
+    moved = []
+    app.dock.rehome_place = lambda desk, pid, to: moved.append((pid, to)) or 0
+    _desk(app, __panes__={"pane-4": {"tab": dock.TAB}})
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "new", "kind": "writer", "project": "cfg-agent-fleet"})
+    assert st == 400 and body["need"] == ["name"] and body["folder"] == str(home / "cfg-agent-fleet" / "docs"), body
+    assert panes.panes_with(app.learned(), dock.TAB) == ["pane-4"] and moved == [], "the name is asked for first: nothing converted"
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "new", "kind": "writer", "name": "Brief", "project": "cfg-agent-fleet"})
+    assert st == 200 and body["doc"]["name"] == "Brief.docx" and body["doc"]["place"] == "chatw-1" and body["was"] == "pane-4", body
+    assert (home / "cfg-agent-fleet" / "docs" / "Brief.docx").is_file() and body["folder"] == str(home / "cfg-agent-fleet" / "docs")
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "new", "kind": "writer", "name": "Brief", "project": "cfg-agent-fleet"})
+    assert st == 409 and body["exists"] is True
+
+
+def test_renew_and_place_serve_the_page_s_tab_after_a_reload_or_a_closed_widget(afos):
+    port, home = afos["port"], afos["home"]
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "open", "path": str(home / "cfg-agent-fleet" / "docs" / "Angebot Müller.docx")})
+    doc = body["doc"]
+    st, again = _json(port, "POST", "/api/office-doc", {"op": "renew", "id": doc["id"]})
+    assert st == 200 and again["doc"]["id"] == doc["id"] and again["doc"]["token"] != doc["token"] and again["doc"]["editor"] == doc["editor"]
+    assert _json(afos["wopi"], "GET", f"/wopi/files/{doc['id']}?access_token={again['doc']['token']}")[0] == 200
+    assert _json(port, "POST", "/api/office-doc", {"op": "renew", "id": "nope"})[0] == 404
+    _desk(afos["app"], __chatw__={"chatw-1": {"tabs": [], "active": None}})
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "place", "id": doc["id"], "place": "chatw-1"})
+    assert (st, body) == (200, {"ok": True, "place": "chatw-1"}) and _json(port, "GET", "/api/office-doc")[1]["docs"][0]["place"] == "chatw-1"
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "place", "id": doc["id"], "place": "chatw-9"})
+    assert body["place"] == "chat", "a widget not on the desk: the chat"
+
+
+def test_a_sessions_office_document_opens_in_the_embedded_office_never_in_the_desktop_libreoffice(afos):
+    """open-file.sh's ask (CFG-1474) for an office document: the embedded office's record, its tab in the presentation widget — a
+    browser widget converted, its website kept (`was`) — the words carried (CFG-1753: shown in front only when he asked); the
+    retired dock never starts LibreOffice."""
+    port, home, app = afos["port"], afos["home"], afos["app"]
+    launched = _spy_office(app)
+    _polls(port)
+    path = str(home / "cfg-agent-fleet" / "docs" / "Angebot Müller.docx")
+    _desk(app, __chatw__={"chatw-1": {"tabs": ["alpha"], "active": "alpha"}}, __panes__={"pane-4": {"tab": dock.TAB}})
+    st, r = _json(port, "POST", "/api/opens", {"op": "request", "path": path, "win": "C:\\t\\Angebot Müller.docx", "project": "alpha", "words": "open it for me"})
+    assert (st, r["ok"], r["kind"], r["place"]) == (200, True, "office", "chatw-2") and "notice" not in r, r
+    assert r["key"] == app.wopi.view()[0]["id"] and [v["name"] for v in app.wopi.view()] == ["Angebot Müller.docx"]
+    o = _polls(port)["opens"][0]
+    assert (o["kind"], o["key"], o["place"], o["was"], o["words"]) == ("office", r["key"], "chatw-2", "pane-4", "open it for me") and "notice" not in o
+    st, r2 = _json(port, "POST", "/api/opens", {"op": "request", "path": path, "project": "beta"})
+    assert (r2["ok"], r2["key"], r2["place"]) == (True, r["key"], "chatw-2"), "the same document from another session: its record, its place"
+    assert _polls(port)["opens"][1]["words"] == "" and "was" not in _polls(port)["opens"][1], "a background tab, nothing converted again"
+    # a document the office may not take (outside the roots): accepted with a notice for the page — open-file.sh must not start the
+    # PC's LibreOffice for it (Q-1507-RETIRE); nothing is converted
+    _desk(app, __panes__={"pane-6": {"tab": dock.TAB}}, **{roles.KEY: "pane-6"})
+    st, r3 = _json(port, "POST", "/api/opens", {"op": "request", "path": str(home / "elsewhere" / "private.docx"), "project": "alpha", "words": "show it"})
+    assert (st, r3["ok"], r3["kind"], r3["key"]) == (200, True, "office", None) and officedocs.OUTSIDE in r3["notice"], r3
+    o3 = _polls(port)["opens"][-1]
+    assert o3["key"] is None and o3["notice"] == r3["notice"] and o3["place"] == "chatw-1"
+    assert panes.panes_with(app.learned(), dock.TAB) == ["pane-6"]
+    assert launched == [] and app.office.view() == []
+
+
+def test_with_the_office_not_running_an_office_open_is_a_notice_in_the_presentation_widget_not_the_desktop_libreoffice(tmp_path):
+    httpd, wsrv, app, home = _afos(tmp_path, "")   # AOS_OFFICE_URL unset
+    port = httpd.server_address[1]
+    try:
+        launched = _spy_office(app)
+        _polls(port)
+        _desk(app, __panes__={"pane-4": {"tab": dock.TAB}})
+        path = str(home / "cfg-agent-fleet" / "docs" / "Angebot Müller.docx")
+        st, r = _json(port, "POST", "/api/opens", {"op": "request", "path": path, "win": "C:\\t\\Angebot Müller.docx", "project": "alpha", "words": "open it"})
+        assert (st, r["ok"], r["kind"], r["key"], r["place"]) == (200, True, "office", None, "chat") and officeproxy.UNCONFIGURED in r["notice"], r
+        o = _polls(port)["opens"][0]
+        assert o["key"] is None and o["notice"] == r["notice"] and o["name"] == "Angebot Müller.docx"
+        assert panes.panes_with(app.learned(), dock.TAB) == ["pane-4"], "nothing converted for a notice"
+        assert launched == [] and app.wopi.view() == []
+        st, body = _json(port, "POST", "/api/office-doc", {"op": "new", "kind": "writer", "project": "cfg-agent-fleet"})
+        assert st == 503 and officeproxy.UNCONFIGURED in body["error"], "the taskbar's Writer: the page shows the notice, asks no name"
+    finally:
+        httpd.shutdown()
+        wsrv.shutdown()
+
+
+def test_the_documents_widget_and_the_taskbar_route_to_the_embedded_office_and_the_desktop_dock_answers_retired(afos, monkeypatch):
+    port, home, app = afos["port"], afos["home"], afos["app"]
+    launched = _spy_office(app)
+    path = str(home / "cfg-agent-fleet" / "docs" / "Angebot Müller.docx")
+    monkeypatch.setattr(app.recent, "list", lambda: [{"id": "doc:000000000001", "target": path, "name": "Angebot Müller.docx", "kind": "document", "app": "Word", "when": ""},
+                                                     {"id": "doc:000000000002", "target": "C:\\Users\\M\\x.docx", "name": "x.docx", "kind": "document", "app": "Word", "when": ""}])
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "open", "id": "doc:000000000001"})
+    assert st == 200 and body["doc"]["name"] == "Angebot Müller.docx", "a recent document that lives on this machine: by its path"
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "open", "id": "doc:000000000002"})
+    assert st == 400 and "PC" in body["error"], "a PC document needs the hop (none here)"
+    assert _json(port, "POST", "/api/office-doc", {"op": "open", "id": "doc:nope"})[0] == 404
+    # the desktop dock (CFG-1348/1469) is retired for documents: open and new answer so and start nothing (its code stays)
+    for body in ({"op": "open", "id": "doc:000000000001"}, {"op": "new", "kind": "writer"}):
+        st, r = _json(port, "POST", "/api/office", body)
+        assert (st, r["ok"], r["retired"], r["error"]) == (200, False, True, office.RETIRED), r
+    # the taskbar's Writer (CFG-1469 → C3): the page opens the new-document dialog; Chrome docks as before
+    app.apps = A.Apps(lister=lambda: A.parse(RAW), runner=lambda argv: True)
+    v = app.apps.view()
+    chrome, writer = v["pinned"][0]["id"], v["pinned"][1]["id"]
+    assert app.launch(writer) == {"ok": True, "office": {"kind": "writer"}}
+    assert app.launch(chrome) == {"ok": True, "dock": {"blank": True}}
+    assert launched == [] and app.office.view() == []
+
+
+def test_the_state_carries_the_office_without_a_probe_and_a_chat_line_names_the_document(afos):
+    port, home, app = afos["port"], afos["home"], afos["app"]
+    path = str(home / "cfg-agent-fleet" / "docs" / "Angebot Müller.docx")
+    st, body = _json(port, "POST", "/api/office-doc", {"op": "open", "path": path, "project": "cfg-agent-fleet"})
+    fid = body["doc"]["id"]
+    seen = len(afos["code"].box["seen"])
+    st, s = _json(port, "GET", "/api/state")
+    assert st == 200 and s["office"]["configured"] is True and [d["id"] for d in s["office"]["docs"]] == [fid] and s["office"]["pending"] == []
+    assert "alive" not in s["office"] and len(afos["code"].box["seen"]) == seen, "the state poll asked CODE nothing"
+    assert "token" not in s["office"]["docs"][0] and path not in json.dumps(s["office"])
+    assert app.with_page("summarize this", {"doc": fid}) == f"summarize this [AFOS: he is looking at the document Angebot Müller.docx in the embedded office ({path})]"
+
+
+def test_the_editor_has_an_origin_of_its_own_the_office_listener_and_the_page_s_port_has_no_office_door(afos):
+    """Review 2026-12-31, C3 design note ("sandbox without allow-same-origin, or on its own origin"): the editor is served from the
+    office listener — the page's iframe loads it from there, so a compromised editor runs in http://127.0.0.1:<office>, a foreign
+    origin to :8431's /api (CORS lets it read nothing, every origin check refuses it). The listener relays /office/ and nothing else;
+    it takes the page's origin (the form post that loads the editor: Sec-Fetch-Site same-site) and its own (the editor's scripts,
+    WebSocket, insertfile), a foreign page's never; :8431 has no /office/ door any more."""
+    port, op, code = afos["port"], afos["office"], afos["code"]
+    page, own = ORIGIN(port), ORIGIN(op)
+    st, h, _ = _req(op, "POST", "/office/browser/abc1234/cool.html?WOPISrc=x", raw=b"access_token=t&access_token_ttl=1",
+                    headers={"Content-Type": "application/x-www-form-urlencoded", "Origin": page, "Sec-Fetch-Site": "same-site", "Sec-Fetch-Dest": "iframe"})
+    assert st == 404 or st == 200, "the page's form post reaches CODE (the fake answers GET only: 404 from it, never 403 from AFOS)"
+    assert not (st == 403), "the page's origin loads the editor into the frame"
+    for headers in ({"Origin": own, "Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "script"}, {}):
+        st, h, _ = _req(op, "GET", "/office/browser/abc1234/cool.html", headers=headers)
+        assert (st, h.get("X-Upstream")) == (200, "cool"), headers
+    st, _, data = _req(op, "POST", "/office/cool/abc/insertfile", raw=b"img" * 3, headers={"Content-Type": "multipart/form-data", "Origin": own, "Sec-Fetch-Site": "same-origin"})
+    assert st == 200 and json.loads(data)["got"] == 9, "the editor's own XHR"
+    ws = wsock.connect("127.0.0.1", op, "/office/cool/abc/ws", origin=own)
+    assert ws.recv_text().startswith("hello from cool")
+    ws.send_text("bye")
+    for headers in ({"Origin": "https://evil.example"}, {"Origin": "null"}, {"Origin": "null", "Sec-Fetch-Site": "cross-site"}, {"Origin": "http://localhost:9"}):
+        assert _req(op, "GET", "/office/browser/abc1234/cool.html", headers=headers)[0] == 403, headers
+        assert _req(op, "POST", "/office/cool/abc/insertfile", raw=b"x", headers={"Content-Type": "multipart/form-data", **headers})[0] == 403, headers
+    assert _req(op, "POST", "/office/cool/abc/insertfile", raw=b"x", headers={"Content-Type": "multipart/form-data"})[0] == 403, "a POST without an Origin: not a browser's"
+    with pytest.raises(wsock.HandshakeFailed):
+        wsock.connect("127.0.0.1", op, "/office/cool/abc/ws", origin="https://evil.example")
+    # the office listener serves nothing else: no page, no /api, no /wopi, no static file
+    for path in ("/", "/index.html", "/app.js", "/api/state", "/api/office-doc", "/api/opens", "/wopi/files/x", "/browser/api/health"):
+        st, _, data = _req(op, "GET", path)
+        assert st == 404 and b"<html" not in data.lower(), path
+    assert _req(op, "POST", "/api/office-doc", {"op": "close", "id": "x"}, headers={"Origin": own})[0] == 404
+    # … and the page's port has no /office/ door: a frame there would share the page's origin
+    assert _req(port, "GET", "/office/browser/abc1234/cool.html", headers={"Origin": page})[0] == 404
+    assert _req(port, "GET", "/office/hosting/discovery")[0] == 404
+    assert _req(port, "POST", "/office/cool/abc/insertfile", raw=b"x", headers={"Content-Type": "multipart/form-data", "Origin": page})[0] == 404
+    assert code.box["admin"] == 0
+    # the state tells the page where the editor lives
+    st, s = _json(port, "GET", "/api/state")
+    assert s["office"]["origin"] == own
+
+
+def test_the_office_origin_the_page_reaches_is_configurable_for_the_pc_s_forward(tmp_path):
+    httpd, wsrv, app, home = _afos(tmp_path, "http://127.0.0.1:9", office_origin="http://127.0.0.1:8445/")
+    try:
+        assert app.office_origin() == "http://127.0.0.1:8445", "a trailing slash is not a path"
+        h2, w2, app2, _ = _afos(tmp_path / "two", "http://127.0.0.1:9", office_origin="javascript:x")
+        try:
+            assert app2.office_origin() == f"http://127.0.0.1:{app2.cfg.office_port}", "not an origin: the listener's own"
+        finally:
+            h2.shutdown()
+            w2.shutdown()
+            h2.office_srv.shutdown()
+    finally:
+        httpd.shutdown()
+        wsrv.shutdown()
+        httpd.office_srv.shutdown()
 
 
 # ---- a PC document over the hop ------------------------------------------------------------------------------------------------------

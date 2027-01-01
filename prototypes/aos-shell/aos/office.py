@@ -31,6 +31,10 @@ from . import winshare
 from .version import TITLE
 
 OFFICE_EXT = (".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".odg", ".doc", ".xls", ".ppt", ".rtf", ".csv")   # .odg: Draw (CFG-1469's "+" › Office document has it)
+# CFG-1507 C3 (the owner's Q-1507-RETIRE "Yes to both"): AFOS never opens his desktop LibreOffice for a document any more — documents
+# open in the embedded office (aos/officedocs.py, /api/office-doc). This module stays for the windows it still has; its open and
+# new answer this (server.DESKTOP_DOCK routes away from them)
+RETIRED = "desktop LibreOffice is retired here: documents open in the embedded office (/api/office-doc)"
 SOFFICE = "/mnt/c/Program Files/LibreOffice/program/soffice.exe"
 OWNER = TITLE
 FIND_TRIES, FIND_EVERY, REFRESH_S = 120, 0.25, 2.0   # LibreOffice gets 30 s to show a window; its windows are checked every 2 s

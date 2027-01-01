@@ -170,7 +170,7 @@ async function paneSend(input, p, sq) {
   moving(key, tok);
   try {
     if (isPersonaTab(p)) await sendPersona(p, t, []);   // out of the box once she took it (sendPersona)
-    else if (Dock.isDock(p) || Dock.isDoc(p)) await sendFromDock(t, [], p, area);   // about the page the browser's pane shows (CFG-1440), or the widget's document (CFG-1469)
+    else if (Dock.isDock(p) || Dock.isDoc(p) || OfficeDocs.isTab(p)) await sendFromDock(t, [], p, area);   // about the page the browser's pane shows (CFG-1440), or the widget's document (CFG-1469; the embedded office's, CFG-1507 C3)
     else if (Viewer.isViewer(p)) await sendFromViewer(t, [], key, area);   // below the Z8 browser in the central browser widget (CFG-1678)
     else {
       const q = (SENDQ[p] ||= []), it = SendQ.add(q, t, seenOf(p));   // it waits above the pane's input box until the transcript shows it (CFG-1366)

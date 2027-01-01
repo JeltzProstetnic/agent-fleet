@@ -193,6 +193,7 @@ async function load(quiet) {   // quiet: the 60-s timer — no redraw when only 
   // widget's are that widget's)
   if (Dock.isLegacy(activeTab) || (Dock.isDock(activeTab) && !dockHas("chat") && !(DOCK.opening && DOCK.opening.place === "chat"))) activeTab = S.coordinator;
   if (Dock.isDoc(activeTab) && !officeDoc(Dock.docKey(activeTab))) activeTab = S.coordinator;   // its window is gone (CFG-1348)
+  if (OfficeDocs.isTab(activeTab) && !odocRec(OfficeDocs.keyOf(activeTab))) activeTab = S.coordinator;   // an embedded office document closed meanwhile (CFG-1507 C3)
   if (Pad.isTab(activeTab) && !padRec(Pad.keyOf(activeTab))) activeTab = S.coordinator;   // a scratchpad closed meanwhile (CFG-1214)
   if (Msgs.isTab(activeTab) && !MSGV.tabs.includes(activeTab)) activeTab = S.coordinator;   // a message tab closed elsewhere (CFG-1347)
   if (Viewer.isViewer(activeTab) && !(S.dock && S.dock.z8 && (S.dock.z8.paired || S.dock.z8.stream))) activeTab = S.coordinator;   // no Z8 browser here (CFG-1302 S3)
@@ -858,11 +859,13 @@ const launch = async (x) => {
   LaunchCue.answer(LAUNCHING, key, x, r);
   loadApps();   // once, right after the call: the server dropped its cached list, so a started app shows as running
   if (!r.ok) return toast(PcOff.toast(r, `${x.name} could not be started`));   // PC off (CFG-1302 S1)
-  if (r.docked) dockedFront(r.docked); else if (r.dock) dockFromTaskbar(r.dock);
+  if (r.docked) dockedFront(r.docked);
+  else if (r.office) odocNew(r.office.kind, null);   // CFG-1507 C3 (Q-1507-RETIRE): a LibreOffice app → a new document in the embedded office, its name asked first
+  else if (r.dock) dockFromTaskbar(r.dock);
 };
 const openFav = (f) => { window.open(f.url, "_blank", "noopener,noreferrer"); touch(f.id); };
 const openDoc = async (d) => {   // a recent document opens in its Windows app (UN-050; lost in e0f7dc48 until 2026-12-03)
-  if (await officeOpen(d)) return;   // an office document: his LibreOffice, docked over the chat (CFG-1348, office-ui.js)
+  if (await officeOpen(d)) return;   // an office document: the embedded office's tab in the presentation widget (CFG-1507 C3, office-ui.js → officedocs-ui.js)
   const x = await api("/api/open", { id: d.id });
   toast(x.ok ? `Opening ${d.name} in ${d.app}` : PcOff.toast(x, "That file is no longer in the recent list"));
 };
@@ -1287,6 +1290,8 @@ const BUILD = {
     if (Viewer.isViewer(activeTab)) return chatWrap(viewerChat(tabbar));
     // a scratchpad (CFG-1214, UN-087; pad-ui.js): the editor on a text file a session opened — no input box in slice 1
     if (Pad.isTab(activeTab)) return chatWrap(padChat(tabbar));
+    // a document in the embedded office (CFG-1507 C3, officedocs-ui.js): the slot its frame is laid over, the Coordinator's input below
+    if (OfficeDocs.isTab(activeTab)) return chatWrap(odocChat(tabbar));
     // the log render() found, when it is this tab's: the same element and lines again (CFG-1323 reopened). The mosaic builds its
     // new cells before it drops the old ones, so it may still be on the page: taken off first — fillLog then places it once it
     // is back, never where the old cell had it
@@ -1827,7 +1832,7 @@ function openTab(p, here = false) {   // the docked browser (CFG-1328) and docke
   // CFG-1455: a session open in a chat widget and not in the chat's own row (a tile, a question's title): shown there
   const cw = here || p === S.coordinator || Dock.isDock(p) || tabs.includes(p) ? null : chatwOf(p);
   if (cw) return chatwFocus(cw, p);
-  const docked = Dock.isDock(p) || Dock.isDoc(p) || Msgs.isTab(p) || Viewer.isViewer(p) || Pad.isTab(p);   // a scratchpad's button is its record (CFG-1214)
+  const docked = Dock.isDock(p) || Dock.isDoc(p) || Msgs.isTab(p) || Viewer.isViewer(p) || Pad.isTab(p) || OfficeDocs.isTab(p);   // a scratchpad's button is its record (CFG-1214); an office document's too (CFG-1507 C3)
   // CFG-1697: a plain switch between tabs already in the chat's own row redraws the chat alone; anything else — a tab new to the
   // row, a docked window, a message tab, the viewer, a scratchpad, from or to one of those — the whole desk, as before
   const inRow = [...document.querySelectorAll(".area.chat .tabs .tab[data-tab]")].some((b) => b.dataset.tab === p && !b.closest(".area.chatw"));   // hand or automatic (CFG-1333)
@@ -1836,7 +1841,7 @@ function openTab(p, here = false) {   // the docked browser (CFG-1328) and docke
   const aw = !here && !docked && !inRow && p !== S.coordinator && !tabs.includes(p) ? agentsPlace() : null;
   if (aw && aw !== "chat") return chatwOpen(aw, p, true);
   const plain = !docked && !here && inRow && activeTab !== p
-    && !(Dock.isDock(activeTab) || Dock.isDoc(activeTab) || Msgs.isTab(activeTab) || Viewer.isViewer(activeTab) || Pad.isTab(activeTab));
+    && !(Dock.isDock(activeTab) || Dock.isDoc(activeTab) || Msgs.isTab(activeTab) || Viewer.isViewer(activeTab) || Pad.isTab(activeTab) || OfficeDocs.isTab(activeTab));
   if (p !== S.coordinator && !docked && !tabs.includes(p)) tabs.push(p);   // an automatic tab clicked becomes a hand tab (CFG-1333)
   delete closed[p];
   scrollToCard = isPersonaTab(p) || docked ? null : p;   // a session that asks: the tab opens scrolled to its question card (Q-1283-SIGNAL)
@@ -1878,7 +1883,7 @@ const tabEnding = (p) => EndTab.ending(FS, p, ENDING);
 // CFG-1477: the session clears and restarts (care's cls-restart, its loop, the automatic cls) — its ↻ blinks yellow, the × stays gray
 const tabRestarting = (p) => EndTab.restarting(FS, p, ENDING);
 const tabLive = (p) => !!(liveOf(p) || FS?.sessions?.[p]?.live);
-const tabEndable = (p) => EndTab.endable(tabLive(p), isPersonaTab(p), Dock.isDock(p) || Dock.isDoc(p) || Msgs.isTab(p) || Viewer.isViewer(p) || Pad.isTab(p), p === S.coordinator);
+const tabEndable = (p) => EndTab.endable(tabLive(p), isPersonaTab(p), Dock.isDock(p) || Dock.isDoc(p) || Msgs.isTab(p) || Viewer.isViewer(p) || Pad.isTab(p) || OfficeDocs.isTab(p), p === S.coordinator);
 async function closeTab(p, hide = () => hideTab(p)) {
   if (!tabEndable(p)) return jobsLeftAsk(p, hide);   // CFG-1472: its session gone, its jobs running — asked; else the tab alone goes
   if (tabRestarting(p)) return toast(EndTab.restartToast(p), 6000);   // CFG-1477: nothing asked or typed while it restarts
@@ -1955,7 +1960,7 @@ const tabList =() => AutoTabs.list(tabs, FS, closed, S.coordinator, tabLinger);
 function mainTabsDrawn(tl = tabList()) {
   const coord = S.coordinator;
   return [...(homeAway() ? [] : [coord]), ...tl.tabs.filter((t) => t !== coord && (!isPersonaTab(t) || byId(PChat.personaOf(t))) && !Dock.isDock(t) && !Dock.isLegacy(t) && !Dock.isDoc(t)
-    && !Pad.isTab(t) && !paneOfTab(t) && !(!tabs.includes(t) && chatwOf(t)))];
+    && !Pad.isTab(t) && !OfficeDocs.isTab(t) && !paneOfTab(t) && !(!tabs.includes(t) && chatwOf(t)))];
 }
 // chat | console: a switch of its own in the chat's row and in each chat widget's (Q-1455-B1, the user: "Switch per widget") — two
 // chats, two consoles, or one of each side by side (CFG-1455); the chat's panes follow the chat's
@@ -2028,7 +2033,7 @@ function tabBar() {   // the chat's tab row: the Coordinator first, then the han
   // the docked browser's websites (CFG-1328, CFG-1401): one button per website AFOS opened — a docked window each — the rest
   // under "+N ▾" (dock-ui.js dockFit);
   // the docked LibreOffice documents (CFG-1348, office-ui.js); the mails and conversations opened from People (CFG-1347, msgs-ui.js)
-  dockButtons("chat"), officeButtons("chat"), padButtons("chat"), msgButtons(), viewerButtons("chat"),   // the Z8 browser's tabs (CFG-1302 S3, viewer-ui.js) — none here while a browser widget carries them (CFG-1678); the chat's own websites, documents and scratchpads (CFG-1214); a chat widget carries its own (CFG-1449, CFG-1469)
+  dockButtons("chat"), officeButtons("chat"), odocButtons("chat"), padButtons("chat"), msgButtons(), viewerButtons("chat"),   // the Z8 browser's tabs (CFG-1302 S3, viewer-ui.js) — none here while a browser widget carries them (CFG-1678); the chat's own websites, documents (the embedded office's, CFG-1507 C3) and scratchpads (CFG-1214); a chat widget carries its own (CFG-1449, CFG-1469)
   // "+" right of the last tab (UN-090, CFG-1219): a new tab — a website, a project's session; person or mixed chat and a NEW
   // scratchpad still placeholders (chathead-ui.js) — a scratchpad opens from a session's text file (CFG-1214 slice 1, pad-ui.js)
   el("button", { class: "tab tab-add", text: "+", title: "a new tab", onclick: (e) => { e.stopPropagation(); newTabMenu(e.currentTarget); } }),
@@ -2057,7 +2062,7 @@ let personaPoll = 0;
 async function refreshTab() {
   const p = activeTab;
   if (!p) return;   // CFG-1720: the main chat without a tab (Home moved into a chat widget, nothing left here)
-  if (Dock.isDock(p) || Dock.isDoc(p) || Msgs.isTab(p) || Viewer.isViewer(p) || Pad.isTab(p)) return;   // no transcript: the window is the page (CFG-1328, CFG-1348), the message comes from the store (CFG-1347), the file is the scratchpad's (CFG-1214)
+  if (Dock.isDock(p) || Dock.isDoc(p) || Msgs.isTab(p) || Viewer.isViewer(p) || Pad.isTab(p) || OfficeDocs.isTab(p)) return;   // no transcript: the window is the page (CFG-1328, CFG-1348), the message comes from the store (CFG-1347), the file is the scratchpad's (CFG-1214), the editor's frame is the document's (CFG-1507 C3)
   if (isPersonaTab(p)) {   // the chat, her brain, LM Studio's state while Gemma comes up, a work-AI warning
     const r = await fetch("/api/persona-chat/" + encodeURIComponent(PChat.chatOf(p)));
     if (!r.ok) return;
@@ -2601,7 +2606,7 @@ async function send(text) {   // → true once the line was accepted; the input 
   const p = activeTab, files = await attTake(p);   // the chips above the input go with the line (CFG-1265), uploads done first
   if (!text && !files.length) return false;
   if (isPersonaTab(p)) return sendPersona(p, text, files);
-  if (Dock.isDock(p) || Dock.isDoc(p)) return sendFromDock(text, files);   // below a docked window: to the Coordinator (the caretaker while care is on, CFG-1751), about it (CFG-1328/1348)
+  if (Dock.isDock(p) || Dock.isDoc(p) || OfficeDocs.isTab(p)) return sendFromDock(text, files);   // below a docked window or the embedded office: to the Coordinator (the caretaker while care is on, CFG-1751), about it (CFG-1328/1348, CFG-1507 C3)
   if (Viewer.isViewer(p)) return sendFromViewer(text, files);   // below the Z8 browser: to the Coordinator, about its tab (CFG-1302 S3)
   if (Msgs.isTab(p)) return sendFromMail(text, files);   // below a message: to the Coordinator, without the message (CFG-1347)
   const q = (SENDQ[p] ||= []), same = q.find((x) => x.text === SendQ.norm(text) && x.state !== "sent");
@@ -2749,6 +2754,7 @@ function tabLabel(t, place = "chat") {   // place: where the tab is — the chat
   if (isPersonaTab(t)) { const who = byId(PChat.personaOf(t)); return who ? PChat.tabName(who.name, t) : "a persona chat"; }
   if (Dock.isDock(t)) { const n = dockSiteName(place); return n ? `browser ${n}` : "browser"; }
   if (Dock.isDoc(t)) { const d = officeDoc(Dock.docKey(t)); return d && d.name ? `document ${d.name}` : "document"; }
+  if (OfficeDocs.isTab(t)) return OfficeDocs.label(odocRec(OfficeDocs.keyOf(t)));   // "document Angebot.docx" in the embedded office (CFG-1507 C3)
   if (Pad.isTab(t)) return Pad.label(padRec(Pad.keyOf(t)));   // "scratchpad notes.md" (CFG-1214)
   if (Msgs.isTab(t)) { const who = msgSender(t); return who ? `message from ${who}` : "message"; }
   return t;

@@ -8,8 +8,9 @@ project, words}) and launches the Windows app only when AFOS refuses or does not
 here until a page takes it (POST /api/opens {op: take, id}, on its fleet-state poll, which carries the pending list): a web
 page, PDF, image or HTML file becomes a docked website in that place (the page does what "+" › Website does, aos/dock.py) — the
 file served by AFOS itself under /open/<id>/<name>, so the docked Chrome window gets an http address and never a file:// one; an
-office document is opened at once in that place's own document dock (aos/office.py, CFG-1469: a document's place is the chat or
-a chat widget) and the page opens its tab there; one docked already stays where its button is. A text file (the Notepad row) is
+office document is opened at once in the embedded office (aos/officedocs.py, CFG-1507 C3 — the desktop dock aos/office.py is retired
+for documents, Q-1507-RETIRE: one the office cannot take is accepted with a `notice` for the page, never refused to open-file.sh,
+which would start the PC's LibreOffice) and the page opens its tab there; one open already stays where its tab is. A text file (the Notepad row) is
 a scratchpad (CFG-1214, UN-087): kind_of() names it `text`, the server records it in aos/scratchpad.py (the file stays the
 persistence layer, read and written by the pad's id — nothing of it is served under /open/) and the page shows it as a
 scratchpad tab in the session's chat widget; too large or not UTF-8, it is refused and open-file.sh opens it as before.
@@ -207,15 +208,16 @@ class Opens:
         except OSError:
             pass   # a full disk costs the restart's reload, never the open itself
 
-    def add(self, kind, name, place, project, path=None, url=None, key=None, words="", win=None, was=None):
+    def add(self, kind, name, place, project, path=None, url=None, key=None, words="", win=None, was=None, notice=None):
         """win (CFG-1563): the browser pane's docked window the server already navigated to the address — the page brings it
         forward in that pane and docks nothing. A served file's href is relative (the page puts its own origin before it, which
         the PC's Chrome reaches); CFG-1689 B: zhref is the same file at AFOS's own loopback address, for the Z8 browser — Chromium
-        running ON the Z8, where the PC's forward origin (127.0.0.1:8433) does not exist."""
+        running ON the Z8, where the PC's forward origin (127.0.0.1:8433) does not exist. notice (CFG-1507 C3, Q-1507-RETIRE): an
+        office document the embedded office could not take (not running) — the page shows this line in the place, opens nothing."""
         rec = {"id": self.token(), "kind": kind, "name": name, "place": place, "project": project or None, "ts": int(self.clock()),
                "words": words or "", "key": key, "taken": False, **({"win": win} if isinstance(win, int) else {}),
                # CFG-1715: the browser widget the place was until this open made it a chat widget (the page renames its windows' place)
-               **({"was": was} if isinstance(was, str) else {})}
+               **({"was": was} if isinstance(was, str) else {}), **({"notice": notice} if isinstance(notice, str) and notice else {})}
         rec["href"] = url if url else (f"/open/{rec['id']}/{urllib.parse.quote(name, safe='')}" if path else None)
         local = self.local() if path and not url and callable(self.local) else None
         if isinstance(local, str) and local:

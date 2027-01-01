@@ -46,7 +46,11 @@ function officeAdd(key, name, place = "chat") {   // the server's answer, before
 function officeShow(key, place = "chat") {   // its tab in its place — the chat, or the chat widget (the caret in its input box, CFG-1450)
   if (isChatW(place) && chatwIds().includes(place)) chatwShow(place, "office:" + key, true); else tabClick("office:" + key);
 }
-async function officeOpen(d, place = "chat") {   // the Documents widget: an office document in LibreOffice, docked → true; false: open it as before
+// CFG-1507 C3 (the owner's Q-1507-RETIRE "Yes to both"): the desktop dock is retired for documents — the Documents widget's office
+// document and "+" › Office document go to the embedded office (officedocs-ui.js); the server's /api/office open and new answer
+// `retired`. The dock's own code below stays for the windows it has (show, hide, close, its buttons), routed away from
+async function officeOpen(d, place = "chat") {   // the Documents widget: an office document → the embedded office's tab (odocOpen) → true; false: open it as before
+  if (typeof odocOpen === "function") return odocOpen(d);
   const r = await api("/api/office", { op: "open", id: d.id, ...(isChatW(place) ? { place } : {}) });   // the chat needs no place
   if (r.ok && typeof r.place === "string") place = await placeReady(r.place, r.was);   // CFG-1715 S2: no place named → the presentation widget
   if (r.ok) {
@@ -61,6 +65,7 @@ async function officeOpen(d, place = "chat") {   // the Documents widget: an off
 // CFG-1469: "+" › Office document › Writer | Calc | Impress | Draw — a new blank document of that kind, docked in the chat widget
 // whose "+" was clicked (or the chat)
 async function officeNew(kind, where = "chat") {
+  if (typeof odocNew === "function") return odocNew(kind, where);   // CFG-1507 C3: in the embedded office, its name asked first (Q-1507-NAME)
   const place = isChatW(where) ? where : "chat";
   const r = await api("/api/office", { op: "new", kind, place });
   if (!r.ok) return toast(r.error || "LibreOffice could not be started", 4500);

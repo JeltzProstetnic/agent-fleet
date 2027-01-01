@@ -23,7 +23,7 @@ TAB_MAX = 80   # as a desktop's tab (aos/desktops.py TAB_MAX)
 BROWSER = "web:dock"   # the docked browser's tab (aos/dock.py TAB): never a hand tab, the active one while a website shows
 VIEWS = ("chat", "console")
 _ID = re.compile(r"^chatw-\d{1,4}$")
-_DOC = re.compile(r"^office:lo-\d{1,6}$")   # a docked document's tab (aos/office.py, CFG-1469): like the browser, active but never a hand tab
+_DOC = re.compile(r"^office:[0-9A-Za-z_-]{1,40}$")   # a document's tab — the dock's office:lo-N (aos/office.py, CFG-1469) or the embedded office's office:<id> (aos/wopi.py, CFG-1507 C3): like the browser, active but never a hand tab
 _PAD = re.compile(r"^pad:[0-9A-Za-z_-]{1,40}$")   # a scratchpad's tab (aos/scratchpad.py, CFG-1214): the same way
 
 

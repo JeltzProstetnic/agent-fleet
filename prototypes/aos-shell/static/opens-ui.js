@@ -42,7 +42,7 @@ function opensShow(o) {
     const url = Opens.hrefFor(o, location.origin, front && dockOpensZ8(dockPlaceOf(place)) ? "z8" : "pc");
     if (url && front) dockOpen({ text: url }, place);
     else if (url) opensPark(o, url, dockPlaceOf(place));
-  } else if (o.kind === "office" && typeof o.key === "string") opensDoc(o, place, front);
+  } else if (o.kind === "office") odocArrived(o, place, front);   // CFG-1507 C3: the embedded office's tab — or its notice (no record: the office is not running)
   else if (o.kind === "text" && typeof o.key === "string") opensPad(o, place, front);   // CFG-1214: a scratchpad tab in the session's chat widget (pad-ui.js)
 }
 const opensWhere = (place) => (place === "chat" ? "the chat" : isChatW(place) ? "its chat widget" : "the browser widget");

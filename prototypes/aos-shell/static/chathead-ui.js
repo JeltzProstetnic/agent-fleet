@@ -87,13 +87,14 @@ document.addEventListener("click", (e) => { const m = $("#bmmenu"); if (m && !m.
 // (where: its pane key) — every "+" offers the same items in the same order (plusmenu.js); in a browser widget a website opens there
 // as before, anything else first makes it the chat widget it then is, in its place with its websites (panes-ui.js browserToChat)
 // CFG-1469 (the user 2026-12-12: "plus must have a menu item 'office document' with calc and writer etc as submenu entries"): a new
-// blank document of that kind in his LibreOffice, docked HERE — in this chat widget, or the chat (office-ui.js officeNew); at: the
-// place it opens in (newTabMenu, CFG-1715). → [the item, its kinds below it]
-function plusOffice(close, at) {
+// blank document of that kind — since CFG-1507 C3 in the embedded office (office-ui.js officeNew → officedocs-ui.js odocNew): its
+// name and folder are asked first (Q-1507-NAME), and a browser widget becomes the chat widget it then is only once the document is
+// coming (CFG-1715) — so `where` goes as it is, not through `at`. → [the item, its kinds below it]
+function plusOffice(close, where) {
   const sub = el("div", { class: "dm-sub", "data-kind": "office-kinds", hidden: true }, [["writer", "Writer"], ["calc", "Calc"], ["impress", "Impress"], ["draw", "Draw"]].map(([k, label]) =>
-    el("button", { class: "dm sub", "data-kind": "office-" + k, title: `a new blank ${label} document in LibreOffice, docked here`,
-      onclick: (e) => { e.stopPropagation(); close(); at("office").then((w) => w && officeNew(k, w)); } }, label)));
-  const office = el("button", { class: "dm", "data-kind": "office", title: "a new blank document in LibreOffice, docked here — Writer, Calc, Impress or Draw",
+    el("button", { class: "dm sub", "data-kind": "office-" + k, title: `a new ${label} document in the embedded office, here — its name and folder first`,
+      onclick: (e) => { e.stopPropagation(); close(); officeNew(k, where); } }, label)));
+  const office = el("button", { class: "dm", "data-kind": "office", title: "a new document in the embedded office, here — Writer, Calc, Impress or Draw",
     onclick: (e) => { e.stopPropagation(); sub.hidden = !sub.hidden; office.classList.toggle("open", !sub.hidden); } }, "Office document", el("span", { class: "dm-more", text: "▸" }));
   return [office, sub];
 }
@@ -129,7 +130,7 @@ function newTabMenu(anchor, where = "chat") {
   // the DEV: "the plus website should just open a blank chrome page" — his new-tab page in the docked browser, at once
   const website = el("button", { class: "dm", "data-kind": "website", title: "a blank Chrome tab in the docked browser",
     onclick: (e) => { e.stopPropagation(); close(); openBlank(where === "chat" ? undefined : where); } }, "Website");
-  const rows = { website, office: plusOffice(close, at),
+  const rows = { website, office: plusOffice(close, where),
     session: field("session", "Project session…", "a project's name", session,
       el("datalist", { id: "nt-projects" }, projects.map((n) => el("option", { value: n })))),
     nyi: Nyi.GROUPS.newTab.map((k) => nyi(k, { class: "dm", then: close })),

@@ -227,6 +227,10 @@ def test_a_chat_widget_may_show_a_docked_document_as_its_tab():
     assert w["chatw-2"] == {"tabs": ["beta"], "active": "beta"}, "not a document key: the first tab"
     assert w["chatw-3"] == {"tabs": [], "active": "office:lo-1"}, "a widget with nothing but its document"
     assert chatwidgets.set_tabs(learned, "chatw-1", ["alpha", "office:lo-3"], "office:lo-3")["__chatw__"]["chatw-1"]["tabs"] == ["alpha"], "a document is never a hand tab"
+    # CFG-1507 C3: the embedded office's tab (office:<wopi id>) is kept as the active tab the same way, never as a hand tab
+    e = chatwidgets.set_tabs(learned, "chatw-1", ["alpha", "office:a1b2c3d4e5f60718"], "office:a1b2c3d4e5f60718")["__chatw__"]["chatw-1"]
+    assert e == {"tabs": ["alpha"], "active": "office:a1b2c3d4e5f60718"}, e
+    assert chatwidgets.of({"__chatw__": {"chatw-1": {"tabs": ["alpha"], "active": "office:a b"}}})["chatw-1"]["active"] == "alpha", "not an id: the first tab"
 
 
 def test_the_line_typed_below_a_document_names_it(tmp_path):
@@ -302,7 +306,10 @@ def _post(port, path, body):
         return e.code, json.loads(e.read())
 
 
-def test_the_documents_widget_opens_office_files_in_libreoffice_only_where_there_is_a_driver(afos):
+# ---- the dock's server paths: retired for documents since CFG-1507 C3 (server.DESKTOP_DOCK off — /api/office open and new answer
+# `retired`, /api/launch answers the embedded office's `office`; tests/test_office_code_server.py), switched on here for their own tests ----
+def test_the_documents_widget_opens_office_files_in_libreoffice_only_where_there_is_a_driver(afos, monkeypatch):
+    monkeypatch.setattr("server.DESKTOP_DOCK", True)
     port, app = afos
     assert app.office.driver is None   # a test copy never starts LibreOffice
     app.recent = type("R", (), {"list": lambda self: [{"id": "doc:1", "name": "Angebot Müller.docx", "target": DOCX},
@@ -321,9 +328,10 @@ def test_the_documents_widget_opens_office_files_in_libreoffice_only_where_there
     assert _post(port, "/api/office", {"op": "show", "key": "lo-1", **GEO}) == (200, {"ok": True})
 
 
-def test_the_plus_menus_office_document_opens_a_blank_one_docked_in_that_chat_widget(afos, tmp_path):
+def test_the_plus_menus_office_document_opens_a_blank_one_docked_in_that_chat_widget(afos, tmp_path, monkeypatch):
     """CFG-1469: "+" › Office document › Writer | Calc | Impress | Draw — POST /api/office {op: new, kind, place}; a place that is no
     chat widget of this desktop is the chat; without the Windows helper nothing starts and the page is told why."""
+    monkeypatch.setattr("server.DESKTOP_DOCK", True)
     port, app = afos
     r = _post(port, "/api/office", {"op": "new", "kind": "writer", "place": "chat"})
     assert r[0] == 200 and r[1]["ok"] is False and "LibreOffice" in r[1]["error"], r
@@ -356,6 +364,7 @@ def test_a_taskbar_click_on_chrome_or_a_libreoffice_app_docks_it_in_the_chat_or_
     """CFG-1469 (1–3): /api/launch for Chrome answers what to dock (Chrome's own startup pages, or its new-tab page) or names the
     docked window already there; for a LibreOffice app a new blank document docked in the chat, or the document of that app
     already docked; every other app starts as before."""
+    monkeypatch.setattr("server.DESKTOP_DOCK", True)
     port, app = afos
     from aos import apps as A
     from test_apps import RAW
@@ -403,9 +412,10 @@ def test_a_new_docked_window_takes_the_foreground_once_at_its_first_placement(tm
     assert len([c for c in d.calls if c["cmd"] == "front"]) == 2
 
 
-def test_a_taskbar_launch_drops_the_cached_taskbar_list_and_a_docked_app_comes_forward(afos):
+def test_a_taskbar_launch_drops_the_cached_taskbar_list_and_a_docked_app_comes_forward(afos, monkeypatch):
     """CFG-1729: the page reloads the taskbar right after a launch — the server's 15-s copy of the list goes, so the reload shows
     the app running; a click on a LibreOffice app whose document is docked arms its foreground for the page's next show."""
+    monkeypatch.setattr("server.DESKTOP_DOCK", True)
     port, app = afos
     from aos import apps as A
     from test_apps import RAW

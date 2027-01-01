@@ -374,7 +374,8 @@ POST_TABLE = {
     **{p: "hidden" for p in ("/api/dock", "/api/office", "/api/opens", "/api/assistant/devices")},
     # the embedded office (CFG-1507, server.OFFICE_DOORS): the editor relay and its documents are :8431's — none of it on :8441 yet
     # (design §5: phone editing waits for the https/wss scheme question); CODE's WOPI calls have their own listener (review HIGH-1)
-    **{p: "hidden" for p in ("/api/office-doc", "/office/x")},
+    **{p: "hidden" for p in ("/api/office-doc",)},   # C3: the editor relay itself lives on the office listener — no /office/ door on :8431 or :8441 (a plain 404 both sides)
+    "/office/x": "reauth",   # C3: :8431's explicit 404 for the relay's old path is a plain route to the gate (nothing hidden, nothing open)
     **{p: "open" for p in OPEN_POSTS},
     **{f"/api/session/p/{v}": "reauth" for v in ("send", "start", "answer", "release", "loop", "autocls", "end", "jobs")},
     **{p: "reauth" for p in ("/api/chat", "/api/night", "/api/autocls/settings", "/api/here", "/api/answer", "/api/attach", "/api/basket", "/api/brain-url", "/api/chat-colours",
@@ -386,7 +387,7 @@ POST_TABLE = {
                              "/api/scratchpads")},   # a new, empty scratchpad file from "+" (CFG-1713): the same
 }
 GET_HIDDEN = {"/api/hands", "/api/hands/ext", "/api/hands/status", "/api/dock", "/api/opens", "/api/assistant/devices", "/api/office-doc"}
-GET_HIDDEN_PREFIXES = ("/office/",)   # CFG-1507: a whole door, judged by prefix (server.OFFICE_DOORS)
+GET_HIDDEN_PREFIXES = ()   # CFG-1507 C3: /office/ left the page's port for the office listener (make_office) — no prefix door remains on :8431 to hide
 
 
 def _concrete(routes, method):

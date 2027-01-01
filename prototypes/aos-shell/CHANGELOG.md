@@ -395,3 +395,43 @@
   (50 MiB base64) for that verb, proven with a 5 MiB document through the real helper. **LOW** — the relay refuses any `admin`
   segment under `/office/browser/`. **LOW-8** — `PostMessageOrigin` is the configured page origin (`AOS_OFFICE_PAGE_ORIGIN`, default
   :8431's own), never an opener's Origin header.
+### CFG-1507 C3 — the embedded office on the page; the desktop LibreOffice dock retired (2026-12-31; Q-1507-GO "Build it now", Q-1507-RETIRE "Yes to both", Q-1507-NAME, Q-1715-DOCOPEN "Becomes a tab beside it")
+- An office document is a tab of the **presentation widget** (CFG-1715's role flag — his ▾ pick, else the largest browser widget; a
+  browser widget becomes a chat widget in its place first and its websites stay its tabs, the document in front): a button in the
+  widget's tab row (the document icon, three letters, the name in the tooltip, a dot while the editor holds unsaved changes), the
+  editor in the tab's body, the Coordinator's input below it (its line names the document). The Documents widget's office files, a
+  session's `open-file.sh` document, "+" › Office document and the taskbar's Writer / Calc / Impress / Draw all open here; the
+  desktop LibreOffice is never started for a document any more — the dock's code stays behind `server.DESKTOP_DOCK` (off), and
+  `/api/office` `open` / `new` answer `retired`.
+- **A new document asks its name and folder first** (Q-1507-NAME): a small dialog over the desk — Name, Folder (the project's
+  `docs/` prefilled: the session the widget shows, else the Coordinator's project), Cancel / Create, Enter creates, Escape leaves
+  everything as it is (no widget is converted before the file exists); a name already taken or a folder outside the checkouts is
+  said in the dialog. The taskbar's `soffice.exe` itself opens a Writer document.
+- **CFG-1753 kept:** a session's own open arrives as a button in the background with the quiet notice; one he asked for
+  (`--ordered`) is shown. A reload keeps the tabs (`/api/state` carries the open documents; the page asks `renew` for a token).
+- **The office not running** (`AOS_OFFICE_URL` unset, the container down) or a document it may not take (outside the checkouts):
+  one line at the top of the presentation widget — "Embedded office not running — <name> was not opened: …" / "Embedded office
+  could not open <name>: …" — and nothing else; a session's open is accepted with that `notice` rather than refused, so
+  `open-file.sh` never launches the PC's LibreOffice for it either.
+- **Security (review 2026-12-31, C3 design note):** the editor is served from AFOS's **office listener** (`server.make_office`,
+  `127.0.0.1:8435`, `AOS_OFFICE_PORT` — `/office/` relayed and nothing else; the page's `:8431` has no `/office/` door any more), so
+  the iframe runs in an origin of its own: a compromised editor cannot read the page, and `:8431`'s `/api` is a foreign origin to
+  it (CORS lets it read nothing, every origin check refuses it; the Chrome test proves the frame's JSON POST never reaches the
+  server). Its own origin was chosen over an opaque (sandboxed-without-same-origin) frame because the editor's own XHR, clipboard
+  and storage need a real origin; the frame is sandboxed all the same, never with top navigation. The relay takes the page's
+  origin (the SDK's form post that loads the editor — the token travels in the body, never in a URL) and its own, a foreign
+  page's never. The page takes the editor's postMessages only from its own frames' windows, from the configured office origin
+  (`S.office.origin`, `AOS_OFFICE_ORIGIN` — the PC reaches it through its forward), in the editor→host vocabulary, and posts to
+  that origin alone (Host_PostmessageReady at Frame_Ready; Action_Save + Action_Close on the ×); a fresh token is never posted
+  into the frame (the 8-h token's expiry is shown instead).
+- **The PC's forward** (`tools/afos-forward.sh`, `setup/config/systemd/afos-forward.service`) forwards `:8435` too
+  (`AFOS_FORWARD_OFFICE_PORT`); a unit installed before C3 must be reinstalled (`afos-forward.sh install`) or the document tabs
+  say the office is not running.
+- Tests: `tests/officedocs.test.mjs` (the pure half), `test_officedocs.py` / `test_wopi.py` (renew, place, the lazy place, the
+  chat line), `test_office_code_server.py` (the presentation place with `was`, the dialog's `need`, a session's open with the
+  notice, the retired dock, the taskbar's answer, the office listener's origin rule), `test_opens.py` / `test_present_opens.py`
+  (the embedded office in place of the dock) and three real-Chromium checks against a fake Collabora Online
+  (`tests/fake_editor.py`): `office.check.mjs` (the Documents widget, the frame's origin and what its scripts cannot do, the
+  handshake, hide without reload, the ×, the not-running notice), `docopen.check.mjs` (the website kept beside the document, a
+  background open, the new-document dialog), `opens_office.check.mjs` (the session's widget, the background tab, the closed
+  widget's fallback).

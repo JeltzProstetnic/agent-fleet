@@ -60,8 +60,47 @@ class Docs:
         return {"configured": self.code.configured(), "alive": self.code.alive(), "docs": self.host.view(),
                 "pending": self.pc.pending() if self.pc is not None else []}
 
+    def state(self):
+        """For /api/state (every minute): the open documents and whether an office is configured — CODE is never asked here (alive
+        is a probe; the open's 503 tells the page when it is down)."""
+        return {"configured": self.code.configured(), "docs": self.host.view(), "pending": self.pc.pending() if self.pc is not None else []}
+
     def close(self, fid):
         return (200, {"ok": True}) if self.host.close(fid) else (404, {"ok": False, "error": "no such document"})
+
+    # ---- CFG-1507 C3: the page's tab ----
+    def renew(self, fid):
+        """One more token for an open document — a page that reloaded, a token about to expire — → (status, body) as open_path."""
+        gate = self._gate()
+        if gate:
+            return gate
+        rec = self.host.renew(fid)
+        return self._answer(rec) if rec else (404, {"ok": False, "error": "no such document"})
+
+    def set_place(self, fid, place):
+        """The tab's place as the page shows it (CFG-1474: the widget chosen for it closed before the page took it)."""
+        return (200, {"ok": True, "place": place}) if self.host.set_place(fid, place) else (404, {"ok": False, "error": "no such document"})
+
+    def would_open(self, path):
+        """Whether open_path would make a NEW tab for this Z8 path — the office up, a document under the roots with an editor, not open
+        already (server.opens_new: a refused or already-shown document never converts the presentation widget)."""
+        if self._gate():
+            return False
+        real = _real(path)
+        return bool(real and os.path.isfile(real) and self.inside(real) and not os.path.islink(path) and office.is_office(real)
+                    and self.code.editor(os.path.basename(real), "x") and self.host.id_of(real) is None)
+
+    def page_line(self, page):
+        """The context of a chat line typed below an office tab: which document he is looking at (its name and path, for the session)."""
+        d = self.host.record(page.get("doc")) if isinstance(page, dict) else None
+        return f"[AFOS: he is looking at the document {d['name']} in the embedded office ({d['path']})]" if d else None
+
+    @staticmethod
+    def _place(place):
+        """The tab's place: as given, or asked for now — a callable the server passes (present_place: the presentation widget, a browser
+        widget made a chat widget), called only when a document is really about to open."""
+        p = place() if callable(place) else place
+        return p if isinstance(p, str) and p else CHAT
 
     def flush(self):
         r = self.pc.flush() if self.pc is not None else {"written": [], "conflicts": [], "waiting": []}
@@ -85,7 +124,8 @@ class Docs:
             return 400, {"ok": False, "error": NOT_OFFICE}
         if not self.code.editor(os.path.basename(real), "x"):
             return 400, {"ok": False, "error": NO_EDITOR}
-        rec, why = self.host.open(real, place=place or CHAT, project=project, write=write)
+        # open already: the same record in its place (one more token for a second tab) — the place is not asked for again
+        rec, why = self.host.open(real, place=CHAT if self.host.id_of(real) else self._place(place), project=project, write=write)
         if rec is None:
             return 400, {"ok": False, "error": why}
         return self._answer(rec)
@@ -103,7 +143,8 @@ class Docs:
         if local is None:
             return (503 if "PC off" in why else 400), {"ok": False, "error": why}
         box = {}
-        rec, why = self.host.open(local, place=place or CHAT, project=project, sink=self.pc.sink(win, lambda: box.get("id"), self.host))
+        rec, why = self.host.open(local, place=CHAT if self.host.id_of(local) else self._place(place), project=project,
+                                  sink=self.pc.sink(win, lambda: box.get("id"), self.host))
         if rec is None:
             return 400, {"ok": False, "error": why}
         box["id"] = rec["id"]
@@ -126,10 +167,11 @@ class Docs:
         if blankdocs.ext_for(kind) is None:
             return 400, {"ok": False, "error": "a kind, please: writer, calc, impress or draw"}
         folder = body.get("folder") if isinstance(body.get("folder"), str) and body.get("folder") else self.default_folder(project)
+        if not isinstance(body.get("name"), str) or not body["name"].strip():   # the page's first ask: what it must get from him (C3's dialog)
+            need = ["name"] if folder else ["name", "folder"]
+            return 400, {"ok": False, "need": need, "folder": folder, "error": "a name for the new document, please" if folder else "a name and a folder for the new document, please"}
         if folder is None:
             return 404, {"ok": False, "error": NO_PROJECT if project else NO_FOLDER}
-        if not isinstance(body.get("name"), str) or not body["name"].strip():
-            return 400, {"ok": False, "need": ["name"], "folder": folder, "error": "a name for the new document, please"}
         name = blankdocs.file_name(body["name"], kind)
         if name is None:
             return 400, {"ok": False, "error": "a plain file name, please (no folder in it)"}

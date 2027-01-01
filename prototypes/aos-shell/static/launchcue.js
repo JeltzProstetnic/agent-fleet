@@ -18,6 +18,7 @@ const LaunchCue = (() => {
     const e = p[key];
     if (!e) return;
     if (!r || !r.ok || r.docked) { delete p[key]; return; }
+    if (r.office) { delete p[key]; return; }   // CFG-1507 C3: the embedded office's new-document dialog is the feedback
     if (r.dock) { if (r.dock.office) e.wait = { office: r.dock.office }; else delete p[key]; return; }
     if (x.running || x.win || !/^app:/.test(x.id || "")) { delete p[key]; return; }
     e.wait = { running: x.id };

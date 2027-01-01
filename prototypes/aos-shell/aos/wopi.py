@@ -174,6 +174,40 @@ class Host:
                 d.update({k: bool(v) for k, v in flags.items() if k in ("remote", "pending")})
             return bool(d)
 
+    def renew(self, fid):
+        """CFG-1507 C3: one more token for an open record — a page that reloaded, a token about to expire (App_TokenExpiring) —
+        as open() answers it, or None for no such record."""
+        tok, now = self.token(), self.clock()
+        with self.lock:
+            d = self.docs.get(fid) if isinstance(fid, str) else None
+            if d is None:
+                return None
+            d["tokens"][tok] = now + self.ttl
+            rec = self._view(fid, d)
+        return dict(rec, token=tok, ttl=int((now + self.ttl) * 1000), wopisrc=self.wopisrc(fid))
+
+    def set_place(self, fid, place):
+        """The tab's place as the page shows it (the widget chosen for it closed before the page took it, CFG-1474); True when
+        there is such a record."""
+        if not isinstance(place, str) or not place:
+            return False
+        with self.lock:
+            d = self.docs.get(fid) if isinstance(fid, str) else None
+            if d:
+                d["place"] = place
+            return bool(d)
+
+    def id_of(self, path):
+        """The id of the open record of that path, or None."""
+        with self.lock:
+            return next((k for k, d in self.docs.items() if d["path"] == path), None) if isinstance(path, str) else None
+
+    def record(self, fid):
+        """An open record with its path (for AFOS itself — a chat line's context), without its tokens; None for no such record."""
+        with self.lock:
+            d = self.docs.get(fid) if isinstance(fid, str) else None
+            return dict(d, tokens=None, sink=None, id=fid) if d else None
+
     def close(self, fid):
         """The record and every token of it are gone (the tab closed); True when there was one."""
         with self.lock:

@@ -221,6 +221,7 @@ function dockSync() {
   const chatSlot = dockSlot();
   // TODO CFG-1676: a covered LibreOffice document could leave a drawn frame too (officeSync knows its slot and cover) — out of scope
   if (typeof officeSync === "function") officeSync(chatSlot, dockCovered(chatSlot));   // a docked LibreOffice document (CFG-1348, office-ui.js)
+  if (typeof odocSync === "function") odocSync();   // the embedded office's frames over their slots (CFG-1507 C3, officedocs-ui.js)
   // CFG-1449: every place on the screen — the chat while it is on the browser, each browser widget — with its slot and its pick
   const vis = document.visibilityState === "visible", by = dockByPlace(), o = DOCK.opening;
   const places = dockPlaces().map((key) => {
@@ -482,7 +483,7 @@ const dockSeen = (place) => dockShownIn(place) ?? (dockPick(place)?.win?.id ?? n
 async function sendFromDock(text, files, from = activeTab, area = "chat") {   // from: the tab it was typed under — a browser widget passes its own (CFG-1373), and its key as area
   const place = area === "chat" ? "chat" : area, win = dockSeen(place);
   const shown = win === null ? null : dockWins().find((w) => w.id === win) || null;
-  const doc = Dock.docKey(from), t = doc || !shown ? null : Dock.activeOf([shown], shown.id);   // a document: its key
+  const doc = Dock.docKey(from) || OfficeDocs.keyOf(from), t = doc || !shown ? null : Dock.activeOf([shown], shown.id);   // a document: its key (the dock's, or the embedded office's — CFG-1507 C3)
   const page = doc ? { doc } : t ? { tab: t.id } : null;
   return toWebQueue(text, files, { key: place === "chat" ? Dock.TAB : paneDraftOf(place, Dock.TAB), chips: from, page, area,
     about: doc ? " — about this document" : t ? " — about the page you are viewing" : "" });
