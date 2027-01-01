@@ -147,7 +147,7 @@ MSG_DIR="${AFD_MSG_DIR:-$HOME/.afd-msgs}"
 if (( TG )); then
     echo "AFK mode: routing question to Telegram..." >&2
     TAG="$ME"; declare -F afd_short_name >/dev/null && TAG=$(afd_short_name "$ME")
-    if [[ -n "$TAG" ]]; then HOW="start with @$TAG if more than one session is waiting"; else HOW="reply untagged; no @tag routes to this project"; fi
+    if [[ -n "$TAG" ]]; then HOW="reply to this message, or start with @$TAG or #<its number>, while more than one question is open"; else HOW="reply to this message or start with #<its number> while more than one question is open; no @tag routes to this project"; fi   # CFG-1782: free text binds only while this is the one open question fleet-wide
     { declare -F afd_ask_telegram_text >/dev/null || source "$HD/lib-afd-late-bind.sh" 2>/dev/null; } && declare -F afd_ask_telegram_text >/dev/null || { echo "AFK mode active but lib-afd-late-bind.sh (the question text a late answer is bound against, CFG-1784) cannot load next to afd-ask.sh; the question was NOT sent. Ask in the console." >&2; exit 2; }
     MSG=$(afd_ask_telegram_text "$ME" "$QUESTION" "$HOW" "$SPAN")   # CFG-1784: the server's copy of this text is what a late answer is bound against
     RESULT=$("$AFD_CLI" notify all "$MSG" --channel telegram --type permission --priority high 2>&1)

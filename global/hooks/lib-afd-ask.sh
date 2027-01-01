@@ -19,6 +19,12 @@
 # "[proj] working on #M"; n releases M marked rejected by proj; a project re-files M into that
 # queue flagged redirected (taken there without another ask-back). Lines another live relay
 # claimed, or reads as its verdict, are left alone. 2026-10-24: one project took #472/#484.
+# CFG-1782 (MG Q-CFG-1782 2026-12-31 "Strict binding"): the `single` take below is now guarded on the SERVER
+# (afd/server/fleet.js openQuestions): an untagged free-text line reaches a machine only while exactly ONE question
+# is open fleet-wide — a relay waiting on any machine, or a question a machine reported timed out and unanswered
+# within the hour — so it is that one question's answer; with several open the server delivers it to nobody and
+# tells the user once to Reply or prefix #id/@tag. The local ask-back stays as the fallback for a dormant or older
+# server, where every row still reaches every machine. 2026-12-26: one project's session took another project's answer as `single`.
 #
 # Sourced by afd-relay.sh, whose globals it reads: ME, NOTIF_ID (Q), INPUT, MARKER, AFD_CLI, ASK_SID.
 # Keeps ASK_M / ASK_C (the pending claim and ask-back) and sets ANSWER, ANSWER_ID,

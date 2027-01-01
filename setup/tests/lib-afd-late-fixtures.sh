@@ -38,7 +38,7 @@ afd_fx_question() {
     # shellcheck source=/dev/null
     source "$AFD_FX_HOOKS/lib-afd-late-bind.sh"
     text=$(afd_ask_render "{\"tool_input\":$input}")
-    msg=$(afd_ask_telegram_text "$project" "$text" "start with @${project:0:3} if more than one session is waiting" "45 min")
+    msg=$(afd_ask_telegram_text "$project" "$text" "reply to this message, or start with @${project:0:3} or #<its number>, while more than one question is open" "45 min")   # the HOW of afd-ask.sh (CFG-1782)
     _afd_fx_write "$id" "$(python3 -I -c 'import json,sys
 d = {"id": int(sys.argv[1]), "machine": "all", "message": sys.argv[2], "priority": "high", "channel": "telegram", "type": "permission",
      "status": "delivered", "response": None, "source": "wsl", "reference_id": None, "persona": None, "tg_message_id": 500 + int(sys.argv[1]),

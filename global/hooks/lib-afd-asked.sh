@@ -34,6 +34,11 @@
 # LIMITATION: the record is per machine, while a Telegram `re-ask` lands on whichever machine polls
 # first. Every re-ask message therefore names its host (AFD_HOSTNAME overrides, for tests), and an
 # empty summary speaks for that host only; a fleet-wide record needs the server (open work).
+# CFG-1782 (strict binding, MG Q-CFG-1782): afd_asked_open_timeouts lists this machine's questions that timed out — or were
+# closed unanswered by a console/AFOS chat line — within the last hour with no late answer since, the session alive or
+# not (a free-text answer meant for it must not be taken by another relay). lib-afd-msg.sh reports them with every poll
+# (`afd messages --timed-out`); the server counts them among the open questions untagged free text is judged against.
+# Advisory like the rest of this record: a report can only make the server refuse more, never bind.
 
 # _python3 (lib-portable.sh, CFG-1087): on native Windows a bare python3 can be the Microsoft Store
 # stub; everywhere else it is python3, unchanged. Fallback for a hooks dir without the lib.
@@ -123,6 +128,10 @@ afd_asked_mark_late() { _afd_asked_py late "$1" "${2:-}" >/dev/null || true; }
 # afd_reask <afd cli> — the Telegram `re-ask`: prints "<re-sent> <defaults summarised>".
 afd_reask() { _afd_asked_py reask "$1" || echo "0 0"; }
 
+# afd_asked_open_timeouts [window s, default 3600] — CFG-1782: the ids (one per line, ascending) of the questions whose wait
+# ended `timeout` or `chat` within the window and that have no late answer since; nothing when the record is empty.
+afd_asked_open_timeouts() { _afd_asked_py open_timeouts "${1:-3600}" || true; }
+
 _AFD_ASKED_PY='
 import fcntl, json, os, re, socket, subprocess, sys, time
 F = os.environ["AFD_ASKED_FILE"]
@@ -171,7 +180,7 @@ def fold(evs):
             qs[q] = dict(e, q=q, reasked=[], late=False, summarized=False); continue
         r = qs.get(q)
         if r is None: continue
-        if ev == "outcome": r["outcome"] = e.get("outcome"); r["via"] = e.get("via", ""); r["answer"] = e.get("answer", "")
+        if ev == "outcome": r["outcome"] = e.get("outcome"); r["via"] = e.get("via", ""); r["answer"] = e.get("answer", ""); r["outcome_at"] = e.get("at")
         elif ev == "default": r["default"] = e.get("text", ""); r["missing"] = bool(e.get("missing"))
         elif ev == "reasked": r["reasked"].append(str(e.get("as")))
         elif ev == "late": r["late"] = True
@@ -331,6 +340,14 @@ def cmd_reask(cli):
         if done: append(*done)
     print(sent, len(listed))
 
+def cmd_open_timeouts(window="3600"):
+    """CFG-1782: the questions still open for the fleet-wide count — wait ended timeout (or chat: closed unanswered at the
+    console/AFOS, CFG-1608) within the window, no late answer recorded since; the session alive or not."""
+    now, w = time.time(), float(window)
+    ids = sorted(int(q) for q, r in fold(load()).items()
+                 if r.get("outcome") in ("timeout", "chat") and not r["late"] and now - float(r.get("outcome_at") or 0) <= w)
+    if ids: print("\n".join(str(i) for i in ids))
+
 cmd, args = sys.argv[1], sys.argv[2:]
-{"ask": cmd_ask, "end": cmd_end, "capture": cmd_capture, "reask": cmd_reask, "late": cmd_late}[cmd](*args)
+{"ask": cmd_ask, "end": cmd_end, "capture": cmd_capture, "reask": cmd_reask, "late": cmd_late, "open_timeouts": cmd_open_timeouts}[cmd](*args)
 '

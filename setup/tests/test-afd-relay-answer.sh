@@ -116,7 +116,7 @@ question_row() {
     python3 -c 'import json,sys
 i, p, qid, q, resp, ov = sys.argv[1:7]
 block = "Question ID: %s\n%s\n  1) strict\n  2) lenient" % (qid, q)
-msg = "[%s] Question from Claude (AFK):\n\n%s\n\nReply with your answer as plain text (start with @%s if more than one session is waiting). Reply d to decline.\nI wait 45 min, then go on with my own default; send re-ask to get the question back." % (p, block, p)
+msg = "[%s] Question from Claude (AFK):\n\n%s\n\nReply with your answer as plain text (reply to this message, or start with @%s or #<its number>, while more than one question is open). Reply d to decline.\nI wait 45 min, then go on with my own default; send re-ask to get the question back." % (p, block, p)
 d = {"id": int(i), "machine": "all", "message": msg, "type": "permission", "source": "wsl", "persona": None, "channel": "telegram", "priority": "high",
      "status": "acknowledged" if resp else "pending", "response": resp or None, "acknowledged_at": "2026-12-30 10:05:00" if resp else None,
      "tg_message_id": 777, "delivered_at": "2026-12-30 10:00:01", "created_at": "2026-12-30 10:00:00", "reply_to": None}
@@ -127,7 +127,7 @@ round_row() {
     python3 -c 'import json,sys
 i, p, h1, q1, h2, q2, resp = sys.argv[1:8]
 block = "Question ID: %s\n%s\n  1) a\n  2) b\nQuestion ID: %s\n%s\n  1) x\n  2) y" % (h1, q1, h2, q2)
-msg = "[%s] Question from Claude (AFK):\n\n%s\n\nReply with your answer as plain text (start with @%s if more than one session is waiting). Reply d to decline.\nI wait 45 min, then go on with my own default; send re-ask to get the question back." % (p, block, p)
+msg = "[%s] Question from Claude (AFK):\n\n%s\n\nReply with your answer as plain text (reply to this message, or start with @%s or #<its number>, while more than one question is open). Reply d to decline.\nI wait 45 min, then go on with my own default; send re-ask to get the question back." % (p, block, p)
 d = {"id": int(i), "machine": "all", "message": msg, "type": "permission", "source": "wsl", "persona": None, "channel": "telegram", "priority": "high",
      "status": "acknowledged", "response": resp, "acknowledged_at": "2026-12-30 11:05:00", "tg_message_id": 778, "delivered_at": "2026-12-30 11:00:01", "created_at": "2026-12-30 11:00:00", "reply_to": None}
 print(json.dumps(d))' "$@" > "$HOME/notifs/$1.json"

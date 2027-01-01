@@ -839,8 +839,8 @@ test_poll_names_me_waiting_projects() {
     mkdir -p "$AFD_MSG_DIR/.waiting"; echo "$$ 77" > "$AFD_MSG_DIR/.waiting/alpha"   # a live relay of alpha waits
     afd_route_messages "config-repo"
     local argv; argv=$(cat "$HOME/afd-argv")
-    assert_contains "$argv" "messages --me config-repo --waiting alpha --projects alpha,beta,config-repo,gamma-radar" \
-        "the poll names the consumer, its waiting relays and this machine's registry list (got: $argv)"
+    assert_contains "$argv" "messages --me config-repo --waiting alpha --timed-out  --projects alpha,beta,config-repo,gamma-radar" \
+        "the poll names the consumer, its waiting relays, its timed-out open questions (none here, CFG-1782) and this machine's registry list (got: $argv)"
 }
 run_test "CFG-1664 S2: the poll carries me, the waiting relays and the known projects" test_poll_names_me_waiting_projects
 
@@ -985,5 +985,34 @@ EOF
     unset CONFIG_REPO
 }
 run_test "CFG-1809 LOW-2: _afd_registered_projects reads the registry's project rows (AFD_REGISTRY, else the config repo's)" test_registered_projects_from_the_registry
+
+# CFG-1782: every poll reports this machine's timed-out questions still open (lib-afd-asked.sh afd_asked_open_timeouts), so
+# the server counts them among the open questions untagged free text is judged against; nothing recorded → the flag is sent
+# empty (the server clears that machine's report).
+test_poll_reports_timed_out_questions() {
+    setup_env
+    cat > "$MOCK_AFD" << 'EOF'
+#!/usr/bin/env bash
+echo "$@" >> "$HOME/afd-args.log"
+exit 0
+EOF
+    chmod +x "$MOCK_AFD"
+    afd_route_messages "config-repo"
+    assert_file_contains "$HOME/afd-args.log" "--timed-out  --projects" "the poll carries the flag, empty, with nothing recorded"
+    mkdir -p "$AFD_MSG_DIR"
+    python3 -c '
+import json, sys, time
+now = int(time.time())
+ev = [{"ev":"asked","q":42,"project":"alpha","sid":"s","pid":"","question":"Q?","wait":2700,"at":now-3000},
+      {"ev":"outcome","q":42,"outcome":"timeout","told":"x","at":now-300},
+      {"ev":"asked","q":43,"project":"beta","sid":"s","pid":"","question":"Q2?","wait":2700,"at":now-9000},
+      {"ev":"outcome","q":43,"outcome":"timeout","told":"x","at":now-7200}]
+with open(sys.argv[1], "w") as f:
+    for e in ev: f.write(json.dumps(e) + "\n")' "$AFD_MSG_DIR/.asked.jsonl"
+    : > "$HOME/afd-args.log"
+    afd_route_messages "config-repo"
+    assert_file_contains "$HOME/afd-args.log" "--timed-out 42 --projects" "the timeout of 5 min ago is reported; the two-hour-old one is not"
+}
+run_test "CFG-1782: the poll reports this machine's timed-out questions still open" test_poll_reports_timed_out_questions
 
 suite_summary

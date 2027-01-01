@@ -12,7 +12,12 @@
 #                        that project's waiting relay is after (then the pool, lib-afd-pool.sh)
 #   - untagged        → the shared pool while any relay waits on a Telegram question
 #                        (marker $AFD_MSG_DIR/.waiting/<project>, CFG-779: the waiting
-#                        relays claim from it, lib-afd-pool.sh), else the consumer
+#                        relays claim from it, lib-afd-pool.sh), else the consumer. CFG-1782 (MG Q-CFG-1782
+#                        "Strict binding"): the SERVER hands an untagged free-text line to a machine only while
+#                        exactly ONE question is open fleet-wide (a relay waiting anywhere, or a question a machine
+#                        reported timed out and unanswered within the hour — `--timed-out` below); with several
+#                        open it delivers it to nobody and tells the user once to Reply or prefix #id/@tag, so the
+#                        pool's `single` take (lib-afd-ask.sh) only ever sees the one open question's answer
 #   - a message naming the number of the OPEN question of a waiting relay → that relay's project,
 #                        bound to the question, also when its @tag or Reply points at a project
 #                        without that open question (CFG-1039, lib-afd-forward.sh; loaded lazily,
@@ -210,13 +215,17 @@ _afd_live_waiters() {
 # `re-ask` (CFG-1034), then every OTHER project it queued messages for, once each (the pool is
 # not a project and is not printed).
 afd_route_messages() {
-    local me="$1" cli="$HOME/.local/bin/afd" dir line text target waiters raw foreign="" cmd status="" care="" loopoff="" bare later="" tag numtag _AFD_RR_NOTICES="" _AFD_DND_ME="$1" _AFD_FLEET_TOKENS=""
+    local me="$1" cli="$HOME/.local/bin/afd" dir line text target waiters timed="" raw foreign="" cmd status="" care="" loopoff="" bare later="" tag numtag _AFD_RR_NOTICES="" _AFD_DND_ME="$1" _AFD_FLEET_TOKENS=""
     [[ -x "$cli" && -n "$me" ]] || return 0
     dir=$(_afd_msg_dir)
     waiters=$(_afd_live_waiters)
+    # CFG-1782: this machine's timed-out questions still open within the hour (lib-afd-asked.sh) — the server counts them,
+    # with every waiting relay fleet-wide, as the open questions an untagged free-text line is judged against; none → ""
+    # (the server clears this machine's report); without the lib nothing is reported either
+    _afd_asked_lib && timed=$(afd_asked_open_timeouts | _afd_csv)
     # CFG-1664 S2/S5: the server routes — this poll names the consumer's project, its waiting relays and this
     # machine's registry list, and gets only this machine's rows (an old server: every row, as before)
-    raw=$(timeout -k 2 3 "$cli" messages --me "$me" --waiting "$(_afd_csv <<< "$waiters")" --projects "$(_afd_known_projects | _afd_csv)" 2>/dev/null) || true
+    raw=$(timeout -k 2 3 "$cli" messages --me "$me" --waiting "$(_afd_csv <<< "$waiters")" --timed-out "$timed" --projects "$(_afd_known_projects | _afd_csv)" 2>/dev/null) || true
     _afd_fleet_events "$me"   # CFG-1667: the fleet modes that poll mirrored here
     [[ -n "$raw" || -n "$_AFD_FLEET_TOKENS" ]] || return 0
     mkdir -p "$dir"

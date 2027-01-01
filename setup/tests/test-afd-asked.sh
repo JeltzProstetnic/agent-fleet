@@ -395,4 +395,31 @@ with open(sys.argv[1], "w") as f:
 }
 run_test "13: re-ask prunes questions older than 7 days" test_reask_prunes_old_questions
 
+# ── CFG-1782: the timed-out questions still open on this machine, reported with every poll for the fleet-wide count ──────
+test_open_timeouts_for_the_fleet_count() {
+    setup_env
+    mkdir -p "$AFD_MSG_DIR"; seed_reask   # 42: timed out 5 min ago (session alive); 43: timed out 18 min ago (session gone); 44: answered
+    python3 -c '
+import json, sys, time
+now = int(time.time())
+ev = [
+ {"ev":"asked","q":45,"project":"proj-a","sid":"s1","pid":"","question":"Old?","wait":2700,"at":now-9000},
+ {"ev":"outcome","q":45,"outcome":"timeout","told":"x","at":now-7200},
+ {"ev":"asked","q":46,"project":"proj-a","sid":"s1","pid":"","question":"Late-answered?","wait":2700,"at":now-3000},
+ {"ev":"outcome","q":46,"outcome":"timeout","told":"x","at":now-200},
+ {"ev":"late","q":46,"via":950,"at":now-100},
+ {"ev":"asked","q":47,"project":"proj-b","sid":"s2","pid":"","question":"Chat-closed?","wait":2700,"at":now-1000},
+ {"ev":"outcome","q":47,"outcome":"chat","told":"","at":now-600},
+ {"ev":"asked","q":48,"project":"proj-b","sid":"s2","pid":"","question":"Back at the console?","wait":2700,"at":now-900},
+ {"ev":"outcome","q":48,"outcome":"afk-off","told":"","at":now-500}]
+with open(sys.argv[1], "a") as f:
+    for e in ev: f.write(json.dumps(e) + "\n")' "$(REC)"
+    local got; got=$(bash -c 'source "$1"; afd_asked_open_timeouts' _ "$LIB")
+    # shellcheck disable=SC2116,SC2086 — word splitting joins the lines
+    assert_eq "42 43 47" "$(echo $got)" "timed out (session alive or gone) and chat-closed within the hour, unanswered since — not the answered one, the late-answered one, the two-hour-old one or the afk-off one (got: $got)"
+    got=$(bash -c 'source "$1"; afd_asked_open_timeouts 1000' _ "$LIB")
+    assert_eq "42 47" "$(echo $got)" "a shorter window drops what timed out before it (got: $got)"
+}
+run_test "14: afd_asked_open_timeouts — the timed-out questions still open within the hour (CFG-1782)" test_open_timeouts_for_the_fleet_count
+
 suite_summary

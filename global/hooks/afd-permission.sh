@@ -71,7 +71,8 @@ MSG_DIR="${AFD_MSG_DIR:-$HOME/.afd-msgs}"
 if (( TG )); then
     NL=$'\n'
     TAG="$ME"; declare -F afd_short_name >/dev/null && TAG=$(afd_short_name "$ME")
-    if [[ -n "$TAG" ]]; then HOW="start with @$TAG if more than one session is waiting"; else HOW="reply untagged; no @tag routes to this project"; fi
+    # CFG-1782: free text binds only while this is the one open question fleet-wide; otherwise he must Reply or prefix
+    if [[ -n "$TAG" ]]; then HOW="reply to this message, or start with @$TAG or #<its number>, while more than one question is open"; else HOW="reply to this message or start with #<its number> while more than one question is open; no @tag routes to this project"; fi
     MSG="[$ME] Permission request from Claude (AFK):${NL}${NL}${SUMMARY}${NL}${NL}Reply y to allow it once, n (or d) to deny, or any other text to deny with your words as the reason ($HOW).${NL}I wait $SPAN, then deny it and ask again when you are back."
     RESULT=$("$AFD_CLI" notify all "$MSG" --channel telegram --type permission --priority high 2>&1)
     NOTIF_ID=$(echo "$RESULT" | grep -oE '#[0-9]+' | sed 's/^#//')
