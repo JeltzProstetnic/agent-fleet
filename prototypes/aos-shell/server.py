@@ -368,7 +368,7 @@ class Config:
     tls_cert: str = ""
     tls_key: str = ""
     public_origin: str = ""         # e.g. https://afos.example.org — the exact origin the phone's browser shows
-    public_port: int = publicsrv.DEFAULT_PORT   # 8441, loopback; the VPS tunnel lands here
+    public_port: int = publicsrv.DEFAULT_PORT   # 8445, loopback; the VPS tunnel lands here
     rp_id: str = ""
 
 

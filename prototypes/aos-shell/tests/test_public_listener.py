@@ -144,17 +144,25 @@ def _login(c, authn, kind="phone", **over):
 
 # ---- off by default, configuration ------------------------------------------------------------------------------------
 
+def test_the_default_public_port_is_clear_of_the_other_loopback_services():
+    """CFG-1311 S5 (cfg 2026-12-31): 127.0.0.1:8441 is a voice relay and :8440 another tunnel on the host — the
+    public listener's default (where afos-tunnel.service lands the relay's 172.17.0.1:8441) must be another port."""
+    from aos import publicsrv
+    assert publicsrv.DEFAULT_PORT == 8445
+    assert publicsrv.DEFAULT_PORT not in (8431, 8435, 8440, 8441, 8442)
+
+
 def test_the_listener_is_off_unless_cert_key_and_origin_are_all_configured(tmp_path, tls, monkeypatch):
     for k in ("AOS_TLS_CERT", "AOS_TLS_KEY", "AOS_PUBLIC_ORIGIN", "AOS_PUBLIC_PORT", "AOS_RP_ID"):
         monkeypatch.delenv(k, raising=False)
     cfg = server.config_from_args(["--port", "0", "--state-dir", str(tmp_path / "s")])
-    assert (cfg.tls_cert, cfg.tls_key, cfg.public_origin, cfg.public_port, cfg.rp_id) == ("", "", "", 8441, "")
+    assert (cfg.tls_cert, cfg.tls_key, cfg.public_origin, cfg.public_port, cfg.rp_id) == ("", "", "", 8445, "")
     httpd = server.make_server(_config(tmp_path))
     try:
         assert server.make_public(cfg, httpd) is None and httpd.RequestHandlerClass.app.public is None
         s = socket.socket()
         s.settimeout(1)
-        assert s.connect_ex(("127.0.0.1", 8441)) != 0, "nothing listens on 8441 after a default start"
+        assert s.connect_ex(("127.0.0.1", 8445)) != 0, "nothing listens on 8445 after a default start"
         s.close()
     finally:
         httpd.server_close()

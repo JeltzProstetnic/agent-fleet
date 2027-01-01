@@ -1,5 +1,5 @@
 """The public listener (CFG-1302 S4, design §1 and §4 "Listeners and the loopback rule"): a second loopback listener,
-127.0.0.1:8441 by default, where TLS ends (Q-1302-1: the VPS relays the encrypted stream by hostname and never holds a
+127.0.0.1:8445 by default, where TLS ends (Q-1302-1: the VPS relays the encrypted stream by hostname and never holds a
 key) and every connection starts with the relay's PROXY v1 line (aos/proxyproto.py) — then the TLS handshake, then HTTP
 through the same Handler as :8431, behind the passkey gate (aos/authroutes.py).
 
@@ -28,7 +28,7 @@ from http.server import ThreadingHTTPServer
 
 from aos import proxyproto
 
-DEFAULT_PORT = 8441
+DEFAULT_PORT = 8445   # not 8441: that port is taken by another loopback service, a voice relay (CFG-1311 S5); the relay's side stays 172.17.0.1:8441
 HANDSHAKE_TIMEOUT = 10    # s: one step of the PROXY line or the TLS handshake (the deadline below bounds them all)
 REQUEST_TIMEOUT = 120     # s: one read or write of the request or the answer may wait this long
 REQUEST_DEADLINE = 15     # s: from accept to the end of the request's headers — PROXY line, handshake, line and headers
