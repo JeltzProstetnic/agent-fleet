@@ -60,6 +60,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-typed.sh" 2>/dev/null || true
 # CFG-1809 (b): a relay line (`afd relay-answer <project> --q <Q-ID>`, lib-afd-relay.sh) is judged from trusted sources and typed as
 # the user's answer; without the lib relay lines stay queued (the prompt hook names them; nothing of them is ever delivered as text).
 source "$(dirname "${BASH_SOURCE[0]}")/lib-afd-relay.sh" 2>/dev/null || true
+# CFG-1816: requests to fleet-care, the gateway (lib-fc-request.sh) — an idle asker is woken once with fleet-care's FC_ANSWER
+# (or FC_UNREACHABLE after 15 min), fleet-care's own waiter with a new FC_REQUEST; without the lib the prompt hook delivers.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-fc-request.sh" 2>/dev/null || true
 WAITER_START=$(date +%s)
 mode_note() {
     declare -F afd_mode_check >/dev/null || return 0
@@ -466,6 +469,14 @@ while (( $(date +%s) < DEADLINE )); do
         release_pidfile; mode_note
         echo "$FC_END_LINE" >&2
         exit 2
+    fi
+    # CFG-1816: fleet-care's answer to this session's `afx fc` request (FC_ANSWER), none within 15 min (FC_UNREACHABLE), or — for
+    # fleet-care's own waiter — a new request (FC_REQUEST): each once (lib-fc-request.sh, flock + state). TERM is held from the
+    # state change to the exit, so an ending session cannot swallow a delivery that was just marked.
+    if ! session_ending && declare -F fc_req_check >/dev/null; then
+        trap '' TERM
+        if fc_req_check "$PARENT" "$CARE_WAITER"; then release_pidfile; mode_note; echo "$FC_REQ_LINES" >&2; exit 2; fi
+        trap stop_quietly TERM
     fi
     # A waiting AskUserQuestion relay owns this project's queue (2026-10-20, #406/#408).
     if afd_question_waiting "$ME"; then nap; continue; fi

@@ -11,6 +11,11 @@
 # M = items whose line hash is not in this session's seen-set, a hook-only marker
 # ${TMPDIR:-/tmp}/cc-inbox-seen-<session_id> that the model never reads.
 # stdout of a UserPromptSubmit hook is added to the model's context.
+#
+# CFG-1816: the other thing that arrives for this project between turns — fleet-care's answer to this session's `afx fc`
+# request (lib-fc-request.sh): `FC_ANSWER <id>: …` once, or `FC_UNREACHABLE <id>` once when none came in 15 min; and in
+# fleet-care's own session (a cwd in its dir) the new requests, `FC_REQUEST <id> <project>: …`, once each. Without the lib,
+# or without a request dir on this machine, nothing is read (one directory test).
 
 INPUT=""
 [[ -t 0 ]] || INPUT=$(timeout 2 cat 2>/dev/null)
@@ -20,6 +25,11 @@ SID="nosession"; CWD=""
 [[ "$INPUT" =~ \"cwd\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] && CWD="${BASH_REMATCH[1]}"
 [[ -n "$CWD" ]] || CWD="$PWD"
 PROJECT=$(basename "$CWD")   # same derivation as checks/03-inbox-services.sh
+
+if source "$(dirname "${BASH_SOURCE[0]}")/lib-fc-request.sh" 2>/dev/null && declare -F fc_req_check >/dev/null; then
+    _fc_is_care=0; fc_req_is_care_dir "$CWD" && _fc_is_care=1
+    fc_req_check "" "$_fc_is_care" && printf '%s\n' "$FC_REQ_LINES"
+fi
 
 REPO="${INBOX_REPO:-${CONFIG_REPO:-$HOME/cfg-agent-fleet}}"
 LIB="$REPO/setup/scripts/inbox-lib.sh"
